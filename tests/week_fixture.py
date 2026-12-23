@@ -50,7 +50,7 @@ def export(out):
             if i == 0:
                 cli("mute", root / quiet)
             if i != 1:
-                cli("scan")
+                cli("snapshot")
             cli("discover", "--json")
         for file in state.glob("*.json"):
             raw = json.loads(file.read_text())

@@ -1,0 +1,22 @@
+namespace drift
+
+priv fn expect_locations(i: u64) -> i64 {
+    // independent roots survive if devices differ or neither overlap nor alias
+    if bit(i, 4) || (i % 4 >= 2 && !bit(i, 8)) { 2 } else { 1 }
+}
+
+priv fn observe_locations(i: u64) -> i64 {
+    let paths = ["/a", "/a/b", "/ab", "/other"]
+    let first = Guard { path: "/a", device: 1, inode: 1 }
+    let next = Guard { path: paths[i % 4].clone(), device: if bit(i, 4) { 2 } else { 1 },
+                       inode: if bit(i, 8) { 1 } else { 2 } }
+    let roots: Vec<Guard> = []
+    if bit(i, 16) { include_location(mut roots, next); include_location(mut roots, first) }
+    else { include_location(mut roots, first); include_location(mut roots, next) }
+    if i % 4 == 1 && !bit(i, 4) && !bit(i, 8) && roots[0].path != "/a" { return -1 }
+    roots.len().to_i64()
+}
+
+test "exhaustive locations preserve mounts and collapse aliases and children" {
+    assert prove_cases(.Locations, 32) == 33
+}

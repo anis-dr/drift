@@ -77,7 +77,7 @@ priv fn enter(output: Collector, parent: Scope, path: str, name: str, entries: V
         if !path.is_empty() {
             detected = directory_rule(path, name, here, parent.parent, parent.grand)
             if detected.is_none() { detected = review_directory(path, name) }
-            if detected.is_none() { detected = extension_rule(output.detectors, path, true) }
+            detected = resolve_rule(detected, extension_rule(output.detectors, path, true))
         }
         if detected is .Some(info) {
             scope.environment = info.kind is .Environment
@@ -140,7 +140,7 @@ priv layer InventoryFiles: FileVisitor needs { BundleInfo } {
             let custom = extension_rule(output.detectors, name, false)
             if bytes >= LARGE || (bytes >= LOG_LIMIT && name.ends_with(".log")) || custom.is_some() || review.is_some() {
                 let info = review ?? file_rule(name)
-                if info.kind is .File && custom is .Some(extra) { info = extra.clone() }
+                if custom.is_some() { info = resolve_rule(if info.kind is .File { .None } else { .Some(info.clone()) }, custom) ?? info }
                 emit_item(mut output, std.path.join(path, name), meta, info,
                           Aggregate { bytes, newest: meta.modified.ns }, true, folder.scope)
                 return

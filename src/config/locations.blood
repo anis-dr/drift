@@ -1,0 +1,78 @@
+namespace drift
+
+// Only canonical, identity-checked directories enter a scan. Selecting
+// a parent replaces its children, independent of the order of selection.
+priv fn include_location(mut locations: Vec<Guard>, candidate: Guard) {
+    for existing in locations {
+        if guarded_identity(existing, candidate.device, candidate.inode) ||
+           (existing.device == candidate.device && within(candidate.path, existing.path)) { return }
+    }
+    locations = locations.filter { entry => entry.device != candidate.device || !within(entry.path, candidate.path) }
+    locations.push(candidate.clone())
+}
+
+priv fn location(path: str) -> Guard needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() || visible(path) != path { fail std.sys.io(.Invalid, path) }
+    let .Some(actual) = std.sys.pal_watch_darwin_canonical(path) else { fail std.sys.io(.Invalid, path) }
+    let st = std.sys.Fs.lstat(actual)?
+    if !(st.kind is .Dir) { fail std.sys.io(.NotDir, path) }
+    Guard { path: actual, device: st.dev, inode: st.inode }
+}
+
+priv fn active_roots(fallback: str, use_settings: bool) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if !use_settings { return [fallback.clone()] }
+    let roots: Vec<Guard> = []
+    for entry in preferences()?.locations {
+        let now = location(entry.path)?
+        if now.path != entry.path || !guarded_identity(entry, now.device, now.inode) {
+            fail std.sys.io(.Invalid, "Location changed · review drift settings · ${entry.path}")
+        }
+        include_location(mut roots, now)
+    }
+    if roots.is_empty() { return [fallback.clone()] }
+    let paths: Vec<str> = []
+    for item in roots { paths.push(item.path.clone()) }
+    paths
+}
+
+priv fn edit_locations(change: LocationOptions) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if change.add.is_none() && change.remove.is_none() { return }
+    let _ = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+        let prefs = preferences()?
+        if change.add is .Some(path) {
+            include_location(mut prefs.locations, location(path)?)
+        } else if change.remove is .Some(path) {
+            let value = std.sys.pal_watch_darwin_canonical(path) ?? path.clone()
+            let keep = prefs.locations.filter { entry => entry.path != value }
+            if keep.len() == prefs.locations.len() { fail std.sys.io(.Invalid, "Unknown location") }
+            prefs.locations = keep
+        }
+        if prefs.locations.len() > 32 { fail std.sys.io(.Invalid, "Maximum 32 locations") }
+        let body = std.json.encode(prefs)
+        if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
+        std.sys.Fs.write_durable("${settings_dir()?}/rules.json", body, .Stable)?
+        true
+    }?
+}
+
+priv fn settings_lines(prefs: Preferences) -> Vec<str> {
+    let lines: Vec<str> = ["Scan locations"]
+    if prefs.locations.is_empty() { lines.push("  Home directory (default)") }
+    for item in prefs.locations { lines.push("  ${visible(item.path)}") }
+    lines.push("Protected · ${prefs.protected.len()}")
+    for item in prefs.protected { lines.push("  ${visible(item.path)}") }
+    lines.push("Muted · ${prefs.muted.len()}")
+    for item in prefs.muted { lines.push("  ${visible(item.path)}") }
+    lines.push("settings --add DIR or --remove DIR  ·  protect DIR  ·  mute DIR")
+    lines
+}
+
+priv fn show_settings(change: LocationOptions, json: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    edit_locations(change)?
+    let prefs = preferences()?
+    let body = if json { std.json.encode(prefs) } else { std.text.join(settings_lines(prefs), "\n") }
+    std.sys.Stdio.write_out("$body\n")?
+    0
+}

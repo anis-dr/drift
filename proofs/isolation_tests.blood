@@ -1,0 +1,24 @@
+namespace drift
+
+priv fn expect_isolation(i: u64) -> i64 {
+    let blocked = bit(i, 1) || bit(i, 2)
+    let custom = bit(i, 2) || bit(i, 4)
+    flag(blocked) + 2 * flag(!blocked && !custom && !bit(i, 8))
+}
+
+priv fn observe_isolation(i: u64) -> i64 {
+    let base = rule("cache", .Cache, if bit(i, 1) { PROTECT } else { REBUILD }, "", "")
+    let rules: Vec<Detector> = []
+    if bit(i, 4) { rules.push(Detector { target: "directory", owner: "test", kind: "cache", suffix: ".pytest_cache", impact: "review" }) }
+    if bit(i, 2) { rules.push(Detector { target: "directory", owner: "private", kind: "data", suffix: ".pytest_cache", impact: "keep" }) }
+    let path = if bit(i, 8) { ".ssh/.pytest_cache" } else { ".pytest_cache" }
+    let resolved = resolve_rule(.Some(base.clone()), extension_rule(rules, path, true)) ?? base
+    let item = Finding { path, rule: resolved, logical_bytes: 1, modified_ns: 1 }
+    flag(item.rule.risk == PROTECT) + 2 * flag(supported(item))
+}
+
+
+
+test "exhaustive detector conflicts restrict and never authorize cleanup" {
+    assert prove_cases(.Isolation, 16) == 17
+}

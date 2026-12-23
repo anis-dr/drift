@@ -82,7 +82,7 @@ def scale(count):
                 with open(folder / str(j), "xb") as sample:
                     sample.truncate(4096)
         print(count, "sparse files", flush=True)
-        measure(env, "scan")
+        measure(env, "snapshot")
         for verb in ("usage", "discover"):
             report = measure(env, verb, "--json")
             assert report["logical_bytes"] == count * 4096 and not report["skipped"]

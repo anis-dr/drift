@@ -17,10 +17,10 @@ class Investigation(unittest.TestCase):
         payload = relative + "/pkg/data"
         growth = 40 * 1024**3
         self.make(payload, 1)
-        self.cli("scan")
+        self.cli("snapshot")
         self.inventory()
         self.make(payload, 1 + 40 * 1024)
-        self.cli("scan")
+        self.cli("snapshot")
         self.inventory()
 
         def snapshot():

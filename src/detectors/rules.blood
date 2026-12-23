@@ -1,0 +1,82 @@
+namespace drift
+
+// These labels describe reconstruction evidence, never permission to remove.
+priv const REBUILD: str = "Rebuildable"
+priv const REVIEW: str = "Review"
+priv const PROTECT: str = "Protected"
+priv const UNKNOWN: str = "Unknown"
+
+@derive(Copy, Eq, std.Json)
+priv enum Kind { Cache, Build, Environment, Dependencies, Worktree, Log, Model, Archive, Data, File, Collection }
+
+@derive(Copy, Eq, std.Json)
+priv enum Grouping { Mixed, Store, Sealed }
+
+@derive(std.Json)
+priv struct Rule {
+    kind: Kind
+    grouping: Grouping = .Store
+    extension: bool = false
+    owner: str
+    risk: str
+    evidence: str
+    impact: str
+}
+
+priv fn rule(owner: str, kind: Kind, risk: str, why: str, impact: str) -> Rule {
+    Rule { kind, owner: owner.clone(), risk: risk.clone(), evidence: why.clone(), impact: impact.clone() }
+}
+
+priv fn managed(owner: str, marker: str) -> Rule {
+    rule(owner, .Cache, REBUILD, "Recognized cache location · $marker",
+         "Use the owning tool. A rebuild or download may require time and network access.")
+}
+
+priv fn keep(owner: str, marker: str) -> Rule {
+    rule(owner, .Data, PROTECT, marker, "May contain unique user or application data. Keep and verify backups.")
+}
+
+priv fn mcp_context(here: Markers, name: str) -> bool {
+    here.mcp || name == ".mcp" || name == "mcp-servers"
+}
+
+priv fn mixed(move info: Rule) -> Rule {
+    info.grouping = .Mixed
+    info
+}
+
+priv fn directory_rule(path: str, name: str, here: Markers, parent: Markers, grand: Markers) -> Option<Rule> {
+    let p = "/$path"
+    if protected_store(p, name) is .Some(data) {
+        let info = data.clone()
+        info.grouping = .Sealed
+        return .Some(info)
+    }
+    if development_rule(path, name, here, parent, grand) is .Some(info) { return .Some(info.clone()) }
+    if mcp_context(here, name) {
+        return .Some(mixed(keep("MCP workspace", "MCP directory or configuration present. Creator unverified.")))
+    }
+    if p.contains("/worktrees/") && (here.git || path.split("/").len() == 4) {
+        return .Some(mixed(rule("Agent worktree", .Worktree, PROTECT, "Worktree path", "Check local commits and untracked files.")))
+    }
+    if name == "Downloads" { return .Some(mixed(keep("Downloads", name))) }
+    .None
+}
+
+// Preserve built-in ownership, but a second classification can only
+// restrict a decision. A protected directory seals its descendants.
+priv fn resolve_rule(primary: Option<Rule>, other: Option<Rule>) -> Option<Rule> {
+    let .Some(extra) = other else { return primary.clone() }
+    let result = primary.clone() ?? extra.clone()
+    if primary.is_some() {
+        result.evidence.push(" · overlapping detector: ${extra.owner}")
+        result.extension = true
+        if result.risk != PROTECT { result.risk = REVIEW }
+    }
+    if extra.risk == PROTECT || result.risk == PROTECT {
+        result.risk = PROTECT
+        result.grouping = .Sealed
+        result.impact = "Protected data. Keep and verify backups."
+    }
+    .Some(result)
+}

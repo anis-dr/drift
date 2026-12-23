@@ -1,0 +1,38 @@
+namespace drift
+
+// A protected container owns its descendants even when a backup contains
+// convincing project markers. Only mixed folders expose nested findings.
+priv fn protected_store(p: str, name: str) -> Option<Rule> {
+    if name == ".git" { return .Some(keep("Git history", ".git directory")) }
+    if name == ".ssh" || name == ".gnupg" || name == "Keychains" {
+        return .Some(keep("Private data", name))
+    }
+    if p.ends_with("/Library/Developer/Xcode/Archives") || name.ends_with(".xcarchive") {
+        return .Some(keep("Xcode archives", name))
+    }
+    if p.ends_with("/com.docker.docker/Data/vms") || p.ends_with("/docker/volumes") {
+        return .Some(keep("Docker storage", "May include persistent volumes. Inspect in Docker Desktop."))
+    }
+    if p.ends_with("/MobileSync/Backup") || name.ends_with(".backupbundle") || name.ends_with(".photoslibrary") {
+        return .Some(keep("Backups and libraries", name))
+    }
+    .None
+}
+
+priv fn file_rule(name: str) -> Rule {
+    let lower = std.text.ascii_lower_str(name)
+    if lower.ends_with(".db") || lower.ends_with(".sqlite") || lower.ends_with(".sqlite3") || lower.ends_with(".sql") {
+        return keep("Database", name)
+    }
+    if lower == "docker.raw" || lower == "docker.qcow2" { return keep("Docker disk", name) }
+    if lower.ends_with(".bak") || lower.ends_with(".backup") { return keep("Backup", name) }
+    if lower.ends_with(".mov") || lower.ends_with(".mp4") || lower.ends_with(".mkv") { return keep("Video", name) }
+    if lower.ends_with(".dmg") || lower.ends_with(".iso") || lower.ends_with(".pkg") {
+        return rule("Installer or disk image", .Archive, REVIEW, name, "Check where to obtain another copy.")
+    }
+    if lower.ends_with(".safetensors") || lower.ends_with(".gguf") {
+        return rule("Model weights", .Model, REVIEW, name, "Confirm these weights can be downloaded again.")
+    }
+    if lower.ends_with(".log") { return rule("Log", .Log, REVIEW, name, "Check the writer and retention settings.") }
+    rule("Large file", .File, UNKNOWN, "Large logical size", "Identify the owner before taking action.")
+}

@@ -5,10 +5,11 @@ priv fn run(options: Invocation) -> u8
     fails { std.sys.IoError } {
     let command = options.action
     match command {
+        .Settings { change, output } => return show_settings(change, output.json)?,
         .Protect { rule } | .Mute { rule } => return change_rules(rule, command is .Mute)?,
         _ => (),
     }
-    let worktrees = command is .Worktrees | .Scan | .Diff
+    let worktrees = command is .Worktrees | .Snapshot | .Diff
     let root_arg = options.root.clone() ?? ""
     if command is .Usage { path: .Some(dir), .. } { root_arg = dir.clone() }
     if root_arg.is_empty() { root_arg = std.sys.Env.var("DRIFT_ROOT") ?? "" }
@@ -18,7 +19,7 @@ priv fn run(options: Invocation) -> u8
             std.sys.Stdio.eprintln("Set --root or DRIFT_ROOT")
             return 1
         }
-        root_arg = if worktrees { std.path.join(home, ".t3/worktrees") } else { home.clone() }
+        root_arg = home.clone()
     }
 
     let state_arg = std.sys.Env.var("DRIFT_STATE_DIR") ?? ""
@@ -59,8 +60,20 @@ priv fn run(options: Invocation) -> u8
         }
         return manage(job, operation, "", state)?
     }
+    if command is .Discover { discovery, output } {
+        let roots = active_roots(root_arg, default_root)?
+        if roots.len() > 1 { return scan_locations(roots, state, discovery, output.json)? }
+        root_arg = roots[0].clone()
+    } else if default_root && command is .Storage | .History | .Alerts | .Purge | .Clean {
+        let roots = active_roots(root_arg, true)?
+        if roots.len() > 1 && !(command is .History | .Alerts) {
+            std.sys.Stdio.eprintln("Choose a saved location with --root DIR")
+            return 1
+        }
+        root_arg = roots[0].clone()
+    }
     let root = std.sys.Fs.resolve(root_arg)?
-    if command is .Scan | .Discover | .Clean | .Watch {
+    if command is .Snapshot | .Discover | .Clean | .Watch {
         if !(std.sys.Fs.lstat(root_arg)?.kind is .Dir) {
             std.sys.Stdio.eprintln("Choose a directory as the scan root, without a trailing symlink")
             return 1
@@ -69,7 +82,7 @@ priv fn run(options: Invocation) -> u8
     if command is .Watch { sampling, output } { return watch(root, state, sampling, output.json)? }
     if !worktrees { return storage(command, root, state, default_root)? }
     let file = std.path.join(state, "${std.hash.fnv1a(root)}.json")
-    if command is .Scan {
+    if command is .Snapshot {
         if contains_state(root, state)? {
             std.sys.Stdio.eprintln("Set DRIFT_STATE_DIR outside the scan root")
             return 1
@@ -78,11 +91,11 @@ priv fn run(options: Invocation) -> u8
         return std.sys.Fs.with_lock("${file}.lock", .Exclusive) { save_scan(root, file)? }?
     }
     let .Some(history) = load_history(file, root)? else {
-        std.sys.Stdio.eprintln("No baseline for ${visible(root)}. Run drift scan first.")
+        std.sys.Stdio.eprintln("No baseline for ${visible(root)}. Run drift snapshot first.")
         return 1
     }
     let .Some(previous) = history.previous else {
-        std.sys.Stdio.eprintln("Baseline saved. Run drift scan again to compare.")
+        std.sys.Stdio.eprintln("Baseline saved. Run drift snapshot again to compare.")
         return 1
     }
     let report = compare(root, previous, history.latest)

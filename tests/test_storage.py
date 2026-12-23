@@ -153,10 +153,10 @@ class Storage(unittest.TestCase):
         self.assertTrue((self.root / cache["path"]).is_dir())
 
     def test_nested_attribution_in_both_scan_modes(self):
-        self.cli("scan")
+        self.cli("snapshot")
         self.make("p/w/node_modules/dep/.venv/lib", 2)
         self.make("p/w/.venv/sub/node_modules/file", 1)
-        self.cli("scan")
+        self.cli("snapshot")
         tree, = json.loads(self.cli("diff", "--json"))["changes"]
         self.assertEqual(tree["delta"], {"node_modules": 2 * MIB, "venv": MIB, "other": 0})
         items = self.inventory()["findings"]
@@ -227,15 +227,17 @@ class Storage(unittest.TestCase):
         del self.env["DRIFT_ROOT"]
         trees = self.home / ".t3/worktrees"
         trees.mkdir(parents=True)
-        self.cli("scan")
+        self.env["DRIFT_ROOT"] = str(trees)
+        self.cli("snapshot")
         (trees / "project/branch").mkdir(parents=True)
         (trees / "project/branch/file").write_bytes(b"tree")
         self.make("unrelated", 1)
-        self.cli("scan")
+        self.cli("snapshot")
         result = json.loads(self.cli("diff", "--json"))
         self.assertEqual(result["root"], str(trees))
         self.assertEqual(result["logical_delta_bytes"], 4)
         self.assertEqual(self.cli("worktrees"), self.cli("diff"))
+        del self.env["DRIFT_ROOT"]
         self.assertEqual(self.inventory()["root"], str(self.home))
 
     def test_home_watch_is_bounded_and_interruptible(self):

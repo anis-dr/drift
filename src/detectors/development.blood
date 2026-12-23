@@ -1,41 +1,5 @@
 namespace drift
 
-// These labels describe reconstruction evidence, never permission to remove.
-priv const REBUILD: str = "Rebuildable"
-priv const REVIEW: str = "Review"
-priv const PROTECT: str = "Protected"
-priv const UNKNOWN: str = "Unknown"
-
-@derive(Copy, Eq, std.Json)
-priv enum Kind { Cache, Build, Environment, Dependencies, Worktree, Log, Model, Archive, Data, File, Collection }
-
-@derive(Copy, Eq, std.Json)
-priv enum Grouping { Mixed, Store, Sealed }
-
-@derive(std.Json)
-priv struct Rule {
-    kind: Kind
-    grouping: Grouping = .Store
-    extension: bool = false
-    owner: str
-    risk: str
-    evidence: str
-    impact: str
-}
-
-priv fn rule(owner: str, kind: Kind, risk: str, why: str, impact: str) -> Rule {
-    Rule { kind, owner: owner.clone(), risk: risk.clone(), evidence: why.clone(), impact: impact.clone() }
-}
-
-priv fn managed(owner: str, marker: str) -> Rule {
-    rule(owner, .Cache, REBUILD, "Recognized cache location · $marker",
-         "Use the owning tool. A rebuild or download may require time and network access.")
-}
-
-priv fn keep(owner: str, marker: str) -> Rule {
-    rule(owner, .Data, PROTECT, marker, "May contain unique user or application data. Keep and verify backups.")
-}
-
 @derive(Copy)
 priv struct Markers {
     package: bool = false
@@ -93,41 +57,8 @@ priv fn dependency(owner: str, kind: Kind, evidence: str) -> Rule {
     }
 }
 
-// A protected container owns its descendants even when a backup contains
-// convincing project markers. Only mixed folders expose nested findings.
-priv fn protected_store(p: str, name: str) -> Option<Rule> {
-    if name == ".git" { return .Some(keep("Git history", ".git directory")) }
-    if name == ".ssh" || name == ".gnupg" || name == "Keychains" {
-        return .Some(keep("Private data", name))
-    }
-    if p.ends_with("/Library/Developer/Xcode/Archives") || name.ends_with(".xcarchive") {
-        return .Some(keep("Xcode archives", name))
-    }
-    if p.ends_with("/com.docker.docker/Data/vms") || p.ends_with("/docker/volumes") {
-        return .Some(keep("Docker storage", "May include persistent volumes. Inspect in Docker Desktop."))
-    }
-    if p.ends_with("/MobileSync/Backup") || name.ends_with(".backupbundle") || name.ends_with(".photoslibrary") {
-        return .Some(keep("Backups and libraries", name))
-    }
-    .None
-}
-
-priv fn mcp_context(here: Markers, name: str) -> bool {
-    here.mcp || name == ".mcp" || name == "mcp-servers"
-}
-
-priv fn mixed(move info: Rule) -> Rule {
-    info.grouping = .Mixed
-    info
-}
-
-priv fn directory_rule(path: str, name: str, here: Markers, parent: Markers, grand: Markers) -> Option<Rule> {
+priv fn development_rule(path: str, name: str, here: Markers, parent: Markers, grand: Markers) -> Option<Rule> {
     let p = "/$path"
-    if protected_store(p, name) is .Some(data) {
-        let info = data.clone()
-        info.grouping = .Sealed
-        return .Some(info)
-    }
     if here.conda {
         let info = rule("Conda environment", .Environment, REVIEW, "conda-meta directory", "Check the environment export and local packages.")
         info.grouping = .Sealed
@@ -194,30 +125,5 @@ priv fn directory_rule(path: str, name: str, here: Markers, parent: Markers, gra
     if name == ".next" || name == ".turbo" {
         return .Some(rule("JavaScript builds", .Build, REVIEW, name, "Check build outputs and running development servers."))
     }
-    if mcp_context(here, name) {
-        return .Some(mixed(keep("MCP workspace", "MCP directory or configuration present. Creator unverified.")))
-    }
-    if p.contains("/worktrees/") && (here.git || path.split("/").len() == 4) {
-        return .Some(mixed(rule("Agent worktree", .Worktree, PROTECT, "Worktree path", "Check local commits and untracked files.")))
-    }
-    if name == "Downloads" { return .Some(mixed(keep("Downloads", name))) }
     .None
-}
-
-priv fn file_rule(name: str) -> Rule {
-    let lower = std.text.ascii_lower_str(name)
-    if lower.ends_with(".db") || lower.ends_with(".sqlite") || lower.ends_with(".sqlite3") || lower.ends_with(".sql") {
-        return keep("Database", name)
-    }
-    if lower == "docker.raw" || lower == "docker.qcow2" { return keep("Docker disk", name) }
-    if lower.ends_with(".bak") || lower.ends_with(".backup") { return keep("Backup", name) }
-    if lower.ends_with(".mov") || lower.ends_with(".mp4") || lower.ends_with(".mkv") { return keep("Video", name) }
-    if lower.ends_with(".dmg") || lower.ends_with(".iso") || lower.ends_with(".pkg") {
-        return rule("Installer or disk image", .Archive, REVIEW, name, "Check where to obtain another copy.")
-    }
-    if lower.ends_with(".safetensors") || lower.ends_with(".gguf") {
-        return rule("Model weights", .Model, REVIEW, name, "Confirm these weights can be downloaded again.")
-    }
-    if lower.ends_with(".log") { return rule("Log", .Log, REVIEW, name, "Check the writer and retention settings.") }
-    rule("Large file", .File, UNKNOWN, "Large logical size", "Identify the owner before taking action.")
 }

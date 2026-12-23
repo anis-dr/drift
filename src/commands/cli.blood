@@ -3,7 +3,7 @@ namespace drift
 @derive(cli.Command)
 @cli.Command(name: "drift", version: "drift 1.8.0",
     about: "Run drift to browse disk usage in your home directory. No baseline required.",
-    after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nWorktrees, scan and diff use ~/.t3/worktrees. Other commands start at home.\nGenerate shell completions with drift --completions bash|zsh|fish.")
+    after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nScan uses saved locations or home. Snapshot and diff compare worktrees.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
     @cli.Command(value_name: "DIR", complete: "dirs", help: "Choose a directory, overriding DRIFT_ROOT and command defaults")
     root: Option<str>
@@ -14,10 +14,14 @@ priv struct Invocation {
 priv enum Action {
     @cli.Command(root: true)
     Browse,
+    @cli.Command(help: "Show locations, protections and mutes. Add or remove one location")
+    Settings { change: LocationOptions, output: Output },
     @cli.Command(help: "Browse changes between the last two worktree scans")
     Worktrees,
     @cli.Command(help: "Save a complete worktree snapshot")
-    Scan,
+    Snapshot,
+    @cli.Command(help: "Scan selected locations and save a general storage inventory")
+    Scan { discovery: Discovery, output: Output },
     @cli.Command(help: "Compare the last two complete worktree scans")
     Diff { output: Output },
     @cli.Command(help: "Browse disk usage. Count hard links and verified full clone allocation once per selection")
@@ -195,6 +199,9 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
         }
     }
     let invocation = cli.Command.decode<Invocation>(m, cli.ROOT_CMD)?
+    if invocation.action is .Scan { discovery, output } {
+        invocation.action = .Discover { discovery: discovery.clone(), output }
+    }
     if invocation.root is .Some(root) && (root.is_empty() || root.starts_with("-")) {
         fail cli.invalid(m, cli.ROOT_CMD, "root", root, "a directory path", "")
     }
@@ -235,4 +242,12 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
         _ => (),
     }
     invocation
+}
+
+@derive(cli.Command)
+priv struct LocationOptions {
+    @cli.Command(value_name: "DIR", conflicts: "remove", complete: "dirs", help: "Include this directory in scans. First addition replaces the home default")
+    add: Option<str>
+    @cli.Command(value_name: "DIR", complete: "dirs", help: "Forget this location. Removing the last restores the home default")
+    remove: Option<str>
 }

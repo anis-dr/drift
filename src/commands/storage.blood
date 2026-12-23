@@ -1,9 +1,9 @@
 namespace drift
 
-priv fn refresh(root: str, state: str, file: str, options: Discovery) -> Journal
+priv fn refresh(root: str, state: str, file: str, options: Discovery, mut totals: RootTotals) -> Journal
     needs { BundleInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let previous = inventory_read(file, root)?
-    let result = discover(root, std.sys.Fs.stat(state)?.file_id(), load_detectors(options.detectors ?? "")?)?
+    let result = discover(root, std.sys.Fs.stat(state)?.file_id(), load_detectors(options.detectors ?? "")?, mut totals)?
     if options.docker {
         let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
         result.docker = docker_lines(home) catch { std.sys.IoError { .. } =>
@@ -46,7 +46,8 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
         }
         std.sys.Fs.make_dir_all(state)?
         if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Inspecting ${visible(root)} …") }
-        std.sys.Fs.with_lock("${file}.lock", .Exclusive) { refresh(root, state, file, discovery)? }?
+        let totals = RootTotals {}
+        std.sys.Fs.with_lock("${file}.lock", .Exclusive) { refresh(root, state, file, discovery, mut totals)? }?
     } else {
         let .Some(saved) = inventory_read(file, root)? else {
             std.sys.Stdio.eprintln("Run drift discover for ${visible(root)} first.")

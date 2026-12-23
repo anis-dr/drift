@@ -51,11 +51,11 @@ def main():
             return elapsed
 
         print(f"12,020 files, {expected:,} logical bytes, 1,120 findings")
-        run("scan")
+        run("snapshot")
         run("usage", "--json")
         for _ in range(12):
             run("discover", "--json")
-        for args in [("scan",), ("usage", "--json"), ("discover", "--json"), ("storage", "--since", "11", "--json")]:
+        for args in [("snapshot",), ("usage", "--json"), ("discover", "--json"), ("storage", "--since", "11", "--json")]:
             times = [run(*args) for _ in range(5)]
             print(f"{' '.join(args)} median {median(times):.3f}s, range {min(times):.3f}–{max(times):.3f}s")
 

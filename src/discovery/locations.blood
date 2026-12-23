@@ -1,0 +1,48 @@
+namespace drift
+
+// Keep per-root history independent even when a hard link crosses roots.
+priv struct RootTotals {
+    combine: bool = false
+    links: Set<FileKey> = Set.new()
+    bytes: i64 = 0
+}
+
+priv fn combine_root(mut totals: RootTotals, account: Accounting) fails { std.sys.IoError } {
+    let extra = std.i64.MAX - account.remaining
+    account.linked_sizes.for_each { key, size =>
+        if !totals.links.insert(key) { extra -= size }
+    }
+    if extra > std.i64.MAX - totals.bytes { fail std.sys.io(.Invalid, "Combined size overflow") }
+    totals.bytes += extra
+}
+
+@derive(std.Json)
+priv struct LocationScan {
+    logical_bytes: i64
+    inventories: Vec<Inventory>
+    complete: bool
+}
+
+priv fn scan_locations(roots: Vec<str>, state: str, options: Discovery, json: bool) -> u8
+    needs { BundleInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc }
+    fails { std.sys.IoError } {
+    let totals = RootTotals { combine: true }
+    let results: Vec<Inventory> = []
+    let complete = true
+    std.sys.Fs.make_dir_all(state)?
+    for root in roots {
+        if contains_state(state, root)? { fail std.sys.io(.Invalid, root) }
+        let file = std.path.join(state, "storage-${std.hash.fnv1a(root)}.json")
+        let journal = std.sys.Fs.with_lock("${file}.lock", .Exclusive) {
+            refresh(root, state, file, options, mut totals)?
+        }?
+        let inventory = review_inventory(journal, 0)?
+        if !inventory.skipped.is_empty() { complete = false }
+        if !json { print_inventory(inventory, false, false)? }
+        else { results.push(inventory) }
+    }
+    let report = LocationScan { logical_bytes: totals.bytes, inventories: results, complete }
+    let text = if json { std.json.encode(report) } else { "All locations · ${readable(totals.bytes, false)} logical" }
+    std.sys.Stdio.write_out("$text\n")?
+    if complete { 0 } else { 2 }
+}

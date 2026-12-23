@@ -1,0 +1,41 @@
+namespace drift
+
+@derive(std.Json)
+priv struct Guard {
+    path: str
+    device: u64
+    inode: u64
+}
+
+@derive(std.Json)
+priv struct Preferences {
+    protected: Vec<Guard> = []
+    muted: Vec<Guard> = []
+    locations: Vec<Guard> = []
+}
+
+// Independent of scan roots and DRIFT_STATE_DIR. Switching history cannot
+// bypass a protection. All rule updates and final moves take the same lock.
+priv fn settings_dir() -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
+    std.path.join(home, ".config/drift")
+}
+
+priv fn guard_lock() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = settings_dir()?
+    std.sys.Fs.make_dir_all(dir)?
+    "$dir/operations.lock"
+}
+
+priv fn preferences() -> Preferences needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let file = "${settings_dir()?}/rules.json"
+    if !std.sys.Fs.exists(file)? { return Preferences {} }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(file, 2097152)?
+    let prefs = std.json.decode<Preferences>(data.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
+    for group in [prefs.protected.clone(), prefs.muted.clone(), prefs.locations.clone()] {
+        for entry in group {
+            if !entry.path.starts_with("/") || entry.inode == 0 { fail std.sys.io(.Invalid, file) }
+        }
+    }
+    prefs
+}

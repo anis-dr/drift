@@ -31,16 +31,17 @@ priv fn load_detectors(path: str) -> Vec<Detector> needs { std.sys.Fs } fails { 
 }
 
 priv fn extension_rule(rules: Vec<Detector>, value: str, directory: bool) -> Option<Rule> {
+    let result: Option<Rule> = .None
     for d in rules {
         if directory != (d.target == "directory") { continue }
         let hit = if directory { value == d.suffix || value.ends_with("/${d.suffix}") }
                   else { value.ends_with(d.suffix) }
         if !hit { continue }
         let kind: Kind = match d.kind { "cache" => .Cache, "log" => .Log, "archive" => .Archive, _ => .Data }
-        return .Some(Rule {
+        result = resolve_rule(result, .Some(Rule {
             owner: d.owner.clone(), kind, extension: true, risk: if kind is .Data { PROTECT } else { REVIEW }
             evidence: "Custom detector · ${d.suffix}", impact: d.impact.clone()
-        })
+        }))
     }
-    .None
+    result
 }
