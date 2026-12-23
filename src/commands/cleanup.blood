@@ -48,7 +48,7 @@ priv struct Audit {
 
 // Use the change timestamp and identity of every entry, including links.
 // Compare two live walks around confirmation. Never follow a link or read file contents.
-priv fn audit_contents(dir: std.os.DirFd, mut audit: Audit) -> bool
+priv fn audit_contents(dir: std.os.DirFd, mut audit: Audit, rules: Vec<Guard>) -> bool
     needs { std.os.Libc } fails { std.os.Errno } {
     let entries = dir.list_dir()?
     entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
@@ -67,9 +67,10 @@ priv fn audit_contents(dir: std.os.DirFd, mut audit: Audit) -> bool
         }
         audit.digest = std.hash.fnv1a_from(audit.digest, "${st.inode}/${st.changed.ns}/${st.len}/$name")
         if st.kind is .Dir {
+            for rule in rules { if rule.device == st.dev && rule.inode == st.inode { return false } }
             let child = dir.open_dir_at_nofollow(name)?
             defer std.os.DirFd.close_quiet(move child)
-            if !audit_contents(child, mut audit)? { return false }
+            if !audit_contents(child, mut audit, rules)? { return false }
         } else if st.kind is .File {
             if std.sys.stat_nlink(raw) > 1 || st.len.to_i64() > std.i64.MAX - audit.bytes { return false }
             audit.bytes += st.len.to_i64()
@@ -82,7 +83,7 @@ priv fn audit_contents(dir: std.os.DirFd, mut audit: Audit) -> bool
 // authorize a move. The live check additionally requires project evidence.
 priv fn supported(item: Finding) -> bool {
     let p = "/${item.path}"
-    if !item.complete || item.rule.extension || !safe_relative(item.path) { return false }
+    if item.rule.risk == PROTECT || !item.complete || item.rule.extension || !safe_relative(item.path) { return false }
     if protected_path(p) { return false }
     if item.rule.kind is .Dependencies { return p.ends_with("/node_modules") }
     return item.rule.risk == REBUILD && item.rule.kind is .Cache &&
@@ -117,6 +118,11 @@ priv fn check_target(root: str, item: Finding, state: str) -> Preview
     let path = item.path
     let target = std.path.join(root, path)
     let plan = Preview { target: target.clone(), logical_bytes: item.logical_bytes, reason: "Protected or unverified finding" }
+    let prefs = preferences()?
+    if guarded(target, prefs.protected)? {
+        plan.reason = "Protected by your Drift rules"
+        return plan
+    }
     if !supported(item) || protected_path(target) { return plan }
     let .Some(home) = std.sys.home_dir() else { return plan }
     let trash = std.path.join(std.sys.Fs.resolve(home)?, ".Trash")
@@ -156,7 +162,7 @@ priv fn check_target(root: str, item: Finding, state: str) -> Preview
     let contents = base.open_dir_at_nofollow(name)?
     defer std.os.DirFd.close_quiet(move contents)
     let audit = Audit { uid, device: st.dev, newest: std.num.max(st.modified.ns, st.changed.ns), digest: std.hash.fnv1a("${st.inode}/${st.changed.ns}") }
-    if !audit_contents(contents, mut audit)? || audit.bytes != item.logical_bytes {
+    if !audit_contents(contents, mut audit, prefs.protected)? || audit.bytes != item.logical_bytes {
         plan.reason = "Changed, shared or sensitive contents. Review manually."
         return plan
     }
@@ -245,18 +251,23 @@ priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
             std.sys.Stdio.eprintln("Cancelled")
             return 1
         }
-        let fresh = preview(inv, item, state)
-        if !fresh.eligible || fresh.stamp != plan.stamp || fresh.destination != plan.destination {
+        if !apply_move(inv, item, state, plan)? {
             std.sys.Stdio.eprintln("Target or eligibility changed. Run discovery again.")
             return 1
         }
-        move_to_trash(item, fresh) catch { std.os.Errno { .. } | std.Malformed { .. } | NotFound { .. } => {
-            std.sys.Stdio.eprintln("Could not move item to Trash")
-            return 1
-        } }
         std.sys.Stdio.write_out("Moved to Trash. Run drift discover to refresh the inventory.\n")?
         return 0
     }
     std.sys.Stdio.eprintln("Use an exact relative path from the latest inventory")
     1
+}
+
+priv fn apply_move(inv: Inventory, item: Finding, state: str, plan: Preview) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, MacTrash } fails { std.sys.IoError } {
+    std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+        let fresh = preview(inv, item, state)
+        if !fresh.eligible || fresh.stamp != plan.stamp || fresh.destination != plan.destination { return false }
+        move_to_trash(item, fresh) catch { std.os.Errno { .. } | std.Malformed { .. } | NotFound { .. } => return false }
+        true
+    }?
 }

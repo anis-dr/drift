@@ -108,6 +108,11 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
             }
         }
         if index.changes.len() > 0 || index.uncertain || index.rebuilding {
+            let rules = preferences()?
+            if std.json.encode(rules.muted) != std.json.encode(window.muted) {
+                window.unmuted = 0
+                window.muted = rules.muted.clone()
+            }
             send = record_growth(mut log, mut window, root, h.last_measurement, std.sys.Clock.wall(), index, index.bytes - before)
             save = true
         }
@@ -119,7 +124,7 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
         coverage(mut h, index, h.last_activity.clone())
         if send && h.notifications {
             log.notified_ns = std.sys.Clock.wall().ns
-            if !notify_growth(log.periods[log.periods.len() - 1].logical_delta_bytes ?? 0) { h.error = "Could not request a macOS notification" }
+            if !notify_growth(window.unmuted) { h.error = "Could not request a macOS notification" }
         }
         if save { std.sys.write_text("${job.dir}/history.json", std.json.encode(log))? }
         checkpoint(job.dir, mut h)?

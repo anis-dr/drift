@@ -74,6 +74,8 @@ priv fn gap_period(mut log: Timeline, root: str, from: str, at: std.time.Timesta
 // largest contributors travel with each quarter-hour window.
 priv struct Contributors {
     totals: Map<str, i64> = Map.new()
+    unmuted: i64 = 0
+    muted: Vec<Guard> = []
     truncated: bool = false
 }
 
@@ -103,8 +105,9 @@ priv fn record_growth(mut log: Timeline, mut window: Contributors, root: str, fr
             let _ = log.periods.pop() ?? prior
         }
     }
-    if !extend { window = Contributors {} }
+    if !extend { window = Contributors { muted: window.muted.clone() } }
     index.changes.for_each { path, amount =>
+        if !muted_path(std.path.join(root, path), window.muted) { window.unmuted += amount }
         let folder = growth_folder(path)
         if window.totals.len() >= 4096 && !window.totals.contains(folder) {
             window.truncated = true
@@ -138,7 +141,7 @@ priv fn record_growth(mut log: Timeline, mut window: Contributors, root: str, fr
     }
     groups.sort_by { a, b => std.text.cmp(a.owner, b.owner) }
     peak = std.num.max(peak, net)
-    let alert = peak >= LARGE
+    let alert = window.unmuted >= LARGE || (extend && peak >= LARGE && window.muted.is_empty())
     let evidence = if alert { "At least 100 MiB of measured logical growth" } else { "FSEvents · directory sizes remeasured" }
     if index.rebuilding { evidence.push(" · event gap, endpoints reconciled by full scan") }
     retain_period(mut log, GrowthPeriod {
@@ -146,5 +149,5 @@ priv fn record_growth(mut log: Timeline, mut window: Contributors, root: str, fr
         folders: top, categories: groups, truncated: window.truncated || rows.len() > 8, peak_growth_bytes: peak, reconciled: index.rebuilding
         evidence, alert, skipped: index.skipped, shared: index.shared
     })
-    net >= LARGE && now.ns - log.notified_ns >= 4 * PERIOD_NS
+    window.unmuted >= LARGE && now.ns - log.notified_ns >= 4 * PERIOD_NS
 }

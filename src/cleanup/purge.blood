@@ -1,0 +1,155 @@
+namespace drift
+
+@derive(std.Json)
+priv struct Artifact {
+    project: str
+    path: str
+    age_days: Option<i64> = .None
+    activity: str
+    plan: Preview
+}
+
+priv fn artifacts(inv: Inventory, state: str) -> Vec<Artifact>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock } {
+    let rows: Vec<Artifact> = []
+    let now = std.sys.Clock.wall().ns
+    for item in inv.findings {
+        if item.rule.risk == PROTECT || item.rule.extension { continue }
+        if !(item.rule.kind is .Build | .Dependencies) && !supported(item) { continue }
+        let plan = preview(inv, item, state)
+        let parent = std.path.parent(item.path) ?? "."
+        if item.path.ends_with("/cache") { parent = std.path.parent(parent) ?? "." }
+        let age: Option<i64> = if item.modified_ns > 0 && item.modified_ns <= now {
+            .Some((now - item.modified_ns) / 86400000000000)
+        } else { .None }
+        let activity = if item.delta_bytes.is_some() && item.delta_bytes != .Some(0) { "Changed since scan" }
+                       else if (age ?? 99) < 7 { "Recent writes" }
+                       else if item.delta_bytes == .Some(0) { "Same size · activity unknown" }
+                       else { "Activity unknown" }
+        if !plan.eligible && plan.consequence.is_empty() { plan.consequence = item.rule.impact.clone() }
+        rows.push(Artifact { project: parent, path: item.path.clone(), age_days: age, activity, plan })
+    }
+    rows.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    rows
+}
+
+priv fn edit_search(mut query: str, key: u8) {
+    if key == 127 && !query.is_empty() { query = query[0..query.len() - 1].clone() }
+    else if key >= 32 && key < 127 && query.len() < 100 { std.text.push_char(mut query, std.text.Char(key.to_u32())) }
+}
+
+priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: Page) -> Vec<u64>
+    needs { terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
+    let selected: Set<u64> = Set.new()
+    let cursor: u64 = 0
+    let query = ""
+    let search = false
+    let only = false
+    loop {
+        let visible_rows: Vec<u64> = []
+        let total: i64 = 0
+        for i in 0..rows.len() {
+            if selected.contains(i) { total += rows[i].plan.logical_bytes }
+            if only && !rows[i].plan.eligible { continue }
+            if std.text.ascii_lower_str(rows[i].path).contains(std.text.ascii_lower_str(query)) { visible_rows.push(i) }
+        }
+        let width = out.screen.cols.to_u64()
+        let height = out.screen.rows.to_u64()
+        begin_page(mut out)
+        tint(mut out, .Mint, "≋ drift  ·  Project artifacts")
+        divider(mut out, width)
+        let mode = if only { "Eligible" } else { "All" }
+        put(mut out, "$mode  /$query   ·   ${selected.len()} selected   ${readable(total, false)} logical")
+        newline(mut out)
+        let cap = if height > 10 { (height - 7) / 3 } else { 1 }
+        let first = if cursor >= cap { cursor + 1 - cap } else { 0 }
+        for pos in first..std.num.min(first + cap, visible_rows.len()) {
+            let i = visible_rows[pos]
+            let row = rows[i]
+            let mark = if selected.contains(i) { "●" } else if row.plan.eligible { "○" } else { "–" }
+            let arrow = if pos == cursor { "›" } else { " " }
+            let days = if row.age_days is .Some(d) { "${d}d" } else { "age unknown" }
+            tint(mut out, if pos == cursor { .Mint } else { .Bold }, fit("$arrow $mark  ${visible(row.path)}", width))
+            newline(mut out)
+            put(mut out, fit("     ${readable(row.plan.logical_bytes, false)}   $days   ${row.activity}   ·   ${visible(row.project)}", width))
+            newline(mut out)
+            tint(mut out, if row.plan.eligible { .Dim } else { .Warning }, fit("     ${row.plan.reason}", width))
+            newline(mut out)
+        }
+        if visible_rows.is_empty() { put(mut out, "No matching artifacts") }
+        divider(mut out, width)
+        tint(mut out, .Dim, if search { "Type to filter   Enter done   Esc clear" }
+             else { "Space select   / search   e eligible   Enter review   q quit" })
+        present(mut host, mut out)?
+        for key in keys(mut host, mut out, 0) {
+            if search {
+                if key == '\r' || key == 27 { search = false; if key == 27 { query = "" } }
+                else { edit_search(mut query, key) }
+                cursor = 0
+                continue
+            }
+            if key == 'q' || key == 27 { return [] }
+            if key == '/' { search = true; continue }
+            if key == 'e' { only = !only; cursor = 0; break }
+            if key == 'j' && cursor + 1 < visible_rows.len() { cursor += 1 }
+            if key == 'k' && cursor > 0 { cursor -= 1 }
+            if key == ' ' && cursor < visible_rows.len() {
+                let i = visible_rows[cursor]
+                if rows[i].plan.eligible && !selected.remove(i) { let _ = selected.insert(i) }
+            }
+            if key == '\r' && selected.len() > 0 {
+                let result: Vec<u64> = []
+                for i in selected.items_view() { result.push(i) }
+                return result
+            }
+        }
+    }
+}
+
+priv fn confirm(phrase: str) -> bool needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    if !interactive() { return false }
+    std.sys.Stdio.write_out("Type $phrase to confirm, or press Return to cancel\n")?
+    let answer = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in_max(mut answer, 64)?
+    (answer.to_str() ?? "") == "${phrase}\n"
+}
+
+priv fn purge(inv: Inventory, state: str, json: bool) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash, terminal.HostSys, std.os.ExitCleanup }
+    fails { std.sys.IoError } {
+    let rows = artifacts(inv, state)
+    if json { std.sys.Stdio.write_out("${std.json.encode(rows)}\n")?; return 0 }
+    if !interactive() {
+        for row in rows {
+            std.sys.Stdio.write_out("${visible(row.project)} · ${row.activity}\n${std.text.join(plan_lines(row.plan), "\n")}\n")?
+        }
+        return 0
+    }
+    let selected: Vec<u64> = []
+    with_terminal() { mut host, mut out => selected = select_artifacts(rows, mut host, mut out)? }?
+    if selected.is_empty() { return 0 }
+    let total: i64 = 0
+    let stamp: u64 = 0
+    for i in selected {
+        let plan = rows[i].plan
+        total += plan.logical_bytes
+        stamp = std.hash.fnv1a_from(stamp, "${plan.stamp}/${plan.target}")
+        std.sys.Stdio.write_out("${visible(plan.target)} → ${visible(plan.destination)}\n${plan.consequence}\n")?
+    }
+    std.sys.Stdio.write_out("${selected.len()} directories · ${readable(total, false)} logical · Trash still occupies disk space.\n")?
+    if !confirm("TRASH ${stamp % 1000000}")? { return 1 }
+    let moved: u64 = 0
+    for i in selected {
+        let row = rows[i]
+        for item in inv.findings {
+            if item.path != row.path { continue }
+            let ok = apply_move(inv, item, state, row.plan)?
+            if ok { moved += 1 }
+            let label = if ok { "Moved to Trash" } else { "Skipped · changed or blocked" }
+            std.sys.Stdio.write_out("$label  ${visible(row.path)}\n")?
+            break
+        }
+    }
+    std.sys.Stdio.write_out("Moved $moved of ${selected.len()} directories\n")?
+    if moved == selected.len() { 0 } else { 2 }
+}

@@ -1,0 +1,129 @@
+namespace drift
+
+@derive(std.Json)
+priv struct Guard {
+    path: str
+    device: u64
+    inode: u64
+}
+
+@derive(std.Json)
+priv struct Preferences {
+    protected: Vec<Guard> = []
+    muted: Vec<Guard> = []
+}
+
+// Independent of scan roots and DRIFT_STATE_DIR. Switching history cannot
+// bypass a protection. All rule updates and final moves take the same lock.
+priv fn settings_dir() -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
+    std.path.join(home, ".config/drift")
+}
+
+priv fn guard_lock() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = settings_dir()?
+    std.sys.Fs.make_dir_all(dir)?
+    "$dir/operations.lock"
+}
+
+priv fn preferences() -> Preferences needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let file = "${settings_dir()?}/rules.json"
+    if !std.sys.Fs.exists(file)? { return Preferences {} }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(file, 2097152)?
+    let prefs = std.json.decode<Preferences>(data.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
+    for group in [prefs.protected.clone(), prefs.muted.clone()] {
+        for entry in group {
+            if !entry.path.starts_with("/") || entry.inode == 0 { fail std.sys.io(.Invalid, file) }
+        }
+    }
+    prefs
+}
+
+priv fn within(path: str, parent: str) -> bool {
+    path == parent || parent == "/" || path.starts_with("$parent/")
+}
+
+priv fn muted_path(path: str, rules: Vec<Guard>) -> bool {
+    for rule in rules { if within(path, rule.path) { return true } }
+    false
+}
+
+priv fn guarded(target: str, rules: Vec<Guard>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if rules.is_empty() { return false }
+    let resolved = std.sys.Fs.resolve(target)?
+    let actual = std.sys.pal_watch_darwin_canonical(resolved) ?? resolved.clone()
+    for rule in rules {
+        if within(actual, rule.path) || within(rule.path, actual) { return true }
+        if std.sys.Fs.exists(rule.path)? {
+            let now = std.sys.Fs.resolve(rule.path)?
+            if within(actual, now) || within(now, actual) { return true }
+        }
+    }
+    let ancestor = actual.clone()
+    loop {
+        if std.sys.Fs.exists(ancestor)? {
+            let st = std.sys.Fs.stat(ancestor)?
+            for rule in rules {
+                if st.dev == rule.device && st.inode == rule.inode { return true }
+            }
+        }
+        let up = std.path.parent(ancestor) ?? ancestor.clone()
+        if up == ancestor { break }
+        ancestor = up
+    }
+    false
+}
+
+priv fn change_rules(request: RuleRequest, mute: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if request.list == request.path.is_some() || (request.list && request.remove) || request.path == .Some("") {
+        std.sys.Stdio.eprintln("Choose PATH, --list or --remove PATH")
+        return 1
+    }
+    if !request.list {
+        let path = request.path ?? ""
+        let canonical = std.sys.pal_watch_darwin_canonical(path) ?? std.sys.Fs.resolve(path)?
+        let saved = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+            let prefs = preferences()?
+            let group = if mute { prefs.muted.clone() } else { prefs.protected.clone() }
+            let filtered = group.filter { item => item.path != canonical }
+            if request.remove && group.len() == filtered.len() { fail std.sys.io(.Invalid, "No exact rule found") }
+            if !request.remove {
+                let st = std.sys.Fs.stat(canonical)?
+                if !(st.kind is .Dir) { fail std.sys.io(.Invalid, canonical) }
+                filtered.push(Guard { path: canonical.clone(), device: st.dev, inode: st.inode })
+            }
+            if mute { prefs.muted = filtered } else { prefs.protected = filtered }
+            let body = std.json.encode(prefs)
+            if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
+            std.sys.write_text("${settings_dir()?}/rules.json", body)?
+            true
+        }?
+        if !saved { return 1 }
+    }
+    let prefs = preferences()?
+    let group = if mute { prefs.muted.clone() } else { prefs.protected.clone() }
+    if request.output.json { std.sys.Stdio.write_out("${std.json.encode(group)}\n")? }
+    else {
+        let label = if mute { "Muted" } else { "Protected" }
+        std.sys.Stdio.write_out("$label · ${group.len()} directories\n")?
+        for item in group { std.sys.Stdio.write_out("${visible(item.path)}\n")? }
+    }
+    0
+}
+
+priv fn apply_rules(mut inv: Inventory) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let prefs = preferences()?
+    let root = inv.root.clone()
+    for item in mut inv.findings {
+        let path = std.path.join(root, item.path)
+        if guarded(path, prefs.protected)? {
+            item.rule.risk = PROTECT
+            item.rule.impact = "Protected by your Drift rules. No cleanup."
+            item.diagnosis.prevention = "Leave this protected path in place."
+            let keep = item.alerts.clone()
+            item.alerts = keep.filter { msg => !msg.starts_with("Possibly abandoned") }
+        }
+        if muted_path(path, prefs.muted) { item.alerts = [] }
+    }
+}

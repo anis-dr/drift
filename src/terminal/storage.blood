@@ -188,6 +188,7 @@ priv fn flagged(inv: Inventory) -> Vec<u64> {
 priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, background: Vec<str>, mut host: terminal.Host, mut out: Page)
     needs { terminal.HostSys, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let inv = analyze(journal, since)
+    apply_rules(mut inv)?
     let indices = flagged(inv)
     let tabs = tabs_for(inv)
     if !background.is_empty() { tabs.push("Background") }
@@ -208,6 +209,7 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, bac
                 let ago = inv.baseline_scans_ago
                 if (key == '[' && ago < journal.past.len()) || (key == ']' && ago > 1) {
                     inv = analyze(journal, if key == '[' { ago + 1 } else { ago - 1 })
+                    apply_rules(mut inv)?
                     indices = flagged(inv)
                     panel = Panel { tab: panel.tab }
                 }

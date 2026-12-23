@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(cli.Command)
-@cli.Command(name: "drift", version: "drift 1.1.0",
+@cli.Command(name: "drift", version: "drift 1.2.0",
     about: "Run drift to browse disk usage in your home directory. No baseline required.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nWorktrees, scan and diff use ~/.t3/worktrees. Other commands start at home.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
@@ -40,6 +40,12 @@ priv enum Action {
     History { comparison: Comparison, source: BackgroundSource, output: Output },
     @cli.Command(help: "Sample home in the foreground. Ctrl-C stops early.\nLimit of 250,000 files. Try drift watch --root . to narrow the scan.\nJSON emits one object per interval. Writers require --processes.")
     Watch { sampling: Sampling, output: Output },
+    @cli.Command(help: "Protect a directory and overlapping paths from all cleanup")
+    Protect { rule: RuleRequest },
+    @cli.Command(help: "Mute expected growth in a directory without excluding measurements")
+    Mute { rule: RuleRequest },
+    @cli.Command(help: "Review project artifacts. Piped and JSON output only preview.")
+    Purge { output: Output },
     @cli.Command(help: "Preview one directory. Applying requires typed terminal confirmation.")
     Clean { request: Cleanup },
 }
@@ -61,6 +67,17 @@ priv enum DaemonAction {
 priv struct BackgroundSource {
     @cli.Command(help: "Read the background monitor journal, including after stop")
     daemon: bool
+}
+
+@derive(cli.Command)
+priv struct RuleRequest {
+    @cli.Command(positional: true, complete: "dirs", help: "Directory path relative to the current directory")
+    path: Option<str>
+    @cli.Command(help: "Show saved paths")
+    list: bool
+    @cli.Command(help: "Remove the exact saved path")
+    remove: bool
+    output: Output
 }
 
 @derive(cli.Command)

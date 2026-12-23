@@ -4,6 +4,10 @@ priv fn run(options: Invocation) -> u8
     needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
     fails { std.sys.IoError } {
     let command = options.action
+    match command {
+        .Protect { rule } | .Mute { rule } => return change_rules(rule, command is .Mute)?,
+        _ => (),
+    }
     let worktrees = command is .Worktrees | .Scan | .Diff
     let root_arg = options.root.clone() ?? ""
     if command is .Usage { path: .Some(dir), .. } { root_arg = dir.clone() }

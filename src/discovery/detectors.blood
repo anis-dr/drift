@@ -44,6 +44,8 @@ priv struct Markers {
     conflicting_lock: bool = false
     pyvenv: bool = false
     cargo: bool = false
+    swift: bool = false
+    gradle: bool = false
     git: bool = false
     conda: bool = false
     mcp: bool = false
@@ -66,6 +68,8 @@ priv fn markers(entries: Vec<std.sys.DirEntry>) -> Markers {
             "package-lock.json" => m.npm_lock = true,
             ".package-lock.json" => m.npm_record = true,
             "pyvenv.cfg" => m.pyvenv = true,
+            "Package.swift" => m.swift = true,
+            "build.gradle" | "build.gradle.kts" => m.gradle = true,
             "Cargo.toml" => m.cargo = true,
             ".mcp.json" | "mcp.json" => m.mcp = true,
             "CACHEDIR.TAG" => m.cache_tag = true,
@@ -133,6 +137,15 @@ priv fn directory_rule(path: str, name: str, here: Markers, parent: Markers, gra
         return .Some(dependency("Node.js dependencies", .Dependencies, if npm_layout(here, parent) {
                 "npm records present · preview checks lock agreement and signs of local edits"
             } else { "Missing or unsupported install evidence · inspect local edits manually" }))
+    }
+    if name == ".build" && parent.swift {
+        return .Some(rule("SwiftPM builds", .Build, REVIEW, ".build beside Package.swift", "May contain dependency checkouts and local edits. Inspect with SwiftPM."))
+    }
+    if name == "build" && parent.gradle {
+        return .Some(rule("Gradle builds", .Build, REVIEW, "Gradle manifest beside build", "Verify custom outputs before rebuilding."))
+    }
+    if (name == "dist" || name == "build" || name == ".nuxt" || name == ".svelte-kit") && parent.package {
+        return .Some(rule("JavaScript output", .Build, REVIEW, "Output beside package.json", "Custom build outputs can contain unique files. Verify build scripts."))
     }
     if name == "target" && parent.cargo {
         return .Some(rule("Cargo builds", .Build, REVIEW, "target beside Cargo.toml", "Check for custom outputs before using Cargo clean."))

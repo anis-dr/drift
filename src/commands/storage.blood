@@ -55,6 +55,11 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
         saved
     }
     let (since, json) = match command {
+        .Purge { output } => {
+            let inv = analyze(journal, 0)
+            apply_rules(mut inv)?
+            return purge(inv, state, output.json)?
+        },
         .Clean { request } => return clean(journal.latest, request, state)?,
         .Discover { output, .. } => (0u64, output.json),
         .Storage { comparison, output } | .Alerts { comparison, output, .. } | .History { comparison, output, .. } =>
@@ -71,6 +76,7 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
         return if journal.latest.skipped.is_empty() { 0 } else { 2 }
     }
     let inventory = analyze(journal, since)
+    apply_rules(mut inventory)?
     if command is .History {
         let body = if json { std.json.encode(inventory.history) }
                    else { std.text.join(history_lines(inventory), "\n") }

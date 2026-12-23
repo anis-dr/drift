@@ -1,6 +1,6 @@
 # Drift
 
-Drift 1.1 is a native macOS terminal tool for finding what grew, which
+Drift 1.2 is a native macOS terminal tool for finding what grew, which
 project or tool might account for it, and what to check before removing it.
 The usage browser ranks files and directories by **allocated
 disk blocks** by default. Worktree comparisons and discovery history track
@@ -221,6 +221,23 @@ suggests a possible writer. Counters can include unrelated files. Short-lived
 writers can be missed and permissions can hide activity. Sampling still
 reports growth when attribution is unavailable. Ctrl-C stops monitoring.
 
+## Protect projects and review artifacts
+
+Run `drift protect PATH` to prevent moves inside or above a directory.
+Paths are relative to the current directory. Use `drift protect --list` or
+`drift protect --remove PATH`. `drift mute` accepts the same options for
+expected growth. Measurements remain visible. Mutes apply to manual alerts
+and future background growth, without erasing earlier windows. Rules live
+under `~/.config/drift`, independently of the selected history directory.
+
+After `drift discover`, run `drift purge` to review artifacts by project path.
+Use **/** to filter, **e** for eligible items, **Space** to select and
+**Enter** to review paths, consequences and the logical total. Type the
+displayed phrase to confirm. Each item is rechecked independently. A skipped
+move returns status 2. Piped output and `drift purge --json` only preview.
+Age and earlier size changes are clues, never permission. Rust, SwiftPM,
+Gradle and custom JavaScript outputs stay review-only.
+
 ## Review before moving anything
 
 **Rebuildable** describes expected regeneration costs. **Review** means
@@ -233,7 +250,7 @@ drift clean web/.next/cache --json
 drift clean web/.next/cache --apply
 ```
 
-Only `clean --apply` can move a directory. It requires an interactive
+Both `clean --apply` and interactive `purge` require an interactive
 terminal and a typed challenge. Return cancels. Drift rechecks the path,
 identity, contents, project markers, Git status, visible open handles,
 ownership and Trash destination after confirmation. It blocks uncertain
