@@ -64,7 +64,7 @@ priv fn publish(mut box: Deliveries, mut walk: Walk, mut sum: Aggregate) {
 }
 
 priv fn run_lane(dir: std.os.DirFd, meta: std.sys.Stat, path: str, entries: Vec<std.sys.DirEntry>, save: bool, budget: u64,
-                   next: std.sync.Atomic<u64>, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
+                  next: std.sync.Atomic<u64>, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
     needs { CatalogInfo, CloneInfo, std.os.Libc, std.tasks.Tasks } {
     usage_lane(dir, meta, path, entries, save, budget, next, progress, inbox) catch { e => {
         inbox.with { mut box => box.error = .Some(e.clone()) }
@@ -72,7 +72,7 @@ priv fn run_lane(dir: std.os.DirFd, meta: std.sys.Stat, path: str, entries: Vec<
 }
 
 priv fn usage_lane(dir: std.os.DirFd, meta: std.sys.Stat, path: str, entries: Vec<std.sys.DirEntry>, save: bool, budget: u64,
-                   next: std.sync.Atomic<u64>, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
+                  next: std.sync.Atomic<u64>, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
     needs { CatalogInfo, CloneInfo, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     let prior = CatalogInfo.policy(1)
     if prior < 0 { fail std.sys.io(.Invalid, "Cannot prevent cloud materialization") }
@@ -82,7 +82,6 @@ priv fn usage_lane(dir: std.os.DirFd, meta: std.sys.Stat, path: str, entries: Ve
         if i >= entries.len() { break }
         let walk = usage_walk(save)
         walk.output.lazy = progress.enabled && !save
-
         let part = Aggregate {}
         provide { UsageFiles } {
             walk_entry(dir, path, meta, Folder { scope: Scope {} }, entries[i], mut walk, progress, mut part) { child, relative, st, mut branch =>

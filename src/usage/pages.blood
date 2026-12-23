@@ -125,4 +125,3 @@ priv fn open_page(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, m
     }
     true
 }
-
