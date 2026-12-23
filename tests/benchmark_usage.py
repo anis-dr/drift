@@ -23,8 +23,12 @@ import termios
 import time
 
 GROUPS = ("projects", "documents", "photos", "builds", "packages", "archives")
+FILES_PER_BRANCH = 32
+DRILL_GROUP = "archives"
 RESERVE = 8 * 2**30
 ROWS, COLS = 32, 140
+WORKERS = {f"drift-{n}": n for n in (1, 2, 4, 8)}
+MATRIX = ("baseline", "drift", *WORKERS, "mole")
 
 
 def space(root, needed=0):
@@ -34,7 +38,7 @@ def space(root, needed=0):
 
 def populate(root, batches):
     # 32 files per branch, 4–24 KiB each. Unequal group sizes exercise ranking.
-    space(root.parent, batches * len(GROUPS) * 32 * 32768)
+    space(root.parent, batches * len(GROUPS) * FILES_PER_BRANCH * 32768)
     for i in range(batches):
         if i % 10 == 0:
             space(root.parent)
@@ -43,7 +47,7 @@ def populate(root, batches):
             for level in range(1 + j % 3):
                 branch /= f"level-{level}"
             branch.mkdir(parents=True)
-            for k in range(32):
+            for k in range(FILES_PER_BRANCH):
                 (branch / f"item-{k:02d}.dat").write_bytes(os.urandom(4096 * (1 + k % (j + 1))))
     space(root.parent)
 
@@ -68,7 +72,7 @@ def inventory(root, batches):
             sizes[group] += allocated
             logical += info.st_size
             files += 1
-    if (files != batches * len(GROUPS) * 32 or folders != batches * 18
+    if (files != batches * len(GROUPS) * FILES_PER_BRANCH or folders != batches * 18
             or set(p.name for p in root.iterdir()) != set(GROUPS)):
         raise ValueError("fixture count mismatch")
     folders += len(GROUPS)
@@ -76,12 +80,15 @@ def inventory(root, batches):
                 logical_bytes=logical, allocated_bytes=sum(sizes.values()), groups=sizes)
 
 
-def environment(home, root):
-    return dict(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(home),
-                XDG_CONFIG_HOME=str(home / "config"), XDG_CACHE_HOME=str(home / "cache"),
-                XDG_DATA_HOME=str(home / "data"), XDG_STATE_HOME=str(home / "state"),
-                DRIFT_ROOT=str(root), DRIFT_STATE_DIR=str(home / "drift"),
-                TERM="xterm-256color", LANG="en_US.UTF-8", PATH="/usr/bin:/bin:/usr/sbin:/sbin")
+def environment(home, root, variant=None):
+    env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(home),
+               XDG_CONFIG_HOME=str(home / "config"), XDG_CACHE_HOME=str(home / "cache"),
+               XDG_DATA_HOME=str(home / "data"), XDG_STATE_HOME=str(home / "state"),
+               DRIFT_ROOT=str(root), DRIFT_STATE_DIR=str(home / "drift"),
+               TERM="xterm-256color", LANG="en_US.UTF-8", PATH="/usr/bin:/bin:/usr/sbin:/sbin")
+    if variant in WORKERS:
+        env["DRIFT_USAGE_WORKERS"] = str(WORKERS[variant])
+    return env
 
 
 def validate_json(side, data, root, tree):
@@ -119,6 +126,7 @@ class Screen:
         self.pending = ""
         self.lines = [""] * ROWS
         self.row = self.col = 0
+        self.top, self.bottom = 0, ROWS
 
     def frames(self, chunk, side):
         text = self.pending + self.decoder.decode(chunk)
@@ -153,6 +161,18 @@ class Screen:
                     self.row += count if op == "B" else -count
                 elif op in "CD":
                     self.col += count if op == "C" else -count
+                elif op == "r":
+                    # Drift scrolls a region when the number of visible rows changes.
+                    self.top, self.bottom = count - 1, int(x or ROWS)
+                    if not 0 <= self.top < self.bottom <= ROWS:
+                        raise ValueError("unexpected scroll region")
+                    self.row = self.col = 0
+                elif op in "ST":
+                    region = self.lines[self.top:self.bottom]
+                    count = min(count or 1, len(region))
+                    blanks = [""] * count
+                    self.lines[self.top:self.bottom] = (region[count:] + blanks if op == "S"
+                                                        else blanks + region[:-count])
                 elif op == "K":
                     self.lines[self.row] = self.lines[self.row][:self.col]
                 elif op == "J":
@@ -193,10 +213,11 @@ def sized(text, expected, drift):
 
 def observe(side, screen, root, tree, elapsed, result):
     drift = side == "drift"
-    progress = "Measuring disk usage" in screen if drift else "Scanning:" in screen
+    progress = ("Measuring disk usage" in screen or "Scanning ·" in screen) if drift else "Scanning:" in screen
     if progress:
         result.setdefault("progress_s", elapsed)
-    if (str(root) not in screen or ("Usage" if drift else "Analyze Disk") not in screen
+    if (str(root) not in screen.split()
+            or ("Usage" if drift else "Analyze Disk") not in screen
             or ("q quit" if drift else "Q/Ctrl+C Quit") not in screen):
         return
     if re.search(r"partial|unavailable|cached|skipped|error|failed", screen, re.I):
@@ -204,10 +225,15 @@ def observe(side, screen, root, tree, elapsed, result):
     lines = screen.splitlines()
     names = []
     for line in lines:
-        for name, size in tree["groups"].items():
-            marker = name + "/" if drift else "📁 " + name
-            if marker in line and "%" in line and sized(line.split(marker, 1)[1], size, drift):
-                names.append(name)
+        if not re.search(r"\d+(?:\.\d+)?%", line):
+            continue
+        if "B+" in line or "? " in line:
+            continue
+        # Mole replaces the spinner with a separator only when the row is done.
+        row = re.match(r"\s*›?\s*([\w-]+)/\s", line) if drift else re.search(r"\|\s+📁 ([\w-]+)\s", line)
+        if row and row[1] in tree["groups"] and sized(line[row.end():], tree["groups"][row[1]], drift):
+            names.append(row[1])
+    # A completed row can be navigable while the cursor rests on another row.
     if names and ("›" if drift else "▶") in screen:
         result.setdefault("usable_s", elapsed)
     if progress or "scanning" in screen.lower() or "usable_s" not in result or "B+" in screen:
@@ -220,14 +246,55 @@ def observe(side, screen, root, tree, elapsed, result):
                 result["listing_s"] = elapsed
 
 
+def resident_bytes(pid):
+    # macOS ps reports current RSS in KiB. Only sample in separate drilldown runs.
+    kib = int(subprocess.check_output(["/bin/ps", "-p", str(pid), "-o", "rss="], timeout=5))
+    if kib <= 0:
+        raise ValueError("invalid resident memory sample")
+    return kib * 1024
+
+
+def drilldown_listing(frame, root, tree):
+    # Each archives branch has identical file sizes. Check the entire visible
+    # page, plus the count and total for all branches, including off-screen ones.
+    batches = tree["files"] // (FILES_PER_BRANCH * len(GROUPS))
+    total = tree["groups"][DRILL_GROUP]
+    visible = {f"set-{i:04d}": total // batches for i in range(min(batches, ROWS - 9))}
+    child = dict(groups=visible, allocated_bytes=total)
+    result = {}
+    observe("drift", frame, root / DRILL_GROUP, child, 0, result)
+    return "listing_s" in result and re.search(rf"\b{batches} entries\b", frame) is not None
+
+
+def next_key(frame, root, tree, elapsed, result):
+    if "listing_s" not in result:
+        observe(result["side"], frame, root, tree, elapsed, result)
+        if "listing_s" not in result:
+            return
+        if result["mode"] == "pty":
+            return b"q"
+        # Progressive sorting may preserve a lower selection. Move to the
+        # largest group before timing Enter so every build opens the same folder.
+        if f"› {DRILL_GROUP}/" not in frame:
+            return b"k" * (len(tree["groups"]) - 1)
+    if "enter_s" not in result:
+        if f"› {DRILL_GROUP}/" in frame:
+            return b"\r"
+    elif drilldown_listing(frame, root, tree):
+        result["drilldown_s"] = elapsed - result["enter_s"]
+        return b"q"
+
+
 def run_child(command, home, root, tree, timeout, result, transcript):
-    interactive = result["mode"] == "pty"
+    interactive = result["mode"] != "json"
+    drilldown = result["mode"] == "drilldown"
+    phase = "scan"
     master, slave = pty.openpty() if interactive else os.pipe()
     try:
         if interactive:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
         screen = Screen()
-        env = environment(home, root)
+        env = environment(home, root, result.get("variant"))
         observer_start = time.process_time()
         start = time.monotonic()
         proc = subprocess.Popen(command, cwd=home, env=env, start_new_session=True,
@@ -239,7 +306,7 @@ def run_child(command, home, root, tree, timeout, result, transcript):
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
-                    raise TimeoutError("quit" if "listing_s" in result else "scan")
+                    raise TimeoutError(phase)
                 try:
                     chunk = os.read(master, 65536)
                 except OSError as exc:
@@ -260,12 +327,25 @@ def run_child(command, home, root, tree, timeout, result, transcript):
                 transcript.extend(chunk)
                 if len(transcript) > 16 * 2**20:
                     raise ValueError("output exceeded 16 MiB")
-                if interactive and "listing_s" not in result:
+                if interactive and phase != "quit":
                     for frame in screen.frames(chunk, result["side"]):
-                        observe(result["side"], frame, root, tree, elapsed, result)
-                    if "listing_s" in result:
-                        os.write(master, b"q")
-                        deadline = time.monotonic() + 5
+                        key = next_key(frame, root, tree, elapsed, result)
+                        if not key:
+                            continue
+                        if key == b"\r":
+                            phase = "drilldown"
+                            result["listing_rss_bytes"] = resident_bytes(proc.pid)
+                            result["enter_s"] = time.monotonic() - start
+                        elif key == b"q":
+                            if drilldown:
+                                result["drilldown_rss_bytes"] = resident_bytes(proc.pid)
+                            phase = "quit"
+                            deadline = time.monotonic() + 5
+                        else:
+                            phase = "select"
+                        os.write(master, key)
+                        if phase == "quit":
+                            break
         finally:
             if proc.returncode is None:
                 try:
@@ -277,11 +357,15 @@ def run_child(command, home, root, tree, timeout, result, transcript):
             result.update(exit_s=time.monotonic() - start, status=proc.returncode,
                           cpu_s=usage.ru_utime + usage.ru_stime, peak_rss_bytes=usage.ru_maxrss,
                           observer_cpu_s=time.process_time() - observer_start)
+            result["cpu_cores"] = result["cpu_s"] / result["exit_s"]
+            result["observer_cores"] = result["observer_cpu_s"] / result["exit_s"]
         if proc.returncode:
             raise ValueError(f"exit {proc.returncode}")
         if interactive:
             if "listing_s" not in result:
                 raise ValueError("exited before verified listing")
+            if drilldown and "drilldown_s" not in result:
+                raise ValueError("exited before verified drilldown")
         else:
             validate_json(result["side"], json.loads(transcript), root, tree)
     finally:
@@ -291,26 +375,34 @@ def run_child(command, home, root, tree, timeout, result, transcript):
 
 
 def summary(runs):
+    groups = {}
+    for run in runs:
+        if run["trial"] and "error" not in run:
+            name = run.get("variant", run["side"])
+            groups.setdefault(f"{run['mode']}_{name}", []).append(run)
     stats = {}
-    for mode in ("pty", "json"):
-        for side in ("drift", "mole"):
-            trials = [r for r in runs if r["mode"] == mode and r["side"] == side
-                      and r["trial"] and "error" not in r]
-            metrics = {}
-            for key in ("progress_s", "usable_s", "listing_s", "exit_s", "cpu_s", "peak_rss_bytes"):
-                values = [r[key] for r in trials if key in r]
-                if values:
-                    metrics[key] = dict(n=len(values), median=statistics.median(values),
-                                        min=min(values), max=max(values))
-            stats[f"{mode}_{side}"] = metrics
+    for group, trials in groups.items():
+        metrics = stats[group] = {}
+        for key in ("progress_s", "usable_s", "listing_s", "exit_s", "cpu_s", "cpu_cores",
+                    "observer_cpu_s", "observer_cores", "peak_rss_bytes", "load_1m",
+                    "drilldown_s", "listing_rss_bytes", "drilldown_rss_bytes"):
+            values = [r[key] for r in trials if key in r]
+            if values:
+                metrics[key] = dict(n=len(values), median=statistics.median(values),
+                                    min=min(values), max=max(values))
     return stats
 
 
-def plan(trials):
-    for mode in ("pty", "json"):
+def plan(trials, matrix=False, drilldown=False):
+    variants = MATRIX if matrix else ("drift", "mole")
+    modes = ("pty", "json", "drilldown") if drilldown else ("pty", "json")
+    for mode in modes:
+        sides = tuple(v for v in variants if mode != "drilldown" or v != "mole")
         for trial in range(trials + 1):
-            for side in ("drift", "mole"):
-                yield mode, trial, side
+            # Rotate the starting slot across matrix rounds, including warmup.
+            offset = trial % len(sides) if matrix else 0
+            for variant in sides[offset:] + sides[:offset]:
+                yield mode, trial, variant
 
 
 def save(output, report):
@@ -320,23 +412,35 @@ def save(output, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--drift", type=Path, default=shutil.which("drift"))
+    parser.add_argument("--baseline", type=Path,
+                        help="compare this Drift release with --drift (default and 1/2/4/8 workers) and Mole")
+    parser.add_argument("--drilldown", action="store_true",
+                        help="add separate Drift PTY runs measuring Enter into archives and resident memory")
     parser.add_argument("--mole", type=Path, default="/opt/homebrew/opt/mole/libexec/bin/analyze-go")
     parser.add_argument("--mole-version", help="version label for a non-Homebrew analyzer")
     parser.add_argument("--output", type=Path, required=True, help="new directory for report and raw transcripts")
-    parser.add_argument("--batches", type=int, default=100, help="192 files per batch (1–4096)")
+    parser.add_argument("--batches", type=int, help="192 files per batch (1–4096, default 100 or 1000 with --baseline)")
     parser.add_argument("--trials", type=int, default=5, help="per side per mode, minimum 5")
     parser.add_argument("--timeout", type=float, default=120, help="seconds per scan")
     parser.add_argument("--smoke", action="store_true", help="one batch and one trial, no benchmark verdict")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("macOS required for block and RSS accounting")
+    matrix = args.baseline is not None
+    if args.batches is None:
+        args.batches = 1000 if matrix else 100
     if not 1 <= args.batches <= 4096 or args.trials < 5 or not 0 < args.timeout <= 3600:
         parser.error("require 1–4096 batches, >=5 trials and 0 < timeout <= 3600")
     if args.smoke:
         args.batches = args.trials = 1
-    if not args.drift or not all(p.is_file() and os.access(p, os.X_OK) for p in (args.drift, args.mole)):
-        parser.error("provide executable --drift and --mole paths")
-    drift, mole = args.drift.resolve(), args.mole.resolve()
+    binaries = {"drift": args.drift, "mole": args.mole}
+    if matrix:
+        binaries["baseline"] = args.baseline
+    for key, path in binaries.items():
+        if not path or not path.is_file() or not os.access(path, os.X_OK):
+            parser.error(f"provide an executable --{key} path")
+        binaries[key] = path.resolve()
+    mole = binaries["mole"]
     version = re.search(r"/Cellar/mole/([^/]+)/", str(mole))
     if mole.name != "analyze-go" or not (version or args.mole_version):
         parser.error("use analyze-go directly and supply --mole-version outside Homebrew")
@@ -344,43 +448,51 @@ def main():
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         base = Path(tmp)
         root = base / "sample"
-        home = base / "version"
-        home.mkdir()
-        drift_version = subprocess.check_output([drift, "--version"], env=environment(home, root),
-                                                cwd=home, timeout=10, text=True).strip()
+        versions = {}
+        for key, binary in binaries.items():
+            if key != "mole":
+                home = base / f"version-{key}"
+                home.mkdir()
+                versions[key] = subprocess.check_output([binary, "--version"], env=environment(home, root),
+                                                        cwd=home, timeout=10, text=True).strip()
         runs = []
         report = dict(smoke=args.smoke, macos=platform.mac_ver()[0], arch=platform.machine(),
                       cores=os.cpu_count(), load=os.getloadavg(), batches=args.batches, trials=args.trials,
-                      timeout_s=args.timeout, terminal=[ROWS, COLS], drift=drift_version,
+                      timeout_s=args.timeout, terminal=[ROWS, COLS], drilldown=args.drilldown, **versions,
                       mole=version[1] if version else args.mole_version,
                       version_source="Homebrew path" if version else "user supplied",
-                      sha256={k: hashlib.sha256(p.read_bytes()).hexdigest()
-                              for k, p in (("drift", drift), ("mole", mole))},
+                      sha256={k: hashlib.sha256(p.read_bytes()).hexdigest() for k, p in binaries.items()},
                       runs=runs, valid=False)
         save(args.output, report)
         populate(root, args.batches)
         tree = report["tree"] = inventory(root, args.batches)
-        print(drift_version, "Mole", report["mole"], tree, flush=True)
-        for mode, trial, side in plan(args.trials):
-            name = f"{mode}-{trial}-{side}"
+        print(versions, "Mole", report["mole"], tree, flush=True)
+        for mode, trial, variant in plan(args.trials, matrix, args.drilldown):
+            name = f"{mode}-{trial}-{variant}"
+            side = "mole" if variant == "mole" else "drift"
             flags = (["usage"] if side == "drift" else []) + (["--json"] if mode == "json" else [])
-            command = [drift if side == "drift" else mole, *flags, str(root)]
-            result = dict(mode=mode, trial=trial, side=side, argv=[command[0].name, *command[1:]],
-                          load=os.getloadavg(), transcript=name + ".raw")
+            binary = "drift" if variant in WORKERS else variant
+            command = [binaries[binary], *flags, str(root)]
+            load = os.getloadavg()
+            result = dict(mode=mode, trial=trial, side=side, variant=variant, binary=binary,
+                          workers=WORKERS.get(variant), argv=[command[0].name, *command[1:]],
+                          load=load, load_1m=load[0], transcript=name + ".raw")
             transcript = bytearray()
             with tempfile.TemporaryDirectory(dir=base) as home:
                 try:
                     run_child(command, Path(home), root, tree, args.timeout, result, transcript)
-                except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+                except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as exc:
                     result["error"] = f"{type(exc).__name__}: {exc}"
             (args.output / result["transcript"]).write_bytes(transcript)
             runs.append(result)
             save(args.output, report)
-            print(name, result.get("error", f"{result.get('usable_s', result.get('exit_s', 0)):.4f}s"), flush=True)
+            metric = {"pty": "usable_s", "drilldown": "drilldown_s", "json": "exit_s"}[mode]
+            print(name, result.get("error", f"{result.get(metric, 0):.4f}s"), flush=True)
             if "error" in result:
                 break
         report["failures"] = sum("error" in run for run in runs)
-        report["timeouts"] = sum(run.get("error", "").startswith("TimeoutError") for run in runs)
+        report["timeouts"] = sum(run.get("error", "").startswith(("TimeoutError", "TimeoutExpired"))
+                                 for run in runs)
         try:
             report["unchanged"] = tree == inventory(root, args.batches)
         except (OSError, ValueError) as exc:
