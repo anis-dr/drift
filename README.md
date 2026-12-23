@@ -1,6 +1,6 @@
 # Drift
 
-Drift 1.4 is a native macOS terminal tool for finding what grew, which
+Drift 1.5 is a native macOS terminal tool for finding what grew, which
 project or tool might account for it, and what to check before removing it.
 The usage browser ranks files and directories by **allocated
 disk blocks** by default. Worktree comparisons and discovery history track
@@ -251,6 +251,25 @@ writable handles, parents and process-wide disk write counters. A handle
 suggests a possible writer. Counters can include unrelated files. Short-lived
 writers can be missed and permissions can hide activity. Sampling still
 reports growth when attribution is unavailable. Ctrl-C stops monitoring.
+
+### Review application data
+
+Discovery groups app folders in Library/Caches, Application Support, Logs
+and Group Containers. It also flags crash reports, old installer images in
+Downloads and simulator runtimes inside the scan. Check compatibility in
+Xcode before retiring a runtime. These findings are for review only.
+
+For app folders Drift compares names and identifiers with applications in
+the scan. It reads regular Info.plist metadata up to 1 MiB under application
+bundles in Applications. For up to 512 unmatched candidate IDs it also
+queries the local macOS application registry, including apps outside the
+root. It never launches them or walks other application directories.
+
+A possible orphan requires a complete scan, 90 days without a modification
+and no matching bundle or registration. An unregistered app may still use
+the data. Shared containers and system identifiers get separate treatment.
+An inconclusive lookup leaves ownership uncertain. Registration alone cannot
+establish active use or exclusive ownership.
 
 ## Protect projects and review artifacts
 

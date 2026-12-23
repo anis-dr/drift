@@ -62,7 +62,7 @@ priv fn gap(mut walk: Walk, path: str, error: std.os.Errno) fails { std.sys.IoEr
 // uniquely charged file lengths and the coverage of each completed subtree.
 priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
                  parent: Scope, mut walk: Walk, progress: WalkProgress) -> Aggregate
-    needs { CloneInfo, std.os.Libc } fails { std.sys.IoError } {
+    needs { BundleInfo, CloneInfo, std.os.Libc } fails { std.sys.IoError } {
     let prior = walk.skipped.len()
     let entries = dir.list_dir() catch { e => {
         gap(mut walk, path, e)?
@@ -107,11 +107,11 @@ priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
     leave(mut walk.output, folder, path, name, meta, move result, prior == walk.skipped.len())
 }
 
-priv fn traverse(root: str, mut walk: Walk) needs { CloneInfo, std.os.Libc } fails { std.sys.IoError } {
+priv fn traverse(root: str, mut walk: Walk) needs { BundleInfo, CloneInfo, std.os.Libc } fails { std.sys.IoError } {
     measured_walk(root, mut walk, WalkProgress {})?
 }
 
-priv fn measured_walk(root: str, mut walk: Walk, progress: WalkProgress) needs { CloneInfo, std.os.Libc } fails { std.sys.IoError } {
+priv fn measured_walk(root: str, mut walk: Walk, progress: WalkProgress) needs { BundleInfo, CloneInfo, std.os.Libc } fails { std.sys.IoError } {
     let dir = std.os.DirFd.open_dir_nofollow(root) catch { e => fail std.sys.io_of(e.code, root) }
     defer std.os.DirFd.close_quiet(move dir)
     let meta = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }

@@ -68,7 +68,7 @@ priv fn usage_folder(mut output: Collector, path: str, name: str, move sum: Aggr
 }
 
 priv fn measure_usage(root: str, interactive_mode: bool, progress: WalkProgress) -> UsageTree
-    needs { CloneInfo, std.os.Libc } fails { std.sys.IoError } {
+    needs { BundleInfo, CloneInfo, std.os.Libc } fails { std.sys.IoError } {
     let walk = Walk { strict: false, one_volume: true, output: Collector { mode: .Usage, retain_children: interactive_mode } }
     walk.account.track_blocks = true
     measured_walk(root, mut walk, progress)?

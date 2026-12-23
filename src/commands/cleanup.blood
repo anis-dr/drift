@@ -107,7 +107,7 @@ priv fn protected_path(target: str) -> bool {
     for name in target.split("/") {
         if name.is_empty() { continue }
         path.push("/$name")
-        if protected_store(path, name).is_some() || name == ".Trash" || name == ".Trashes" ||
+        if !application_store(path).is_empty() || name.ends_with(".simruntime") || protected_store(path, name).is_some() || name == ".Trash" || name == ".Trashes" ||
            path.ends_with("/.cache/uv") || path.ends_with("/Caches/uv") { return true }
     }
     false

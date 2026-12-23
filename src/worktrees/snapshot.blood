@@ -34,7 +34,7 @@ priv fn classify(parent: Bucket, name: str) -> Bucket {
 
 
 priv fn measure(root: str) -> Snapshot
-    needs { CloneInfo, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    needs { BundleInfo, CloneInfo, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
     let walk = Walk { strict: true, output: Collector { mode: .Worktrees } }
     traverse(root, mut walk)?
     Snapshot { timestamp: std.time.format_rfc3339(std.sys.Clock.wall()), trees: walk.output.trees }

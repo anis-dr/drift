@@ -117,3 +117,37 @@ class Review(unittest.TestCase):
         view = Terminal(self, self.env, BINARY, "status")
         self.assertIn("Volume health", view())
         view(b"q")
+
+    def test_application_evidence_and_review_only_boundaries(self):
+        import plistlib
+        import time
+        self.make("Applications/Example.app/Contents/Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": "com.demo.Example"}, fmt=plistlib.FMT_BINARY))
+        old = time.time() - 120 * 86400
+        for path in ["Library/Caches/com.demo.Example", "Library/Application Support/org.gone.app",
+                     "Library/Group Containers/group.demo.shared", "Library/Logs/uncertain",
+                     "Library/Caches/com.apple.TextEdit", "Library/Caches/org.bad.name with spaces",
+                     "Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 15.0.simruntime"]:
+            file = self.make(path + "/data", 1)
+            os.utime(file, (old, old))
+            os.utime(file.parent, (old, old))
+        self.make("Library/Logs/DiagnosticReports/failure.ips", 1)
+        self.make("Library/Application Support/Code/Cache/blob", 1)
+        installer = self.make("Downloads/old.dmg", 1)
+        os.utime(installer, (old, old))
+        report = self.inventory()
+        reasons = {x["path"]: x["rule"]["evidence"] for x in report["findings"]}
+        self.assertIn("Matching application", reasons["Library/Caches/com.demo.Example"])
+        # TextEdit lives under /System/Applications, outside the disposable scan.
+        self.assertIn("registered with macOS", reasons["Library/Caches/com.apple.TextEdit"])
+        self.assertIn("uncertain", reasons["Library/Caches/org.bad.name with spaces"])
+        self.assertIn("Possible orphan", reasons["Library/Application Support/org.gone.app"])
+        self.assertIn("Shared", reasons["Library/Group Containers/group.demo.shared"])
+        self.assertIn("uncertain", reasons["Library/Logs/uncertain"])
+        self.assertIn("Library/Application Support/Code/Cache", reasons)
+        self.assertIn("Diagnostic", reasons["Library/Logs/DiagnosticReports/failure.ips"])
+        self.assertIn("Old installer", reasons["Downloads/old.dmg"])
+        self.assertIn("runtime bundle", reasons["Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 15.0.simruntime"])
+        self.assertEqual(json.loads(self.cli("purge", "--json")), [])
+        for path in reasons:
+            self.assertFalse(json.loads(self.cli("clean", path, "--json"))["eligible"])

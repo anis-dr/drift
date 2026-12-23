@@ -34,7 +34,7 @@ priv struct Interval {
 }
 
 priv fn sample_files(root: str, processes: bool, state: Option<std.sys.FileId>) -> LiveSample
-    needs { CloneInfo, std.os.Libc, std.sys.Process, std.sys.Clock, Darwin } fails { std.sys.IoError } {
+    needs { BundleInfo, CloneInfo, std.os.Libc, std.sys.Process, std.sys.Clock, Darwin } fails { std.sys.IoError } {
     let walk = Walk { strict: false, exclude: state, output: Collector { mode: .Live } }
     traverse(root, mut walk)?
     LiveSample {
@@ -98,7 +98,7 @@ priv fn live_text(event: Interval) -> str {
 }
 
 priv fn watch(root: str, state: str, options: Sampling, json: bool) -> u8
-    needs { CloneInfo, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, Darwin }
+    needs { BundleInfo, CloneInfo, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, Darwin }
     fails { std.sys.IoError } {
     let exclude: Option<std.sys.FileId> = if std.sys.Fs.exists(state)? { std.sys.Fs.stat(state)?.file_id() } else { .None }
     let notice = "Monitoring ${visible(root)} in foreground · Ctrl-C stops sampling"

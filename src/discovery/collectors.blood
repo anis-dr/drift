@@ -10,6 +10,7 @@ priv struct Collector {
     detectors: Vec<Detector> = []
     trees: Vec<Tree> = []
     findings: Vec<Finding> = []
+    apps: Map<str, str> = Map.new()
     files: Map<str, FileSample> = Map.new()
 }
 
@@ -69,6 +70,7 @@ priv fn enter(output: Collector, parent: Scope, path: str, name: str, entries: V
         scope.mcp = parent.mcp || mcp_context(here, name)
         if !path.is_empty() {
             detected = directory_rule(path, name, here, parent.parent, parent.grand)
+            if detected.is_none() { detected = review_directory(path, name) }
             if detected.is_none() { detected = extension_rule(output.detectors, path, true) }
         }
         if detected is .Some(info) {
@@ -99,7 +101,7 @@ priv fn emit_item(mut output: Collector, path: str, meta: std.sys.Stat, rule: Ru
 }
 
 priv fn collect_file(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str,
-                     name: str, meta: std.sys.Stat, size: Charge, fd: i32) needs { CloneInfo } fails { std.sys.IoError } {
+                     name: str, meta: std.sys.Stat, size: Charge, fd: i32) needs { BundleInfo, CloneInfo } fails { std.sys.IoError } {
     if output.mode is .Usage {
         usage_file(mut sum, name, size, output.retain_children || path.is_empty(), meta.modified.ns, fd)
         return
@@ -120,10 +122,12 @@ priv fn collect_file(mut output: Collector, folder: Folder, mut sum: Aggregate, 
         }
         return
     }
+    if name == "Info.plist" { app_metadata(mut output.apps, path, fd) }
     if !folder.scope.grouped && !folder.scope.sealed {
+        let review = review_file(path, name)
         let custom = extension_rule(output.detectors, name, false)
-        if bytes >= LARGE || (bytes >= LOG_LIMIT && name.ends_with(".log")) || custom.is_some() {
-            let info = file_rule(name)
+        if bytes >= LARGE || (bytes >= LOG_LIMIT && name.ends_with(".log")) || custom.is_some() || review.is_some() {
+            let info = review ?? file_rule(name)
             if info.kind is .File && custom is .Some(extra) { info = extra.clone() }
             emit_item(mut output, std.path.join(path, name), meta, info,
                       Aggregate { bytes, newest: meta.modified.ns }, true, folder.scope)

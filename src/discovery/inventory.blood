@@ -38,9 +38,12 @@ priv struct Inventory {
 
 
 priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detector>) -> Inventory
-    needs { CloneInfo, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    needs { BundleInfo, CloneInfo, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
     let walk = Walk { strict: false, exclude: state, output: Collector { mode: .Inventory, detectors: detectors.clone() } }
     traverse(root, mut walk)?
+    let partial = !walk.skipped.is_empty()
+    let apps = walk.output.apps.clone()
+    review_evidence(mut walk.output.findings, apps, std.sys.Clock.wall().ns, partial)
     walk.output.findings.sort_by { a, b =>
         if a.logical_bytes > b.logical_bytes { .Less }
         else if a.logical_bytes < b.logical_bytes { .Greater }

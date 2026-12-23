@@ -1,0 +1,94 @@
+namespace drift
+
+priv shareable extern service BundleInfo {
+    fn registered(name: [u8]) -> i32 = "drift_registered_app"
+    fn identifier(fd: i32, mut out: [u8]) -> i32 = "drift_bundle_id"
+}
+
+priv fn app_metadata(mut apps: Map<str, str>, path: str, fd: i32) needs { BundleInfo } {
+    if !path.ends_with(".app/Contents") || !"/$path".contains("/Applications/") { return }
+    let bundle = path[0..path.len() - 9]
+    let buf: [u8; 512] = [0; 512]
+    let n = BundleInfo.identifier(fd, mut buf)
+    if n <= 0 { return }
+    let id = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
+    if id.is_empty() || visible(id) != id { return }
+    apps.insert(std.text.ascii_lower_str(id), bundle.clone())
+    if (try bundle.rsplit_once("/")) is .Ok(pair) {
+        apps.insert(std.text.ascii_lower_str(pair.after[0..pair.after.len() - 4].clone()), bundle.clone())
+    }
+}
+
+priv fn application_store(path: str) -> str {
+    let parent = std.path.parent(path) ?? ""
+    if parent.ends_with("/Library/Caches") { return "Application cache" }
+    if parent.ends_with("/Library/Application Support") { return "Application support" }
+    if parent.ends_with("/Library/Group Containers") { return "Shared container" }
+    if parent.ends_with("/Library/Logs") {
+        if path.ends_with("/DiagnosticReports") { return "" }
+        return "Application logs"
+    }
+    ""
+}
+
+priv fn review_directory(path: str, name: str) -> Option<Rule> {
+    let label = application_store("/$path")
+    if label.is_empty() { return .None }
+    let info = rule(label, if label == "Application logs" { .Log } else { .Data },
+                    if label == "Application cache" { REVIEW } else { PROTECT },
+                    "Application directory · $name", "Verify ownership in the app. May contain unique or shared data.")
+    if label == "Shared container" { info.grouping = .Sealed }
+    .Some(info)
+}
+
+priv fn review_file(path: str, name: str) -> Option<Rule> {
+    let lower = std.text.ascii_lower_str(name)
+    if lower.ends_with(".ips") || lower.ends_with(".crash") {
+        return .Some(rule("Crash report", .Log, REVIEW, "Diagnostic report suffix · $name", "May be needed for incident investigation."))
+    }
+    if lower.ends_with(".log") && "/$path/".contains("/Library/Logs/") {
+        return .Some(rule("Application log", .Log, REVIEW, "Log under Library/Logs", "Check rotation and diagnostic retention."))
+    }
+    if (lower.ends_with(".dmg") || lower.ends_with(".pkg") || lower.ends_with(".iso")) &&
+       "/$path/".contains("/Downloads/") { return .Some(file_rule(name)) }
+    .None
+}
+
+priv fn review_evidence(mut findings: Vec<Finding>, apps: Map<str, str>, now: i64, partial: bool) needs { BundleInfo } {
+    let remaining: u64 = 512
+    for item in mut findings {
+        let path = item.path.clone()
+        let label = application_store("/$path")
+        let old = item.modified_ns > 0 && item.modified_ns < now - 90 * DAY
+        if !label.is_empty() && item.rule.owner == label {
+            let name = if (try path.rsplit_once("/")) is .Ok(pair) { pair.after.clone() } else { path.clone() }
+            let key = std.text.ascii_lower_str(name)
+            if label == "Shared container" || key.starts_with("group.") {
+                item.rule.evidence = "Shared or system-managed location · $name"
+            } else if apps.lookup(key) is .Some(bundle) {
+                item.rule.evidence = "Matching application bundle in scan · $bundle"
+            } else {
+                let registered: i32 = -1
+                if remaining > 0 && key.split(".").len() >= 3 {
+                    registered = BundleInfo.registered(name)
+                    remaining -= 1
+                }
+                if registered == 1 {
+                    item.rule.evidence = "Matching application registered with macOS · $name"
+                } else if key.starts_with("com.apple.") {
+                    item.rule.evidence = "System-managed identifier · $name"
+                } else if registered == 0 && !partial && item.complete && old {
+                    item.rule.evidence = "Possible orphan · no matching bundle in scan or macOS registry · unchanged over 90 days. Unregistered app possible."
+                } else { item.rule.evidence = "Owner uncertain · no verified match. Installation elsewhere possible." }
+            }
+        }
+        if path.ends_with(".simruntime") {
+            item.rule.owner = "Simulator runtime"
+            item.rule.evidence = if old { "Possibly obsolete · runtime bundle unchanged over 90 days. Check installed platforms in Xcode." }
+                                 else { "Runtime bundle · compatibility and active use unknown" }
+        }
+        if item.rule.owner == "Installer or disk image" && old {
+            item.rule.evidence = "Old installer or disk image · no recorded modification for 90 days. Installation status unknown."
+        }
+    }
+}
