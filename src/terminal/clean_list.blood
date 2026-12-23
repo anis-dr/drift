@@ -1,0 +1,298 @@
+namespace drift
+
+priv struct CleanSection {
+    label: str
+    first: u64
+    end: u64
+}
+
+priv fn clean_sections(rows: Vec<Candidate>) -> Vec<CleanSection> {
+    let groups: Vec<CleanSection> = []
+    let first: u64 = 0
+    while first < rows.len() {
+        let end = first + 1
+        while end < rows.len() && rows[end].group == rows[first].group { end += 1 }
+        groups.push(CleanSection { label: rows[first].group.clone(), first, end })
+        first = end
+    }
+    groups
+}
+
+priv fn check_visible(mut list: CleanList, state: str, mut host: terminal.Host, mut out: Page) -> bool
+    needs { AppMetadata, CatalogInfo, BundleInfo, CloneInfo, std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
+    fails { std.sys.IoError } {
+    check_page(mut list, state) { n, path =>
+        begin_page(mut out)
+        let width = out.screen.cols.to_u64()
+        tint(mut out, .Mint, "≋ drift   Clean   ·   Checking item $n")
+        divider(mut out, width)
+        put(mut out, fit(visible(path), width))
+        newline(mut out)
+        tint(mut out, .Dim, "Read only   q cancel")
+        present(mut host, mut out)?
+        let input = keys(mut host, mut out, host.now() + 1000000)
+        !input.contains('q') && !input.contains(27) && !input.contains(CANCEL_KEY)
+    }?
+}
+
+priv fn clean_progress(root: str, state: str, projects: bool) -> Option<CleanList>
+    needs { BulkInfo, AppMetadata, CatalogInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
+    fails { std.sys.IoError } {
+    let progress = WalkProgress { enabled: true, cleaning: true }
+    let workers = usage_workers()
+    let exclude = excluded_state(root, state)?
+    let detectors = configured_detectors(root)?
+    let at = std.sys.Clock.wall()
+    let result: Option<CleanList> = .None
+    with_terminal() { mut host, mut out =>
+        scope {
+            let worker = fork {
+                defer { progress.done.store(true, .Release) }
+                find_cleanup(root, exclude, detectors, progress, workers, at)?
+            }
+            let error: Option<std.sys.IoError> = .None
+            while !progress.done.load(.Acquire) {
+                begin_page(mut out)
+                let width = out.screen.cols.to_u64()
+                tint(mut out, .Mint, "≋ drift   Clean   ·   Read only")
+                divider(mut out, width)
+                put(mut out, fit(short_root(root), width))
+                newline(mut out)
+                let status = "Scanning · ${progress.visited.load(.Relaxed)} entries inspected"
+                tint(mut out, .Bold, fit(status, width))
+                newline(mut out)
+                tint(mut out, .Dim, "q cancel")
+                present(mut host, mut out) catch { e => { error = .Some(e); progress.cancelled.store(true, .Relaxed); break } }
+                let input = keys(mut host, mut out, host.now() + 60000000)
+                if input.contains('q') || input.contains(27) || input.contains(CANCEL_KEY) {
+                    progress.cancelled.store(true, .Relaxed)
+                    break
+                }
+            }
+            let scanned = std.tasks.Task.join(move worker)
+            if error is .Some(e) { fail e.clone() }
+            if !progress.cancelled.load(.Relaxed) {
+                let (inv, files) = match move scanned { .Ok(value) => value, .Err(e) => fail e }
+                if projects { files = [] }
+                let list = cleanup_rows(move inv, move files)?
+                let ready = check_visible(mut list, state, mut host, mut out)?
+                if ready { result = .Some(move list) }
+            }
+        }
+    }?
+    move result
+}
+
+priv fn clean_page(mut out: Page, report: CleanReport, groups: Vec<CleanSection>, tab: u64, cursor: u64,
+                   basket: Vec<ReviewedItem>, extra: bool, multiple: bool, message: str) needs { std.sys.Env } {
+    begin_page(mut out)
+    let w = std.num.min(120, out.screen.cols.to_u64())
+    let h = out.screen.rows.to_u64()
+    if w < 40 || h < 15 { put(mut out, "Enlarge terminal · q back"); return }
+    tint(mut out, .Mint, "≋ drift   ")
+    tint(mut out, .Bold, "Clean   ")
+    tint(mut out, .Dim, fit(short_root(report.root), w - 19))
+    newline(mut out)
+    if groups.is_empty() {
+        tint(mut out, .Dim, "No cleanup candidates found here")
+    } else {
+        for i in 0..groups.len() {
+            let g = groups[i]
+            let label = if g.label == "Personal · check backups" { "Personal" } else { g.label.clone() }
+            let text = "$label ${g.end - g.first}"
+            if i == tab { tint(mut out, .Mint, "[$text]  ") } else { tint(mut out, .Dim, "$text  ") }
+        }
+    }
+    divider(mut out, w)
+    if groups.is_empty() {
+        put(mut out, fit("Try Analyze for a breakdown by folder.", w))
+    } else {
+        let g = groups[tab]
+        let cap = h - 12
+        let first = if cursor - g.first >= cap { cursor + 1 - cap } else { g.first }
+        let title = if g.label == "Personal · check backups" { "Personal · verify your backup" } else { g.label.clone() }
+        tint(mut out, .Bold, fit(title, w - 12))
+        tint(mut out, .Dim, "   ALLOCATED")
+        newline(mut out)
+        for i in first..std.num.min(g.end, first + cap) {
+            let row = report.entries[i]
+            let marked = basket.any { m => same_mark(row, m.plan) }
+            let conflict = !marked && (basket.any { m => m.plan.target == row.path })
+            let status = if marked { "● Marked" } else if conflict { "– In use" } else if !row.checked { "· Check" } else if row.eligible { "○ Ready" } else { "– Blocked" }
+            let size = measured_text(row.allocated_bytes)
+            let path = visible(row.relative)
+            let name = if std.text.str_width(path) <= w - 25 { path.clone() } else { visible(app_leaf(row.path)) }
+            tint(mut out, .Mint, if i == cursor { "› " } else { "  " })
+            tint(mut out, if marked { .Mint } else if !row.checked { .Blue } else if row.eligible { .Plain } else { .Warning }, fit(status, 11))
+            tint(mut out, if i == cursor { .Bold } else { .Plain }, fit(name, w - 25))
+            tint(mut out, .Bold, "${std.text.repeat(" ", 12 - size.len())}$size")
+            newline(mut out)
+        }
+    }
+    out.y = h - 8
+    out.x = 0
+    if !message.is_empty() { tint(mut out, .Warning, fit(message, w)) }
+    else if cursor < report.entries.len() {
+        let row = report.entries[cursor]
+        tint(mut out, .Blue, fit(visible(row.relative), w))
+        newline(mut out)
+        let lines: Vec<str> = []
+        let conflict = basket.any { m => m.plan.target == row.path && !same_mark(row, m.plan) }
+        let note = if conflict { "Selected for another action or keeper · v to deselect" }
+                   else if !row.checked { "Space checks and marks if eligible. Enter checks only." }
+                   else if !row.eligible && !row.consequence.is_empty() { visible("${row.reason} · ${row.consequence}") }
+                   else { visible(row.reason) }
+        wrapped(mut lines, note, w)
+        for i in 0..std.num.min(lines.len(), 2u64) {
+            tint(mut out, if row.checked && !row.eligible { .Warning } else { .Dim }, lines[i])
+            newline(mut out)
+        }
+    }
+    out.y = h - 5
+    out.x = 0
+    if !report.complete { tint(mut out, .Warning, "Partial · ${report.skipped.len()} skipped · s details") }
+    else { tint(mut out, .Dim, if w >= 55 { "Blocks may be shared · Recoverable space unknown" } else { "Shared blocks possible · savings unknown" }) }
+    divider(mut out, w)
+    let size = selection_size(basket)
+    let selected = "${basket.len()} selected · ${selection_label(size, basket.len())}"
+    tint(mut out, .Mint, fit(selected, w))
+    newline(mut out)
+    tint(mut out, .Bold, "v review")
+    if w >= 65 { tint(mut out, .Dim, "   ${measured_text(size.logical)} logical") }
+    let tools = if extra { "" } else if multiple && w >= 65 { "   m more   l Switch location" }
+                else if multiple { "   m more   l root" } else { "   m more" }
+    tint(mut out, .Dim, "$tools   q back")
+    newline(mut out)
+    if !groups.is_empty() {
+        let tabs = if groups.len() > 1 { "Tab group  " } else { "" }
+        tint(mut out, .Dim, if w >= 60 { "↑↓ move  ${tabs}Space mark  Enter details / check" }
+             else { "${tabs}Space mark  Enter info" })
+    }
+}
+
+@derive(Copy)
+priv struct CleanPosition {
+    tab: u64 = 0
+    cursor: u64 = 0
+}
+
+priv fn initial_position(rows: Vec<Candidate>) -> CleanPosition {
+    let groups = clean_sections(rows)
+    for tab in 0..groups.len() {
+        let g = groups[tab]
+        for cursor in g.first..g.end {
+            if rows[cursor].eligible { return CleanPosition { tab, cursor } }
+        }
+    }
+    CleanPosition {}
+}
+
+priv fn clean_keys(mut pos: CleanPosition, mut list: CleanList, state: str, mut basket: Vec<ReviewedItem>, extra: bool, multiple: bool) -> u32
+    needs { AppMetadata, CatalogInfo, BundleInfo, CloneInfo, std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
+    fails { std.sys.IoError } {
+    let groups = clean_sections(list.report.entries)
+    let tab = pos.tab
+    let cursor = pos.cursor
+    let message = ""
+    let action: u32 = 'q'
+    with_terminal() { mut host, mut out =>
+        loop {
+            clean_page(mut out, list.report, groups, tab, cursor, basket, extra, multiple, message)
+            present(mut host, mut out)?
+            let .Some(key) = next_key(mut host, mut out, false) else { continue }
+            message = ""
+            if key == 'q' || key == 27 || key == CANCEL_KEY || key == terminal.KEY_BACKSPACE { break }
+            if out.screen.cols < 40 || out.screen.rows < 15 { continue }
+            if key == 'v' && basket.is_empty() { message = "Space marks an eligible row for review"; continue }
+            if key == 'v' || (key == 's' && !list.report.complete) || (!extra && (key == 'm' || (multiple && key == 'l'))) {
+                action = key
+                break
+            }
+            if groups.is_empty() { continue }
+            if key == '\t' { tab = (tab + 1) % groups.len(); cursor = groups[tab].first; continue }
+            let group = groups[tab]
+            if key == 'j' && cursor + 1 < group.end { cursor += 1 }
+            if key == 'k' && cursor > group.first { cursor -= 1 }
+            if key == 'g' { cursor = group.first }
+            if key == 'G' { cursor = group.end - 1 }
+            if key != ' ' && key != '\r' { continue }
+            if !list.report.entries[cursor].checked {
+                clean_page(mut out, list.report, groups, tab, cursor, basket, extra, multiple, "Checking item · read only")
+                present(mut host, mut out)?
+                check_candidate(list.inv, state, mut list.report.entries[cursor], mut list.plans)
+            }
+            if key == '\r' { action = key; break }
+            let row = list.report.entries[cursor]
+            if (basket.any { m => same_mark(row, m.plan) }) {
+                basket.retain { m => !same_mark(row, m.plan) }
+                continue
+            }
+            if (basket.any { m => m.plan.target == row.path }) {
+                message = "Already selected for another action or keeper · v to deselect"
+                continue
+            }
+            if list.plans.lookup(row.path) is .Some(request) {
+                if !mark_candidate(mut basket, list.inv, row, request) { message = "Overlap, keeper conflict or selection limit reached" }
+            }
+        }
+    }?
+    pos.tab = tab
+    pos.cursor = cursor
+    action
+}
+
+priv fn clean_browser(root: str, state: str, locations: HomeLocations, projects: bool) -> u8
+    needs { BulkInfo, AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
+    fails { std.sys.IoError } {
+    let basket: Vec<ReviewedItem> = []
+    let current = root.clone()
+    loop {
+        let list = match clean_progress(current, state, projects)? { .Some(found) => found, .None => return 130 }
+        let pos = initial_position(list.report.entries)
+        let saved: Option<CleanList> = .None
+        let previous = CleanPosition {}
+        loop {
+            let action = clean_keys(mut pos, mut list, state, mut basket, saved.is_some(), locations.available.len() > 1)?
+            if action == 'v' {
+                if review_selection_list(mut basket, state)? is .Some(code) { return code }
+            } else if action == 's' {
+                read_panel("Skipped paths", list.report.skipped)?
+            } else if action == 'l' {
+                if choose_root(locations.available)? is .Some(next) && next != current { current = next.clone(); break }
+            } else if action == 'm' {
+                let tools: Vec<Choice> = [option("Applications", "Check installed apps and their caches"),
+                    option("Remove Local Download", "Evict verified iCloud downloads only"),
+                    option("Duplicates", "Read file contents and choose a keeper")]
+                let .Some(i) = choose("More cleanup tools", short_root(current), tools, 0, .None)? else { continue }
+                let rows = cleanup_candidates(current, state, tools[i].label, locations.unavailable) catch { e => {
+                    read_panel("Cannot inspect this location", [visible(e.path)])?
+                    continue
+                } }
+                if rows.is_empty() { read_panel("No candidates", [tools[i].label.clone()])?; continue }
+                let scope = Inventory { root: current.clone(), timestamp: "", complete: true, detectors: configured_detectors(current)? }
+                saved = .Some(move list)
+                previous = pos
+                list = clean_list(move scope, move rows)
+                let ready = false
+                with_terminal() { mut host, mut out => ready = check_visible(mut list, state, mut host, mut out)? }?
+                if !ready {
+                    list = match move saved { .Some(parent) => parent, .None => return 130 }
+                    saved = .None
+                    pos = previous
+                    continue
+                }
+                pos = initial_position(list.report.entries)
+            } else if action == '\r' {
+                let row = list.report.entries[pos.cursor]
+                let lines: Vec<str> = [row.path.clone(), allocation_label(row.allocated_bytes), "${readable(row.logical_bytes, false)} logical", row.reason.clone(), row.consequence.clone()]
+                if !row.keeper.is_empty() { lines.push("Keep ${row.keeper}") }
+                lines.push(if row.eligible { "Space marks this item from the list." } else { "Blocked · no action" })
+                read_panel("Clean · ${row.group}", lines)?
+            } else if saved.is_some() {
+                list = match move saved { .Some(parent) => parent, .None => return 0 }
+                saved = .None
+                pos = previous
+            } else { return if list.report.complete { 0 } else { 2 } }
+        }
+    }
+}

@@ -262,7 +262,7 @@ class UsageWorkers(unittest.TestCase):
         with (self.root / "sparse").open("wb") as f:
             f.truncate(16 * 1024**2)
         view = self.browser()
-        view(until="Explore")
+        view(until="Analyze")
         self.assertIn("Scanning", view(b"j\r", until="quick/"))
         view(b"/quick\r\r", until="› ready")
         self.assertIn("Scanning", view(b"a", until="ALLOCATED     LOGICAL"))
@@ -270,7 +270,7 @@ class UsageWorkers(unittest.TestCase):
         parent = view(b"\x7f", until="› quick/")
         self.assertLess(parent.index("sparse"), parent.index("slow/"))
         self.assertLess(parent.index("slow/"), parent.index("› quick/"))
-        view(b"q", until="Explore")
+        view(b"q", until="Analyze")
         view(b"q")
 
     def test_late_shared_owner_preserves_focused_name_and_marks(self):

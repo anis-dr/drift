@@ -41,6 +41,14 @@ overlapping groups or totals repeated on each member. Check
 
 ## Find candidates
 
+Start with `drift clean --root "$root" --json` for read-only discovery or
+`drift clean --root "$root" --dry-run` for text. Verify `read_only`, `root`,
+`complete` and `skipped`. For each entry check `path`, `relative`, `kind`,
+`allocated_bytes`, `logical_bytes`, `checked`, `eligible` and `reason`.
+Only the first six rows per group get automatic checks. Treat unchecked
+rows as unresolved. Preview each specific target separately with its
+`relative` and `kind`. Discovery cannot authorize any action.
+
 - Use `drift purge --root "$root" --json` for project artifacts. Inspect
   `path` and `plan` per item. The command performs its own scan. Check Git
   evidence, rebuild costs and custom files. Matching environment metadata

@@ -43,7 +43,7 @@ class OnDemand(unittest.TestCase):
             self.assertNotRegex(text.lower(), r"\b(watch|monitor|daemon|history|alerts|mute|snapshot|compare|diff|growth|cached)\b")
         view = Terminal(self, self.env, BINARY, rows=46)
         menu = view()
-        self.assertIn("Clean Up", menu)
+        self.assertIn("1.  Clean", menu)
         self.assertNotRegex(menu, r"History|Monitor|Alerts|Activity")
         view(b"q")
         self.assertFalse(self.state.exists())

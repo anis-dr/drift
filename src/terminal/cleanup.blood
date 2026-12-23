@@ -1,12 +1,5 @@
 namespace drift
 
-priv struct Candidate {
-    path: str
-    kind: str
-    size: i64
-    keeper: str = ""
-}
-
 priv fn duplicate_candidates(root: str, state: str) -> Vec<Candidate>
     needs { CatalogInfo, DuplicateIO, CloneInfo, std.tasks.Tasks, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, std.sys.Fs, std.sys.Env }
     fails { std.sys.IoError } {
@@ -29,7 +22,7 @@ priv fn duplicate_candidates(root: str, state: str) -> Vec<Candidate>
     let choices: Vec<Candidate> = []
     for copy in group.copies {
         if copy.path != group.copies[keep].path {
-            choices.push(Candidate { path: copy.path.clone(), size: group.logical_bytes, kind: "duplicate", keeper: group.copies[keep].path.clone() })
+            choices.push(Candidate { path: copy.path.clone(), logical_bytes: group.logical_bytes, kind: "duplicate", keeper: group.copies[keep].path.clone() })
         }
     }
     choices
@@ -42,61 +35,23 @@ priv fn cleanup_candidates(root: str, state: str, label: str, unavailable: Vec<s
     if label == "Applications" {
         let report = inspect_apps([root.clone()], state, unavailable)?
         if !report.complete { read_panel("Incomplete application scope", ["Check unavailable locations and use vendor instructions."])?; return [] }
-        for app in report.apps { entries.push(Candidate { path: app.path.clone(), kind: "app", size: app.logical_bytes }) }
+        for app in report.apps { entries.push(Candidate { path: app.path.clone(), kind: "app", logical_bytes: app.logical_bytes }) }
         for data in report.storage {
             if data.path.starts_with("$root/Library/Caches/") {
-                entries.push(Candidate { path: data.path.clone(), kind: "app-data", size: data.logical_bytes })
+                entries.push(Candidate { path: data.path.clone(), kind: "app-data", logical_bytes: data.logical_bytes })
             }
         }
         return entries
     }
-    let kind = match label {
-        "Installers" => "installer", "Caches & Logs" => "junk", "Remove Local Download" => "cloud", _ => "personal",
-    }
-    let mode = match label {
-        "Installers" => "installers", "Caches & Logs" => "junk", "Large & Old Files" => "files", _ => "downloads",
-    }
-    let folder = if label == "Downloads" && std.sys.Fs.exists("$root/Downloads")? { "$root/Downloads" }
-        else if kind == "cloud" && !cloud_path(root) {
-            "$root/Library/Mobile Documents/com~apple~CloudDocs"
-        } else { root.clone() }
-    let catalog = interactive_catalog([folder], state, mode)?
+    let folder = if cloud_path(root) { root.clone() } else { "$root/Library/Mobile Documents/com~apple~CloudDocs" }
+    let catalog = interactive_catalog([folder], state, "downloads")?
     if catalog.cancelled { return [] }
-    let report = filtered_files(move catalog, all_files(), mode, std.sys.Clock.wall().ns)
-    if !report.complete { read_panel("Partial review", ["${report.skipped.len()} skipped paths excluded. Check the full report for details."])? }
+    let report = filtered_files(move catalog, all_files(), "downloads", std.sys.Clock.wall().ns)
+    if !report.complete { read_panel("Partial review", ["${report.skipped.len()} skipped paths excluded."])? }
     for file in report.entries {
-        if kind == "cloud" && !cloud_path(file.path) { continue }
-        entries.push(Candidate { path: file.path.clone(), kind: kind.clone(), size: file.standalone_logical_bytes })
+        if cloud_path(file.path) { entries.push(Candidate { path: file.path.clone(), kind: "cloud", logical_bytes: file.standalone_logical_bytes }) }
     }
     entries
-}
-
-priv fn choose_cleanup(root: str, state: str, label: str, unavailable: Vec<str>, mut basket: Vec<ReviewedItem>) -> u8
-    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, terminal.HostSys, std.os.ExitCleanup, std.tasks.Tasks } fails { std.sys.IoError } {
-    let entries = cleanup_candidates(root, state, label, unavailable)?
-    let choices: Vec<Choice> = []
-    for row in entries {
-        choices.push(option(app_leaf(row.path), "${readable(row.size, false)} · ${short_root(row.path)}"))
-    }
-    if choices.is_empty() { read_panel(label, ["No items available for selection."])?; return 0 }
-    let cursor: u64 = 0
-    loop {
-        let .Some(i) = choose(label, "Nothing selected · open one item to check eligibility", choices, cursor, .None)? else { return 0 }
-        cursor = i
-        let candidate = entries[i]
-        let .Ok(pair) = try candidate.path.split_once(if root == "/" { "/" } else { "$root/" }) else { continue }
-        if !pair.before.is_empty() || !safe_relative(pair.after) { continue }
-        let inv = Inventory { root: root.clone(), timestamp: "", detectors: configured_detectors(root)? }
-        let .Some(item) = selected_item(inv, pair.after, candidate.kind) else { continue }
-        let plan = review_selection(root, state, inv.detectors, item, candidate.kind, candidate.keeper, [candidate.path.clone()])
-        if !plan.eligible { read_panel("Review only", plan_lines(plan))?; continue }
-        let action = if candidate.kind == "cloud" { "Remove Local Download" } else { "Permanent deletion" }
-        if choose(action, short_root(candidate.path), [option("Back", "Keep this item"), option("Add to selection", plan.reason)], 0, .None)? != .Some(1) { continue }
-        if !add_selection(mut basket, inv, ReviewedItem { item: item.clone(), plan }) {
-            read_panel("Excluded", ["Overlapping selection, keeper conflict or limit reached."])?
-        }
-        return 0
-    }
 }
 
 priv fn add_selection(mut basket: Vec<ReviewedItem>, inv: Inventory, request: ReviewedItem) -> bool {
@@ -115,23 +70,28 @@ priv fn add_selection(mut basket: Vec<ReviewedItem>, inv: Inventory, request: Re
     true
 }
 
+priv fn action_name(plan: Preview) -> str {
+    if plan.category == "cloud" { "Remove Local Download" } else { "Permanent deletion" }
+}
+
 priv fn action_group(plan: Preview) -> str {
-    let action = if plan.category == "cloud" { "Remove Local Download" } else { "Permanent deletion" }
+    let action = action_name(plan)
     "$action · volume ${plan.members[0].device}"
 }
 
-priv fn review_selection_list(mut basket: Vec<ReviewedItem>, state: str)
+priv fn review_selection_list(mut basket: Vec<ReviewedItem>, state: str) -> Option<u8>
     needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
     loop {
-        if basket.is_empty() { read_panel("Nothing selected", ["Choose an item first."])?; return }
+        if basket.is_empty() { read_panel("Nothing selected", ["Choose an item first."])?; return .None }
         let options: Vec<Choice> = [option("Back", "Keep choosing"), option("Final review", "Separate confirmation per action and volume"),
                        option("Clear selection", "Discard all marks")]
         for m in basket {
-            options.push(option("Deselect · ${app_leaf(m.plan.target)}", "${readable(m.plan.logical_bytes, false)} · ${action_group(m.plan)}"))
+            options.push(option("Deselect · ${short_root(m.plan.target)}", "${action_name(m.plan)} · ${allocation_label(m.item.allocated_bytes)}"))
         }
-        let .Some(choice) = choose("${basket.len()} selected", "No changes until you type the displayed confirmation", options, 0, .None)? else { return }
-        if choice == 0 { return }
-        if choice == 2 { basket = []; return }
+        let size = selection_size(basket)
+        let .Some(choice) = choose("${basket.len()} selected · ${selection_label(size, basket.len())}", "${measured_text(size.logical)} logical · blocks may be shared · recoverable space unknown", options, 0, .None)? else { return .None }
+        if choice == 0 { return .None }
+        if choice == 2 { basket = []; return .None }
         if choice > 2 {
             let remaining: Vec<ReviewedItem> = []
             for i in 0..basket.len() { if i + 3 != choice { remaining.push(basket[i].clone()) } }
@@ -147,6 +107,8 @@ priv fn review_selection_list(mut basket: Vec<ReviewedItem>, state: str)
             let group = action_group(m.plan)
             if seen.insert(group.clone()) { groups.push(group) }
         }
+        let status: u8 = 0
+        let attempted = false
         for group in groups {
             let batch = BatchPlan { state: state.clone(), review: std.sys.Clock.wall().ns }
             // Process cache data while its verified app is still installed.
@@ -155,19 +117,25 @@ priv fn review_selection_list(mut basket: Vec<ReviewedItem>, state: str)
                     if action_group(m.plan) == group && (m.plan.category == "app") == app { batch.items.push(m.clone()) }
                 }
             }
+            let expected = batch.items.len()
             let result = review_batch(move batch) catch { e => {
                 read_panel("Stopped · check Receipts", [visible(e.path), "Interrupted actions are never resumed."])?
-                return
+                return .Some(2)
             } }
-            if !result.accepted { read_panel("Cancelled", ["This group and any remaining groups were skipped."])?; return }
+            if !result.accepted {
+                read_panel("Cancelled", ["This group and any remaining groups were skipped."])?
+                return if attempted { .Some(2) } else { .None }
+            }
+            attempted = true
+            if result.done != expected { status = 2 }
             read_panel(group, activity_lines(result.outcomes))?
             for row in result.outcomes {
                 if row.state == "unknown" {
                     read_panel("Stopped", ["Check Receipts. Remaining groups were not attempted."])?
-                    return
+                    return .Some(2)
                 }
             }
         }
-        return
+        return .Some(status)
     }
 }

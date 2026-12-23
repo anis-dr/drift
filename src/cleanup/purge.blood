@@ -142,7 +142,7 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
     }
 }
 
-priv fn purge(inv: Inventory, state: str, json: bool, guided: bool, mut basket: Vec<ReviewedItem>) -> u8
+priv fn purge(inv: Inventory, state: str, json: bool) -> u8
     needs { CatalogInfo, SearchText, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, terminal.HostSys, std.os.ExitCleanup }
     fails { std.sys.IoError } {
     let rows = artifacts(inv, state)
@@ -157,7 +157,6 @@ priv fn purge(inv: Inventory, state: str, json: bool, guided: bool, mut basket: 
     with_terminal() { mut host, mut out => selected = select_artifacts(rows, mut host, mut out)? }?
     if selected.is_empty() { return 0 }
     if selected.len() > ACTIVITY_LIMIT {
-        if guided { read_panel("Selection too large", ["Select at most $ACTIVITY_LIMIT directories per review."])? }
         std.sys.Stdio.eprintln("Select at most $ACTIVITY_LIMIT directories so the whole batch fits the activity journal.")
         return 1
     }
@@ -176,14 +175,6 @@ priv fn purge(inv: Inventory, state: str, json: bool, guided: bool, mut basket: 
         }
     }
     if items.len() != selected.len() { return 1 }
-    if guided {
-        for m in items {
-            if !add_selection(mut basket, inv, m) {
-                read_panel("Excluded", [m.plan.target.clone(), "Overlapping selection, keeper conflict or limit reached."])?
-            }
-        }
-        return 0
-    }
     let batch = plan_items(inv, state, move items)
     let result = review_batch(move batch)?
     if !result.accepted {

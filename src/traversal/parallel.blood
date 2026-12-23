@@ -8,6 +8,7 @@ priv struct Deliveries {
     duplicate: bool = false
     charged: Set<FileKey> = Set.new()
     findings: Vec<Finding> = []
+    candidates: Vec<Candidate> = []
     apps: Map<str, str> = Map.new()
     boundaries: Vec<Boundary> = []
     sum: Aggregate = Aggregate {}
@@ -36,19 +37,21 @@ priv fn usage_workers() -> Workers needs { BulkInfo, std.sys.Env, std.tasks.Task
 priv struct ScanState {
     reset: bool = false
     preview: Vec<Finding> = []
+    candidates: Vec<Candidate> = []
 }
 
 priv struct ScanPlan {
     bulk: bool
     adaptive: bool = false
     mode: Mode
+    clean_root: str = ""
     exclude: Option<std.sys.FileId> = .None
     detectors: Vec<Detector> = []
 }
 
 priv fn branch_walk(plan: ScanPlan, live: bool) -> Walk {
     let walk = Walk { exclude: plan.exclude
-        output: Collector { mode: plan.mode, lazy: live && plan.mode is .Usage, detectors: plan.detectors.clone() } }
+        output: Collector { mode: plan.mode, clean_root: plan.clean_root.clone(), lazy: live && plan.mode is .Usage, detectors: plan.detectors.clone() } }
     walk.account.track_blocks = true
     walk
 }
@@ -82,6 +85,7 @@ priv fn publish(mut box: Deliveries, mut walk: Walk, mut sum: Aggregate) {
         box.allocated += allocated
         if !merge_directories(mut box.charged, std.mem.replace(mut walk.account.links, Set.new())) { box.duplicate = true }
         box.duplicate = box.duplicate || walk.recheck
+        box.candidates.append_move(std.mem.take(mut walk.output.candidates))
         box.findings.append_move(std.mem.take(mut walk.output.findings))
         box.boundaries.append_move(std.mem.take(mut walk.output.boundaries))
         walk.output.apps.for_each { key, path =>
@@ -150,7 +154,7 @@ priv fn scan_range(dir: std.os.DirFd, meta: std.sys.Stat, path: str, folder: Fol
             walk_entry(dir, path, meta, folder, entry, bulk_observation(listing, i), mut walk, progress, mut part) { child, relative, st, mut branch =>
                 scan_folder(child, relative, entry.name, st, folder.scope, mut branch, plan, shared, progress)?
             }?
-            if progress.enabled && !(entry.kind is .Dir) && before < walk.output.findings.len() {
+            if progress.enabled && !progress.cleaning && !(entry.kind is .Dir) && before < walk.output.findings.len() {
                 shared.with { mut state => state.preview.push(walk.output.findings[before].clone()) }
             }
         }
@@ -243,6 +247,7 @@ priv fn scan_folder(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
         if !merge_directories(mut walk.account.links, results.charged) { walk.recheck = true }
         walk.recheck = walk.recheck || results.duplicate
         walk.skipped.append_move(results.skipped)
+        walk.output.candidates.append_move(results.candidates)
         walk.output.findings.append_move(results.findings)
         walk.output.boundaries.append_move(results.boundaries)
         results.apps.for_each { key, value => remember_app(mut walk.output.apps, key, value) }
@@ -256,7 +261,7 @@ priv fn scan_folder(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
     part.newest = std.num.max(part.newest, meta.modified.ns)
     let before = walk.output.findings.len()
     let up = leave(mut walk.output, folder, path, name, meta, move part, prior == walk.skipped.len())
-    if progress.enabled && before < walk.output.findings.len() {
+    if progress.enabled && !progress.cleaning && before < walk.output.findings.len() {
         shared.with { mut state => state.preview.push(walk.output.findings[before].clone()) }
     }
     up

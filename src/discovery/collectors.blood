@@ -5,6 +5,8 @@ priv enum Mode { Inventory, Usage }
 
 priv struct Collector {
     mode: Mode
+    clean_root: str = ""
+    candidates: Vec<Candidate> = []
     lazy: bool = false
     stamps: Vec<FolderStamp> = []
     folders: Vec<Listing> = []
@@ -27,6 +29,8 @@ priv struct Scope {
 
 priv struct Folder {
     scope: Scope
+    clean_folder: str = ""
+    downloads: bool = false
     detected: Option<Rule> = .None
     signatures: Vec<str> = []
 }
@@ -90,7 +94,9 @@ priv fn enter(output: Collector, parent: Scope, path: str, name: str, entries: V
             if entry.kind is .Dir && entry.name.ends_with(".dist-info") { signatures.push(entry.name.clone()) }
         }
     }
-    Folder { scope, detected, signatures }
+    let clean_folder = if output.clean_root.is_empty() { "" } else { std.path.join(output.clean_root, path) }
+    let downloads = !clean_folder.is_empty() && std.text.ascii_lower_str("$clean_folder/").contains("/downloads/")
+    Folder { scope, detected, signatures, clean_folder, downloads }
 }
 
 priv fn emit_item(mut output: Collector, path: str, meta: std.sys.Stat, rule: Rule,
@@ -129,6 +135,11 @@ priv layer ScanFiles: FileVisitor needs { BundleInfo, CloneInfo } {
         if output.mode is .Usage {
             usage_file(mut output.usage, mut sum, name, size, path.is_empty(), meta, sharing_info, fd)?
             return
+        }
+        if !folder.clean_folder.is_empty() {
+            if clean_file(folder.clean_folder, folder.downloads, name, size) is .Some(candidate) {
+                output.candidates.push(candidate.clone())
+            }
         }
         let bytes = size.logical
         if !output.detectors.is_empty() && restricted_child(output.detectors, std.path.join(path, name), false) { sum.restricted = true }

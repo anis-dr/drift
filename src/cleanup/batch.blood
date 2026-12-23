@@ -76,16 +76,16 @@ priv fn review_batch(move plan: BatchPlan) -> BatchResult
     std.text.push_char(mut screen, std.text.Char(27))
     screen.push("[H")
     std.sys.Stdio.write_out(screen)?
-    let total: i64 = 0
+    let size = selection_size(plan.items)
     for m in plan.items {
-        total += m.plan.logical_bytes
+        std.sys.Stdio.write_out("${allocation_label(m.item.allocated_bytes)} · estimate\n")?
         std.sys.Stdio.write_out("${std.text.join(plan_lines(m.plan), "\n")}\n")?
         for entry in m.plan.members {
             if entry.path != m.plan.target { std.sys.Stdio.write_out("  ${entry.path} · ${entry.bytes} B\n")? }
         }
     }
     let first = plan.items[0].plan
-    std.sys.Stdio.write_out("Volume ${first.members[0].device} · ${plan.items.len()} selected · $total logical bytes. All unlisted paths excluded. Free space change unknown.\n")?
+    std.sys.Stdio.write_out("Volume ${first.members[0].device} · ${plan.items.len()} selected · ${selection_label(size, plan.items.len())} · ${measured_text(size.logical)} logical. Blocks may be shared. All unlisted paths excluded. Free space change unknown.\n")?
     let warning = if first.category == "cloud" { "Remove Local Download only · cloud original retained" } else { "PERMANENT DELETE · irreversible. No Trash or undo." }
     std.sys.Stdio.write_out("$warning\n")?
     let phrase = challenge(plan, stamp)

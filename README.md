@@ -16,17 +16,18 @@ drift files --kind video --min-mib 100 --older 90
 drift clean
 ```
 
-- **Scan** groups storage by project and source. Open a row with **Enter**.
-  During the scan, rows are provisional and read-only. After it finishes,
-  press **p** on a complete scan to check a finding. A preview explains
-  blockers and consequences.
-- **Explore** ranks files and folders. Open a finished folder with **Enter**
-  while the rest of the scan runs. **Backspace** goes up, **/** filters and
-  **t** shows a treemap. Press **a** in either view to switch between allocated
-  blocks and logical file lengths.
-- **Clean Up** lets you select specific items. Nothing starts selected.
-  Local deletion is permanent. Removing a local iCloud download is a separate
-  operation. Neither measurement tells you how much space you will recover.
+Press **Enter** to open Clean, or use a number to open any of the five actions.
+
+1. **Clean** scans the chosen location and shows what you can review.
+   Nothing starts selected.
+2. **Analyze** opens the Usage browser. Open a folder with **Enter**,
+   go up with **Backspace**, filter with **/** or see a treemap with **t**.
+   Press **a** to switch between allocated blocks and logical lengths.
+3. **Apps** shows applications and associated storage.
+4. **Projects** limits Clean to development artifacts.
+5. **More** includes Storage, file reports, duplicates, receipts and settings.
+   Storage groups findings by project and source. While scanning, rows are
+   provisional and read-only. After a complete scan, **p** checks a finding.
 
 Run `drift settings --add DIR` to save a location.
 The first saved location replaces the Home default. Remove a location with
@@ -37,7 +38,7 @@ its identity. The overview keeps available locations usable when a drive
 is offline. An all-location CLI scan refuses unavailable selections and
 names the affected path. Override saved locations with `--root DIR` or
 `DRIFT_ROOT`. With multiple locations, choose one explicitly for purge
-and single-path review. Guided Clean Up can switch among available
+and single-path review. Clean can switch among available
 locations while retaining its selection.
 Multi-root scan JSON includes independent inventories plus combined
 logical and allocated totals. Both totals count a shared file identity
@@ -77,7 +78,7 @@ and timestamps and omits unstable groups. This compares regular data forks
 only. Permissions, extended attributes and resource forks may differ.
 Hard-link aliases count once. A single-link copy with explicit independent
 allocation evidence is kept before any other independent copy is suggested
-for review. Unknown sharing and clones cannot serve as keepers. Use Clean Up for a separate live check and keeper selection.
+for review. Unknown sharing and clones cannot serve as keepers. Use Clean for a separate live check and keeper selection.
 
 **Applications** associates storage by bundle ID and name. Shared owners,
 system locations, incomplete coverage and uncertain matches limit plans.
@@ -95,7 +96,7 @@ override, `drift usage` starts at home. Large directories
 can take time to scan and macOS may ask for access.
 
 Open a finished folder as soon as it appears, including from the home
-screen’s **Explore** view. While **Scanning** is visible, totals and shares
+screen’s **Analyze** view. While **Scanning** is visible, totals and shares
 cover only the rows measured so far. A new row can change the order or take
 over shared blocks if its name sorts earlier. The cursor stays on the same
 name. A **?** marks an incomplete row.
@@ -119,14 +120,14 @@ drift usage --root . --json
 DRIFT_WORKERS=2 drift usage .
 ```
 
-Live Explore keeps the root listing, directory summaries and sharing evidence.
+Live Analyze keeps the root listing, directory summaries and sharing evidence.
 Opening a folder reads metadata for its direct files as needed. Drift keeps
 four recent pages, so revisiting an older folder can trigger another
 one-level read. It never needs to walk the whole subtree to open it. If a
 folder changed or the observations disagree, start a new scan.
 This is a scan over time. Displayed rows and marks do not track later writes.
 
-Explore and single-root Storage use up to eight workers, limited by the
+Analyze and single-root Storage use up to eight workers, limited by the
 Blood task pool. A large branch can use workers that finish elsewhere.
 Drift lowers concurrency under load and stops adding file readers when
 batches slow down. Set `DRIFT_WORKERS` to 1–8 for a fixed limit.
@@ -136,7 +137,7 @@ default macOS bulk reader. Unsupported results fall back to per-entry reads.
 
 ### How shared files count
 
-Each Explore listing charges verified full APFS clones once, even across folders.
+Each Analyze listing charges verified full APFS clones once, even across folders.
 Drift checks the file identity, length, data-fork allocation, sharing flag,
 reference count and a matching nonzero macOS data-stream ID on one volume.
 A matching name, size or reference count alone cannot establish sharing.
@@ -166,7 +167,7 @@ all overlap across data streams or snapshots. Recoverable space stays unknown.
 Use `--logical` to sort by length. A sparse virtual disk may legitimately
 show **0 B allocated**. Storage sums regular file blocks reported by macOS
 (`st_blocks × 512`). Shared APFS extents can count multiple times here.
-Explore additionally accounts for verified full clones.
+Analyze additionally accounts for verified full clones.
 
 Discovery recognizes project dependencies, Python and Conda environments,
 compiler and package caches, Xcode data, simulators, Docker storage, models,
@@ -232,15 +233,32 @@ review-only.
 
 ## Permanent cleanup
 
-Open **Clean Up** from the home screen or run `drift clean`. Start with
-**Review only** or choose one item, then **Add to selection**. Project
-artifacts use Space to mark eligible rows and **v** to review the marks.
-You can switch saved locations, remove individual selections or clear
-everything. Leaving Clean Up discards all marks. Nothing starts selected.
+Press **Enter** on **Clean** or run `drift clean`. The first pass reads the
+chosen location and groups results by type. Personal files have a separate
+tab because they may be your only copy. Check your backups before proceeding.
 
-**Review selection → Final review** lists the exact paths, reasons,
-consequences and logical sizes. Each operation on each volume needs a
-separate typed challenge. **DELETE** permanently removes local items.
+- **Tab** changes groups. The focused row shows its path and the reason
+  for its status. **Enter** checks a row and opens details without marking it.
+- Drift checks up to six candidates per group initially. **Space** toggles
+  a **Ready** row. On **Check**, Space runs the same live check and marks
+  the item only if eligible. **Blocked** rows cannot be selected.
+- **v** opens your selection. Go back to keep choosing, deselect individual
+  items or clear everything. **l** switches saved locations when available.
+  **q** leaves the main list and discards its marks. During scanning, **q**
+  cancels between filesystem calls or individual checks.
+- **s** lists skipped paths on a partial scan. Choose a narrower, complete
+  location before reviewing project cleanup.
+- **m** opens application removal, local iCloud downloads and duplicate
+  comparison. Comparing duplicates reads local file contents and requires
+  choosing a keeper.
+
+Sizes are allocated estimates. APFS clones can share blocks. When a source
+only reports logical lengths, allocation stays unknown. A mixed selection
+shows how many measurements are available. Open details for logical lengths.
+Neither figure predicts the change in free space.
+
+**v → Final review** lists the exact paths, reasons, consequences and sizes.
+Each operation on each volume needs a separate typed challenge. **DELETE** permanently removes local items.
 There is no undo. **REMOVE DOWNLOAD** asks iCloud to evict a local copy
 while retaining the cloud original. Return cancels the current group and
 all remaining groups. Completed actions stand. A confirmation expires
@@ -248,10 +266,19 @@ with its review.
 
 ### Review and act from the CLI
 
-Use a single explicit root and an exact relative path. The following
-commands only inspect files. Comparing duplicates reads their contents.
+For a read-only list, run `drift clean --dry-run` or pipe `drift clean`.
+Untargeted `drift clean --json` returns `read_only`, `root`, `complete`,
+`skipped` and `entries`. Each row includes the absolute `path`, `relative`
+path, `kind`, sizes, `checked`, `eligible` and `reason`. Unchecked entries
+need an individual preview. Discovery never supplies confirmation phrases.
+Exit 2 signals partial coverage.
+
+Use a single root and an exact relative path to preview one item. All of
+these commands only inspect files.
 
 ```bash
+drift clean --dry-run --root "$HOME"
+drift clean --root "$HOME" --json
 drift purge --root "$HOME/Projects" --json
 drift clean web/.next/cache --root "$HOME/Projects" --json
 drift downloads --all --root "$HOME/Downloads" --json

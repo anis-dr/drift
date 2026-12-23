@@ -26,6 +26,7 @@ priv struct WalkProgress {
     slow: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     spare: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     enabled: bool = false
+    cleaning: bool = false
     visited: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     done: std.sync.Atomic<bool> = std.sync.Atomic.new(false)

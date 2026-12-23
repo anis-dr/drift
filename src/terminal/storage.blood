@@ -1,15 +1,6 @@
 namespace drift
 
-priv fn severity(risk: str) -> Ink {
-    if risk == REBUILD { return Ink.Mint }
-    if risk == REVIEW { return Ink.Warning }
-    if risk == PROTECT { return Ink.Protected }
-    Ink.Dim
-}
-
 priv fn inventory_row(mut out: Page, item: Finding, selected: bool, width: u64, logical: bool, peak: i64) {
-    let risk = visible(item.rule.risk)
-    let style = severity(risk)
     let owner = visible(item.rule.owner)
     let value = finding_size(item, logical)
     let size = measured_text(value)
@@ -18,18 +9,14 @@ priv fn inventory_row(mut out: Page, item: Finding, selected: bool, width: u64, 
     let prefix = if !item.complete { "? " } else if !item.notes.is_empty() { "! " } else { "  " }
     if width >= 78 {
         tint(mut out, if selected { .Bold } else { .Plain }, fit(owner, 24))
-        tint(mut out, style, fit(risk, 16))
         tint(mut out, Ink.Warning, prefix)
-        let extra: u64 = if width >= 105 { 10 } else { 0 }
-        tint(mut out, .Dim, fit(note, width - 55 - extra))
-        if width >= 105 {
-            let blocks: u64 = if (value ?? 0) == 0 { 0 } else {
-                std.num.max(1, ((value ?? 0).to_f64() / peak.to_f64() * 8.0).to_u64())
-            }
-            put(mut out, "  ")
-            tint(mut out, Ink.Blue, std.text.repeat("▮", std.num.min(8, blocks)))
-            tint(mut out, .Dim, std.text.repeat("·", 8 - std.num.min(8, blocks)))
+        tint(mut out, .Dim, fit(note, width - 49))
+        let blocks: u64 = if (value ?? 0) == 0 { 0 } else {
+            std.num.max(1, ((value ?? 0).to_f64() / peak.to_f64() * 8.0).to_u64())
         }
+        put(mut out, "  ")
+        tint(mut out, Ink.Blue, std.text.repeat("▮", std.num.min(8, blocks)))
+        tint(mut out, .Dim, std.text.repeat("·", 8 - std.num.min(8, blocks)))
     } else {
         tint(mut out, if selected { .Bold } else { .Plain }, fit(owner, width - 13))
     }
@@ -38,9 +25,8 @@ priv fn inventory_row(mut out: Page, item: Finding, selected: bool, width: u64, 
     if width < 78 {
         newline(mut out)
         put(mut out, "  ")
-        tint(mut out, style, fit(risk, 16))
         tint(mut out, Ink.Warning, prefix)
-        tint(mut out, .Dim, fit(note, width - 20))
+        tint(mut out, .Dim, fit(note, width - 4))
     }
 }
 
@@ -158,9 +144,7 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, panel: Panel
         newline(mut out)
     } else {
         if width >= 88 {
-            let left = "  ${fit("SOURCE", 24)}${fit("ASSESSMENT", 18)}"
-            let column = "PATH"
-            tint(mut out, .Dim, "${left}${fit(column, width - 55)}       SIZE")
+            tint(mut out, .Dim, "  ${fit("SOURCE", 26)}${fit("PATH", width - 39)}       SIZE")
             newline(mut out)
         }
         let cap = if width < 78 { limit / 2 } else if width >= 88 { limit - 1 } else { limit }
@@ -182,6 +166,10 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, panel: Panel
         return maximum
     }
     let footer = "Recoverable space unknown"
+    if count > 0 && panel.tab == 0 && !showing && !panel.detail && width >= 78 {
+        let item = inv.findings[panel.cursor]
+        footer.push("  ·  ${visible(item.rule.risk)} · ${visible(item.rule.impact)}")
+    }
     tint(mut out, .Dim, fit(footer, width - position.len()))
     put(mut out, position)
     newline(mut out)

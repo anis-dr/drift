@@ -1,0 +1,207 @@
+namespace drift
+
+// Discovery is never a confirmation. Keep manifests out of both report
+// formats and retain them only for the lifetime of the interactive review.
+@derive(std.Json)
+priv struct Candidate {
+    path: str
+    relative: str = ""
+    kind: str
+    group: str = ""
+    logical_bytes: i64
+    allocated_bytes: Option<i64> = .None
+    keeper: str = ""
+    checked: bool = false
+    eligible: bool = false
+    reason: str = "Not checked yet · preview this exact path"
+    consequence: str = ""
+}
+
+@derive(std.Json)
+priv struct CleanReport {
+    root: str
+    complete: bool
+    skipped: Vec<str> = []
+    entries: Vec<Candidate> = []
+    read_only: bool = true
+}
+
+priv struct CleanList {
+    inv: Inventory
+    report: CleanReport
+    plans: Map<str, ReviewedItem> = Map.new()
+}
+
+// These hints choose what to show, never what may be removed. Reuse the
+// inventory walk even inside aggregate cache rows, without changing charges.
+priv fn clean_file(folder: str, downloads: bool, name: str, size: Charge) -> Option<Candidate> {
+    if name.starts_with(".") || (size.linked && size.logical == 0) { return .None }
+    let desktop = folder.ends_with("/Desktop") || folder.contains("/Desktop/")
+    let cache = folder.contains("/Library/Caches/") || folder.contains("/Library/Logs/")
+    if !downloads && !cache && size.logical < LARGE && !desktop &&
+       !name.ends_with(".pkg") && !name.ends_with(".dmg") { return .None }
+    let lower = std.text.ascii_lower_str(name)
+    let ext = std.path.extension(lower) ?? ""
+    let type_name = catalog_kind(ext)
+    let kind = ""
+    if cache && (ext == "cache" || ext == "log" || ext == "tmp" || lower.starts_with("f_")) { kind = "junk" }
+    else if type_name == "installer" || (ext == "zip" && (downloads || desktop)) { kind = "installer" }
+    else if downloads || (size.logical >= LARGE && media_kind(type_name)) { kind = "personal" }
+    if kind.is_empty() { return .None }
+    let path = std.path.join(folder, name)
+    if cloud_path(path) || (kind == "personal" && !personal_location(path, true)) { return .None }
+    .Some(Candidate { path, kind, logical_bytes: size.logical, allocated_bytes: .Some(size.allocated) })
+}
+
+priv fn clean_group(kind: str) -> str {
+    match kind {
+        "project" => "Projects", "junk" => "Caches & logs", "installer" => "Installers",
+        "personal" => "Personal · check backups", "duplicate" => "Duplicates",
+        "cloud" => "Remove Local Download", _ => "Applications",
+    }
+}
+
+priv fn prioritize_file(row: Candidate, home: str) -> bool {
+    let lower = std.text.ascii_lower_str(app_leaf(row.path))
+    let ext = std.path.extension(lower) ?? ""
+    if row.kind == "personal" { return media_kind(catalog_kind(ext)) }
+    if row.kind == "installer" { return installer_location(row.path) && (ext == "pkg" || ext == "dmg" || ext == "zip") }
+    if row.kind == "junk" {
+        let (_, cost) = junk_cost(std.path.parent(row.path) ?? "", lower, home, std.i64.MAX)
+        return !cost.is_empty()
+    }
+    false
+}
+
+priv fn clean_list(move inv: Inventory, move entries: Vec<Candidate>) -> CleanList needs { std.sys.Env } {
+    let priority: Set<str> = Set.new()
+    let home = std.sys.home_dir() ?? ""
+    let root = inv.root.clone()
+    for item in inv.findings {
+        if supported(item) { let _ = priority.insert(std.path.join(root, item.path)) }
+    }
+    let prefix = if root == "/" { "/" } else { "$root/" }
+    for row in mut entries {
+        if row.path.starts_with(prefix) { row.relative = row.path[prefix.len()..row.path.len()].clone() }
+        row.group = clean_group(row.kind)
+        if prioritize_file(row, home) { let _ = priority.insert(row.path.clone()) }
+    }
+    entries.sort_by { a, b =>
+        let x = a.allocated_bytes ?? a.logical_bytes
+        let y = b.allocated_bytes ?? b.logical_bytes
+        if a.kind == "personal" && b.kind != "personal" { .Greater }
+        else if b.kind == "personal" && a.kind != "personal" { .Less }
+        else if a.group != b.group { std.text.cmp(a.group, b.group) }
+        else if priority.contains(a.path) != priority.contains(b.path) {
+            if priority.contains(a.path) { .Less } else { .Greater }
+        }
+        else if x > y { .Less } else if x < y { .Greater }
+        else { std.text.cmp(a.path, b.path) }
+    }
+    let report = CleanReport { root, entries, complete: inv.complete, skipped: inv.skipped.clone() }
+    CleanList { inv, report }
+}
+
+priv fn check_candidate(inv: Inventory, state: str, mut row: Candidate, mut plans: Map<str, ReviewedItem>)
+    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    row.checked = true
+    if !check_scope(row.kind, inv.complete) {
+        row.reason = "Partial inventory · narrow the root before project cleanup"
+        return
+    }
+    let .Some(item) = selected_item(inv, row.relative, row.kind) else {
+        row.reason = "No exact relative target in this location"
+        return
+    }
+    let plan = review_selection(inv.root, state, inv.detectors, item, row.kind, row.keeper, [row.path.clone()])
+    row.reason = plan.reason.clone()
+    row.consequence = plan.consequence.clone()
+    if row.kind == "project" && row.consequence.is_empty() { row.consequence = item.rule.impact.clone() }
+    if !plan.eligible { return }
+    if plan.logical_bytes != row.logical_bytes {
+        row.allocated_bytes = .None
+        row.logical_bytes = plan.logical_bytes
+    }
+    item.allocated_bytes = row.allocated_bytes
+    let request = ReviewedItem { item: item.clone(), plan: plan.clone() }
+    if plan.target != row.path || !ready_for_review(plan_items(inv, state, [request.clone()])) {
+        row.reason = "Cannot establish exact review scope"
+        return
+    }
+    row.eligible = true
+    plans.insert(row.path.clone(), request)
+}
+
+priv const CLEAN_CHECKS: u64 = 6
+
+@inline
+priv fn check_page(mut list: CleanList, state: str, before: (u64, str) -> bool fails E) -> bool
+    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, E } {
+    let checked: u64 = 0
+    let group = ""
+    let count: u64 = 0
+    for row in mut list.report.entries {
+        if row.group != group { group = row.group.clone(); count = 0 }
+        if count >= CLEAN_CHECKS { continue }
+        count += 1
+        checked += 1
+        if !before(checked, row.relative)? { return false }
+        check_candidate(list.inv, state, mut row, mut list.plans)
+    }
+    true
+}
+
+priv fn find_cleanup(root: str, exclude: Option<std.sys.FileId>, detectors: Vec<Detector>, progress: WalkProgress, workers: Workers, at: std.time.Timestamp) -> (Inventory, Vec<Candidate>)
+    needs { BulkInfo, std.tasks.Tasks, BundleInfo, CloneInfo, CatalogInfo, std.os.Libc } fails { std.sys.IoError } {
+    let totals = RootTotals {}
+    let shared = std.sync.Mutex.new(ScanState {})
+    let result = try discover(root, exclude, detectors, mut totals, workers, progress, shared, at)
+    let files = std.sync.Mutex.into_inner(move shared).candidates
+    let scanned = match move result { .Ok(value) => value, .Err(e) => fail e }
+    (scanned, files)
+}
+
+priv fn cleanup_rows(move scanned: Inventory, move files: Vec<Candidate>) -> CleanList
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let inv = review_inventory(move scanned)?
+    for item in inv.findings {
+        if item.rule.kind is .Build | .Dependencies | .Environment | .Cache {
+            files.push(Candidate { path: std.path.join(inv.root, item.path), kind: "project",
+                allocated_bytes: item.allocated_bytes, logical_bytes: item.logical_bytes })
+        }
+    }
+    clean_list(move inv, move files)
+}
+
+priv fn clean_report(root: str, state: str, json: bool) -> u8
+    needs { BulkInfo, std.tasks.Tasks, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let (inv, files) = find_cleanup(root, excluded_state(root, state)?, configured_detectors(root)?, WalkProgress { cleaning: true }, usage_workers(), std.sys.Clock.wall())?
+    let list = cleanup_rows(move inv, move files)?
+    let _ = check_page(mut list, state) { _, _ => true }?
+    let report = list.report
+    if json { std.sys.Stdio.write_out("${std.json.encode(report)}\n")? }
+    else {
+        std.sys.Stdio.write_out("Clean · read only · ${visible(root)}\n${report.entries.len()} candidates · allocated estimate · blocks may be shared · recoverable space unknown\n")?
+        if report.entries.is_empty() { std.sys.Stdio.write_out("No cleanup candidates found here. Try drift usage for a size breakdown.\n")? }
+        for row in report.entries {
+            let status = if !row.checked { "Unchecked" } else if row.eligible { "Eligible" } else { "Blocked" }
+            std.sys.Stdio.write_out("${row.group}  ${measured_text(row.allocated_bytes)}  ${visible(row.path)}\n  $status · ${visible(row.reason)}\n")?
+        }
+        for path in report.skipped { std.sys.Stdio.write_out("Partial · skipped ${visible(path)}\n")? }
+    }
+    if report.complete { 0 } else { 2 }
+}
+
+priv fn same_mark(row: Candidate, plan: Preview) -> bool {
+    row.path == plan.target && row.kind == plan.category && row.keeper == plan.keeper
+}
+
+priv fn check_scope(kind: str, complete: bool) -> bool {
+    kind != "project" || complete
+}
+
+priv fn mark_candidate(mut basket: Vec<ReviewedItem>, inv: Inventory, row: Candidate, request: ReviewedItem) -> bool {
+    row.checked && row.eligible && check_scope(row.kind, inv.complete) &&
+        same_mark(row, request.plan) && add_selection(mut basket, inv, request)
+}

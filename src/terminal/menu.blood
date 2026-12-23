@@ -10,6 +10,11 @@ priv fn option(label: str, hint: str) -> Choice { Choice { label: label.clone(),
 // One keyboard convention for navigation, review lists and short reports.
 priv fn choose(title: str, context: str, entries: Vec<Choice>, start: u64, volume: Option<Reading>) -> Option<u64>
     needs { std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    choose_menu(title, context, entries, start, volume, false)?
+}
+
+priv fn choose_menu(title: str, context: str, entries: Vec<Choice>, start: u64, volume: Option<Reading>, numbered: bool) -> Option<u64>
+    needs { std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
     let result: Option<u64> = .None
     let cursor = if start < entries.len() { start } else { 0 }
     with_terminal() { mut host, mut out =>
@@ -31,7 +36,7 @@ priv fn choose(title: str, context: str, entries: Vec<Choice>, start: u64, volum
                 }
                 tint(mut out, .Dim, fit(" $context", w))
                 divider(mut out, w)
-                let room = h - 8
+                let room = if numbered && h >= 12 { h - 7 } else { h - 8 }
                 let top = if cursor < room { 0 } else { cursor + 1 - room }
                 if entries.is_empty() { tint(mut out, .Dim, " No matching items"); newline(mut out) }
                 for i in top..std.num.min(top + room, entries.len()) {
@@ -39,20 +44,25 @@ priv fn choose(title: str, context: str, entries: Vec<Choice>, start: u64, volum
                     let selected = i == cursor
                     tint(mut out, .Mint, if selected { " › " } else { "   " })
                     let wide = w >= 68 && !row.hint.is_empty()
-                    let label = if wide { std.num.min(38, w / 2) } else { w - 4 }
-                    tint(mut out, if selected { .Mint } else { .Bold }, fit(visible(row.label), label))
-                    if wide { tint(mut out, if selected { .Plain } else { .Dim }, fit(visible(row.hint), w - label - 4)) }
+                    let label = if wide && numbered { 18u64 } else if wide { std.num.min(38, w - 48) } else { w - 4 }
+                    let text = if numbered { "${i + 1}.  ${row.label}" } else { row.label.clone() }
+                    tint(mut out, if selected { .Mint } else { .Bold }, fit(visible(text), label))
+                    if wide { put(mut out, " "); tint(mut out, if selected { .Plain } else { .Dim }, fit(visible(row.hint), w - label - 5)) }
                     newline(mut out)
                 }
-                out.y = h - 3
+                if !numbered { out.y = h - 3 } else { divider(mut out, w) }
                 if cursor < entries.len() && w < 68 { tint(mut out, .Dim, fit(visible(entries[cursor].hint), w)) }
                 newline(mut out)
-                tint(mut out, .Dim, if w >= 51 { " ↑↓ move   Enter open   Esc back   q quit" } else { " ↑↓ move  Enter open  q quit" })
+                tint(mut out, .Dim, if numbered && w < 45 { " 1–5 open  Enter select  q quit" } else if numbered { " 1–5 open   ↑↓ move   Enter select   q quit" } else if w >= 51 { " ↑↓ move   Enter open   Esc back   q quit" } else { " ↑↓ move  Enter open  q quit" })
                 if entries.len() > room && w > 60 { tint(mut out, .Blue, "   ${cursor + 1}/${entries.len()}") }
             }
             present(mut host, mut out)?
             let .Some(key) = next_key(mut host, mut out, false) else { continue }
             if key == 'q' || key == 27 || key == CANCEL_KEY || key == terminal.KEY_BACKSPACE { break }
+            if numbered && w >= 32 && h >= 9 {
+                if key >= '1' && key <= '5' { result = .Some((key - '1').to_u64()); break }
+                if key == 'm' || key == 'M' { result = .Some(4); break }
+            }
             if key == 'k' && cursor > 0 { cursor -= 1 }
             if key == 'j' && cursor + 1 < entries.len() { cursor += 1 }
             if key == 'g' { cursor = 0 }

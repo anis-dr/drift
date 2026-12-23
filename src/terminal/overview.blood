@@ -93,10 +93,14 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
     needs { BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO }
     fails { std.sys.IoError } {
     let sections: Vec<Choice> = [
-        option("Scan", "Find large items and project dependencies"),
-        option("Explore", "Browse folders by size"),
-        option("Clean Up", "Guided review of files, apps and projects"),
-        option("Applications", "Versions, shared storage and possible leftovers"),
+        option("Clean", "Find cleanup candidates and review selections"),
+        option("Analyze", "Explore files and folders by size"),
+        option("Apps", "Inspect applications and related storage"),
+        option("Projects", "Review ignored caches and dependencies"),
+        option("More", "Storage, downloads, duplicates and settings"),
+    ]
+    let more: Vec<Choice> = [
+        option("Storage", "Scan by project and source"),
         option("Duplicates", "Opt in to compare local file contents"),
         option("Large & Old Files", "100 MiB or 90 days since modification"),
         option("Downloads", "Identify archives and downloaded files"),
@@ -126,13 +130,17 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
             let labels: Vec<str> = []
             for section in sections { labels.push(section.label.clone()) }
             let data = Overview { locations: roots.clone(), unavailable: locations.unavailable.clone(), capacity, sections: labels }
-            let body = if json { std.json.encode(data) } else { "drift   $title\n$context\n${std.text.join(data.sections, "  ·  ")}\nRun drift scan to measure storage." }
+            let body = if json { std.json.encode(data) } else { "drift   $title\n$context\n${std.text.join(data.sections, "  ·  ")}\nRun drift clean --dry-run to see candidates or drift usage to browse sizes." }
             std.sys.Stdio.write_out("$body\n")?
             return 0
         }
-        let .Some(i) = choose(title, context, sections, cursor, meter)? else { return 0 }
+        let .Some(i) = choose_menu(title, context, sections, cursor, meter, true)? else { return 0 }
         cursor = i
-        let section = sections[i].label
+        let section = sections[i].label.clone()
+        if section == "More" {
+            let .Some(tool) = choose("More", context, more, 0, .None)? else { continue }
+            section = more[tool].label.clone()
+        }
         if section == "Settings" { configure() catch { e => read_panel("Settings unavailable", [visible(e.path)])? }; continue }
         if section == "Receipts" { read_panel("Receipts", activity_lines(activity_records(state)?))?; continue }
         if roots.is_empty() { read_panel(section, ["No saved location is available. Review Settings."])?; continue }
@@ -143,7 +151,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
             }
             continue
         }
-        if section == "Applications" {
+        if section == "Apps" {
             let _ = applications(app_locations(roots, defaults && preferences()?.locations.is_empty()), state, false, locations.unavailable) catch { e => { read_panel("Applications unavailable", [visible(e.path)])?; 1u8 } }
             continue
         }
@@ -151,15 +159,15 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         root = std.sys.Fs.resolve(selected)?
         let _ = try {
             match section {
-                "Scan" => {
+                "Storage" => {
                     let focus = StorageFocus {}
                     let options = Discovery { logical: false, docker: false, detectors: .None }
                     if scan_overview(root, state, options, mut focus)? is .Some(inv) {
                         browse_storage(inv, focus.logical, state, focus)?
                     }
                 },
-                "Explore" => { let _ = usage(root, false, false, false)? },
-                "Clean Up" => { let _ = cleanup_guide(root, state, defaults && preferences()?.locations.is_empty(), false, locations.unavailable, roots)? },
+                "Analyze" => { let _ = usage(root, false, false, false)? },
+                "Clean" | "Projects" => { let _ = clean_browser(root, state, locations, section == "Projects")? },
                 "Downloads" => {
                     let dir = if defaults && preferences()?.locations.is_empty() { std.path.join(root, "Downloads") } else { root.clone() }
                     let _ = review_files([dir], state, "downloads", all_files(), false)?

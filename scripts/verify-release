@@ -11,6 +11,17 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "test_clean.Clean.test_discovery_matches_targeted_preview",
+    "test_clean.Clean.test_empty_partial_and_project_scope",
+    "test_clean.Clean.test_sparse_selection_keeps_allocated_size",
+    "test_clean.Clean.test_narrow_lazy_marks_and_blocked_focus",
+    "test_clean.Clean.test_worker_replay_keeps_one_charge",
+    "test_clean.Clean.test_duplicate_action_cannot_reuse_personal_mark",
+    "test_everyday.Everyday.test_home_and_direct_clean_show_blocked_installer",
+    "test_permanent.Permanent.test_mixed_guided_review_and_deselect",
+    "test_permanent.Permanent.test_switched_location_loads_its_project_inventory",
+    "test_permanent.Permanent.test_saved_locations_share_review_without_sharing_eligibility",
+    "test_provider.Provider.test_guided_local_and_provider_actions_have_distinct_consent",
     "test_verification.Verification.test_proof_completion",
     "test_verification.Verification.test_case_completion",
     "test_verification.Verification.test_matrix_completion",

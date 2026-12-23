@@ -46,7 +46,7 @@ priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detect
     let raw = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }
     if dataless(raw) { fail std.sys.io(.Invalid, "Root is online only") }
     let meta = std.sys.stat_meta(raw)
-    let plan = ScanPlan { bulk: workers.bulk, mode: .Inventory, adaptive: workers.adaptive, detectors: detectors.clone(), exclude: state }
+    let plan = ScanPlan { bulk: workers.bulk, mode: .Inventory, clean_root: if progress.cleaning { root.clone() } else { "" }, adaptive: workers.adaptive, detectors: detectors.clone(), exclude: state }
     let walk = branch_walk(plan, false)
     walk.account.track_set = totals.combine
     let _ = walk.visited.insert(observed_key(meta))
@@ -59,6 +59,10 @@ priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detect
         let _ = walk.visited.insert(observed_key(meta))
         progress.spare.store(0, .Relaxed)
         let _ = scan_folder(dir, "", "", meta, Scope {}, mut walk, plan, shared, progress)?
+    }
+    // Only publish file candidates from the final, reconciled traversal.
+    if progress.cleaning {
+        shared.with { mut slot => slot.candidates = std.mem.take(mut walk.output.candidates) }
     }
     walk.skipped.sort()
     walk.output.boundaries.sort_by { a, b => std.text.cmp(a.path, b.path) }

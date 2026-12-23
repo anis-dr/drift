@@ -68,29 +68,32 @@ class Everyday(unittest.TestCase):
         rules = json.loads(self.cli("settings", "--json"))["protected"]
         self.assertEqual([r["path"] for r in rules], [str(self.root)])
 
-    def test_guided_cleanup_is_shared_and_review_only(self):
+    def test_home_and_direct_clean_show_blocked_installer(self):
         self.env["DRIFT_ROOT"] = str(self.root)
         path = self.root / "gift.dmg"
         path.write_bytes(b"hello")
-        steps = json.loads(self.cli("clean", "--json"))
-        self.assertEqual([s["label"] for s in steps if not s["review_only"]], [])
-        self.assertIn("Downloads", self.cli("clean"))
-        self.assertFalse(self.state.exists())
+        data = json.loads(self.cli("clean", "--json"))
+        self.assertTrue(data["read_only"])
+        row, = data["entries"]
+        self.assertFalse(row["eligible"])
+        self.assertIn(row["reason"], self.cli("clean"))
         for args in [(), ("clean",)]:
             view = Terminal(self, self.env, BINARY, *args)
-            view()
             if not args:
-                view(b"jj\r", until="Downloads")
-            view(b"\r", until="Review only")
-            view(b"\r", until="gift.dmg")
-            view(b"\r", until="Finder")
-            view(b"q", until="gift.dmg")
-            view(b"q", until="offline copies")
-            view(b"q", until="Downloads")
+                menu = view()
+                self.assertIn("› 1.  Clean", menu)
+                self.assertNotIn("Installers", menu)
+            page = view(b"\r" if not args else b"", until="v review")
+            self.assertIn("gift.dmg", page)
+            self.assertIn("Blocked", page)
+            self.assertIn("verified Downloads", page)
+            view(b" \r", until="Blocked · no action")
+            view(b"\r", until="0 selected")
             if not args:
-                view(b"q", until="Explore")
+                view(b"q", until="Analyze")
             view(b"q")
         self.assertEqual(path.read_bytes(), b"hello")
+        self.assertFalse(self.state.exists())
 
     def test_media_is_metadata_only(self):
         for name in ["x.heic", "x.cr3", "Exports/x.mov", "Recordings/x.m4a", "a.pages",
@@ -119,11 +122,12 @@ class Everyday(unittest.TestCase):
         drive.rmdir()
         view = Terminal(self, self.env, BINARY)
         self.assertIn("1 unavailable", view())
-        view(b"jjj\r", until="Partial")
+        view(b"3", until="Partial")
         view(b"s", until="Offline")
-        view(b"q", until="Explore")
+        view(b"q", until="Analyze")
         view.resize(30, 8, "Enlarge")
-        view.resize(100, 32)
+        view.resize(100, 32, "More")
+        view(b"5", until="› Storage")
         view(b"G", until="› Settings")
         view(b"\r", until="Add location")
         view(b"G", until="› /")
@@ -133,7 +137,7 @@ class Everyday(unittest.TestCase):
         view(b"j\r", until="Enter save")
         view(b"\x1b[200~" + os.fsencode(self.root) + b"\x1b[201~\r", until="Protected")
         self.assertEqual(json.loads(self.cli("settings", "--json"))["protected"][0]["path"], str(self.root))
-        view(b"q", until="Explore")
+        view(b"q", until="Analyze")
         view(b"q")
 
     def test_scan_from_home_and_return(self):
@@ -141,8 +145,11 @@ class Everyday(unittest.TestCase):
         (self.root / "sample.dmg").write_bytes(b"binary")
         view = Terminal(self, self.env, BINARY)
         view()
-        self.assertIn("allocated", view(b"\r", until="Recoverable space unknown"))
-        view(b"q", until="Explore")
+        view(b"m", until="› Storage")
+        page = view(b"\r", until="Recoverable space unknown")
+        self.assertIn("allocated", page)
+        self.assertNotIn("ASSESSMENT", page)
+        view(b"q", until="Analyze")
         self.assertFalse(self.state.exists())
         view(b"q")
 

@@ -1,0 +1,84 @@
+namespace drift
+
+// Project mode, coverage, target/action/keeper identity, checked status,
+// both eligibility decisions and live member presence vary independently.
+priv fn expect_clean_mark(i: u64) -> i64 {
+    let scope = i % 4 != 3
+    let same = (i / 4) % 8 == 0
+    flag(same) + 2 * flag(scope && same && i < 32)
+}
+
+priv fn observe_clean_mark(i: u64, ignore_scope: bool) -> i64 {
+    let kind = if bit(i, 1) { "project" } else { "duplicate" }
+    let inv = Inventory { root: "/root", timestamp: "", complete: !bit(i, 2) }
+    let row = Candidate { path: "/root/item", kind: kind.clone(), logical_bytes: 4,
+        keeper: if bit(i, 1) { "" } else { "/root/other" }, checked: !bit(i, 32), eligible: !bit(i, 64) }
+    let item = Finding { path: "item", rule: keep("test", "fixture"), modified_ns: 1, logical_bytes: 4 }
+    let plan = Preview { target: if bit(i, 4) { "/root/elsewhere" } else { row.path.clone() },
+        category: if bit(i, 8) { "personal" } else { kind.clone() },
+        keeper: if bit(i, 16) { "/root/replaced" } else { row.keeper.clone() },
+        eligible: !bit(i, 128), reason: "fixture" }
+    if !bit(i, 256) {
+        plan.members.push(Member { path: plan.target.clone(), device: 1, inode: 2, parent: 3,
+                                  bytes: 4, changed: 1, modified: 1, directory: false })
+    }
+    let same = if ignore_scope { row.path == plan.target } else { same_mark(row, plan) }
+    let basket: Vec<ReviewedItem> = []
+    let added = mark_candidate(mut basket, inv, row, ReviewedItem { item, plan })
+    flag(same) + 2 * flag(added && basket.len() == 1)
+}
+
+test "exhaustive cleanup marks require checked scope action and keeper" {
+    assert prove_cases(.CleanMark, 512) == 513
+    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .CleanMark, count: 512 })
+    let graph = sp.try_explore(.{ name: "mark identity" })
+    graph.verdict.assert_proved()
+    let broken = CaseAdapter { domain: .CleanMark, ignore_scope: true }
+    let rejected = sp.try_conform(graph.space, mut broken, .{ name: "mark by path alone" })
+    assert match rejected {
+        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 1,
+        _ => false,
+    }
+}
+
+// Two independently measured targets. The four values encode unavailable,
+// zero blocks, one sparse allocation and the largest representable count.
+priv fn expect_clean_size(i: u64) -> i64 {
+    let a = i % 4
+    let b = i / 4
+    if a == 0 && b == 0 { return 0 }
+    if a == 0 || b == 0 { return 1 }
+    if a == 3 || b == 3 { return if a == 1 || b == 1 { 5 } else { 2 } }
+    if a == 2 && b == 2 { return 6 }
+    if a == 2 || b == 2 { return 4 }
+    3
+}
+
+priv fn observe_clean_size(i: u64) -> i64 {
+    let items: Vec<ReviewedItem> = []
+    let blocks: Vec<Option<i64>> = [.None, .Some(0), .Some(4096), .Some(std.i64.MAX)]
+    for n in [i % 4, i / 4] {
+        let item = Finding { path: "test", rule: keep("test", "fixture"), modified_ns: 0,
+                             logical_bytes: 1073741824, allocated_bytes: blocks[n] }
+        let plan = Preview { target: "/test", logical_bytes: item.logical_bytes, reason: "test" }
+        items.push(ReviewedItem { item, plan })
+    }
+    let size = selection_size(items)
+    if size.logical != .Some(2147483648) { return -1 }
+    let label = selection_label(size, items.len())
+    if size.allocated.is_none() {
+        if label == "allocation mixed (1/2 known)" { return 1 }
+        if label != "allocation unknown" { return -1 }
+        return if size.measured == 0 { 0 } else { 2 }
+    }
+    if !label.ends_with(" allocated") { return -1 }
+    if size.allocated == .Some(0) { return 3 }
+    if size.allocated == .Some(4096) { return 4 }
+    if size.allocated == .Some(std.i64.MAX) { return 5 }
+    if size.allocated == .Some(8192) { return 6 }
+    -1
+}
+
+test "exhaustive cleanup totals keep sparse mixed and missing allocations separate" {
+    assert prove_cases(.CleanSize, 16) == 17
+}

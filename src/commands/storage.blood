@@ -46,8 +46,7 @@ priv fn storage(command: Action, root: str, state: str) -> u8
         return clean(inv, request, state)?
     }
     if command is .Purge { output } {
-        let basket: Vec<ReviewedItem> = []
-        return purge(project_inventory(root, state)?, state, output.json, false, mut basket)?
+        return purge(project_inventory(root, state)?, state, output.json)?
     }
     let .Discover { discovery, output } = command else { fail std.sys.io(.Invalid, root) }
     if !output.json && interactive() {

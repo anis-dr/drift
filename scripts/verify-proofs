@@ -10,6 +10,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "drift.exhaustive cleanup totals keep sparse mixed and missing allocations separate",
+    "drift.exhaustive cleanup marks require checked scope action and keeper",
     "drift.exhaustive inventory classification and package fingerprints survive worker order",
     "drift.inventory rejects package fingerprints in worker arrival order",
     "drift.exhaustive ordered inventory replay preserves depth coverage and hard link ownership",

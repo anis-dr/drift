@@ -22,6 +22,32 @@ priv fn personal_location(path: str, large: bool) -> bool {
         lower.contains("/movies/") || lower.contains("/pictures/") || lower.contains("/desktop/")))
 }
 
+// The same path and suffix checks prioritize the short discovery pass.
+// Actual eligibility still requires age, activity and the full live review.
+priv fn junk_cost(folder: str, lower: str, home: str, age: i64) -> (str, str) {
+    let ext = std.path.extension(lower) ?? ""
+    let cost = ""
+    let app = "VLC"
+    if folder == "$home/Library/Caches/org.videolan.vlc" && lower.ends_with(".cache") {
+        cost = "VLC cache. Regeneration may require a network connection."
+    }
+    if folder == "$home/Library/Logs/VLC" && ext == "log" && age >= 30 * DAY {
+        cost = "VLC log over 30 days old. Diagnostic history will be lost."
+    }
+    if folder == "$home/Library/Caches/org.videolan.vlc/tmp" && ext == "tmp" && age >= 7 * DAY {
+        cost = "VLC temporary file over 7 days old. Offline content may need downloading again."
+    }
+    if folder == "$home/Library/Caches/Google/Chrome/Default/Cache/Cache_Data" && lower.starts_with("f_") && ext.is_empty() {
+        app = "Google Chrome"
+        cost = "Chrome network cache. Offline pages may need downloading again."
+    }
+    (app, cost)
+}
+
+priv fn installer_location(path: str) -> bool {
+    personal_location(path, true) && (path.contains("/Downloads/") || path.contains("/Desktop/"))
+}
+
 priv fn file_reason(path: str, entry: Member, kind: str, home: str) -> str
     needs { RemovalIO, CatalogInfo, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.os.Errno, std.sys.IoError } {
     if entry.directory || (kind != "junk" && protected_path(path)) { return "" }
@@ -30,8 +56,7 @@ priv fn file_reason(path: str, entry: Member, kind: str, home: str) -> str
     let ext = std.path.extension(lower) ?? ""
     let type_name = catalog_kind(ext)
     if lower.starts_with(".") { return "" }
-    let installer = kind == "installer" && personal_location(path, true) &&
-        (path.contains("/Downloads/") || path.contains("/Desktop/"))
+    let installer = kind == "installer" && installer_location(path)
     if installer && ext == "pkg" && RemovalIO.installer(path, entry.device, entry.inode, entry.bytes, 0, "") == 1 {
         return "Flat macOS package with installer metadata. Keep a copy for offline installation."
     }
@@ -56,21 +81,7 @@ priv fn file_reason(path: str, entry: Member, kind: str, home: str) -> str
     }
     if kind != "junk" || entry.modified == 0 || entry.modified > std.sys.Clock.wall().ns.to_u64() { return "" }
     let age = std.sys.Clock.wall().ns - entry.modified.to_i64()
-    let cost = ""
-    let app = "VLC"
-    if pair.before == "$home/Library/Caches/org.videolan.vlc" && lower.ends_with(".cache") {
-        cost = "VLC cache. Regeneration may require a network connection."
-    }
-    if pair.before == "$home/Library/Logs/VLC" && ext == "log" && age >= 30 * DAY {
-        cost = "VLC log over 30 days old. Diagnostic history will be lost."
-    }
-    if pair.before == "$home/Library/Caches/org.videolan.vlc/tmp" && ext == "tmp" && age >= 7 * DAY {
-        cost = "VLC temporary file over 7 days old. Offline content may need downloading again."
-    }
-    if pair.before == "$home/Library/Caches/Google/Chrome/Default/Cache/Cache_Data" && lower.starts_with("f_") && ext.is_empty() {
-        app = "Google Chrome"
-        cost = "Chrome network cache. Offline pages may need downloading again."
-    }
+    let (app, cost) = junk_cost(pair.before, lower, home, age)
     if cost.is_empty() || lower.starts_with(".") { return "" }
     let active = tool_output("/usr/bin/pgrep", ["-x", app], ["PATH=/usr/bin:/bin"], "/")?
     if active.status != .Code(1) || !active.stderr.is_empty() { return "" }
@@ -154,6 +165,8 @@ priv fn qualify(root: str, state: str, detectors: Vec<Detector>, item: Finding, 
         let .Some(home) = std.sys.home_dir() else { return }
         let reason = file_reason(path, entry, kind, std.sys.Fs.resolve(home)?)?
         if reason.is_empty() {
+            if kind == "junk" { plan.reason = "Requires a supported VLC or Chrome file, sufficient age and an inactive app." }
+            if kind == "personal" { plan.reason = "Only recognized media and documents in supported personal folders qualify." }
             if kind == "installer" { plan.reason = "Review only · need a verified Downloads or Desktop installer and no attached disk images for DMG." }
             return
         }

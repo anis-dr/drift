@@ -188,12 +188,14 @@ class Provider(unittest.TestCase):
             binary = package / "drift"
             view = Terminal(self, env, binary, "clean", rows=42)
             view(until="0 selected")
-            for index, keys in [(1, b"gj\r"), (2, b"gjjjjjj\r")]:
-                view(keys, until="Choose an item")
-                view(b"j\r", until="Nothing selected")
-                view(b"\r", until="Add to selection")
-                view(b"j\r", until=f"{index} selected")
-            view(b"G\r", until="Final review")
+            view(b" ", until="1 selected")
+            view(b"m", until="Remove Local Download")
+            self.assertIn("supported", view(b"j\r", until="v review"))
+            page = view(b" ", until="2 selected")
+            self.assertIn("allocation mixed (1/2 known)", page)
+            review = view(b"v", until="Final review")
+            self.assertIn("allocation mixed (1/2 known)", review)
+            self.assertIn("allocation unknown", review)
             prompt = view(b"j\r", until="Type DELETE")
             self.assertNotIn("supported", prompt)
             phrase = re.search(r"Type (DELETE \d+)", prompt)[1]
@@ -203,7 +205,6 @@ class Provider(unittest.TestCase):
             self.assertFalse(local.exists())
             phrase = re.search(r"Type (REMOVE DOWNLOAD \d+)", prompt)[1]
             view(phrase.encode() + b"\r", until="download removed")
-            view(b"q", until="0 selected")
             view(b"q")
             self.assertEqual(original.read_text(), "synced")
             receipts = json.loads(subprocess.check_output([binary, "receipts", "--json"], env=env))

@@ -65,12 +65,16 @@ priv fn run(options: Invocation) -> u8
     if command is .Status { output } { return capacity_status(root_arg, output.json)? }
     if command is .Receipts { output } { return activity(state, output.json)? }
     if command is .Clean { request } && request.target.is_none() {
-        if request.apply || request.keep.is_some() || request.kind.is_some() { return 1 }
-        if request.output.json || !interactive() { return cleanup_guide(root_arg, state, false, request.output.json, [], [])? }
+        if request.output.json || request.dry_run || !interactive() {
+            let roots = active_roots(root_arg, default_root)?
+            if roots.len() != 1 { fail std.sys.io(.Invalid, "Choose one saved location with --root DIR") }
+            if !(std.sys.Fs.lstat(roots[0])?.kind is .Dir) { fail std.sys.io(.NotDir, roots[0]) }
+            return clean_report(std.sys.Fs.resolve(roots[0])?, state, request.output.json)?
+        }
         let locations = home_locations(root_arg, default_root)?
         if locations.available.is_empty() { fail std.sys.io(.Invalid, "No available locations · review Settings") }
         let .Some(selected) = choose_root(locations.available)? else { return 0 }
-        return cleanup_guide(selected, state, default_root && preferences()?.locations.is_empty(), false, locations.unavailable, locations.available)?
+        return clean_browser(selected, state, locations, false)?
     }
     if command is .Discover { discovery, output } {
         let roots = active_roots(root_arg, default_root)?

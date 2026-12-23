@@ -29,7 +29,7 @@ python3 tests/contracts.py
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 32 individually registered critical cases against the exported
+3. Run the 43 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests and [gate regressions](tests/test_verification.py).
@@ -77,13 +77,34 @@ The final answer includes the completeness status and ownership of bytes.
 | --- | --- | --- | --- |
 | 1. Scheduling cannot change results | `scan_folder`, `publish`, `collect_usage`, `rank_inventory` | [Parallel charges](proofs/traversal_tests.blood), [delivery prefixes](proofs/accounting_tests.blood), [inventory joins](proofs/inventory_tests.blood) | Differential runs with 1/2/4/8 limits. [Worker probes](tests/test_usage_workers.py) measure overlap under a dominant branch and late ownership changes. Actual concurrency depends on pool width and load. |
 | 2. All traversal modes apply the same rules | `bulk_entries`, `scan_range`, `discover`, `combine_root` | [Ordered replay](proofs/replay_tests.blood), [directory joins](proofs/accounting_tests.blood), [locations](proofs/locations_tests.blood) | [Interrupted batches](tests/test_bulk.py), scalar restarts, missing fields, repeated directories, hard links and [multiple locations](tests/test_on_demand.py). Real device changes use injected metadata. |
-| 3. Logical lengths and allocation follow documented ownership | `combine_root`, `collect_usage`, listing and mark accounting | [Storage](proofs/allocation_tests.blood), [Explore](proofs/accounting_tests.blood), [marks](proofs/selection_tests.blood) | [APFS clones](tests/test_clones.py), resource forks, sparse files, hard links and [metric changes](tests/test_allocation.py). Partial extent overlap and recoverable space are unknown. |
-| 4. Gaps remain visible and cannot authorize project cleanup | `scan_folder`, `discover`, `project_inventory`, Storage and Explore terminal loops | [Depth and skipped paths](proofs/replay_tests.blood), [incomplete selection](proofs/selection_tests.blood), [eligibility](proofs/cleanup_tests.blood) | Seeded permission denials, exit 2, injected cloud and mount evidence, PTY cancellation and a moved directory. A changing tree has no atomic observation guarantee. |
+| 3. Logical lengths and allocation follow documented ownership | `combine_root`, `collect_usage`, listing and mark accounting, `selection_size` | [Selection totals](proofs/clean_mark_tests.blood), [Storage](proofs/allocation_tests.blood), [Analyze](proofs/accounting_tests.blood), [marks](proofs/selection_tests.blood) | [APFS clones](tests/test_clones.py), resource forks, sparse files, hard links and [metric changes](tests/test_allocation.py). Partial extent overlap and recoverable space are unknown. |
+| 4. Gaps remain visible and cannot authorize project cleanup | `scan_folder`, `discover`, `project_inventory`, Storage and Analyze terminal loops | [Depth and skipped paths](proofs/replay_tests.blood), [incomplete selection](proofs/selection_tests.blood), [eligibility](proofs/cleanup_tests.blood) | Seeded permission denials, exit 2, injected cloud and mount evidence, PTY cancellation and a moved directory. A changing tree has no atomic observation guarantee. |
 | 5. Classification and signatures are independent of order | `enter`, `leave`, `emit_item`, `review_evidence` | [Classification](proofs/inventory_tests.blood), [attribution](proofs/attribution_tests.blood), [detectors](proofs/isolation_tests.blood), [app hints](proofs/leftovers_tests.blood) | Reversed package names, real [Git worktrees](tests/test_worktrees.py) and misleading markers. The Python oracle implements a documented subset of detector inputs. A matching fingerprint is only a hint. |
 | 6. Only an approved, unchanged, eligible target can be acted on | `ready_for_review`, `scoped_approval`, `commit_batch`, `journal_item`, native claim or provider call | [Scoped approval](proofs/approval_tests.blood), [locked review](proofs/authority_tests.blood), [interleavings](proofs/interleavings_tests.blood), [journal](proofs/permanent_tests.blood) and evidence models below | [CLI](tests/test_on_demand.py), [durability](tests/test_permanent.py), [claim race](tests/test_entry.py), [provider doubles](tests/test_provider.py). The caller obtains human authorization. A phrase alone cannot establish intent. |
-| 7. Text, JSON and TUI use the same policy | `clean`, `purge`, `review_selection`, terminal review and locked recheck | [Consent](proofs/cleanup_tests.blood), [groups](proofs/group_consent_tests.blood), [quiet selection](proofs/review_tests.blood), [protection](proofs/protection_tests.blood) | Compare project reason and eligibility in text, JSON, purge and PTY, then exercise stale scope and refusals. Terminal rendering and every possible combination of UI events remain outside the model. |
+| 7. Text, JSON and TUI use the same policy | `check_candidate`, `mark_candidate`, `clean`, `purge`, `review_selection`, terminal review and locked recheck | [Clean marks](proofs/clean_mark_tests.blood), [Consent](proofs/cleanup_tests.blood), [groups](proofs/group_consent_tests.blood), [quiet selection](proofs/review_tests.blood), [protection](proofs/protection_tests.blood) | Compare project reason and eligibility in text, JSON, purge and PTY, then exercise stale scope and refusals. Terminal rendering and every possible combination of UI events remain outside the model. |
 
-### Explore focus during a scan
+### Clean discovery and selection
+
+[Discovery cases](tests/test_clean.py) compare dry-run, JSON, exact preview
+and terminal results on isolated roots. Candidates come from the final
+inventory walk. A replay discards provisional rows. The tests check linked
+paths across both metadata modes and 1/2/4/8 workers. Only the first
+six rows per group get automatic checks. Enter and Space
+share the same on-demand check. Only Space requests a mark.
+
+The mark model varies project mode, coverage, path, category, keeper,
+checked status, both eligibility decisions and member presence. It checks
+`same_mark` and `mark_candidate` with an empty selection and requires a
+counterexample when comparing paths alone. The size model combines two
+logical GiB files with independent unknown, zero, 4 KiB or maximum signed
+allocations. An overflow or a missing measurement leaves the aggregate
+unknown. The PTY fixtures exercise sparse and mixed selections, conflicting
+actions, partial projects, narrow screens, review, cancellation, independent
+confirmations and actual outcomes on disposable files and a provider double.
+These models assume fixed measurements. They cover neither concurrent file
+changes nor physical space recovered.
+
+### Analyze focus during a scan
 
 For invariant 1, `usage_loop` resolves the focused name after reranking,
 delivery and filtering, before dispatching the next key. Two required
@@ -129,13 +150,15 @@ must also trip the negative controls below.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 31 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 33 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
 
 | Finite model | Reachable states | Edges | Exploration | Conformance |
 | --- | ---: | ---: | --- | --- |
+| [Clean mark identity and eligibility](proofs/clean_mark_tests.blood) | 513 | 512 | Proved | Proved |
+| [Clean allocation totals](proofs/clean_mark_tests.blood) | 17 | 16 | Proved | Proved |
 | [Cleanup consent and eligibility](proofs/cleanup_tests.blood) | 1,025 | 1,024 | Proved | Proved |
 | [Permanent journal and crashes](proofs/permanent_tests.blood) | 12 | 96 | Proved | Proved |
 | [Scope, prefix outcomes and space observations](proofs/permanent_tests.blood) | 6,145 | 6,144 | Proved | Proved |
@@ -163,7 +186,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Ordered replay and coverage](proofs/replay_tests.blood) | 97 | 96 | Proved | Proved |
 | [Scoped approval and expiry](proofs/approval_tests.blood) | 4,097 | 4,096 | Proved | Proved |
 
-The 26 positive graphs include [one-step tables](proofs/cases_tests.blood)
+The 28 positive graphs include [one-step tables](proofs/cases_tests.blood)
 with a distinct terminal point for each finite input. Five additional
 named tests and controls within positive tests require counterexamples
 for unsorted signatures, lost gaps, wrong ownership, changed approval,

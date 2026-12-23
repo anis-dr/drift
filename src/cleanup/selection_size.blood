@@ -1,0 +1,35 @@
+namespace drift
+
+// Allocation comes from discovery. Missing measurements never contribute
+// logical bytes to an allocated total. An estimate cannot predict free space.
+@derive(Copy)
+priv struct SelectionSize {
+    allocated: Option<i64> = .Some(0)
+    logical: Option<i64> = .Some(0)
+    measured: u64 = 0
+}
+
+priv fn add_measurement(sum: Option<i64>, value: Option<i64>) -> Option<i64> {
+    if sum is .Some(a) && value is .Some(b) && b >= 0 && b <= std.i64.MAX - a { return .Some(a + b) }
+    .None
+}
+
+priv fn selection_size(items: Vec<ReviewedItem>) -> SelectionSize {
+    let size = SelectionSize {}
+    for m in items {
+        let bytes = m.item.allocated_bytes
+        if bytes.is_some() { size.measured += 1 }
+        size.allocated = add_measurement(size.allocated, bytes)
+        size.logical = add_measurement(size.logical, .Some(m.plan.logical_bytes))
+    }
+    size
+}
+
+priv fn allocation_label(bytes: Option<i64>) -> str {
+    if bytes is .Some(n) { "${readable(n, false)} allocated" } else { "allocation unknown" }
+}
+
+priv fn selection_label(size: SelectionSize, count: u64) -> str {
+    if size.measured > 0 && size.measured < count { return "allocation mixed (${size.measured}/$count known)" }
+    allocation_label(size.allocated)
+}

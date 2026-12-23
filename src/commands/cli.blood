@@ -56,7 +56,7 @@ priv enum Action {
     Protect { rule: RuleRequest },
     @cli.Command(help: "Review artifacts by project, worktree or repository. Tab changes grouping. Piped and JSON output only preview.")
     Purge { output: Output },
-    @cli.Command(help: "Clean Up · review by location, preview an exact path or confirm a reviewed action. Permanent deletion has no undo.")
+    @cli.Command(help: "Find cleanup candidates or preview an exact path. Use --dry-run for a read-only report. Permanent deletion has no undo.")
     Clean { request: Cleanup },
 }
 
@@ -79,6 +79,8 @@ priv struct Cleanup {
     kind: Option<str>,
     @cli.Command(help: "Exact relative path of the independent duplicate to keep")
     keep: Option<str>,
+    @cli.Command(help: "Report candidates without entering selection or allowing changes")
+    dry_run: bool,
     @cli.Command(help: "Confirm on a terminal or use --json --confirm with the exact preview phrase")
     apply: bool,
     @cli.Command(value_name: "PHRASE", help: "Exact phrase from the eligible JSON preview. Requires --apply --json")
@@ -177,6 +179,10 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
             }
         },
         .Clean { request } => {
+            if request.dry_run && request.apply { fail cli.refuse("error: --dry-run cannot be used with --apply") }
+            if request.target.is_none() && (request.kind.is_some() || request.keep.is_some()) {
+                fail cli.refuse("error: --kind and --keep require an exact path")
+            }
             if request.confirm.is_some() != (request.apply && request.output.json) {
                 fail cli.refuse("error: use --apply --json --confirm PHRASE together for noninteractive deletion")
             }
