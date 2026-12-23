@@ -1,0 +1,102 @@
+namespace drift
+
+@repr(C)
+@derive(Copy)
+priv struct BulkRow {
+    raw: std.sys.CStat = std.sys.CStat { words: [0; 18] }
+    values: [u64; 6] = [0; 6]
+    start: u32 = 0
+    length: u32 = 0
+    kind: u32 = 0
+    // 0 needs a no-follow lookup, 1 has stat, 2 also has clone metadata.
+    available: u32 = 0
+}
+
+priv shareable extern service BulkInfo {
+    fn read(fd: i32, mut buffer: [u8], mut rows: [BulkRow]) -> i32 = "drift_bulk"
+}
+
+@derive(Copy)
+priv struct BulkObservation {
+    raw: Option<std.sys.CStat> = .None
+    info: Option<Sharing> = .None
+}
+
+priv struct BulkListing {
+    entries: Vec<std.sys.DirEntry> = []
+    slots: Vec<u64> = []
+    observations: Vec<BulkObservation> = []
+}
+
+priv fn bulk_observation(listing: BulkListing, index: u64) -> BulkObservation {
+    if listing.slots.is_empty() || listing.slots[index] == 0 { return BulkObservation {} }
+    listing.observations[listing.slots[index] - 1]
+}
+
+priv fn bulk_file(row: BulkRow) -> BulkObservation {
+    let found = BulkObservation { raw: .Some(row.raw) }
+    let blocks = std.sys.stat_blocks(row.raw)
+    if blocks == 0 {
+        found.info = .Some(Sharing { uncertain: false })
+    } else if row.available == 2 {
+        let meta = std.sys.stat_meta(row.raw)
+        let size = Charge { logical: meta.len.to_i64(), allocated: blocks * 512 }
+        found.info = .Some(sharing(row.values, meta.inode, size))
+    }
+    found
+}
+
+priv struct BulkName {
+    entry: std.sys.DirEntry
+    slot: u64
+}
+
+// Keep the existing sorted name list. Bound the extra file observations
+// retained by each live directory and sort only names and small indices.
+priv fn read_bulk(dir: std.os.DirFd, limit: u64) -> Option<BulkListing> needs { BulkInfo, std.os.Libc } {
+    // Never mix getattrlistbulk and getdirentries on the same cursor, even
+    // when an unsupported filesystem fails partway through enumeration.
+    let cursor = dir.open_dir_at_nofollow(".") catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move cursor)
+    let bytes: u64 = 16384
+    let buffer = std.bytes.Bytes.zeroed(bytes)
+    let rows = Vec.filled(160, BulkRow {})
+    let names: Vec<BulkName> = []
+    let result = BulkListing {}
+    loop {
+        let count = BulkInfo.read(cursor.raw_fd(), mut buffer.slice_mut(0, bytes), mut rows.view_of_mut())
+        if count < 0 || count.to_u64() > limit - names.len() { return .None }
+        if count == 0 { break }
+        for i in 0..count.to_u64() {
+            let row = rows[i]
+            let start = row.start.to_u64()
+            let name = buffer.to_str_range(start, start + row.length.to_u64()) catch { std.Malformed { .. } => return .None }
+            let kind: std.sys.FileKind = match row.kind {
+                1 => .File, 2 => .Dir, 3 => .Symlink, _ => .Other,
+            }
+            let slot: u64 = 0
+            if row.available != 0 {
+                result.observations.push(bulk_file(row))
+                slot = result.observations.len()
+            }
+            names.push(BulkName { entry: std.sys.DirEntry { name, kind }, slot })
+        }
+    }
+    names.sort_by { a, b => std.text.cmp(a.entry.name, b.entry.name) }
+    result.entries.reserve(names.len())
+    result.slots.reserve(names.len())
+    for item in move names {
+        result.slots.push(item.slot)
+        result.entries.push(move item.entry)
+    }
+    .Some(move result)
+}
+
+priv fn bulk_entries(dir: std.os.DirFd) -> BulkListing
+    needs { BulkInfo, std.os.Libc } fails { std.os.Errno } {
+    // At most 65,536 observations and indices per open directory.
+    if read_bulk(dir, 65536) is .Some(listing) { return move listing }
+    let entries = dir.list_dir()?
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    BulkListing { entries }
+}

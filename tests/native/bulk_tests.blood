@@ -1,0 +1,45 @@
+namespace drift
+
+test "bulk batches preserve sorted no-follow metadata, links and clone measurements" {
+    provide { std.sys.Host, std.os.Libc, BulkInfo, CloneInfo } {
+        let tmp = std.test.TempDir.with_prefix("drift-bulk")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let path = tmp.path()
+        let dir = std.os.DirFd.open_dir_nofollow(path)?
+        defer std.os.DirFd.close_quiet(move dir)
+        assert bulk_entries(dir)?.entries.is_empty()
+        std.sys.Fs.make_dir_all("$path/folder")?
+        std.sys.Fs.symlink("folder", "$path/symlink")?
+        std.sys.write_text("$path/empty", "")?
+        for n in 0..135 {
+            std.sys.write_text("$path/long name across multiple batches $n", "file $n")?
+        }
+        dir.link_at_bytes("long name across multiple batches 5", dir, "alias", 0)?
+        // Refuse a partial listing after at least one full batch.
+        assert read_bulk(dir, 125).is_none()
+        let listing = bulk_entries(dir)?
+        let expected = dir.list_dir()?
+        expected.sort_by { a, b => std.text.cmp(a.name, b.name) }
+        assert expected.len() == 139
+        assert listing.entries == expected
+        for i in 0..expected.len() {
+            let entry = expected[i]
+            let found = bulk_observation(listing, i)
+            if !(entry.kind is .File) {
+                assert found.raw.is_none() && found.info.is_none()
+                continue
+            }
+            let .Some(raw) = found.raw else { assert false; return }
+            let actual = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW)?
+            let meta = std.sys.stat_meta(actual)
+            assert std.sys.stat_meta(raw) == meta
+            assert std.sys.stat_blocks(raw) == std.sys.stat_blocks(actual)
+            assert std.sys.stat_flags(raw) == std.sys.stat_flags(actual)
+            assert std.sys.stat_nlink(raw) == std.sys.stat_nlink(actual)
+            let size = Charge { logical: meta.len.to_i64(), allocated: std.sys.stat_blocks(actual) * 512 }
+            let scalar = file_sharing(dir.raw_fd(), entry.name, meta.inode, size)
+            let .Some(info) = found.info else { assert false; return }
+            assert info.shared == scalar.shared && info.uncertain == scalar.uncertain && info.stream == scalar.stream
+        }
+    }
+}
