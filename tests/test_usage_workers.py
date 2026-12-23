@@ -20,7 +20,24 @@ PROBE = r"""
 #include <string.h>
 #include <unistd.h>
 
-static _Atomic int active, peak;
+static _Atomic int active, peak, released;
+
+// Hold a real input read across the next 24 ms refresh. On Backspace,
+// let the outstanding folder finish while the child is still on screen.
+static ssize_t focus_read(int fd, void *buf, size_t size) {
+    ssize_t n = read(fd, buf, size);
+    const char *signal = getenv("FOCUS_PROBE");
+    if (n > 0 && signal && isatty(fd)) {
+        unsigned char key = *(unsigned char *)buf;
+        if (key == 'a' || key == 127) {
+            if (key == 127) released = 1;
+            usleep(key == 127 ? 250000 : 60000);
+            if (close(open(signal, O_CREAT | O_EXCL | O_WRONLY, 0600))) abort();
+        }
+    }
+    return n;
+}
+
 static int probe(int fd, const char *name, struct stat *s, int flags) {
     int rc = fstatat(fd, name, s, flags);
     if (rc || strncmp(name, "fixture-", 8)) return rc;
@@ -34,7 +51,7 @@ static int probe(int fd, const char *name, struct stat *s, int flags) {
     if (!strncmp(name, "fixture-wait", 12)) {
         int n = ++active, old = peak;
         while (old < n && !atomic_compare_exchange_weak(&peak, &old, n)) {}
-        usleep(20000);
+        if (!released) usleep(20000);
         --active;
     }
     return rc;
@@ -43,7 +60,9 @@ __attribute__((destructor)) static void report(void) {
     if (getenv("REPORT_WORKERS")) fprintf(stderr, "peak=%d active=%d\n", peak, active);
 }
 __attribute__((used, section("__DATA,__interpose")))
-static const struct { void *replacement, *original; } hook = { (void *)probe, (void *)fstatat };
+static const struct { void *replacement, *original; } hooks[] = {
+    { (void *)probe, (void *)fstatat }, { (void *)focus_read, (void *)read }
+};
 """
 
 
@@ -179,6 +198,46 @@ class UsageWorkers(unittest.TestCase):
         view(b"\x1b", until="› quick/")
         done = view(until="Recoverable space unknown")
         self.assertLess(done.index("slow/"), done.index("› quick/"))
+        view(b"q")
+
+    def test_filtered_metric_refresh_marks_same_name(self):
+        self.slow_tree(320)
+        marker = self.home / "metric-read"
+        self.env["FOCUS_PROBE"] = str(marker)
+        # Allocated A,X,B,C becomes logical A,B,C,X. Filtered position 1
+        # refers to B in both views, but the old raw index 2 now names C.
+        for name, blocks, mib in (("hit-A", 32, 128), ("X", 16, 0),
+                                  ("hit-B", 8, 64), ("hit-C", 4, 32)):
+            with (self.root / name).open("wb") as f:
+                f.write(os.urandom(4096 * blocks))
+                if mib:
+                    f.truncate(1024**2 * mib)
+        view = self.browser("usage")
+        first = view(until="5 entries")
+        self.assertIn("Scanning", first)
+        self.assertLess(first.index("X "), first.index("hit-B"))
+        view(b"/hit\rj", until="› hit-B")
+        marked = view(b"a ", until="1 selected")
+        self.assertTrue(marker.exists())
+        self.assertIn("Scanning", marked)
+        self.assertNotIn("slow/", marked)
+        self.assertIn("›●hit-B", marked)
+        self.assertIn("1 selected · 64 MiB logical", marked)
+        view(b"q")
+
+    def test_return_during_delivery_marks_same_child(self):
+        self.slow_tree(320)
+        marker = self.home / "return-read"
+        self.env["FOCUS_PROBE"] = str(marker)
+        view = self.browser("usage")
+        self.assertIn("Scanning", view(until="› quick/"))
+        self.assertIn("Scanning", view(b"\r", until="› ready"))
+        marked = view(b"\x7f ", until="1 selected")
+        self.assertTrue(marker.exists())
+        self.assertIn("slow/", marked)
+        self.assertIn("›●quick/", marked)
+        self.assertIn("1 selected · 4 KiB", marked)
+        self.assertIn("› ready", view(b"\r", until="› ready"))
         view(b"q")
 
     def test_live_early_drill_filter_resize_and_cancel(self):

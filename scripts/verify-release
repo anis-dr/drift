@@ -32,6 +32,8 @@ REQUIRED = {
     "test_entry.Entry.test_claim_checks_replacement_survivor_and_failed_return",
     "test_usage_workers.UsageWorkers.test_partial_oracle_across_lanes",
     "test_usage_workers.UsageWorkers.test_live_filter_and_late_focus",
+    "test_usage_workers.UsageWorkers.test_filtered_metric_refresh_marks_same_name",
+    "test_usage_workers.UsageWorkers.test_return_during_delivery_marks_same_child",
     "test_usage_workers.UsageWorkers.test_storage_live_inspection_cannot_preview_or_persist_a_cancelled_scan",
     "test_usage_workers.UsageWorkers.test_late_shared_owner_preserves_focused_name_and_marks",
     "test_usage_workers.UsageWorkers.test_directory_moved_between_branches_is_refused",

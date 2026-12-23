@@ -34,6 +34,10 @@ Drift 3.3 launch used current filesystem evidence. No earlier listing
 was displayed. Machine-specific reports and raw terminal or JSON captures
 are kept separately from source.
 
+These timings predate the subsequent Explore focus fix for metric changes
+and parent navigation. The fix was checked with terminal regressions.
+The large fixtures were not timed again.
+
 ## Initial runs
 
 Times are seconds unless marked otherwise. Values in parentheses are

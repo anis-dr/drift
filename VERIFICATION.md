@@ -29,7 +29,7 @@ python3 tests/contracts.py
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 30 individually registered critical cases against the exported
+3. Run the 32 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests and [gate regressions](tests/test_verification.py).
@@ -82,6 +82,17 @@ The final answer includes the completeness status and ownership of bytes.
 | 5. Classification and signatures are independent of order | `enter`, `leave`, `emit_item`, `review_evidence` | [Classification](proofs/inventory_tests.blood), [attribution](proofs/attribution_tests.blood), [detectors](proofs/isolation_tests.blood), [app hints](proofs/leftovers_tests.blood) | Reversed package names, real [Git worktrees](tests/test_worktrees.py) and misleading markers. The Python oracle implements a documented subset of detector inputs. A matching fingerprint is only a hint. |
 | 6. Only an approved, unchanged, eligible target can be acted on | `ready_for_review`, `scoped_approval`, `commit_batch`, `journal_item`, native claim or provider call | [Scoped approval](proofs/approval_tests.blood), [locked review](proofs/authority_tests.blood), [interleavings](proofs/interleavings_tests.blood), [journal](proofs/permanent_tests.blood) and evidence models below | [CLI](tests/test_on_demand.py), [durability](tests/test_permanent.py), [claim race](tests/test_entry.py), [provider doubles](tests/test_provider.py). The caller obtains human authorization. A phrase alone cannot establish intent. |
 | 7. Text, JSON and TUI use the same policy | `clean`, `purge`, `review_selection`, terminal review and locked recheck | [Consent](proofs/cleanup_tests.blood), [groups](proofs/group_consent_tests.blood), [quiet selection](proofs/review_tests.blood), [protection](proofs/protection_tests.blood) | Compare project reason and eligibility in text, JSON, purge and PTY, then exercise stale scope and refusals. Terminal rendering and every possible combination of UI events remain outside the model. |
+
+### Explore focus during a scan
+
+For invariant 1, `usage_loop` resolves the focused name after reranking,
+delivery and filtering, before dispatching the next key. Two required
+[terminal cases](tests/test_usage_workers.py) hold an input read across a
+refresh. One changes the size metric with a filtered row selected. The
+other lets a larger sibling finish as the user returns to the parent.
+Each sends Space with the transition and checks the marked name and size.
+These tests exercise real terminal input and rendering. They do not
+exhaust every timing or key sequence.
 
 ## Differential tests
 

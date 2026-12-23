@@ -220,21 +220,27 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
     let filtered = ""
     let matched_folder = std.u64.MAX
     let matched_logical = logical
+    let anchor = ""
     let update: u64 = 0
-    rank_usage(mut tree.folders[loc.folder], logical)
     loop {
-        let anchor = ""
+        // Match indices belong to one folder, ranking and query. Navigation
+        // and metric changes carry a name across both ranking and delivery.
+        let rerank = matched_folder != loc.folder || matched_logical != loc.logical
+        let rebuild = rerank || filtered != ui.query
+        if rerank { rank_usage(mut tree.folders[loc.folder], loc.logical) }
         if tree.measured.is_empty() && host.now() >= update {
-            if loc.folder == 0 && matched_folder == 0 && loc.cursor < matches.len() && filtered == ui.query {
+            if loc.folder == 0 && !rebuild && loc.cursor < matches.len() {
                 anchor = tree.folders[0].entries[matches[loc.cursor]].name.clone()
             }
             let finished = progress.done.load(.Acquire)
             if finished && tree.folders[0].entries.is_empty() && !buffer_keys(mut host, mut out, host.now() + 1000000, ui.typing) { return false }
             if pending_cancel(out, ui.typing) { return false }
             let first = tree.folders.len()
-            if collect_usage(inbox, mut tree, mut pages, .Some(loc.logical))? {
+            // While inside a child, merge into the root in its existing order.
+            let root_metric = if trail.is_empty() { loc.logical } else { trail[0].logical }
+            if collect_usage(inbox, mut tree, mut pages, .Some(root_metric))? {
                 for i in first..tree.folders.len() { indices.insert(tree.folders[i].path.clone(), i) }
-                if loc.folder == 0 { matched_folder = std.u64.MAX }
+                if loc.folder == 0 { rebuild = true }
             }
             if finished {
                 tree.skipped.sort()
@@ -243,20 +249,20 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
             update = host.now() + 24000000
         }
         let entries = tree.folders[loc.folder].entries
-        let query = ui.query.clone()
-        if matched_folder != loc.folder || matched_logical != loc.logical || filtered != query {
+        if rebuild {
             matches = []
             matched_folder = loc.folder
             matched_logical = loc.logical
-            filtered = query.clone()
+            filtered = ui.query.clone()
+            loc.cursor = 0
             for i in 0..entries.len() {
-                if query.is_empty() || search_match(entries[i].name, query) {
-                    if loc.folder == 0 && entries[i].name == anchor { loc.cursor = matches.len() }
+                if search_match(entries[i].name, filtered) {
+                    if entries[i].name == anchor { loc.cursor = matches.len() }
                     matches.push(i)
                 }
             }
         }
-        if loc.cursor >= matches.len() { loc.cursor = 0 }
+        anchor = ""
         let waiting = tree.measured.is_empty() && entries.is_empty() && loc.folder == 0 && !ui.typing && ui.query.is_empty()
         let limit = if waiting {
             scanning(mut out, root, progress.visited.load(.Relaxed))
@@ -305,14 +311,8 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
         if key == 'j' && loc.cursor + 1 < count { loc.cursor += 1 }
         else if key == 'k' && loc.cursor > 0 { loc.cursor -= 1 }
         else if key == 'a' {
-            let name = if count > 0 { entries[matches[loc.cursor]].name.clone() } else { "" }
+            if count > 0 { anchor = entries[matches[loc.cursor]].name.clone() }
             loc.logical = !loc.logical
-            rank_usage(mut tree.folders[loc.folder], loc.logical)
-            let rank: u64 = 0
-            for item in tree.folders[loc.folder].entries {
-                if item.name == name { loc.cursor = rank; break }
-                if search_match(item.name, query) { rank += 1 }
-            }
             continue
         } else if key == 127 || key == 27 {
             if !ui.query.is_empty() { ui.query = ""; loc.cursor = 0; continue }
@@ -321,23 +321,13 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
                 if !open_page(mut host, mut out, mut tree, mut pages, parent, mut ui, progress)? { return false }
                 if !ui.detail.is_empty() {
                     loc = Location { folder: 0, logical: loc.logical }
-                    rank_usage(mut tree.folders[0], loc.logical)
                     trail = []
                     continue
                 }
-                let from = tree.folders[loc.folder].path.clone()
+                anchor = std.path.file_name(tree.folders[loc.folder].path) ?? ""
                 let metric = loc.logical
                 loc = trail.pop() ?? loc
-                // The parent may have been reloaded or reranked by a
-                // background delivery while the child was on screen.
                 loc.logical = metric
-                rank_usage(mut tree.folders[loc.folder], metric)
-                for i in 0..tree.folders[loc.folder].entries.len() {
-                    if std.path.join(tree.folders[loc.folder].path, tree.folders[loc.folder].entries[i].name) == from {
-                        loc.cursor = i
-                        break
-                    }
-                }
             } else if key == 27 { return false }
             continue
         } else if count > 0 {
@@ -349,11 +339,9 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
                 let .Some(child) = indices.lookup(path) else { continue }
                 if !open_page(mut host, mut out, mut tree, mut pages, child, mut ui, progress)? { return false }
                 if !ui.detail.is_empty() { continue }
-                loc.cursor = matches[loc.cursor]
                 ui.query = ""
                 trail.push(loc)
                 loc = Location { folder: child, logical: loc.logical }
-                rank_usage(mut tree.folders[child], loc.logical)
                 continue
             }
         }
