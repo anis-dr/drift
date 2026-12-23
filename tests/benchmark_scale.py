@@ -12,7 +12,8 @@ first unchanged, then with 4 KiB appended to 1% of entries in adjacent leaves.
 --repeat-candidate repeats only the new Drift. Every run checks the JSON or
 visible page against the fixture. Lengths are restored afterward, but mtimes
 change. The eight-entry sharing case has only an unchanged repeat. Mole runs
-initial Explore trials only.
+initial Explore trials only. --compare-stat adds the same candidate with
+DRIFT_METADATA=stat to isolate directory enumeration costs.
 
 Inspect report.json and adjacent raw transcripts together. Times are seconds from
 launch to receipt of the first usable fresh row or complete fresh page, or to
@@ -138,6 +139,8 @@ def options():
     parser.add_argument("--baseline", type=Path, help="preserved 5131fa7 executable")
     parser.add_argument("--drift", type=Path, default=shutil.which("drift"))
     parser.add_argument("--mole", type=Path, help="optional analyze-go executable for comparable Explore runs")
+    parser.add_argument("--compare-stat", action="store_true",
+                        help="interleave the same candidate with per-entry metadata reads")
     parser.add_argument("--trials", type=int, default=1)
     parser.add_argument("--warmups", type=int, default=0)
     parser.add_argument("--timeout", type=float, default=600)
@@ -440,6 +443,8 @@ def measure(argv, home, root, tree, timeout, run, raw):
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", usage.ROWS, usage.COLS, 0, 0))
         screen = usage.Screen()
         env = usage.environment(home, root)
+        if run["variant"] == "stat":
+            env["DRIFT_METADATA"] = "stat"
         observer = time.process_time()
         start = time.monotonic()
         proc = subprocess.Popen(argv, cwd=home, env=env, start_new_session=True,
@@ -523,6 +528,8 @@ def summary(runs):
 def schedule(args, kind):
     for mode in dict.fromkeys(args.mode or MODES):
         variants = (["baseline"] if args.baseline else []) + ["drift"]
+        if args.compare_stat:
+            variants.append("stat")
         if args.mole and kind != "sharing" and mode.startswith("usage"):
             variants.append("mole")
         for trial in range(1 - args.warmups, args.trials + 1):
@@ -570,7 +577,7 @@ def series(args, report, binary, root, mode, trial, variant):
     with tempfile.TemporaryDirectory(dir=TMP) as temp:
         home = Path(temp)
         launch("initial", tree)
-        if (args.repeat and variant != "mole") or (args.repeat_candidate and variant == "drift"):
+        if (args.repeat and variant != "mole") or (args.repeat_candidate and variant in ("drift", "stat")):
             launch("unchanged", tree)
             if tree["kind"] != "sharing":
                 with changed(root, tree) as expected:
@@ -601,7 +608,7 @@ def benchmark(args, base):
         save(args.output, report)
         try:
             plan = list(schedule(args, kind))
-            binaries = {v: getattr(args, v).resolve() for _, _, v in plan}
+            binaries = {v: (args.drift if v == "stat" else getattr(args, v)).resolve() for _, _, v in plan}
             for variant, binary in binaries.items():
                 if variant == "mole":
                     if binary.name != "analyze-go":

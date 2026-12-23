@@ -36,12 +36,17 @@ class Scale(unittest.TestCase):
         self.assertEqual(list(bench.batches("direct", 100000)), [(Path("."), 100000, 1)])
 
     def test_schedule_and_stats(self):
-        args = SimpleNamespace(mode=None, baseline=True, mole=True, trials=2, warmups=1)
+        args = SimpleNamespace(compare_stat=False, mode=None, baseline=True, mole=True, trials=2, warmups=1)
         plan = list(bench.schedule(args, "skew"))
         self.assertEqual(len(plan), 30)
         self.assertEqual([v for m, t, v in plan if t == 1 and m == "usage-json"], ["drift", "mole", "baseline"])
         self.assertFalse(any(m.startswith("scan") and v == "mole" for m, _, v in plan))
         self.assertFalse(any(v == "mole" for _, _, v in bench.schedule(args, "sharing")))
+        args.compare_stat = True
+        paired = list(bench.schedule(args, "direct"))
+        self.assertEqual(sum(v == "stat" for _, _, v in paired), 12)
+        self.assertEqual([v for m, t, v in paired if m == "scan-pty" and t == 1],
+                         ["drift", "stat", "baseline"])
         runs = [dict(mode=m, variant=v, trial=t, phase="initial", fresh_s=t or 999) for m, t, v in plan]
         for metrics in bench.summary(runs).values():
             self.assertEqual(metrics["fresh_s"], dict(n=2, median=1.5, min=1, max=2))
@@ -83,7 +88,7 @@ class Scale(unittest.TestCase):
         bench.prepare(self.base, "original", 216)
         tree = bench.inventory(self.root, "original", 216)
         report = dict(tree=tree, runs=[])
-        args = SimpleNamespace(output=self.base, timeout=1, mode=None, warmups=0, trials=1, baseline=True, mole=True)
+        args = SimpleNamespace(compare_stat=False, output=self.base, timeout=1, mode=None, warmups=0, trials=1, baseline=True, mole=True)
 
         def measure(argv, home, root, expected, timeout, run, raw):
             self.assertEqual(expected["allocated_bytes"], bench.inventory(root, "original", 216)["allocated_bytes"])

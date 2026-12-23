@@ -93,7 +93,7 @@ def environment(home, root, variant=None):
 
 def validate_drift_totals(data, root, command, logical_bytes, allocated_bytes=None):
     # 5131fa7 marks fresh Explore results cached=false. On-demand Drift omits
-    # that field. Only Explore reports completeness at the root level.
+    # that field. The older Storage report omits root completeness.
     if not (data["root"] == str(root) and data["metric"] == "allocated" and data["skipped"] == []
             and data.get("cached", False) is False and data.get("complete", command == "scan") is True
             and data["logical_bytes"] == logical_bytes

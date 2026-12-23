@@ -1,158 +1,250 @@
-# Time to a usable disk usage listing
+# Drift 3.3 on-demand benchmarks
 
-How long after launching each analyzer can someone see a folder with a correct size and start navigating? Compare Drift Explore (`drift usage`) with the Go analyzer that `mo analyze` launches. This measures both interactive programs on one generated local tree, excluding menu navigation and the Mole shell launcher.
+On this Mac the 10-million-entry tree took **29.12 s** to finish in
+Storage and **30.69 s** in Explore. The first usable rows arrived in
+**0.32 s** and **0.14 s** respectively. The earlier Drift build took
+187.08 s and 134.84 s to finish. Mole Analyze took 56.96 s on Explore's
+workload. These large-tree results are single observations.
 
-## Run on macOS
+The gains cost memory. Peak resident memory on the large Storage TUI rose
+from 9.53 to 44.17 MiB. Explore used 23.06 MiB versus 18.30 MiB before.
+Both used more process CPU in these terminal runs. Two workloads also
+show slower results with the default settings. The worker and flat-folder
+comparisons below isolate those cases.
 
-Use Python 3.10+ and release binaries. Check `uptime`, `sysctl -n hw.logicalcpu` and Activity Monitor first. Wait for builds, tests, indexing and other heavy jobs to finish. Keep the machine on the same power settings throughout. Use a new output directory outside version control.
+## Environment and evidence
 
-```bash
-python3 tests/test_benchmark_usage.py
-python3 tests/benchmark_usage.py --smoke --output /private/tmp/usage-smoke
-python3 tests/benchmark_usage.py --output /private/tmp/usage-results
-```
+Measured 23 December 2026 on macOS 27.0.1, arm64, 10 logical cores, APFS,
+140 columns × 32 rows, Blood 0.0.19 release builds. One-minute system load
+at launch ranged from 6.1 to 56.4. The benchmark commands ran sequentially.
+The machine was shared and worker counts adapt to load. Variability is
+especially visible between repeat scans. Do not extrapolate ratios across
+layouts or treat a single run as a speed guarantee.
 
-The smoke check uses 192 files, one warmup and one trial per side per mode. It exits zero on success and deliberately leaves `valid` false. The ordinary run warms up each side once, then runs five serial Drift/Mole pairs, first in a PTY and then independently in JSON mode. Trial 0 is always excluded from statistics.
-
-For the release comparison, keep a copy of the old executable before rebuilding. Pass it as `--baseline` to include the old binary, the new default, each of the four explicit worker limits and Mole. Runs are serial. The first variant rotates by one position each round. The matrix defaults to 1,000 batches. The optional `--drilldown` phase adds separate interactive Drift launches after the JSON phase.
-
-```bash
-python3 tests/benchmark_usage.py --baseline /private/tmp/drift-before --drift ./drift \
-  --batches 1000 --trials 5 --timeout 120 --drilldown --output /private/tmp/usage-matrix
-```
-
-- The defaults are `drift` from PATH and `/opt/homebrew/opt/mole/libexec/bin/analyze-go`. Override with `--drift PATH` and `--mole PATH`. Supply `--mole-version VERSION` for a binary outside the Homebrew Cellar. The script reads Drift's version and records SHA-256 digests of both executables.
-- `--batches 100` generates 19,200 files in 1,806 directories with 173,670,400 allocated bytes. Each batch adds a branch under each of six top-level groups, with one to three more directory levels and 32 files per branch. Random payloads occupy 4–24 KiB per file. The shape and sizes repeat across invocations. File contents vary.
-- Choose 1–4,096 batches, `--trials` of at least 5 and a per-process `--timeout` in seconds (default 120, maximum 3,600). The preflight budgets 32 KiB per file plus an 8 GiB reserve. The script rechecks the reserve during creation. Larger scales can take substantial time and space to create and remove.
-- There is no scan path argument. The script passes the absolute generated root under `/private/tmp` to both applications. Each launch gets a new disposable working directory, HOME, temp, XDG and Drift state paths, and a minimal environment. Only the generated tree is shared. This tests fresh application state with warm filesystem caches. It does not flush macOS caches or sandbox arbitrary executables. Use trusted binaries.
-
-## What the clock measures
-
-The monotonic clock starts just before process creation. Fixture generation, inventory, terminal setup and evidence writes are outside the clock. The PTY is 140 columns by 32 rows. Measurements use receipt of output bytes, so scheduling, terminal buffering and the observer's processing of earlier frames can affect them.
-
-| Field | Event |
+| Executable | SHA-256 |
 | --- | --- |
-| `progress_s` | First observed measuring or scanning message. Absent if no such frame was observed. |
-| `usable_s` | First screen with the requested path, selection cursor, quit control and at least one expected folder showing a percentage and correctly rounded size. A spinner or a list of pending names cannot qualify. |
-| `listing_s` | All six expected rows and the total match, with no scan in progress. The ordinary PTY run then sends `q` and allows five seconds for exit. |
-| `exit_s` | Process exit including shutdown. In a separate piped invocation this measures completion of `drift usage --json ROOT` or `analyze-go --json ROOT`. |
-| `drilldown_s` | In separate Drift runs, elapsed time from sending Enter on `archives/` until its path, total, entry count and first page of correctly sized rows match. |
-| `listing_rss_bytes`, `drilldown_rss_bytes` | Resident memory from macOS `ps` immediately before Enter and after validating the child page. Sampling happens outside the Enter interval. |
-| `cpu_s`, `peak_rss_bytes` | User plus system CPU time and macOS peak resident bytes from `wait4` through process exit. These include shutdown and are not samples at the first row. |
+| Drift 3.0.0, 5131fa7 | `f582999bd389913843457a4dc04d7bbe1c400cecead8d894da935cc6b7b84685` |
+| Drift 3.3.0, production source at 695c4cb | `2acaa1ea09e7180fe65a2ab169f02cdf0ae1cfc581c3fc40879a3841f9f4dec5` |
+| Mole 1.74.0, analyze-go | `5cc3b65b30ff41930eb3f6736dad71e427fad424da2713496a93e1e10f7bf042` |
 
-Drift shows binary units and Mole shows decimal units. Screen checks allow one-decimal rounding. The reader handles the cursor movements and frame endings observed with Drift 3.0.0 and Mole 1.74.0. A changed UI may require updating the parser. Inspect a raw transcript if detection times out. A visible cursor is a proxy for interactivity. Only the separate drilldown phase enters a folder. The [PTY tests](tests/test_usage_workers.py) also exercise actual navigation before the root finishes.
+Seven reports cover 310 measured program launches including 20 warmups.
+All passed fixture validation with zero failures and timeouts. Rechecking
+the trees after each run confirmed the expected layout and sizes. Every
+Drift 3.3 launch used current filesystem evidence. No earlier listing
+was displayed. Machine-specific reports and raw terminal or JSON captures
+are kept separately from source.
 
-The harness independently counts files and directories and checks file allocation before and after the runs. JSON must match the root, all directory names, exact per-group bytes and total bytes. Drift must report a fresh complete allocated scan, matching logical sizes and no skips. Mole must report a complete directory scan with complete entries and the exact file count. Drift JSON has no recursive file count. These checks verify results, not the number of filesystem calls made internally. JSON and PTY are different operations. Interactive Drift retains directory summaries and sharing evidence for later navigation. JSON can discard nested listings.
+## Initial runs
 
-## Interpret the evidence
+Times are seconds unless marked otherwise. Values in parentheses are
+minimum–maximum around the median. CPU and RSS pairs are terminal first,
+JSON second. A dash indicates a measurement that does not apply.
+`scan` is Storage and `usage` is Explore. Mole has no matching Storage
+classification pass. Repeated trials rotate the launch order.
 
-Keep `report.json` and the adjacent `.raw` transcripts together. Each run records its arguments, load averages, timestamps relative to launch, status and resource usage. The first failure or timeout stops the sequence and suppresses the summary. Inspect raw terminal bytes with a viewer that escapes control characters. Check `valid`, `failures`, `timeouts` and the final inventory comparison before using any results.
+### 210,006 entries · two trials
 
-Lead with the median and range of `usable_s` for both sides, trial count, scale and versions. Report the full listing and JSON completion separately. Compare CPU seconds to elapsed seconds and logical core count as a utilization check. Check the Python observer’s own `observer_cpu_s` for saturation. Profile a separate, unreported run with Activity Monitor or Instruments. Tie any proposed limiter to measured stacks or I/O evidence. Treat the verdict as inconclusive if work differs, a side is untuned, load interferes or the limiter is unknown. A gap within run-to-run variation shows no measurable difference.
+| Work | Build | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON | Quit ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| scan | 3.0 | 1.564 (1.473–1.655) | 1.564 (1.473–1.655) | 1.462 (1.446–1.479) | 1.38 / 1.31 | 9.26 / 8.78 | 1.6 |
+| scan | 3.3 | 0.310 (0.249–0.371) | 0.732 (0.673–0.791) | 0.664 (0.664–0.664) | 2.78 / 2.74 | 13.34 / 12.62 | 1.0 |
+| usage | 3.0 | 0.222 (0.178–0.267) | 0.749 (0.716–0.782) | 0.615 (0.546–0.683) | 3.64 / 3.33 | 26.56 / 11.27 | 6.4 |
+| usage | 3.3 | 0.219 (0.206–0.233) | 1.202 (0.885–1.518) | 1.035 (1.017–1.054) | 2.44 / 2.47 | 25.02 / 10.68 | 4.6 |
+| usage | Mole | 1.526 (1.408–1.643) | 1.761 (1.662–1.859) | 0.981 (0.896–1.065) | 7.18 / 4.23 | 24.66 / 20.63 | 20.0 |
 
-This fixture exercises nested, populated local folders. It excludes permissions failures, cloud placeholders, duplicate links, clones, mounted volumes and repeated application-cache hits. It cannot establish the cause of a wait at 20,454,824 inspected entries or predict home-directory latency. For a code change, repeat the same settings with each release build and keep both sets of evidence.
+### 1 million entries · one trial
 
-## Explore release comparison on 23 December 2026
+| Work | Build | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON | Quit ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| scan | 3.0 | 8.483 | 8.483 | 15.385 | 7.17 / 8.48 | 8.83 / 8.28 | 2.2 |
+| scan | 3.3 | 0.083 | 2.548 | 2.273 | 9.75 / 8.62 | 15.59 / 14.61 | 1.1 |
+| usage | 3.0 | 0.078 | 16.169 | 8.209 | 9.75 / 7.52 | 11.89 / 10.78 | 1.0 |
+| usage | 3.3 | 0.070 | 2.330 | 2.610 | 9.66 / 10.79 | 18.20 / 14.94 | 2.4 |
+| usage | Mole | 5.481 | 5.481 | 5.379 | 37.47 / 29.94 | 24.33 / 22.66 | 17.8 |
 
-Both Drift 3.0.0 release builds and Homebrew Mole 1.74.0 ran on the same 10-core Apple silicon Mac with macOS 27.0.1. The preserved executable came from `f05b58b` and the new build from `9e7d20e`. The two Drift SHA-256 prefixes were `b66f49a1b9df17ef` and `1cb8865ca28a3df4`. Mole’s was `5cc3b65b30ff4193`.
+### 10 million entries · one trial
 
-The matrix above ran against 192,000 files in 18,006 directories. Logical and allocated totals both equaled 1,736,704,000 bytes. All 120 launches passed, including 20 warmups, with zero failures or timeouts. The final inventory matched. Each cell gives the median and range of five timed trials.
+| Work | Build | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON | Quit ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| scan | 3.0 | 187.080 | 187.080 | 176.506 | 87.18 / 89.45 | 9.53 / 9.27 | 1.0 |
+| scan | 3.3 | 0.323 | 29.120 | 33.932 | 108.79 / 43.11 | 44.17 / 25.69 | 2.7 |
+| usage | 3.0 | 1.616 | 134.837 | 146.393 | 94.60 / 97.24 | 18.30 / 15.50 | 2.8 |
+| usage | 3.3 | 0.143 | 30.693 | 32.492 | 129.97 / 41.37 | 23.06 / 17.44 | 2.5 |
+| usage | Mole | 56.964 | 56.964 | 49.157 | 355.33 / 326.00 | 42.23 / 40.83 | 12.9 |
 
-| Build | First usable row, s | Full listing, s | JSON completion, s |
-| --- | ---: | ---: | ---: |
-| Drift f05b58b | 2.593 (2.292–2.727) | 2.593 (2.292–2.727) | 1.989 (1.771–2.435) |
-| Drift default | 0.226 (0.225–0.257) | 0.709 (0.684–0.780) | 0.536 (0.527–0.581) |
-| 1 worker | 0.441 (0.417–0.562) | 2.368 (2.319–2.752) | 1.794 (1.770–2.414) |
-| 2 workers | 0.321 (0.297–0.345) | 1.140 (1.068–1.165) | 0.998 (0.985–1.059) |
-| 4 workers | 0.201 (0.200–0.227) | 0.707 (0.683–0.755) | 0.685 (0.673–0.755) |
-| 8 workers | 0.153 (0.152–0.177) | 0.540 (0.539–0.587) | 0.525 (0.516–0.592) |
-| Mole 1.74.0 | 0.797 (0.764–0.897) | 0.933 (0.916–1.099) | 0.911 (0.906–0.955) |
+### 100,000 direct files · one trial
 
-### Interactive resource use
+| Work | Build | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON | Quit ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| scan | 3.0 | — | 0.250 | 0.277 | 0.23 / 0.24 | 13.09 / 11.95 | 2.0 |
+| scan | 3.3 | — | 0.309 | 0.251 | 0.61 / 0.56 | 29.27 / 28.34 | 1.0 |
+| usage | 3.0 | 0.082 | 0.188 | 0.219 | 0.84 / 0.90 | 29.66 / 80.27 | 1.3 |
+| usage | 3.3 | 0.154 | 0.254 | 0.264 | 0.58 / 0.54 | 47.05 / 86.84 | 2.5 |
+| usage | Mole | 0.531 | 0.531 | 0.501 | 1.54 / 0.74 | 85.20 / 174.25 | 18.3 |
 
-| Build | CPU time, s | Average cores | Peak RSS, MiB |
-| --- | ---: | ---: | ---: |
-| Drift f05b58b | 2.109 (2.066–2.126) | 0.80 (0.78–0.92) | 44.1 (44.0–45.0) |
-| Drift default | 4.748 (4.623–4.963) | 6.68 (6.33–6.90) | 26.6 (25.6–27.0) |
-| 1 worker | 1.882 (1.841–2.069) | 0.79 (0.75–0.79) | 24.1 (23.5–24.3) |
-| 2 workers | 2.014 (1.822–2.041) | 1.74 (1.70–1.76) | 24.3 (23.9–24.9) |
-| 4 workers | 2.477 (2.428–2.711) | 3.54 (3.48–3.57) | 25.4 (25.1–26.6) |
-| 8 workers | 3.696 (3.596–3.712) | 6.61 (6.27–6.80) | 26.2 (25.8–26.9) |
-| Mole 1.74.0 | 6.505 (6.284–6.676) | 6.83 (5.62–7.02) | 24.3 (23.6–25.2) |
+### Shared allocation · two trials
 
-### JSON resource use
+Storage charged 140 KiB of allocation. Explore charged 76 KiB after
+recognizing the full clone. Both counted the linked inode once and the
+sparse file at its logical length with no allocated blocks. These eight
+entries provide a correctness check. Launch and repaint time dominate
+these timings.
 
-| Build | CPU time, s | Average cores | Peak RSS, MiB |
-| --- | ---: | ---: | ---: |
-| Drift f05b58b | 1.680 (1.579–1.899) | 0.84 (0.78–0.89) | 8.5 (8.4–8.6) |
-| Drift default | 3.711 (3.661–3.815) | 6.92 (6.56–6.95) | 11.5 (11.2–11.5) |
-| 1 worker | 1.619 (1.605–1.875) | 0.90 (0.73–0.91) | 9.0 (9.0–9.1) |
-| 2 workers | 1.809 (1.789–1.958) | 1.82 (1.77–1.85) | 9.7 (9.6–9.9) |
-| 4 workers | 2.443 (2.406–2.767) | 3.58 (3.56–3.66) | 10.4 (10.3–10.5) |
-| 8 workers | 3.601 (3.566–3.822) | 6.85 (6.45–7.00) | 11.3 (11.2–11.6) |
-| Mole 1.74.0 | 4.966 (4.891–5.037) | 5.42 (5.28–5.45) | 19.0 (18.7–19.6) |
+| Work | Build | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON | Quit ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| scan | 3.0 | 0.021 (0.018–0.024) | 0.021 (0.018–0.024) | 0.021 (0.021–0.022) | 0.01 / 0.01 | 8.45 / 7.90 | 1.3 |
+| scan | 3.3 | 0.069 (0.067–0.071) | 0.069 (0.067–0.071) | 0.012 (0.010–0.014) | 0.01 / 0.01 | 8.98 / 8.27 | 1.4 |
+| usage | 3.0 | 0.033 (0.032–0.034) | 0.033 (0.032–0.034) | 0.010 (0.009–0.011) | 0.01 / 0.01 | 9.78 / 9.05 | 1.4 |
+| usage | 3.3 | 0.036 (0.033–0.039) | 0.036 (0.033–0.039) | 0.009 (0.009–0.010) | 0.01 / 0.01 | 8.88 / 8.27 | 1.4 |
 
-### Opening a folder
+## Repeat scans
 
-| Build | Enter to listing, ms | Root RSS, MiB | Child RSS, MiB |
-| --- | ---: | ---: | ---: |
-| Drift f05b58b | 1.37 (1.35–1.46) | 44.1 (43.9–44.7) | 44.2 (44.0–44.7) |
-| Drift default | 2.43 (2.37–2.48) | 26.5 (25.8–27.0) | 26.6 (25.8–27.1) |
-| 1 worker | 2.36 (2.30–2.46) | 23.8 (23.7–24.4) | 24.0 (23.8–24.5) |
-| 2 workers | 2.48 (2.34–2.55) | 25.3 (24.7–25.5) | 25.3 (24.8–25.6) |
-| 4 workers | 2.37 (2.31–2.45) | 26.3 (25.0–26.7) | 26.4 (25.0–26.7) |
-| 8 workers | 2.40 (2.32–2.42) | 26.3 (25.6–27.4) | 26.4 (25.7–27.5) |
+Times below are to completion. Each series used the trial count above.
+The two 1M Drift builds both repeated the scan. Only the new build repeated
+the 10M, original and direct layouts. The 10M Storage JSON repeats used
+41.14 and 42.06 MiB peak RSS and 43.3 and 45.9 CPU seconds. No work was
+reused between scans.
 
-The six top-level folders each have 1,000 subdirectories and no direct files. The drilldown verifies the first 23 rows, the count and the total for `archives/`. It measures a folder whose directory summaries were already available. A page containing many direct files has to reload their metadata and can take longer. The measurements exclude moving the cursor to the common target.
+| Fixture | Build | Work | Unchanged TUI (s) | Changed TUI (s) | Unchanged JSON (s) | Changed JSON (s) |
+| --- | --- | --- | --- | --- | --- | --- |
+| original | 3.3 | scan | 0.706 (0.670–0.743) | 0.610 (0.610–0.610) | 0.599 (0.596–0.602) | 0.590 (0.584–0.595) |
+| original | 3.3 | usage | 0.893 (0.734–1.052) | 0.854 (0.781–0.926) | 0.876 (0.839–0.913) | 0.796 (0.701–0.891) |
+| 1m | 3.0 | scan | 16.189 | 16.097 | 16.031 | 15.890 |
+| 1m | 3.0 | usage | 15.729 | 16.289 | 15.420 | 15.383 |
+| 1m | 3.3 | scan | 1.812 | 1.813 | 2.365 | 2.361 |
+| 1m | 3.3 | usage | 2.108 | 2.129 | 2.121 | 2.195 |
+| 10m | 3.3 | scan | 46.530 | 54.661 | 44.713 | 44.538 |
+| 10m | 3.3 | usage | 34.559 | 26.459 | 25.225 | 25.844 |
+| direct | 3.3 | scan | 0.254 | 0.249 | 0.237 | 0.246 |
+| direct | 3.3 | usage | 0.254 | 0.255 | 0.272 | 0.272 |
+| sharing | 3.0 | scan | 0.025 (0.024–0.025) | — | 0.022 (0.020–0.023) | — |
+| sharing | 3.0 | usage | 0.032 (0.032–0.032) | — | 0.012 (0.008–0.015) | — |
+| sharing | 3.3 | scan | 0.068 (0.068–0.068) | — | 0.011 (0.010–0.012) | — |
+| sharing | 3.3 | usage | 0.034 (0.034–0.034) | — | 0.010 (0.009–0.010) | — |
 
-A separate PTY check exercised the file-loading path. One folder contained
-4,096 direct files of 4 KiB each, with fresh random content and no children.
-The same two Drift builds alternated launch order for a warmup and five
-timed trials each. The observer required the correct path, total, count,
-selection and sizes on the first 23 rows before recording completion.
-The fixture inventory matched before and after all 12 launches.
+## Explore worker comparison
 
-| Build | Enter to listing, ms | Root RSS, MiB | Child RSS, MiB |
-| --- | ---: | ---: | ---: |
-| Drift f05b58b | 0.73 (0.69–0.80) | 9.2 (9.2–9.3) | 9.4 (9.3–9.4) |
-| Drift default | 17.91 (16.82–19.05) | 10.0 (9.8–10.0) | 10.5 (10.5–10.7) |
+The separate 210,006-entry run interleaved five timed trials after one
+warmup per mode and build. The six Drift configurations also opened the
+archives folder in separate terminal launches. The worker suffix gives
+the requested upper bound. The pool and available work can reduce it.
 
-Here the older build already held every file at the root screen. The new
-one reread direct file metadata on Enter. That added about 17 ms and the
-small tree used more memory with workers. The memory benefit on the
-210,006-entry tree came from avoiding retained leaves across many folders.
+The default took 0.987 s for the full page versus 1.050 s before, but
+JSON took 1.104 s versus 0.794 s. In the two-trial series above, even
+the full page was slower. Worker limits and launch load matter. During
+all five default JSON trials the one-minute load exceeded twice the core
+count, so the scheduler selected a cap of two. The default spent 1.99
+CPU seconds versus 4.94 previously. With `DRIFT_WORKERS=8`, JSON took
+0.587 s and used 3.42 CPU seconds. This option favors throughput at the
+expense of other work on this machine. These observations do not isolate
+other processes or guarantee that eight workers are best elsewhere.
 
-### Interpretation
+| Build | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON | Drill ms | Drill RSS MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 3.0 | 0.298 (0.250–0.344) | 1.050 (0.854–1.143) | 0.794 (0.735–1.218) | 4.82 / 4.94 | 26.11 / 11.34 | 2.4 (2.3–2.6) | 26.5 |
+| 3.3 | 0.295 (0.167–0.455) | 0.987 (0.899–1.442) | 1.104 (0.951–2.120) | 2.80 / 1.99 | 24.86 / 9.95 | 2.4 (2.4–2.5) | 24.9 |
+| drift-1 | 0.491 (0.466–0.730) | 2.320 (2.151–3.626) | 1.770 (1.730–2.018) | 2.04 / 1.63 | 23.84 / 9.11 | 2.5 (2.4–2.6) | 23.8 |
+| drift-2 | 0.376 (0.370–0.394) | 1.381 (1.284–1.485) | 1.041 (0.911–1.310) | 2.46 / 1.91 | 24.73 / 9.86 | 2.4 (2.3–2.5) | 24.6 |
+| drift-4 | 0.260 (0.177–0.276) | 1.024 (1.007–1.261) | 0.830 (0.719–1.104) | 2.94 / 2.45 | 24.75 / 10.73 | 2.4 (2.3–2.5) | 25.0 |
+| drift-8 | 0.182 (0.130–0.243) | 0.829 (0.726–1.125) | 0.587 (0.495–0.770) | 3.76 / 3.42 | 26.05 / 11.92 | 2.4 (2.4–2.6) | 25.9 |
+| Mole | 1.136 (0.914–1.686) | 1.399 (1.281–1.869) | 1.177 (0.973–1.331) | 7.45 / 5.32 | 25.98 / 19.64 | — | — |
 
-One-minute load across measured launches ranged from 11.1 to 17.0 with a median of 14.2. No builds or other project tests overlapped timed trials. The PTY observer used at most 1.1% of one core. CPU seconds divided by wall seconds estimate average occupied cores across the whole process. They do not count worker threads.
+## Why a flat directory can be slower
 
-The [scheduler](src/usage/parallel.blood) shares a fixed budget across levels. On this shape the default gives two top-level folders four lanes each, so all eight can work despite there being only six root entries. Completed folders become navigable independently. The default and explicit eight-worker runs use the same limit in separate trial slots. Their variation is a useful check on timing noise. One dominant branch, a narrower tree or slow directory reads can leave lanes idle.
+Five additional interleaved trials used the identical 3.3 executable
+with its default metadata reader and with `DRIFT_METADATA=stat`. In this
+layout the bulk reader reaches its 65,536-entry bound, discards its
+partial enumeration and restarts with a fresh cursor. That protects
+coverage when the fast path cannot finish. It costs an extra directory
+pass and temporary memory. For this shape, forcing per-entry reads cut
+Explore completion from 290 to 214 ms and peak RSS from 52.78 to 44.52 MiB.
+The older build still used less memory. Storage has no matching findings
+in this tree, so it shows a verified empty page.
 
-The eight-worker default favors latency. It had a shorter JSON time than four workers, and the explicit eight-worker run completed the full listing sooner. The default’s full listing overlapped the four-worker range. Rotation changes the starting position but often leaves the same predecessor, so load and ordering may explain part of the gap between identical settings. Four workers are a reasonable choice when CPU time matters.
+| Work | Build | First row (s) | Full page (s) | JSON (s) | Peak MiB, TUI / JSON |
+| --- | --- | --- | --- | --- | --- |
+| scan | 3.0 | — | 0.252 (0.243–0.264) | 0.261 (0.252–0.279) | 12.38 / 12.70 |
+| scan | 3.3 | — | 0.310 (0.253–0.375) | 0.261 (0.241–0.275) | 28.78 / 27.59 |
+| scan | 3.3 stat | — | 0.193 (0.190–0.256) | 0.185 (0.151–0.198) | 13.52 / 12.36 |
+| usage | 3.0 | 0.085 (0.083–0.086) | 0.216 (0.214–0.248) | 0.257 (0.237–0.273) | 29.64 / 80.33 |
+| usage | 3.3 | 0.159 (0.155–0.192) | 0.290 (0.284–0.326) | 0.319 (0.296–0.324) | 52.78 / 87.08 |
+| usage | 3.3 stat | 0.085 (0.082–0.116) | 0.214 (0.186–0.234) | 0.236 (0.210–0.250) | 44.52 / 79.77 |
 
-Compared with the preserved binary, the default cut median time to the first row from 2.593 s to 0.226 s, and interactive peak RSS from 44.1 to 26.6 MiB. Even one worker exposed a completed folder well before the full listing. The default used more CPU time, and JSON peak RSS rose from 8.5 to 11.5 MiB. Opening the measured folder took about 1 ms longer. Mole used slightly less interactive peak memory than the new default. These results describe this fixture under warm filesystem caches. They do not predict latency on a particular home directory.
+## Reproduce the runs
 
-## Earlier serial measurement on 23 December 2026
-
-Mole displayed the first usable row sooner on this generated tree. Drift displayed its progress message sooner and used less CPU time. The test ran on a 10-core Apple silicon Mac with macOS 27.0.1. The release build of Drift 3.0.0 ran `usage ROOT` and Homebrew Mole 1.74.0 ran `analyze-go ROOT`. JSON runs added `--json` before the root.
+Use an unmodified 5131fa7 release executable for `before` and the 3.3.0
+release for `after`. Use absolute paths. Use the Homebrew `analyze-go`
+executable directly for Mole. The harness supplies a private home and
+state directory for every variant and trial, checks available storage and
+validates the fixture before and after measurement. Use a non-root user
+on local APFS. Each output directory must be new.
 
 ```bash
-python3 tests/benchmark_usage.py --drift ./drift --batches 1000 --trials 5 --timeout 120 --output /private/tmp/usage-210006
+export BLOOD_CC=/usr/bin/clang
+blood pkg fetch
+blood build --release
+before=/absolute/path/to/drift-5131fa7
+after="$PWD/drift"
+mole=/opt/homebrew/opt/mole/libexec/bin/analyze-go
+out="$(mktemp -d /private/tmp/drift-results-XXXXXXXX)"
+measure_drift_fixture() {
+    label="$1"
+    shift
+    python3 tests/benchmark_scale.py --baseline "$before" --drift "$after" \
+      --mole "$mole" --output "$out/$label" "$@"
+}
+measure_drift_fixture original --fixture original --trials 2 --repeat-candidate --timeout 180
+measure_drift_fixture direct --fixture direct --repeat-candidate --timeout 180
+measure_drift_fixture sharing --fixture sharing --trials 2 --repeat --timeout 60
+measure_drift_fixture 1m --fixture skew --entries 1000000 --repeat --timeout 300
+measure_drift_fixture 10m --fixture skew --entries 10000000 --repeat-candidate --timeout 900
+python3 tests/benchmark_usage.py --baseline "$before" --drift "$after" --mole "$mole" \
+  --batches 1000 --trials 5 --drilldown --timeout 120 --output "$out/workers"
+python3 tests/benchmark_scale.py --baseline "$before" --drift "$after" \
+  --fixture direct --trials 5 --compare-stat --timeout 180 --output "$out/direct-metadata"
 ```
 
-The fixture held 192,000 files and 18,006 directories. File lengths and allocated blocks both summed to 1,736,704,000 bytes. All 24 runs passed, including four warmups. There were no timeouts. The final inventory matched the initial inventory. Each cell gives the median and range of five measured runs.
+The commands above create and remove temporary fixtures automatically.
+For the two large runs here we prepared the same layouts separately with
+`--prepare /private/tmp/drift-scale-NAME` and reused each with `--reuse`.
+That mode retains the tree. Reuse only a private fixture created by this
+harness. Ten million directory entries can take substantial time and
+metadata space even when most files are empty. The harness keeps an
+8 GiB reserve. The large run started with about 121 GiB available.
 
-| Measurement | Drift | Mole |
-| --- | ---: | ---: |
-| First progress, ms | 8.2 (7.6–8.5) | 48.2 (46.9–49.1) |
-| First usable listing, s | 2.653 (2.593–2.901) | 0.900 (0.897–1.013) |
-| Full listing, s | 2.653 (2.593–2.901) | 1.215 (1.165–1.365) |
-| Interactive CPU, s | 2.148 (2.098–2.484) | 8.122 (7.885–8.366) |
-| Interactive peak RSS, MiB | 44.0 (44.0–44.2) | 24.2 (23.3–25.0) |
-| JSON completion, s | 2.300 (2.147–2.720) | 0.915 (0.910–1.096) |
-| JSON CPU, s | 1.680 (1.674–2.115) | 4.894 (4.865–5.913) |
-| JSON peak RSS, MiB | 8.4 (8.4–8.5) | 19.0 (19.0–19.4) |
+### Reading the measurements
 
-One-minute load averages fell from about 27 to 17 during the trials after earlier builds. No project tests or builds ran during measurement. The observer used at most 1.2% of one core per measured interactive run. Drift averaged 0.81 cores and Mole 6.59 cores at the median of the per-run CPU-to-wall ratios. Both fit within the 10 available cores. The byte count describes the fixture. It cannot be used to calculate read bandwidth.
+- The initial launch of each series gets an empty home. Repeat launches
+  use the same home. All current Drift results come from full walks.
+  The timed terminal starts at process launch and ends at receipt of the
+  first matching frame. A usable row needs a correct displayed size,
+  a cursor, a matching root and interactive controls. A completed page
+  needs the expected total and visible entries, with no scan in progress.
+  An empty Storage result has no first row. A PTY can coalesce frames.
+  The time from sending **q** after completion to exit is a separate metric.
+- JSON time ends at process exit. The harness parses the output and checks
+  paths, flags, sizes, counts and entries against independent fixture
+  measurements. It rejects incomplete or reused results. PTY comparisons
+  use displayed precision. Mole handles only equivalent Explore work.
+- CPU is process user plus system seconds from `wait4`. Values can exceed
+  wall time. Peak RSS is process peak resident memory in MiB including
+  shutdown. Observer CPU and launch load are in the reports. The worker
+  matrix measures Enter into `archives` in separate runs. RSS there is
+  sampled with `ps`, distinct from process peak RSS.
+- The original layout has 192,000 populated files and 18,006 directories
+  under six branches with unequal sizes and depths. The 1M and 10M layouts
+  put 95% of entries under one directory with 66 siblings. Files are empty
+  apart from a sentinel in each leaf. The flat layout has 100,000 direct
+  files. The sharing layout includes two directories, one sparse file,
+  a hard link, a full APFS clone and independent data.
+- The changed case appends 4 KiB to floor(entries / 100) existing files in
+  adjacent leaves. This changes lengths, allocation and modification times.
+  The harness restores lengths and checks the fixture again. The sharing
+  layout has only an unchanged repeat. No run flushes the OS filesystem
+  cache. Results describe this Mac under varying load, with no guarantee
+  for a cold disk, another machine or a different directory shape.
 
-The earlier [interactive explorer](src/usage/browser.blood) waited for the full tree before drawing results. In all five Drift trials the first correct row arrived with the full listing. Mole showed usable results 0.27–0.40 seconds before its complete listing. In an untimed one-second sample of the same Drift workload, one scan thread handled the [directory walk](src/traversal/walk.blood). Of 621 samples on that thread, 297 were in `openat`, 144 in `fstatat`, 104 in `getattrlistat` for [clone checks](src/platform/clone.c) and 59 in directory enumeration. A separate half-scale Mole sample showed multiple threads opening and inspecting files. The observations point to serial metadata work and waiting for the full tree as constraints on Drift's first result here. They do not establish what caused a particular user's long scan.
+Raw evidence consists of one `report.json` and a `.raw` transcript for
+each launch in its output directory. Require `valid`, `unchanged`, zero
+failures and zero timeouts before using a run. Inspect individual values
+and load alongside medians. Reports and disposable trees stay out of Git.
