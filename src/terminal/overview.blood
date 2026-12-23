@@ -139,7 +139,8 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
                 },
                 "Installers" | "Large & Old Files" | "Caches & Logs" => {
                     let mode = if section == "Installers" { "installers" } else if section == "Caches & Logs" { "junk" } else { "files" }
-                    let _ = review_files([root.clone()], state, mode, all_files(), false)?
+                    let selection: Option<FileFilters> = if mode == "files" { choose_filters()? } else { .Some(all_files()) }
+                    if selection is .Some(filter) { let _ = review_files([root.clone()], state, mode, filter, false)? }
                 },
                 "History" => {
                     let lines: Vec<str> = []

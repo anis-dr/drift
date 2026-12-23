@@ -117,3 +117,25 @@ class Everyday(unittest.TestCase):
         view(b"\r", until="installer.zip")
         view(b"q")
         self.assertFalse(self.state.exists())
+
+    def test_filters_and_treemap(self):
+        self.env["DRIFT_ROOT"] = str(self.root)
+        movie = self.root / "Exports" / "clip.mov"
+        movie.parent.mkdir()
+        with movie.open("wb") as f:
+            f.truncate(125 * 1048576)
+        (self.root / "tiny.txt").write_text("example")
+        os.utime(movie, (1, 1))
+        report = json.loads(self.cli("files", "--kind", "video", "--older", "90", "--min-mib", "100", "--json"))
+        row, = report["entries"]
+        self.assertEqual(row["path"], str(movie))
+        self.assertEqual(row["modified_ns"], 1000000000)
+        self.assertFalse(json.loads(self.cli("files", "--max-mib", "100", "--older", "90", "--json"))["entries"])
+        self.cli("files", "--newer", "2", "--older", "3", status=1)
+        view = Terminal(self, self.env, BINARY, "usage", "--logical")
+        view()
+        view(b"t", until="Treemap")
+        view(b"\r", until="clip.mov")
+        view.resize(48, 14, until="Treemap")
+        view(b"t", until="SHARE")
+        view(b"q")

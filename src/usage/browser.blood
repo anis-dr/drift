@@ -160,6 +160,8 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
             put(mut out, fit(visible(tree.skipped[i]), width))
             newline(mut out)
         }
+    } else if ui.mapping {
+        map_page(mut out, listing, matches, location, width, height)
     } else {
         let other = if width < 72 { "" } else if logical { "   ALLOCATED" } else { "     LOGICAL" }
         let main = if logical { "     LOGICAL" } else { "   ALLOCATED" }
@@ -190,7 +192,9 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
     }
     newline(mut out)
     let keys = if ui.typing { "Type to filter  Enter done  Esc clear" } else if location.skipped { "↑↓ scroll  s back  q quit" }
-               else if width >= 65 { "/ find  Space mark  a size  f Finder  g growth  r refresh  q quit" }
+               else if ui.mapping { "↑↓ select  Enter open  t list  a size  q quit" }
+               else if width >= 72 { "/ find  Space mark  t map  a size  f Finder  g growth  r refresh  q quit" }
+               else if width >= 46 { "/ find  Space mark  t map  a size  q quit" }
                else { "↑↓ Enter  Backspace  a size  q quit" }
     tint(mut out, .Dim, keys)
     limit
@@ -229,6 +233,7 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
             if key == 27 || key == 127 || key == '\r' { ui.detail = []; ui.scroll = 0 }
             continue
         }
+        if key == 't' { ui.mapping = !ui.mapping; continue }
         if key == 'r' { return true }
         if key == '/' { ui.typing = true; continue }
         if key == 's' && !tree.skipped.is_empty() {

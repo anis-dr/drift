@@ -1,0 +1,61 @@
+namespace drift
+
+@derive(Copy)
+priv struct MapBox { x: u64, y: u64, width: u64, height: u64 }
+
+// Recursively bisect the longer physical axis near half the byte weight.
+// Page the ranked list so tiny entries remain reachable by keyboard.
+priv fn draw_tiles(mut out: Page, box: MapBox, listing: Listing, matches: Vec<u64>,
+                   loc: Location, lo: u64, hi: u64, total: i64) {
+    if lo == hi || box.width == 0 || box.height == 0 { return }
+    if hi - lo == 1 || (box.width < 12 && box.height < 3) {
+        let active = loc.cursor >= lo && loc.cursor < hi
+        let i = if active { loc.cursor } else { lo }
+        let item = listing.entries[matches[i]]
+        let ink = if active { Ink.Mint } else if i % 2 == 0 { Ink.Blue } else { Ink.Dim }
+        let label = if hi - lo > 1 { "${hi - lo} items" } else { usage_name(item) }
+        for line in 0..box.height {
+            out.x = box.x
+            out.y = box.y + line
+            let text = if line == 0 { if active { "› $label" } else { "│ $label" } }
+                       else if line == 1 { "│ ${readable(total, false)}" }
+                       else if line == box.height - 1 { std.text.repeat("─", box.width) }
+                       else { "│" }
+            tint(mut out, ink, fit(text, box.width))
+        }
+        return
+    }
+    let middle = lo
+    let weight: i64 = 0
+    while middle < hi - 1 {
+        weight += amount_for(listing.entries[matches[middle]], loc.logical)
+        middle += 1
+        if (total > 0 && weight >= total - weight) || (total == 0 && middle - lo >= hi - middle) { break }
+    }
+    let horizontal = box.width >= box.height * 2
+    let length = if horizontal { box.width } else { box.height }
+    let ratio = if total > 0 { weight.to_f64() / total.to_f64() } else { 0.5 }
+    let split = std.num.max(1, std.num.min(length - 1, (length.to_f64() * ratio + 0.5).to_u64()))
+    let a = box
+    let b = box
+    if horizontal { a.width = split; b.x += split; b.width -= split }
+    else { a.height = split; b.y += split; b.height -= split }
+    draw_tiles(mut out, a, listing, matches, loc, lo, middle, weight)
+    draw_tiles(mut out, b, listing, matches, loc, middle, hi, total - weight)
+}
+
+priv fn map_page(mut out: Page, listing: Listing, matches: Vec<u64>, loc: Location, width: u64, height: u64) {
+    let first = loc.cursor / 16 * 16
+    let end = std.num.min(first + 16, matches.len())
+    let total: i64 = 0
+    for i in first..end { total += amount_for(listing.entries[matches[i]], loc.logical) }
+    if first == end { put(mut out, "Treemap · No matching entries"); return }
+    let current = listing.entries[matches[loc.cursor]]
+    tint(mut out, .Mint, fit("Treemap  ${loc.cursor + 1}/${matches.len()} · ${usage_name(current)} · ${readable(amount_for(current, loc.logical), false)}", width))
+    newline(mut out)
+    if total == 0 { put(mut out, "No bytes in this group · a changes metric"); return }
+    let box = MapBox { x: 0, y: out.y, width, height: height - 10 }
+    draw_tiles(mut out, box, listing, matches, loc, first, end, total)
+    out.y = height - 4
+    out.x = 0
+}

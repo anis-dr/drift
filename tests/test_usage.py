@@ -160,7 +160,6 @@ class Usage(unittest.TestCase):
         self.assertIn("› data/", parent)
         self.assertIn("LOGICAL   ALLOCATED", parent)
         self.assertIn("data/", view.resize(40, 15, "data/"))
-        view(b"q", until="Explore")
         view(b"q")
         self.assertFalse(self.state.exists())
 

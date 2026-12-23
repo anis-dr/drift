@@ -2,6 +2,7 @@ namespace drift
 
 priv struct Explorer {
     query: str = ""
+    mapping: bool = false
     typing: bool = false
     marked: Map<str, Mark> = Map.new()
     detail: Vec<str> = []

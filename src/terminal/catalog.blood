@@ -29,3 +29,35 @@ priv fn interactive_catalog(roots: Vec<str>, state: str, mode: str) -> Catalog
     }?
     result
 }
+
+priv fn choose_filters() -> Option<FileFilters>
+    needs { std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    let filters = all_files()
+    loop {
+        let kind = filters.kind ?? "All kinds"
+        let low = filters.min_mib ?? 0
+        let days = filters.older ?? 0
+        let rows: Vec<Choice> = [option("Show files", if filters.kind.is_none() && filters.min_mib.is_none() && filters.older.is_none() {
+            "Default · 100 MiB or 90 days old" } else { "Match every filter" }),
+            option("Kind", kind), option("Minimum size", "$low MiB"), option("Modified at least", "$days days ago"),
+            option("Reset", "Return to large or old")]
+        let .Some(i) = choose("Large & Old Files", "Dates show last modification, not last use", rows, 0, .None)? else { return .None }
+        if i == 0 { return .Some(filters) }
+        if i == 1 {
+            let kinds = ["All", "photo", "raw", "video", "audio", "document", "archive", "installer", "log", "device-backup", "photo-library"]
+            let choices: Vec<Choice> = []
+            for k in kinds { choices.push(option(k, "")) }
+            if choose("Kind", "Choose a file category", choices, 0, .None)? is .Some(k) {
+                filters.kind = if k == 0 { .None } else { .Some(kinds[k].clone()) }
+            }
+        } else if i == 2 || i == 3 {
+            let values: Vec<u64> = if i == 2 { [0, 10, 100, 500, 1024, 4096] } else { [0, 7, 30, 90, 180, 365] }
+            let unit = if i == 2 { "MiB" } else { "days ago" }
+            let choices: Vec<Choice> = []
+            for value in values { choices.push(option("$value $unit", "")) }
+            if choose(rows[i].label, "Choose a minimum", choices, 0, .None)? is .Some(k) {
+                if i == 2 { filters.min_mib = .Some(values[k]) } else { filters.older = .Some(values[k]) }
+            }
+        } else { filters = all_files() }
+    }
+}
