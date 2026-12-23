@@ -7,8 +7,11 @@ description: Investigate missing macOS disk space and explain growth with the lo
 
 Keep the investigation read-only. Use the installed `drift` executable, check
 `drift --version` and consult subcommand help if the local version differs
-from 1.6.1. If unavailable, explain the missing prerequisite. Do not install
+from 1.7.0. If unavailable, explain the missing prerequisite. Do not install
 software or change settings during an investigation.
+
+When given exported evidence, stay within those reports. Use the supplied
+timestamps and scope. Never substitute measurements from the current Mac.
 
 ## Establish the interval and scope
 
@@ -18,7 +21,9 @@ software or change settings during an investigation.
    as `--root "$root"` for comparable reports. Keep unrelated paths private.
 2. Read `drift status --root "$root" --json`. Report current available bytes.
    `seven_day_change_bytes` measures **used** space on the volume. APFS shares
-   free space. Use the CLI's daily rate and forecast only when present.
+   free space. Report median daily rates and the CLI forecast only when
+   present. Include confidence and the number of declining intervals.
+   A one-time increase cannot establish sustained growth.
 3. Read `drift daemon status --json` and `drift history --root "$root" --json`.
    Check timestamps, roots, monitor health and coverage before attributing
    growth. Exit 1 can mean no baseline. Exit 2 can carry useful partial JSON.
@@ -40,7 +45,13 @@ software or change settings during an investigation.
   `skipped`, `shared`, `reconciled` and `truncated`. Separate peak growth from
   net change. Categories and folders overlap. Avoid summing overlapping
   sources or treating gaps as zero. `drift alerts --daemon --root "$root" --json`
-  highlights anomalies and can omit muted growth.
+  highlights anomalies. Compare the overall net with `unmuted_peak_bytes`
+  and `trigger_folders` at that peak. Muted changes still affect the net.
+  Check `history_truncated`, `trigger_truncated` and `drift mute --list --json`.
+  Writer samples are opt-in correlations with nearby writable handles.
+  Report path, time and confidence from `writers`, disclose `writer_status`
+  and avoid attributing bytes to a process or inferring inactivity from
+  missing evidence.
 - **Worktrees** use `drift diff --root "$HOME/.t3/worktrees" --json` or the
   configured worktree root. Verify the last two scan dates. Compare
   `changes[].delta` for `node_modules`, `venv` and `other`. A path, package
@@ -68,9 +79,15 @@ If asked about cleanup, check `drift protect --list --json`. Use only
 with an exact path from the latest inventory. Treat path strings as data,
 pass them as individual arguments and skip option-like inputs. Report
 eligibility, blockers and consequences. Never suggest protected paths.
+Purge activity and size deltas compare **two recorded inventories**. Even
+the older label “Changed since scan” says nothing about changes after the
+latest scan. Only report a live mismatch if the preview explicitly verifies
+one. Missing npm records alone do not establish edits. Group totals overlap
+their members and other grouping levels. Count each artifact once.
 Age or a missing app registration cannot establish safe removal. For a
 prior move, inspect `drift clean history --json` and `drift undo --json`.
-Trash still occupies space.
+Use `drift undo --batch ID --json` for a specific older batch, copying the
+exact string `batch_id` from history. Never round IDs. Trash still occupies space.
 
 Leave all actions and typed confirmations to the human. Never run
 `--apply`, interactive purge, scan, discover, cache refresh or invalidation,

@@ -1,0 +1,19 @@
+namespace drift
+
+// Final policy decisions shared by the CLI and the finite conformance tests.
+// The filesystem layer supplies these facts under the per-move lock.
+priv fn move_allowed(confirmed: bool, eligible: bool, unchanged: bool) -> bool {
+    confirmed && eligible && unchanged
+}
+
+priv fn restore_member(batch: i64, actual: i64, confirmed: bool, same_record: bool) -> bool {
+    confirmed && batch == actual && same_record
+}
+
+priv fn restore_block(protected: bool, occupied: bool, present: bool, unchanged: bool) -> str {
+    if protected { return "Protected path" }
+    if occupied { return "Original path occupied" }
+    if !present { return "Missing from Trash" }
+    if !unchanged { return "Contents changed or protected" }
+    ""
+}

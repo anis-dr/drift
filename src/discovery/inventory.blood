@@ -34,13 +34,14 @@ priv struct Inventory {
     findings: Vec<Finding> = []
     skipped: Vec<str> = []
     docker: Vec<str> = []
+    boundaries: Vec<Boundary> = []
 }
 
 
 priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detector>) -> Inventory
-    needs { BundleInfo, CloneInfo, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    needs { BundleInfo, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
     let walk = Walk { strict: false, exclude: state, output: Collector { mode: .Inventory, detectors: detectors.clone() } }
-    traverse(root, mut walk)?
+    provide { InventoryFiles } { traverse(root, mut walk)? }
     let partial = !walk.skipped.is_empty()
     let apps = walk.output.apps.clone()
     review_evidence(mut walk.output.findings, apps, std.sys.Clock.wall().ns, partial)
@@ -52,6 +53,6 @@ priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detect
     Inventory {
         ruleset: std.hash.fnv1a(std.json.encode(detectors)), root: root.clone(), timestamp: std.time.format_rfc3339(std.sys.Clock.wall())
         logical_bytes: std.i64.MAX - walk.account.remaining, skipped: walk.skipped
-        findings: walk.output.findings
+        boundaries: walk.output.boundaries, findings: walk.output.findings
     }
 }

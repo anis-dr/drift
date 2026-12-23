@@ -10,6 +10,7 @@ test "bounded windows retain the newest periods and do not span coverage gaps" {
         let _ = record_growth(mut log, mut window, "/sample", "start", now, index, LARGE)
     }
     assert log.periods.len() == RETAINED_PERIODS
+    assert log.periods[0].history_truncated
     assert log.periods[0].to == std.time.format_rfc3339(std.time.Timestamp { ns: 6 * PERIOD_NS })
     assert log.periods[0].folders[0].path == "project/node_modules"
     index.uncertain = true
@@ -76,4 +77,46 @@ test "mute changes preserve unrelated spikes and do not revive muted growth" {
     index.changes.insert("other", -LARGE)
     assert !record_growth(mut log, mut window, "/sample", "fourth", now, index, -LARGE)
     assert log.periods[0].alert
+}
+
+test "eight simulated active days retain a full week through daily restarts" {
+    let log = Timeline {}
+    let window = Contributors {}
+    let index = DiskIndex { device: 1, exclude: .None }
+    index.changes.insert("project/node_modules/x", 1)
+    for i in 0..768 {
+        let prev = std.time.Timestamp { ns: (i.to_i64() + 1) * PERIOD_NS }
+        let now = std.time.Timestamp { ns: prev.ns + PERIOD_NS }
+        if i % 96 == 0 {
+            log = std.json.decode<Timeline>(std.json.encode(log))?
+            window = Contributors {}
+            gap_period(mut log, "/demo", std.time.format_rfc3339(prev), prev, "Restart gap", index)
+        }
+        let _ = record_growth(mut log, mut window, "/demo", std.time.format_rfc3339(prev), now, index, 1)
+    }
+    assert log.periods.len() == 776
+    for i in 0..776 {
+        let p = log.periods[i]
+        assert !p.history_truncated
+        if i % 97 == 0 { assert p.logical_delta_bytes.is_none() }
+        else { assert p.logical_delta_bytes == .Some(1) }
+    }
+}
+
+test "negative net does not conceal unmuted growth or later shrinkage" {
+    let log = Timeline {}
+    let window = Contributors { muted: [Guard { path: "/demo/quiet", device: 1, inode: 2 }] }
+    let index = DiskIndex { device: 1, exclude: .None }
+    index.changes.insert("build", 125829120)
+    index.changes.insert("quiet", -157286400)
+    let at = std.time.Timestamp { ns: 10 * PERIOD_NS }
+    assert record_growth(mut log, mut window, "/demo", "start", at, index, -31457280)
+    let first = log.periods[0]
+    assert first.peak_growth_bytes == 0 && first.logical_delta_bytes == .Some(-31457280)
+    assert first.unmuted_peak_bytes == .Some(125829120) && first.trigger_folders[0].path == "build"
+    index.changes = Map.new()
+    index.changes.insert("build", -125829120)
+    assert !record_growth(mut log, mut window, "/demo", "again", at, index, -125829120)
+    let text = std.text.join(growth_lines(log.periods, true), " ")
+    assert text.contains("Unmuted peak · +120 MiB") && text.contains("At peak  +120 MiB  build")
 }

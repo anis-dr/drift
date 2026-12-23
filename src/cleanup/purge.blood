@@ -3,6 +3,13 @@ namespace drift
 @derive(std.Json)
 priv struct Artifact {
     project: str
+    repository: str = ""
+    checkout: str = ""
+    linked_checkout: bool = false
+    project_total: GroupSize = GroupSize {}
+    checkout_total: GroupSize = GroupSize {}
+    repository_total: GroupSize = GroupSize {}
+    delta_bytes: Option<i64> = .None
     path: str
     age_days: Option<i64> = .None
     activity: str
@@ -19,52 +26,61 @@ priv fn artifacts(inv: Inventory, state: str) -> Vec<Artifact>
         let plan = preview(inv, item, state)
         let parent = std.path.parent(item.path) ?? "."
         if item.path.ends_with("/cache") { parent = std.path.parent(parent) ?? "." }
+        if parent.is_empty() { parent = "." }
         let age: Option<i64> = if item.modified_ns > 0 && item.modified_ns <= now {
             .Some((now - item.modified_ns) / 86400000000000)
         } else { .None }
-        let activity = if item.delta_bytes.is_some() && item.delta_bytes != .Some(0) { "Changed since scan" }
-                       else if (age ?? 99) < 7 { "Recent writes" }
+        let activity = if item.delta_bytes.is_some() && item.delta_bytes != .Some(0) { "Size changed between recorded scans" }
+                       else if (age ?? 99) < 7 { "Recent modification at scan" }
                        else if item.delta_bytes == .Some(0) { "Same size · activity unknown" }
                        else { "Activity unknown" }
         if !plan.eligible && plan.consequence.is_empty() { plan.consequence = item.rule.impact.clone() }
-        rows.push(Artifact { project: parent, path: item.path.clone(), age_days: age, activity, plan })
+        rows.push(Artifact { project: parent, delta_bytes: item.delta_bytes, path: item.path.clone(), age_days: age, activity, plan })
     }
+    assign_groups(mut rows, inv)
     rows.sort_by { a, b => std.text.cmp(a.path, b.path) }
     rows
 }
 
-priv fn edit_search(mut query: str, key: u8) {
-    if key == 127 && !query.is_empty() { query = query[0..query.len() - 1].clone() }
-    else if key >= 32 && key < 127 && query.len() < 100 { std.text.push_char(mut query, std.text.Char(key.to_u32())) }
-}
-
 priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: Page) -> Vec<u64>
-    needs { terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
+    needs { SearchText, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
     let selected: Set<u64> = Set.new()
     let cursor: u64 = 0
     let query = ""
     let search = false
     let only = false
+    let level: u64 = 0
+    let inside = ""
     loop {
-        let visible_rows: Vec<u64> = []
+        let visible_rows = grouped_rows(rows, level, inside, only, query, selected)
+        let grouping = level > 0 && inside.is_empty()
         let total: i64 = 0
-        for i in 0..rows.len() {
-            if selected.contains(i) { total += rows[i].plan.logical_bytes }
-            if only && !rows[i].plan.eligible { continue }
-            if std.text.ascii_lower_str(rows[i].path).contains(std.text.ascii_lower_str(query)) { visible_rows.push(i) }
-        }
+        for i in selected.items_view() { total += rows[i].plan.logical_bytes }
         let width = out.screen.cols.to_u64()
         let height = out.screen.rows.to_u64()
         begin_page(mut out)
-        tint(mut out, .Mint, "≋ drift  ·  Project artifacts")
+        tint(mut out, .Mint, "≋ drift  ·  Project artifacts  ·  ${group_title(level)}  ${visible(inside)}")
         divider(mut out, width)
         let mode = if selected.len() > MOVE_LIMIT { "Limit $MOVE_LIMIT" } else if only { "Eligible" } else { "All" }
-        put(mut out, "$mode  /$query   ·   ${selected.len()} selected   ${readable(total, false)} logical")
+        put(mut out, "$mode  /${visible(query)}   ·   ${selected.len()} selected   ${readable(total, false)} logical")
         newline(mut out)
         let cap = if height > 10 { (height - 7) / 3 } else { 1 }
         let first = if cursor >= cap { cursor + 1 - cap } else { 0 }
         for pos in first..std.num.min(first + cap, visible_rows.len()) {
-            let i = visible_rows[pos]
+            let group = visible_rows[pos]
+            if grouping {
+                let size = group.size
+                let mark = if group.checked == 0 { "○" } else if group.checked == size.eligible { "●" } else { "◐" }
+                let arrow = if pos == cursor { "›" } else { " " }
+                tint(mut out, if pos == cursor { .Mint } else { .Bold }, fit("$arrow $mark  ${visible(group.label)}", width))
+                newline(mut out)
+                put(mut out, fit("     ${readable(size.logical_bytes, false)} logical  ·  ${size.eligible}/${size.count} eligible (${readable(size.eligible_bytes, false)})", width))
+                newline(mut out)
+                tint(mut out, .Dim, fit("     ${size.changed} changed between scans  ·  ${size.unknown} without comparison", width))
+                newline(mut out)
+                continue
+            }
+            let i = group.indices[0]
             let row = rows[i]
             let mark = if selected.contains(i) { "●" } else if row.plan.eligible { "○" } else { "–" }
             let arrow = if pos == cursor { "›" } else { " " }
@@ -79,9 +95,10 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
         if visible_rows.is_empty() { put(mut out, "No matching artifacts") }
         divider(mut out, width)
         tint(mut out, .Dim, if search { "Type to filter   Enter done   Esc clear" }
-             else { "Space select   / search   e eligible   Enter review   q quit" })
+             else if grouping { "Tab group  Enter open  Space mark eligible  e eligible  / search  v review  q quit" }
+             else { "Tab group  Backspace up  Space select  / search  e eligible  Enter review  q quit" })
         present(mut host, mut out)?
-        let .Some(key) = next_key(mut host, mut out) else { continue }
+        let .Some(key) = next_key(mut host, mut out, search) else { continue }
         if key == CANCEL_KEY { return [] }
         if search {
             if key == '\r' || key == 27 { search = false; if key == 27 { query = "" } }
@@ -90,17 +107,28 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
             continue
         }
         if key == 'q' || key == 27 { return [] }
+        if key == '\t' { level = (level + 1) % 4; inside = ""; cursor = 0; continue }
+        if key == 127 { inside = ""; cursor = 0; continue }
+        if key == '\r' && grouping && cursor < visible_rows.len() {
+            inside = visible_rows[cursor].label.clone()
+            cursor = 0
+            continue
+        }
         if key == '/' { search = true; continue }
         if key == 'e' { only = !only; cursor = 0; continue }
         if key == 'j' && cursor + 1 < visible_rows.len() { cursor += 1 }
         if key == 'k' && cursor > 0 { cursor -= 1 }
         if key == ' ' && cursor < visible_rows.len() {
-            let i = visible_rows[cursor]
-            if rows[i].plan.eligible && !selected.remove(i) { let _ = selected.insert(i) }
+            let group = visible_rows[cursor]
+            let clear = group.checked == group.size.eligible
+            for i in group.indices {
+                if !rows[i].plan.eligible { continue }
+                if clear { let _ = selected.remove(i) } else { let _ = selected.insert(i) }
+            }
         }
-        if key == '\r' && selected.len() > 0 {
+        if (key == 'v' || (key == '\r' && !grouping)) && selected.len() > 0 {
             let result: Vec<u64> = []
-            for i in selected.items_view() { result.push(i) }
+            for i in 0..rows.len() { if selected.contains(i) { result.push(i) } }
             return result
         }
     }
@@ -115,13 +143,13 @@ priv fn confirm(phrase: str) -> bool needs { std.sys.Stdio, std.sys.Env } fails 
 }
 
 priv fn purge(inv: Inventory, state: str, json: bool) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash, terminal.HostSys, std.os.ExitCleanup }
+    needs { SearchText, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash, terminal.HostSys, std.os.ExitCleanup }
     fails { std.sys.IoError } {
     let rows = artifacts(inv, state)
     if json { std.sys.Stdio.write_out("${std.json.encode(rows)}\n")?; return 0 }
     if !interactive() {
         for row in rows {
-            std.sys.Stdio.write_out("${visible(row.project)} · ${row.activity}\n${std.text.join(plan_lines(row.plan), "\n")}\n")?
+            std.sys.Stdio.write_out("${visible(row.project)} · ${row.project_total.eligible}/${row.project_total.count} eligible · ${readable(row.project_total.logical_bytes, false)} logical in project · ${row.activity}\n${std.text.join(plan_lines(row.plan), "\n")}\n")?
         }
         return 0
     }
@@ -141,7 +169,8 @@ priv fn purge(inv: Inventory, state: str, json: bool) -> u8
         std.sys.Stdio.write_out("${visible(plan.target)} → ${visible(plan.destination)}\n${plan.consequence}\n")?
     }
     std.sys.Stdio.write_out("${selected.len()} directories · ${readable(total, false)} logical · Trash still occupies disk space.\n")?
-    if !confirm("TRASH ${stamp % 1000000}")? { return 1 }
+    let confirmed = confirm("TRASH ${stamp % 1000000}")?
+    if !confirmed { return 1 }
     let moved = std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
         let batch = std.sys.Clock.wall().ns
         let moved: u64 = 0
@@ -149,7 +178,7 @@ priv fn purge(inv: Inventory, state: str, json: bool) -> u8
             let row = rows[i]
             for item in inv.findings {
                 if item.path != row.path { continue }
-                let ok = apply_move(inv, item, state, row.plan, batch)?
+                let ok = apply_move(inv, item, state, row.plan, batch, confirmed)?
                 if ok { moved += 1 }
                 let label = if ok { "Moved to Trash" } else { "Skipped · changed or blocked" }
                 std.sys.Stdio.write_out("$label  ${visible(row.path)}\n")?

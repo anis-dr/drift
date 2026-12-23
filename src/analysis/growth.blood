@@ -1,6 +1,6 @@
 namespace drift
 
-priv const RETAINED_PERIODS: u64 = 192
+priv const RETAINED_PERIODS: u64 = 1024
 priv const PERIOD_NS: i64 = 900000000000
 
 @derive(std.Json)
@@ -32,6 +32,13 @@ priv struct GrowthPeriod {
     reconciled: bool = false
     alert: bool = false
     peak_growth_bytes: i64 = 0
+    unmuted_peak_bytes: Option<i64> = .None
+    unmuted_delta_bytes: Option<i64> = .None
+    trigger_folders: Vec<FolderChange> = []
+    trigger_truncated: bool = false
+    history_truncated: bool = false
+    writers: Vec<WriterEvidence> = []
+    writer_status: str = "Not sampled"
 }
 
 @derive(std.Json)
@@ -59,7 +66,10 @@ priv fn folder_owner(path: str) -> str {
 }
 
 priv fn retain_period(mut log: Timeline, move entry: GrowthPeriod) {
-    if log.periods.len() >= RETAINED_PERIODS { log.periods = log.periods.slice(1, log.periods.len()) }
+    if log.periods.len() >= RETAINED_PERIODS {
+        log.periods = log.periods.slice(1, log.periods.len())
+        log.periods[0].history_truncated = true
+    }
     log.periods.push(entry)
 }
 
@@ -74,6 +84,8 @@ priv fn gap_period(mut log: Timeline, root: str, from: str, at: std.time.Timesta
 // largest contributors travel with each quarter-hour window.
 priv struct Contributors {
     totals: Map<str, i64> = Map.new()
+    causes: Map<str, i64> = Map.new()
+    causes_truncated: bool = false
     unmuted: i64 = 0
     muted: Vec<Guard> = []
     truncated: bool = false
@@ -93,7 +105,11 @@ priv fn record_growth(mut log: Timeline, mut window: Contributors, root: str, fr
     let net = delta
     let peak: i64 = 0
     let extend = false
-    let prior_alert = false
+    let unmuted_peak: i64 = 0
+    let triggers: Vec<FolderChange> = []
+    let limited = false
+    let writers: Vec<WriterEvidence> = []
+    let writer_status = "Not sampled"
     if last > 0 && !index.rebuilding {
         let prior = log.periods[last - 1].clone()
         let end = std.time.parse_rfc3339(prior.to) ?? std.time.Timestamp { ns: 0 }
@@ -103,14 +119,24 @@ priv fn record_growth(mut log: Timeline, mut window: Contributors, root: str, fr
             net += prior.logical_delta_bytes ?? 0
             peak = prior.peak_growth_bytes
             extend = true
-            prior_alert = prior.alert
+            unmuted_peak = prior.unmuted_peak_bytes ?? 0
+            triggers = prior.trigger_folders.clone()
+            limited = prior.trigger_truncated
+            writers = prior.writers.clone()
+            writer_status = prior.writer_status.clone()
             let _ = log.periods.pop() ?? prior
         }
     }
     if !extend { window = Contributors { muted: window.muted.clone() } }
     index.changes.for_each { path, amount =>
-        if !muted_path(std.path.join(root, path), window.muted) { window.unmuted += amount }
         let folder = growth_folder(path)
+        if !muted_path(std.path.join(root, path), window.muted) {
+            window.unmuted += amount
+            if window.causes.len() < 4096 || window.causes.contains(folder) {
+                let prior = window.causes.remove(folder) ?? 0
+                window.causes.insert(folder.clone(), prior + amount)
+            } else { window.causes_truncated = true }
+        }
         if window.totals.len() >= 4096 && !window.totals.contains(folder) {
             window.truncated = true
             return
@@ -131,11 +157,7 @@ priv fn record_growth(mut log: Timeline, mut window: Contributors, root: str, fr
         }
         rows.push(FolderChange { path: path.clone(), owner, logical_delta_bytes: amount })
     }
-    rows.sort_by { a, b =>
-        if a.logical_delta_bytes > b.logical_delta_bytes { .Less }
-        else if a.logical_delta_bytes < b.logical_delta_bytes { .Greater }
-        else { std.text.cmp(a.path, b.path) }
-    }
+    rank_causes(mut rows)
     let top = rows.slice(0, std.num.min(8, rows.len()))
     let groups: Vec<CategoryChange> = []
     categories.for_each { _, group =>
@@ -143,13 +165,35 @@ priv fn record_growth(mut log: Timeline, mut window: Contributors, root: str, fr
     }
     groups.sort_by { a, b => std.text.cmp(a.owner, b.owner) }
     peak = std.num.max(peak, net)
-    let alert = prior_alert || window.unmuted >= LARGE
-    let evidence = if alert { "At least 100 MiB of measured logical growth" } else { "FSEvents · directory sizes remeasured" }
+    if window.unmuted > unmuted_peak {
+        unmuted_peak = window.unmuted
+        if unmuted_peak >= LARGE {
+            let causes: Vec<FolderChange> = []
+            window.causes.for_each { path, amount =>
+                if amount > 0 { causes.push(FolderChange { path: path.clone(), owner: folder_owner(path), logical_delta_bytes: amount }) }
+            }
+            rank_causes(mut causes)
+            triggers = causes.slice(0, std.num.min(8, causes.len()))
+            limited = window.causes_truncated || causes.len() > 8
+        }
+    }
+    let alert = unmuted_peak >= LARGE
+    let evidence = if alert { "At least 100 MiB of unmuted logical growth" } else { "FSEvents · directory sizes remeasured" }
     if index.rebuilding { evidence.push(" · event gap, endpoints reconciled by full scan") }
     retain_period(mut log, GrowthPeriod {
         root: root.clone(), from: start, to, logical_delta_bytes: .Some(net)
         folders: top, categories: groups, truncated: window.truncated || rows.len() > 8, peak_growth_bytes: peak, reconciled: index.rebuilding
+        unmuted_peak_bytes: .Some(unmuted_peak), unmuted_delta_bytes: .Some(window.unmuted)
+        trigger_folders: triggers, trigger_truncated: limited, writers, writer_status
         evidence, alert, skipped: index.skipped, shared: index.shared
     })
     window.unmuted >= LARGE && now.ns - log.notified_ns >= 4 * PERIOD_NS
+}
+
+priv fn rank_causes(mut rows: Vec<FolderChange>) {
+    rows.sort_by { a, b =>
+        if a.logical_delta_bytes > b.logical_delta_bytes { .Less }
+        else if a.logical_delta_bytes < b.logical_delta_bytes { .Greater }
+        else { std.text.cmp(a.path, b.path) }
+    }
 }

@@ -48,7 +48,7 @@ priv fn relevant_history(state: str, root: str, selected: str) -> Vec<str>
     needs { std.sys.Fs } fails { std.sys.IoError } {
     let lines: Vec<str> = ["Growth history · ${visible(selected)}"]
     let path = std.path.join(root, selected)
-    let history = read_timeline("$state/monitor")?
+    let history = root_timeline("$state/monitor", root, false)?
     for period in history.periods {
         for folder in period.folders {
             let p = std.path.normalize(std.path.join(period.root, folder.path))
@@ -58,7 +58,7 @@ priv fn relevant_history(state: str, root: str, selected: str) -> Vec<str>
         }
     }
     if inventory_read("$state/storage-${std.hash.fnv1a(root)}.json", root)? is .Some(journal) {
-        let inv = analyze(journal, 0)
+        let inv = analyze(journal, 0, [])
         for item in inv.findings {
             if (within(item.path, selected) || within(selected, item.path)) && item.delta_bytes is .Some(n) {
                 lines.push("Last scans · ${readable(n, true)}  ${visible(item.path)}")

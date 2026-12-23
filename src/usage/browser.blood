@@ -13,7 +13,7 @@ priv fn scanning(mut out: Page, root: str, visited: u64) {
 }
 
 priv fn scan_interactive(mut host: terminal.Host, mut out: Page, root: str) -> Option<UsageTree>
-    needs { BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    needs { CloneInfo, std.tasks.Tasks, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     let progress = WalkProgress { enabled: true }
     let label = short_root(root)
@@ -26,7 +26,7 @@ priv fn scan_interactive(mut host: terminal.Host, mut out: Page, root: str) -> O
         }
         let error: Option<std.sys.IoError> = .None
         while !progress.done.load(.Acquire) {
-            let input = keys(mut host, mut out, host.now() + 60000000)
+            let input = input_codes(mut host, mut out, host.now() + 60000000)
             if input.contains(CANCEL_KEY) || (out.next == out.pending.len() && !input.is_empty() &&
                (input[0] == 'q' || input[0] == 27)) {
                 progress.cancelled.store(true, .Relaxed)
@@ -53,7 +53,7 @@ priv fn scan_interactive(mut host: terminal.Host, mut out: Page, root: str) -> O
 }
 
 priv fn browse_usage(root: str, logical: bool, cache: CacheOptions, state: str) -> u8
-    needs { BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    needs { SearchText, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     let status: u8 = 130
     with_terminal() { mut host, mut out =>
@@ -146,7 +146,7 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
     tint(mut out, .Mint, title)
     if width >= 78 { tint(mut out, .Dim, "  ·  $count entries") }
     newline(mut out)
-    if ui.typing || !ui.query.is_empty() { tint(mut out, .Blue, "/${ui.query}  ") }
+    if ui.typing || !ui.query.is_empty() { tint(mut out, .Blue, "/${visible(ui.query)}  ") }
     if tree.cached { tint(mut out, .Warning, "Cached · ${tree.measured}  ") }
     if ui.marked.len() > 0 { tint(mut out, .Mint, chosen_size(ui, logical)) }
     newline(mut out)
@@ -197,7 +197,7 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
 }
 
 priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, logical: bool, state: str) -> bool
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
+    needs { SearchText, std.sys.Fs, std.sys.Process, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
     let root = short_root(tree.root)
     let indices: Map<str, u64> = Map.new()
     for i in 0..tree.folders.len() { indices.insert(tree.folders[i].path.clone(), i) }
@@ -208,13 +208,13 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
     loop {
         let matches: Vec<u64> = []
         let entries = tree.folders[loc.folder].entries
-        let query = std.text.ascii_lower_str(ui.query)
+        let query = ui.query.clone()
         for i in 0..entries.len() {
-            if query.is_empty() || std.text.ascii_lower_str(entries[i].name).contains(query) { matches.push(i) }
+            if search_match(entries[i].name, query) { matches.push(i) }
         }
         let limit = usage_page(mut out, tree, loc, root, ui, matches)
         present(mut host, mut out)?
-        let .Some(key) = next_key(mut host, mut out) else { continue }
+        let .Some(key) = next_key(mut host, mut out, ui.typing) else { continue }
         if key == CANCEL_KEY { return false }
         if ui.typing {
             if key == '\r' || key == 27 { ui.typing = false; if key == 27 { ui.query = "" } }
@@ -252,7 +252,7 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
             let rank: u64 = 0
             for item in tree.folders[loc.folder].entries {
                 if item.name == name { loc.cursor = rank; break }
-                if query.is_empty() || std.text.ascii_lower_str(item.name).contains(query) { rank += 1 }
+                if search_match(item.name, query) { rank += 1 }
             }
             continue
         } else if key == 127 || key == 27 {

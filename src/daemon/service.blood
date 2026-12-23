@@ -20,7 +20,7 @@ priv fn xml(value: str) -> str {
     value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 }
 
-priv fn launch_file(job: Agent, root: str, state: str, notify: bool) -> str
+priv fn launch_file(job: Agent, root: str, state: str, notify: bool, processes: bool) -> str
     needs { Darwin, std.sys.Fs } fails { std.sys.IoError } {
     let buf: [u8; 4096] = [0; 4096]
     let n = Darwin.executable(std.os.current_pid().to_i32(), mut buf)
@@ -32,6 +32,7 @@ priv fn launch_file(job: Agent, root: str, state: str, notify: bool) -> str
     let inode = std.sys.Fs.lstat(root)?.inode
     let out = "<plist version=\"1.0\"><dict>\n<key>Label</key><string>${job.label}</string>\n"
     out.push("<key>ProgramArguments</key><array><string>${xml(exe)}</string><string>daemon</string><string>start</string>")
+    if processes { out.push("<string>--processes</string>") }
     if notify { out.push("<string>--notify</string>") }
     out.push("</array>\n<key>EnvironmentVariables</key><dict>\n")
     out.push("<key>HOME</key><string>${xml(job.home)}</string>\n")
@@ -106,7 +107,7 @@ priv fn show_status(job: Agent, info: Option<str>, enabled: bool, json: bool) ->
         out.push("Root  ${visible(h.root)}\nHeartbeat  ${visible(h.heartbeat)}  ·  Last activity  ${visible(h.last_activity)}\n")
         out.push("Measured  ${visible(h.last_measurement)}  ·  ${h.directories} folders  ·  ${readable(h.logical_bytes, false)} logical\n")
         out.push("${h.skipped} skipped  ·  ${h.shared} shared links excluded  ·  ${h.batches} batches  ·  ${h.rescans} rescans\n")
-        out.push("Notifications  ${h.notifications}\n")
+        out.push("Notifications  ${h.notifications} · Writer sampling  ${h.processes}\n")
     }
     if !h.error.is_empty() { out.push("Last error  ${visible(h.error)}\n") }
     std.sys.Stdio.write_out(out)?
@@ -145,19 +146,19 @@ priv fn manage(job: Agent, action: DaemonAction, root: str, state: str)
         std.sys.Stdio.write_out("Monitoring disabled · history retained\n")?
         return 0
     }
-    let .Start { notify } = action else { return 1 }
+    let .Start { notify, processes } = action else { return 1 }
     if info.is_some() || enabled {
         std.sys.Stdio.eprintln("Already configured. Check drift daemon status or stop before changing settings.")
         return 1
     }
-    let data = launch_file(job, root, state, notify)?
+    let data = launch_file(job, root, state, notify, processes)?
     std.sys.Fs.make_dir_all("${job.home}/Library/LaunchAgents")?
     std.sys.Fs.make_dir_all(state)?
     if !std.sys.Fs.exists(job.dir)? { std.sys.Fs.create_dir_mode(job.dir, 448)? }
     if !(std.sys.Fs.lstat(job.dir)?.kind is .Dir) || contains_state(state, root)? {
         fail std.sys.io(.Invalid, "Choose a root outside Drift state")
     }
-    let _ = read_timeline(job.dir)?
+    let _ = root_timeline(job.dir, root, false)?
     install_plist(job.plist, data)?
     let result = launchctl(["bootstrap", job.domain.clone(), job.plist.clone()]) catch { e => {
         std.sys.Fs.remove(job.plist)?

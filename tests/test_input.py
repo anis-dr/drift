@@ -84,6 +84,28 @@ class Input(unittest.TestCase):
         self.send(b"\x03")
         self.proc.wait(timeout=3)
 
+    def test_unicode_query_and_arrows_in_usage_and_purge(self):
+        for name in ("aaa", "café"):
+            self.make(name + "/.pytest_cache/CACHEDIR.TAG").write_text("tag")
+            self.make(name + "/.gitignore").write_text(".pytest_cache/\n")
+            subprocess.run(["/usr/bin/git", "init", "-q", self.root / name], check=True, env=self.env)
+        self.inventory()
+        for query in ("CAFÉ", "cafe\u0301"):
+            search = ("/" + query + "a\u0300\x7f\x1b[B\x1b[A\r").encode()
+            self.start("usage", "--logical")
+            self.send(search + b" g")
+            self.read("Growth history · café")
+            self.send(b"\rq")
+            self.assertEqual(self.proc.wait(timeout=3), 0)
+            self.start("purge")
+            self.send(search + b" \r")
+            review = self.read("to confirm")
+            self.assertIn(str(self.root / "café/.pytest_cache"), review)
+            self.assertNotIn(str(self.root / "aaa/.pytest_cache"), review)
+            self.send(b"\r")
+            self.assertEqual(self.proc.wait(timeout=3), 1)
+        self.assertFalse(list(self.trash.iterdir()))
+
     def test_purge_filter_bursts_eligibility_and_interrupt(self):
         for name in ("first", "query"):
             self.make(name + "/.pytest_cache/CACHEDIR.TAG").write_text("tag")

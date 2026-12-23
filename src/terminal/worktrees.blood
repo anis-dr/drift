@@ -113,7 +113,7 @@ priv fn frame(mut out: Page, report: Report, root: str, rows: Vec<Row>, view: Vi
     }
 }
 
-priv fn navigate(mut view: View, key: u8, count: u64) {
+priv fn navigate(mut view: View, key: u32, count: u64) {
     if key == '\t' {
         view = View { dependencies: !view.dependencies }
     } else if key == 'k' && view.cursor > 0 {

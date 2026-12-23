@@ -47,7 +47,7 @@ priv fn index_of(scan: Observation) -> Index {
 
 // Never substitute zero for an unlisted path. The path may have crossed a
 // threshold, been regrouped, or fallen outside the accessible part of a walk.
-priv fn analyze(journal: Journal, since: u64) -> Inventory {
+priv fn analyze(journal: Journal, since: u64, muted: Vec<Guard>) -> Inventory {
     let result = journal.latest.clone()
     let scans = journal.past
     let indices: Vec<Index> = []
@@ -127,6 +127,10 @@ priv fn analyze(journal: Journal, since: u64) -> Inventory {
             }
         }
         let copies = matches.lookup(resemblance(item)) ?? 0
+        explain(mut item, writes, result.history, copies)
+        // Only the alerts derived from size history are subject to a mute.
+        // Independent review evidence is added afterwards.
+        if muted_path(std.path.join(result.root, item.path), muted) { item.alerts = [] }
         if copies >= 3 && !item.fingerprint.is_empty() {
             item.alerts.push("Repeated environment · $copies matching sets of package names and versions")
         } else if copies >= 2 && item.fingerprint.is_empty() {
@@ -136,7 +140,6 @@ priv fn analyze(journal: Journal, since: u64) -> Inventory {
            (kind is .Environment | .Dependencies | .Worktree | .Cache | .Build) {
             item.alerts.push("Possibly abandoned · no recorded writes in 90 days")
         }
-        explain(mut item, writes, result.history, copies)
     }
     result
 }

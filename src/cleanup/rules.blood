@@ -112,8 +112,9 @@ priv fn change_rules(request: RuleRequest, mute: bool) -> u8
     0
 }
 
-priv fn apply_rules(mut inv: Inventory) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+priv fn review_inventory(journal: Journal, since: u64) -> Inventory needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let prefs = preferences()?
+    let inv = analyze(journal, since, prefs.muted)
     let root = inv.root.clone()
     for item in mut inv.findings {
         let path = std.path.join(root, item.path)
@@ -124,6 +125,6 @@ priv fn apply_rules(mut inv: Inventory) needs { std.sys.Fs, std.sys.Env } fails 
             let keep = item.alerts.clone()
             item.alerts = keep.filter { msg => !msg.starts_with("Possibly abandoned") }
         }
-        if muted_path(path, prefs.muted) { item.alerts = [] }
     }
+    inv
 }

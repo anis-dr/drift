@@ -105,6 +105,13 @@ class Storage(unittest.TestCase):
         self.assertEqual(sum(bool(f["context"]) for f in flagged), 5)
         self.assertEqual(sum(any("Repeated" in a for a in f["alerts"]) for f in flagged), 5)
         self.assertIn("creator unverified", self.cli("alerts"))
+        self.cli("mute", self.root / ".mcp")
+        muted = json.loads(self.cli("alerts", "--json"))["findings"]
+        repeated = [row for row in muted if row["path"].startswith(".mcp/")]
+        self.assertEqual(len(repeated), 5)
+        for row in repeated:
+            self.assertEqual(len(row["alerts"]), 1)
+            self.assertIn("Repeated environment", row["alerts"][0])
 
     @unittest.skipIf(os.getuid() == 0, "root bypasses permissions")
     def test_coverage_gap(self):
@@ -202,6 +209,13 @@ class Storage(unittest.TestCase):
             result = self.inventory()
         self.assertIn("Accumulation", str(result))
         self.assertIn("Possible duplicate", str(result))
+        self.cli("mute", self.root / "backups")
+        findings = json.loads(self.cli("alerts", "--json"))["findings"]
+        duplicates = [f for f in findings if f["path"].startswith("backups/")]
+        self.assertEqual(len(duplicates), 3)
+        for row in duplicates:
+            self.assertEqual(len(row["alerts"]), 1)
+            self.assertIn("Possible duplicate", row["alerts"][0])
         old = time.time() - 100 * 86400
         path = self.root / "tools/0/node_modules"
         os.utime(path / "test", (old, old))

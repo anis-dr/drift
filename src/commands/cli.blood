@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(cli.Command)
-@cli.Command(name: "drift", version: "drift 1.6.1",
+@cli.Command(name: "drift", version: "drift 1.7.0",
     about: "Run drift to browse disk usage in your home directory. No baseline required.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nWorktrees, scan and diff use ~/.t3/worktrees. Other commands start at home.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
@@ -53,10 +53,12 @@ priv enum Action {
     Protect { rule: RuleRequest },
     @cli.Command(help: "Mute expected growth in a directory without excluding measurements")
     Mute { rule: RuleRequest },
-    @cli.Command(help: "Review project artifacts. Piped and JSON output only preview.")
+    @cli.Command(help: "Review artifacts by project, worktree or repository. Tab changes grouping. Piped and JSON output only preview.")
     Purge { output: Output },
-    @cli.Command(help: "Preview the latest outstanding Trash batch")
+    @cli.Command(help: "Preview the latest outstanding Trash batch or choose an exact batch")
     Undo {
+        @cli.Command(value_name: "ID", help: "Choose the exact batch ID shown by clean history")
+        batch: Option<str>,
         @cli.Command(conflicts: "json", help: "Restore after typed confirmation without overwriting")
         apply: bool,
         output: Output,
@@ -81,6 +83,8 @@ priv enum DaemonAction {
     Start {
         @cli.Command(help: "Request macOS notifications for large growth (off by default)")
         notify: bool,
+        @cli.Command(help: "Sample possible writers on growth events (off by default)")
+        processes: bool,
     },
     @cli.Command(help: "Stop monitoring and disable login startup, keeping history")
     Stop,

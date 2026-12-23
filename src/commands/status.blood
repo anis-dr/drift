@@ -37,11 +37,14 @@ priv fn capacity_lines(result: Capacity) -> Vec<str> {
         "${readable(v.used_bytes, false)} used of ${readable(v.capacity_bytes, false)}  ·  ${readable(v.available_bytes, false)} available",
         "${result.samples} saved hourly readings"]
     if result.seven_day_change_bytes is .Some(change) {
-        lines.push("7-day change  ${readable(change, true)}  ·  ${readable(result.daily_growth_bytes ?? 0, true)}/day used")
-        lines.push("Available loss per day  ${readable(result.daily_available_loss_bytes ?? 0, true)}")
+        lines.push("7-day change  ${readable(change, true)}")
+        if result.daily_growth_bytes is .Some(rate) {
+            lines.push("Median daily use change  ${readable(rate, true)} · available loss  ${readable(result.daily_available_loss_bytes ?? 0, true)}")
+        }
     } else { lines.push("7-day change and daily rate unavailable") }
     if result.days_until_full is .Some(days) { lines.push("Estimated time to full  ~${days.to_i64()} days") }
     else { lines.push("Estimated time to full unavailable") }
+    lines.push("Trend confidence · ${result.confidence} · decline in ${result.declining_intervals}/${result.trend_intervals} intervals")
     lines.push(result.evidence.clone())
     lines
 }

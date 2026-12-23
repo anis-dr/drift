@@ -24,30 +24,30 @@ priv fn present(mut host: terminal.Host, mut page: Page) needs { terminal.HostSy
     if !host.show(mut page.screen, n) { fail std.sys.io_of(host.status(), "terminal") }
 }
 
-priv const CANCEL_KEY: u8 = 3
+priv const CANCEL_KEY: u32 = 3
 
 // Recompute the current view before dispatching the next binding, even if
 // the terminal delivered a filter edit and its action in a single read.
-priv fn next_key(mut host: terminal.Host, mut page: Page) -> Option<u8>
+priv fn next_key(mut host: terminal.Host, mut page: Page, typing: bool) -> Option<u32>
     needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     if page.next == page.pending.len() {
-        let input = keys(mut host, mut page, 0)
+        let input = input_codes(mut host, mut page, 0)
         page.pending = input
         page.next = 0
     }
     if page.pending.is_empty() { return .None }
     let key = page.pending[page.next]
     page.next += 1
-    .Some(key)
+    .Some(if typing { key } else { binding(key) })
 }
 
 // Translate decoded key events to Drift bindings. Screen handles fragmented
 // escape sequences, paste, terminal responses and resize reports.
-priv fn keys(mut host: terminal.Host, mut page: Page, deadline: u64) -> Vec<u8> needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+priv fn input_codes(mut host: terminal.Host, mut page: Page, deadline: u64) -> Vec<u32> needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let buf: [u8; 4096] = [0; 4096]
     let n = host.read(page.screen.wait_deadline(deadline), mut buf)
     if n < 0 { return [CANCEL_KEY] }
-    let result: Vec<u8> = []
+    let result: Vec<u32> = []
     page.screen.keys_from_host(host)
     loop {
         let event = page.screen.read_event_at(buf[0..n.to_u64()], host.now())
@@ -55,14 +55,37 @@ priv fn keys(mut host: terminal.Host, mut page: Page, deadline: u64) -> Vec<u8> 
         let .Key { code, mods, kind, .. } = event else { continue }
         if kind == terminal.KEY_RELEASE { continue }
         if mods == terminal.MOD_CTRL && (code == 'c' || code == 'd') { return [CANCEL_KEY] }
-        if mods != 0 { continue }
-        if code == terminal.KEY_UP { result.push('k') }
-        else if code == terminal.KEY_DOWN { result.push('j') }
-        else if code == terminal.KEY_ENTER { result.push('\r') }
-        else if code == terminal.KEY_TAB { result.push('\t') }
-        else if code == terminal.KEY_BACKSPACE { result.push(127) }
-        else if code == terminal.KEY_ESCAPE { result.push(27) }
-        else if code < 128 { result.push(code.to_u8()) }
+        if mods == 0 || mods == terminal.MOD_SHIFT { result.push(code) }
     }
     result
+}
+
+priv fn binding(code: u32) -> u32 {
+    if code == terminal.KEY_UP { return 'k' }
+    if code == terminal.KEY_DOWN { return 'j' }
+    code
+}
+
+priv fn keys(mut host: terminal.Host, mut page: Page, deadline: u64) -> Vec<u32>
+    needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let codes = input_codes(mut host, mut page, deadline)
+    for code in mut codes { code = binding(code) }
+    codes
+}
+
+priv extern service SearchText {
+    fn contains(text: [u8], query: [u8]) -> i32 = "drift_search"
+}
+
+priv fn search_match(text: str, query: str) -> bool needs { SearchText } {
+    query.is_empty() || SearchText.contains(text, query) != 0
+}
+
+priv fn edit_search(mut query: str, code: u32) {
+    if code == terminal.KEY_BACKSPACE && !query.is_empty() {
+        query = query[0..std.text.prev_grapheme(query, query.len())].clone()
+    } else if code >= 32 && !(code >= 127 && code <= 159) && !(code >= 57344 && code <= 63743) &&
+              code <= 1114111 && query.len() < 256 {
+        std.text.push_char(mut query, std.text.Char(code))
+    }
 }

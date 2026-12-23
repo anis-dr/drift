@@ -1,0 +1,139 @@
+namespace drift
+
+// A retained older batch and a newer two-directory batch. Its first
+// directory has already moved. The second can be interrupted at intent,
+// rename, or journal completion. Obstacles are sampled at each attempt.
+@derive(Copy, std.Eq, std.Hash)
+priv enum Slot { Source, Intent, Renamed, Trashed, Missing, Occupied, Restored }
+
+@derive(Copy, std.Eq, std.Hash)
+priv struct MoveJournal {
+    older: Slot = .Trashed
+    first: Slot = .Trashed
+    second: Slot = .Source
+    choice: i64 = 0
+    confirmed: bool = false
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Show)
+priv enum Attempt {
+    Crash, SelectOld, SelectNew, SelectMove, Confirm, Intent, Commit,
+    LoseFirst, ReplaceFirst, LoseSecond, ReplaceSecond,
+    Move, MoveProtected, MoveChanged,
+    RestoreOld, RestoreFirst, RestoreSecond, RestoreProtected, RestoreChanged, StaleRecord,
+}
+
+@derive(Copy)
+priv struct MoveJournalModel {}
+
+priv fn in_trash(s: Slot) -> bool { s == .Trashed || s == .Renamed }
+
+// Share the mechanical effects of a successful rename and the scheduling
+// of failures. The specification and the implementation decide admission
+// independently. A refused attempt must leave the state untouched.
+priv fn transition(s: MoveJournal, a: Attempt, production: bool, mutant: bool) -> MoveJournal {
+    let next = s
+    match a {
+        .Crash => { next.choice = 0; next.confirmed = false },
+        .SelectOld => { next.choice = 1; next.confirmed = false },
+        .SelectNew => { next.choice = 2; next.confirmed = false },
+        .SelectMove => { next.choice = 3; next.confirmed = false },
+        .Confirm => { next.confirmed = s.choice != 0 },
+        .Intent => { if s.second == .Source && s.choice == 3 && s.confirmed { next.second = .Intent } },
+        .Commit => { if s.second == .Renamed { next.second = .Trashed } },
+        .LoseFirst => { if in_trash(s.first) { next.first = .Missing } },
+        .ReplaceFirst => { if in_trash(s.first) { next.first = .Occupied } },
+        .LoseSecond => { if in_trash(s.second) { next.second = .Missing } },
+        .ReplaceSecond => { if in_trash(s.second) { next.second = .Occupied } },
+        .Move | .MoveProtected | .MoveChanged => {
+            if s.second != .Intent { return next }
+            let ok = if production {
+                move_allowed(mutant || (s.choice == 3 && s.confirmed), a != .MoveProtected, a != .MoveChanged)
+            } else { s.choice == 3 && s.confirmed && a == .Move }
+            if ok { next.second = .Renamed }
+        },
+        _ => {
+            let old = a == .RestoreOld
+            let first = a == .RestoreFirst
+            let slot = if old { s.older } else if first { s.first } else { s.second }
+            let owner: i64 = if old { 1 } else { 2 }
+            let ok = if production {
+                let available = slot == .Trashed || slot == .Renamed || slot == .Occupied
+                restore_member(s.choice, owner, s.confirmed, a != .StaleRecord) &&
+                    restore_block(a == .RestoreProtected, slot == .Occupied || slot == .Restored || slot == .Intent ||
+                                  slot == .Source, available, a != .RestoreChanged).is_empty()
+            } else {
+                s.confirmed && in_trash(slot) &&
+                    ((s.choice == 1 && a == .RestoreOld) ||
+                     (s.choice == 2 && (a == .RestoreFirst || a == .RestoreSecond)))
+            }
+            if ok {
+                if old { next.older = .Restored }
+                else if first { next.first = .Restored }
+                else { next.second = .Restored }
+            }
+        },
+    }
+    next
+}
+
+impl verify.Model<MoveJournal, Attempt> for MoveJournalModel {
+    fn init(_m: Self, mut out: Vec<MoveJournal>) { out.push(MoveJournal {}) }
+    fn actions(_m: Self, _s: MoveJournal, mut out: Vec<Attempt>) {
+        out = [.Crash, .SelectOld, .SelectNew, .SelectMove, .Confirm, .Intent, .Commit,
+               .LoseFirst, .ReplaceFirst, .LoseSecond, .ReplaceSecond, .Move, .MoveProtected, .MoveChanged,
+               .RestoreOld, .RestoreFirst, .RestoreSecond, .RestoreProtected, .RestoreChanged, .StaleRecord]
+    }
+    fn step(_m: Self, s: MoveJournal, a: Attempt) -> Option<MoveJournal> {
+        .Some(transition(s, a, false, false))
+    }
+}
+
+impl verify.Named<Attempt> for MoveJournalModel {
+    fn action_name(_m: Self, a: Attempt) -> str { std.text.show(a) }
+}
+
+@derive(Copy)
+priv struct PolicyAdapter {
+    journal: MoveJournal = MoveJournal {}
+    mutant: bool = false
+}
+
+impl verify.Sut<MoveJournal, Attempt> for PolicyAdapter {
+    fn reset(mut sut: Self) { sut.journal = MoveJournal {} }
+    fn observe(sut: Self) -> MoveJournal { sut.journal }
+    fn apply(mut sut: Self, a: Attempt) fails { verify.Refused } {
+        sut.journal = transition(sut.journal, a, true, sut.mutant)
+    }
+}
+
+test "exhaustive cleanup policy agrees across every reachable journal edge" {
+    let sp = verify.spec<MoveJournalModel, MoveJournal, Attempt>(MoveJournalModel {})
+    let graph = sp.try_explore(.{ name: "journal", deadlock: true })
+    graph.verdict.assert_proved()
+    let sut = PolicyAdapter {}
+    let proof = sp.try_conform(graph.space, mut sut, .{ name: "journal" })
+    proof.assert_proved()
+    let states = graph.space.states_len()
+    let edges = graph.space.generated_edges()
+    assert states == 392 && edges == 7840
+    let blocked: u64 = 0
+    for i in 0..states {
+        let .Some(s) = graph.space.get_cloned(i) else { continue }
+        if s.older != .Trashed || s.first != .Missing || s.second != .Occupied { continue }
+        let selected = transition(s, .SelectOld, true, false)
+        let confirmed = transition(selected, .Confirm, true, false)
+        let result = transition(confirmed, .RestoreOld, true, false)
+        assert result.older == .Restored && result.first == .Missing && result.second == .Occupied
+        blocked += 1
+    }
+    assert blocked > 0
+    // A broken gate lets a pending rename proceed after a crash cleared consent.
+    let broken = PolicyAdapter { mutant: true }
+    let rejected = sp.try_conform(graph.space, mut broken, .{ name: "mutant" })
+    assert match rejected {
+        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 5 && steps[0] == .SelectMove &&
+            steps[1] == .Confirm && steps[2] == .Intent && steps[3] == .Crash && steps[4] == .Move,
+        _ => false,
+    }
+}

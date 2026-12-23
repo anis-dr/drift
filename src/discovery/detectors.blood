@@ -47,6 +47,8 @@ priv struct Markers {
     swift: bool = false
     gradle: bool = false
     git: bool = false
+    linked: bool = false
+    python: bool = false
     conda: bool = false
     mcp: bool = false
     cache_tag: bool = false
@@ -56,7 +58,7 @@ priv fn markers(entries: Vec<std.sys.DirEntry>) -> Markers {
     let m = Markers {}
     for entry in entries {
         let name = entry.name
-        if name == ".git" && (entry.kind is .File || entry.kind is .Dir) { m.git = true }
+        if name == ".git" && (entry.kind is .File || entry.kind is .Dir) { m.git = true; m.linked = entry.kind is .File }
         if name == "conda-meta" && entry.kind is .Dir { m.conda = true }
         if name == "npm-shrinkwrap.json" || name == "yarn.lock" || name == "pnpm-lock.yaml" ||
            name == "bun.lock" || name == "bun.lockb" || name == ".modules.yaml" || name == ".yarn-integrity" {
@@ -67,6 +69,7 @@ priv fn markers(entries: Vec<std.sys.DirEntry>) -> Markers {
             "package.json" => m.package = true,
             "package-lock.json" => m.npm_lock = true,
             ".package-lock.json" => m.npm_record = true,
+            "pyproject.toml" => m.python = true,
             "pyvenv.cfg" => m.pyvenv = true,
             "Package.swift" => m.swift = true,
             "build.gradle" | "build.gradle.kts" => m.gradle = true,

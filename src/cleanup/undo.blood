@@ -3,6 +3,7 @@ namespace drift
 @derive(std.Json)
 priv struct Transfer {
     batch: i64
+    batch_id: str = ""
     original: str
     trash: str
     device: u64
@@ -75,9 +76,11 @@ priv fn restore_check(row: Transfer, perform: bool) -> str
        !row.original.starts_with("/") || !safe_relative(dst.after) || protected_path(row.original) ||
        std.sys.Fs.resolve(dst.before)? != dst.before { return "Unverified location" }
     let prefs = preferences()?
-    if guarded(row.original, prefs.protected)? || guarded(row.trash, prefs.protected)? { return "Protected path" }
-    if std.sys.Fs.exists(row.original)? { return "Original path occupied" }
-    if !std.sys.Fs.exists(row.trash)? { return "Missing from Trash" }
+    let protected = guarded(row.original, prefs.protected)? || guarded(row.trash, prefs.protected)?
+    let occupied = !protected && std.sys.Fs.exists(row.original)?
+    let present = !protected && !occupied && std.sys.Fs.exists(row.trash)?
+    let block = restore_block(protected, occupied, present, true)
+    if !block.is_empty() { return block }
     let bin = std.os.DirFd.open_dir_nofollow(src.before)?
     defer std.os.DirFd.close_quiet(move bin)
     let parent = std.os.DirFd.open_dir_nofollow(dst.before)?
@@ -92,8 +95,10 @@ priv fn restore_check(row: Transfer, perform: bool) -> str
     let contents = bin.open_dir_at_nofollow(src.after)?
     defer std.os.DirFd.close_quiet(move contents)
     let audit = Audit { uid, device: row.device }
-    if !audit_contents(contents, mut audit, prefs.protected)? || audit.digest != row.digest ||
-       audit.bytes != row.logical_bytes { return "Contents changed or protected" }
+    let unchanged = audit_contents(contents, mut audit, prefs.protected)? && audit.digest == row.digest &&
+                    audit.bytes == row.logical_bytes
+    let reason = restore_block(protected, occupied, present, unchanged)
+    if !reason.is_empty() { return reason }
     if perform {
         let last = std.sys.stat_meta(bin.fstatat(src.after, std.os.AT_SYMLINK_NOFOLLOW)?)
         if last.file_id() != item.file_id() { return "Identity changed" }
@@ -112,18 +117,28 @@ priv fn restore_reason(row: Transfer, perform: bool) -> str
     }
 }
 
-priv fn undo(state: str, history: bool, apply: bool, json: bool)
+priv fn undo(state: str, history: bool, requested: Option<str>, apply: bool, json: bool)
     -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, MacTrash } fails { std.sys.IoError } {
     let rows = transfers(state)?
     let batch: i64 = 0
     for row in rows {
         if row.state == "trashed" || row.state == "pending" { batch = row.batch }
     }
+    if requested is .Some(id) {
+        let found = for row in rows {
+            if "${row.batch}" == id { batch = row.batch; break true }
+        } else { false }
+        if !found {
+            std.sys.Stdio.eprintln("Unknown batch ID. See drift clean history.")
+            return 1
+        }
+    }
     let selected: Vec<Transfer> = []
     let count: u64 = 0
     for row in rows {
         if !history && (row.batch != batch || row.state == "restored") { continue }
         let item = row.clone()
+        item.batch_id = "${row.batch}"
         item.reason = restore_reason(row, false)
         item.available = item.reason.is_empty()
         if item.available { count += 1 }
@@ -133,11 +148,12 @@ priv fn undo(state: str, history: bool, apply: bool, json: bool)
     for item in selected {
         let date = std.time.format_rfc3339(std.time.Timestamp { ns: item.batch })
         let label = if item.available { "Ready to restore" } else { visible(item.reason) }
-        std.sys.Stdio.write_out("$date · $label · ${readable(item.logical_bytes, false)} logical\n${visible(item.trash)} → ${visible(item.original)}\n")?
+        std.sys.Stdio.write_out("Batch ${item.batch_id} · $date · $label · ${readable(item.logical_bytes, false)} logical\n${visible(item.trash)} → ${visible(item.original)}\n")?
     }
     if selected.is_empty() { std.sys.Stdio.write_out("No matching cleanup operations.\n")? }
     if !apply { return 0 }
-    if count == 0 || !confirm("RESTORE ${batch % 1000000}")? { return 1 }
+    let confirmed = count > 0 && confirm("RESTORE $batch")?
+    if !confirmed { return 1 }
     let restored = std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
         std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
             let current = transfers(state)?
@@ -145,8 +161,10 @@ priv fn undo(state: str, history: bool, apply: bool, json: bool)
             for item in selected {
                 if !item.available { continue }
                 for row in mut current {
-                    if row.batch != item.batch || row.original != item.original || row.inode != item.inode ||
-                       row.trash != item.trash || row.state != item.state { continue }
+                    let same = row.batch == item.batch && row.original == item.original && row.inode == item.inode &&
+                               row.trash == item.trash && row.state == item.state && row.digest == item.digest &&
+                               row.parent == item.parent && row.device == item.device && row.logical_bytes == item.logical_bytes
+                    if !restore_member(batch, row.batch, confirmed, same) { continue }
                     if restore_reason(item, true).is_empty() { row.state = "restored"; done += 1 }
                     break
                 }

@@ -1,10 +1,11 @@
 Package {
     name: "drift"
-    version: "1.6.1"
+    version: "1.7.0"
     entry: "drift.main"
     deps: [Dep { name: "terminal", source: .Blood, caps: [.Env, .Tty], allow_ffi: true }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {
-        symbols: ["renameatx_np", "drift_usage", "drift_name", "drift_executable", "drift_clone_info", "drift_volume", "drift_bundle_id", "drift_registered_app"]
-        macos: Link { c_sources: ["src/monitoring/macos.c", "src/platform/clone.c", "src/platform/volume.c", "src/platform/bundle.c"], frameworks: ["CoreFoundation", "CoreServices"] }
+        symbols: ["drift_search", "renameatx_np", "drift_usage", "drift_name", "drift_executable", "drift_clone_info", "drift_volume", "drift_bundle_id", "drift_registered_app"]
+        macos: Link { c_sources: ["src/platform/search.c", "src/monitoring/macos.c", "src/platform/clone.c", "src/platform/volume.c", "src/platform/bundle.c"], frameworks: ["CoreFoundation", "CoreServices"] }
     }
 }

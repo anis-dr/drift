@@ -1,7 +1,7 @@
 namespace drift
 
 priv fn run(options: Invocation) -> u8
-    needs { VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
+    needs { SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
     fails { std.sys.IoError } {
     let command = options.action
     match command {
@@ -42,16 +42,16 @@ priv fn run(options: Invocation) -> u8
         return usage(root_arg, false, output.json, live, state, true)?
     }
     if command is .Status { record, output } { return capacity_status(root_arg, state, record, output.json)? }
-    if command is .Undo { apply, output } { return undo(state, false, apply, output.json)? }
+    if command is .Undo { batch, apply, output } { return undo(state, false, batch, apply, output.json)? }
     if command is .Clean { request } && request.target == "history" {
         if request.apply { return 1 }
-        return undo(state, true, false, request.output.json)?
+        return undo(state, true, .None, false, request.output.json)?
     }
     if command is .Daemon { operation } {
         let job = agent(state)?
-        if operation is .Start { notify } {
+        if operation is .Start { notify, processes } {
             if std.sys.Env.var("DRIFT_LAUNCH_AGENT") == .Some(job.label.clone()) {
-                return monitor(job, root_arg, state, notify)?
+                return monitor(job, root_arg, state, notify, processes)?
             }
             if !(std.sys.Fs.lstat(root_arg)?.kind is .Dir) { fail std.sys.io(.Invalid, root_arg) }
             let .Some(path) = std.sys.pal_watch_darwin_canonical(root_arg) else { fail std.sys.io(.Invalid, root_arg) }
@@ -97,7 +97,7 @@ priv fn run(options: Invocation) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, MacTrash, Darwin } {
+    provide { SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, MacTrash, Darwin } {
         let invocation = read_command() catch { usage => {
             // Exit 2 is reserved for a partial scan.
             return if cli.report(move usage) == 0 { 0 } else { 1 }

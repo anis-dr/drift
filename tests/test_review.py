@@ -59,6 +59,108 @@ class Review(unittest.TestCase):
         self.assertTrue(all(x["plan"]["eligible"] for x in plans), plans)
         return Terminal(self, self.env, BINARY, "purge")
 
+    def test_select_retained_batch_behind_missing_latest(self):
+        for name in ("one", "two"):
+            self.make(name + "/.pytest_cache/CACHEDIR.TAG").write_text("tag")
+            self.make(name + "/.gitignore").write_text(".pytest_cache/\n")
+            subprocess.run(["/usr/bin/git", "init", "-q", self.root / name], check=True, env=self.env)
+        self.inventory()
+        for name in ("one", "two"):
+            self.target = name + "/.pytest_cache"
+            self.assertEqual(self.confirm(), 0)
+        old, new = json.loads(self.cli("clean", "history", "--json"))
+        batch = old["batch_id"]
+        self.assertEqual(batch, str(old["batch"]))
+        self.assertNotEqual(batch, new["batch_id"])
+        Path(new["trash"]).rename(self.home / "missing")
+        latest, = json.loads(self.cli("undo", "--json"))
+        self.assertEqual(latest["batch_id"], new["batch_id"])
+        self.assertFalse(latest["available"])
+        self.cli("undo", "--batch", "0" + batch, "--json", status=1)
+        args = ["undo", "--batch", batch]
+        row, = json.loads(self.cli(*args, "--json"))
+        self.assertTrue(row["available"])
+        self.assertEqual(row["original"], old["original"])
+        self.cli(*args, "--apply", status=1)
+        view = Terminal(self, self.env, BINARY, *args, "--apply")
+        self.assertIn("RESTORE " + batch, view(until="to confirm"))
+        subprocess.run([*view.tmux, "send-keys", "RESTORE " + batch, "Enter"], check=True)
+        view(b"q")
+        self.assertTrue(Path(old["original"]).is_dir())
+        self.assertFalse(Path(new["original"]).exists())
+        self.assertEqual(json.loads(self.cli(*args, "--json")), [])
+        self.assertIn("Missing from Trash", self.cli("undo"))
+
+    def test_status_one_jump_is_not_sustained(self):
+        now = json.loads(self.cli("status", "--record", "--json"))["current"]
+        file, = self.state.glob("volume-*.json")
+        jump = min(100 * 2**30, now["used_bytes"], now["capacity_bytes"] - now["available_bytes"])
+        samples = []
+        for age in range(7, 0, -1):
+            adjustment = jump if age >= 4 else 0
+            samples.append(dict(now, ns=now["ns"] - age * 86400 * 10**9,
+                                used_bytes=now["used_bytes"] - adjustment,
+                                available_bytes=now["available_bytes"] + adjustment))
+        file.write_text(json.dumps(samples))
+        status = json.loads(self.cli("status", "--json"))
+        self.assertEqual(status["trend_intervals"], 7)
+        self.assertEqual(status["daily_available_loss_bytes"], 0)
+        self.assertIsNone(status["days_until_full"])
+        self.assertIn("Trend confidence · low", self.cli("status"))
+
+    def test_group_nested_projects_linked_worktrees_and_guarded_selection(self):
+        repo = self.root / "app"
+        repo.mkdir()
+        git = ["/usr/bin/git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.org"]
+        for args in [["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "start"],
+                     ["worktree", "add", "-q", "--detach", str(self.root / "linked")]]:
+            subprocess.run([*git, *args], env=self.env, check=True)
+        for name in ("app", "app/pkg", "linked", "app2"):
+            self.make(name + "/package.json").write_text("{}")
+            self.make(name + "/.gitignore").write_text(".pytest_cache/\n")
+            self.make(name + "/.pytest_cache/CACHEDIR.TAG").write_text("tag")
+        subprocess.run(["/usr/bin/git", "init", "-q", self.root / "app2"], check=True, env=self.env)
+        self.make("app/pkg/dist/output", 1)
+        self.inventory()
+        self.make("app/pkg/dist/output", 3)
+        self.inventory()
+        rows = json.loads(self.cli("purge", "--json"))
+        self.assertEqual(len(rows), 5, rows)
+        linked, = [r for r in rows if r["checkout"] == "linked"]
+        self.assertTrue(linked["linked_checkout"])
+        self.assertEqual(linked["repository"], "app")
+        total = linked["repository_total"]
+        self.assertEqual((total["count"], total["eligible"], total["changed"]), (4, 3, 1))
+        self.assertEqual(total["logical_bytes"], sum(r["plan"]["logical_bytes"] for r in rows
+                                                   if r["repository"] == "app"))
+        nested, = [r for r in rows if r["path"] == "app/pkg/dist"]
+        self.assertEqual(nested["project"], "app/pkg")
+        self.assertEqual(nested["checkout"], "app")
+        self.assertEqual(nested["checkout_total"]["count"], 3)
+        self.assertEqual(nested["project_total"]["count"], 2)
+        self.assertEqual(nested["delta_bytes"], 2 * 2**20)
+        view = Terminal(self, self.env, BINARY, "purge")
+        view()
+        view(b"\t", until="Projects")
+        view(b"\t", until="Worktrees")
+        view(b"\t", until="Repositories")
+        view(b" ", until="3 selected")
+        view(b"\r", until="app/pkg/dist")
+        view(b" ", until="2 selected")
+        view(b"\x7f", until="3/4 eligible")
+        prompt = view(b"v", until="to confirm")
+        self.assertIn("2 directories", prompt)
+        self.assertNotIn("app2/", prompt)
+        self.assertNotIn("app/pkg/dist", prompt)
+        self.cli("protect", self.root / "linked")
+        phrase = re.search(r"Type (TRASH \d+)", prompt).group(1)
+        subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
+        view(b"q")
+        self.assertEqual(len(list(self.trash.iterdir())), 1)
+        self.assertTrue((self.root / "linked/.pytest_cache").is_dir())
+        self.assertTrue((repo / ".pytest_cache").is_dir())
+        self.assertFalse((repo / "pkg/.pytest_cache").exists())
+
     def test_batch_review_partial_success(self):
         view = self.prepare_batch()
         self.assertIn("Project artifacts", view())
@@ -100,6 +202,28 @@ class Review(unittest.TestCase):
         self.assertFalse(remaining["available"])
         self.assertEqual((conflict / "keep").read_text(), "preserve")
         self.assertTrue((Path(plans[1]["original"]) / "CACHEDIR.TAG").is_file())
+
+    def test_restore_pending_after_interrupted_move_and_repeat(self):
+        self.project()
+        self.assertEqual(self.confirm(), 0)
+        journal = self.state / "moves.json"
+        row, = json.loads(journal.read_text())
+        row["state"] = "pending"
+        row.pop("batch_id", None)
+        journal.write_text(json.dumps([row]))
+        plan, = json.loads(self.cli("undo", "--json"))
+        self.assertTrue(plan["available"])
+        view = Terminal(self, self.env, BINARY, "undo", "--apply")
+        screen = view(until="to confirm")
+        phrase = re.search(r"Type (RESTORE \d+)", screen).group(1)
+        subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
+        view(b"q")
+        self.assertTrue(Path(row["original"]).is_dir())
+        # Simulate interruption after the restore rename but before the journal update.
+        journal.write_text(json.dumps([row]))
+        self.assertIn("occupied", self.cli("undo"))
+        self.cli("undo", "--apply", status=1)
+        self.assertTrue(Path(row["original"]).is_dir())
 
     def test_undo_rechecks_identity_conflicts_and_protection(self):
         file = self.project()

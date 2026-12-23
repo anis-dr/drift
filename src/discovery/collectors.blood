@@ -9,6 +9,7 @@ priv struct Collector {
     folders: Vec<Listing> = []
     linked_files: Map<u64, LinkedFile> = Map.new()
     detectors: Vec<Detector> = []
+    boundaries: Vec<Boundary> = []
     trees: Vec<Tree> = []
     findings: Vec<Finding> = []
     apps: Map<str, str> = Map.new()
@@ -105,42 +106,55 @@ priv fn emit_item(mut output: Collector, path: str, meta: std.sys.Stat, rule: Ru
     })
 }
 
-priv fn collect_file(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str,
-                     name: str, meta: std.sys.Stat, size: Charge, fd: i32) needs { BundleInfo, CloneInfo } fails { std.sys.IoError } {
-    if output.mode is .Usage {
-        let retain = output.retain_children || path.is_empty()
-        usage_file(mut output.linked_files, mut sum, name, size, retain, meta, fd)
-        return
-    }
-    let bytes = size.logical
-    if output.mode is .Live {
-        if output.files.len() >= 250000 {
-            fail std.sys.io(.Invalid, "Watch limit of 250,000 files reached. Try drift watch --root . in a smaller directory")
+priv service FileVisitor {
+    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, fd: i32) fails { std.sys.IoError }
+}
+
+priv layer BasicFiles: FileVisitor {
+    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, fd: i32) fails { std.sys.IoError } {
+        let bytes = size.logical
+        if output.mode is .Live {
+            if output.files.len() >= 250000 {
+                fail std.sys.io(.Invalid, "Watch limit of 250,000 files reached. Try drift watch --root . in a smaller directory")
+            }
+            output.files.insert(std.path.join(path, name), FileSample { bytes, modified_ns: meta.modified.ns })
+            return
         }
-        output.files.insert(std.path.join(path, name), FileSample { bytes, modified_ns: meta.modified.ns })
-        return
-    }
-    if output.mode is .Worktrees {
-        match folder.scope.bucket {
-            .Node => sum.parts.node_modules += bytes,
-            .Python => sum.parts.venv += bytes,
-            .Other => sum.parts.other += bytes,
-        }
-        return
-    }
-    if name == "Info.plist" { app_metadata(mut output.apps, path, fd) }
-    if !folder.scope.grouped && !folder.scope.sealed {
-        let review = review_file(path, name)
-        let custom = extension_rule(output.detectors, name, false)
-        if bytes >= LARGE || (bytes >= LOG_LIMIT && name.ends_with(".log")) || custom.is_some() || review.is_some() {
-            let info = review ?? file_rule(name)
-            if info.kind is .File && custom is .Some(extra) { info = extra.clone() }
-            emit_item(mut output, std.path.join(path, name), meta, info,
-                      Aggregate { bytes, newest: meta.modified.ns }, true, folder.scope)
+        if output.mode is .Worktrees {
+            match folder.scope.bucket {
+                .Node => sum.parts.node_modules += bytes,
+                .Python => sum.parts.venv += bytes,
+                .Other => sum.parts.other += bytes,
+            }
             return
         }
     }
-    sum.bytes += bytes
+}
+
+priv layer InventoryFiles: FileVisitor needs { BundleInfo } {
+    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, fd: i32) {
+        let bytes = size.logical
+        if name == "Info.plist" { app_metadata(mut output.apps, path, fd) }
+        if !folder.scope.grouped && !folder.scope.sealed {
+            let review = review_file(path, name)
+            let custom = extension_rule(output.detectors, name, false)
+            if bytes >= LARGE || (bytes >= LOG_LIMIT && name.ends_with(".log")) || custom.is_some() || review.is_some() {
+                let info = review ?? file_rule(name)
+                if info.kind is .File && custom is .Some(extra) { info = extra.clone() }
+                emit_item(mut output, std.path.join(path, name), meta, info,
+                          Aggregate { bytes, newest: meta.modified.ns }, true, folder.scope)
+                return
+            }
+        }
+        sum.bytes += bytes
+    }
+}
+
+priv layer UsageFiles: FileVisitor needs { CloneInfo } {
+    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, fd: i32) {
+        let retain = output.retain_children || path.is_empty()
+        usage_file(mut output.linked_files, mut sum, name, size, retain, meta, fd)
+    }
 }
 
 // A nested finding consumes its own bytes. Only residual bytes bubble up.
@@ -156,6 +170,12 @@ priv fn leave(mut output: Collector, folder: Folder, path: str, name: str, meta:
             return Aggregate {}
         }
         return sum
+    }
+    let here = folder.scope.parent
+    let manifest = here.package || here.swift || here.gradle || here.cargo || here.python
+    if !folder.scope.sealed && (here.git || manifest) {
+        output.boundaries.push(Boundary { path: if path.is_empty() { "." } else { path.clone() },
+                                          git: here.git, linked: here.linked, manifest })
     }
     for sig in folder.signatures { sum.signatures.push(sig.clone()) }
     if folder.detected is .Some(info) {

@@ -1,5 +1,6 @@
 """Real user-domain LaunchAgents with disposable HOME, state and unique labels."""
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -104,11 +105,119 @@ class Monitor(unittest.TestCase):
         self.assertEqual(sum(r["logical_delta_bytes"] or 0 for r in rows), 340 * MIB)
         self.assertTrue(json.loads(self.cli("alerts", "--daemon", "--json")))
 
+    def test_muted_shrink_outweighs_trigger(self):
+        quiet = self.root / "quiet"
+        build = self.root / "build"
+        quiet.mkdir()
+        build.mkdir()
+        with (quiet / "before").open("wb") as out:
+            out.truncate(150 * MIB)
+        self.cli("mute", quiet)
+        self.cli("daemon", "start", "--root", self.root)
+        self.assertEqual(self.ready()["logical_bytes"], 150 * MIB)
+        (quiet / "before").unlink()
+        with (build / "after").open("wb") as out:
+            out.truncate(120 * MIB)
+        self.ready(lambda h: h["logical_bytes"] == 120 * MIB)
+        self.stop()
+        row, = json.loads(self.cli("alerts", "--daemon", "--json"))
+        self.assertEqual(row["logical_delta_bytes"], -30 * MIB)
+        self.assertEqual(row["unmuted_peak_bytes"], 120 * MIB)
+        self.assertEqual(row["peak_growth_bytes"], 0)
+        self.assertEqual(row["trigger_folders"][0]["path"], "build")
+        text = self.cli("alerts", "--daemon")
+        self.assertIn("Unmuted peak · +120 MiB", text)
+        self.assertIn("Overall peak · 0 B", text)
+
+    def test_possible_writer_after_stop_and_mixed_peak(self):
+        quiet = self.root / "quiet"
+        quiet.mkdir()
+        busy = self.root / "build"
+        busy.mkdir()
+        self.cli("mute", quiet)
+        self.cli("discover", "--root", self.root, "--json")
+        self.cli("daemon", "start", "--root", self.root, "--processes")
+        self.assertTrue(self.ready()["processes"])
+        with (busy / "private-file-name").open("wb") as fp:
+            fp.truncate(120 * MIB)
+            for i in range(9):
+                part = quiet / str(i)
+                part.mkdir()
+                with (part / "larger").open("wb") as other:
+                    other.truncate(150 * MIB)
+            self.ready(lambda h: h["logical_bytes"] == 1470 * MIB)
+        self.stop()
+        rows = json.loads(self.cli("alerts", "--daemon", "--json"))
+        row = rows[-1]
+        self.assertEqual(row["unmuted_peak_bytes"], 120 * MIB)
+        self.assertEqual(row["trigger_folders"][0]["path"], "build")
+        self.assertEqual(row["writers"][0]["path"], "build", row)
+        self.assertIn("low", row["writers"][0]["confidence"])
+        self.assertNotIn("private-file-name", json.dumps(rows))
+        text = self.cli("alerts", "--daemon")
+        self.assertIn("Unmuted peak · +120 MiB", text)
+        self.assertIn("Possible writer", text)
+        view = Terminal(self, self.env, BINARY, "alerts", "--root", self.root, rows=42)
+        view()
+        view(b"\t")
+        screen = view(b"\t", until="Unmuted peak")
+        self.assertIn("+120 MiB", screen)
+        self.assertIn("build", screen)
+        view(b"q")
+
+    def test_legacy_full_mixed_history_migrates_per_root_without_erasing_other(self):
+        monitor = self.state / "monitor"
+        monitor.mkdir(parents=True)
+        legacy = monitor / "history.json"
+        records = []
+        for i in range(192):
+            root = self.home if i % 2 else self.root
+            records.append({"root": str(root), "from": "2026-01-01T00:00:00Z", "to": "2026-01-01T00:15:00Z",
+                            "evidence": "Legacy window", "logical_delta_bytes": i, "alert": i == 190})
+        original = json.dumps({"periods": records})
+        legacy.write_text(original)
+        self.assertEqual(len(json.loads(self.cli("history", "--daemon", "--json"))), 96)
+        old, = json.loads(self.cli("alerts", "--daemon", "--root", ".", "--json"))
+        self.assertTrue(old["history_truncated"])
+        self.assertIsNone(old["unmuted_peak_bytes"])
+        self.assertIn("unmuted peak unknown", self.cli("alerts", "--daemon", "--root", "."))
+        for root in (self.root, self.home):
+            self.cli("daemon", "start", "--root", root)
+            self.ready()
+            self.stop()
+        self.assertEqual(len(list(monitor.glob("history-*.json"))), 2)
+        self.assertEqual(legacy.read_text(), original)
+        for root in (self.root, self.home):
+            rows = json.loads(self.cli("history", "--daemon", "--root", root, "--json"))
+            self.assertEqual(len(rows), 97)
+            self.assertEqual({row["root"] for row in rows}, {str(root)})
+            self.assertIn("gap", rows[-1]["evidence"])
+            self.assertTrue(rows[0]["history_truncated"])
+
+    def test_ready_waits_for_first_capacity_sample(self):
+        self.cli("status", "--record", "--json")
+        lock, = self.state.glob("volume-*.json.lock")
+        file, = self.state.glob("volume-*.json")
+        file.write_text("[]")
+        with lock.open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.cli("daemon", "start", "--root", self.root)
+            deadline = time.monotonic() + 10
+            while not list((self.state / "monitor").glob("history-*.json")):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.05)
+            self.assertEqual(self.status()["health"]["phase"], "indexing")
+            self.assertEqual(json.loads(file.read_text()), [])
+        self.ready()
+        self.assertEqual(json.loads(self.cli("status", "--json"))["samples"], 1)
+        self.stop()
+
     def test_home_growth_idle_restart_and_retained_evidence(self):
         self.cli("daemon", "start")
         initial = self.ready()
         self.assertEqual(initial["root"], str(self.home))
         self.assertFalse(initial["notifications"])
+        self.assertFalse(initial["processes"])
         self.assertEqual(json.loads(self.cli("status", "--json"))["samples"], 1)
         self.cli("daemon", "start", "--notify", status=1)
         self.assertEqual(initial["pid"], self.ready()["pid"])

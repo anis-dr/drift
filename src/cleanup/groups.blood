@@ -1,0 +1,134 @@
+namespace drift
+
+// Membership is determined by walking exact parent components in the
+// inventory. No prefix matching, and no authority to perform a move.
+@derive(std.Json)
+priv struct Boundary {
+    path: str
+    git: bool
+    manifest: bool
+    linked: bool
+}
+
+@derive(std.Json, Copy)
+priv struct GroupSize {
+    count: u64 = 0
+    eligible: u64 = 0
+    logical_bytes: i64 = 0
+    eligible_bytes: i64 = 0
+    changed: u64 = 0
+    unknown: u64 = 0
+}
+
+priv fn add_artifact(mut size: GroupSize, row: Artifact) {
+    size.count += 1
+    size.logical_bytes += row.plan.logical_bytes
+    if row.plan.eligible { size.eligible += 1; size.eligible_bytes += row.plan.logical_bytes }
+    if row.delta_bytes.is_none() { size.unknown += 1 }
+    else if row.delta_bytes != .Some(0) { size.changed += 1 }
+}
+
+priv fn add_group(mut groups: Map<str, GroupSize>, key: str, row: Artifact) {
+    let size = groups.remove(key) ?? GroupSize {}
+    add_artifact(mut size, row)
+    groups.insert(key.clone(), size)
+}
+
+// Use Git's common directory only as a grouping label. Failed lookups
+// keep distinct checkouts apart. No branch or remote names are needed.
+priv fn repository_label(root: str, checkout: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let dir = if checkout == "." { root.clone() } else { std.path.join(root, checkout) }
+    if (std.sys.Fs.resolve(dir) ?? "") != dir { return checkout.clone() }
+    let result = tool_output("/usr/bin/git", ["-c", "core.fsmonitor=false", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ["PATH=/usr/bin:/bin", "GIT_OPTIONAL_LOCKS=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"], dir) catch { std.sys.IoError { .. } => return checkout.clone() }
+    let common = (std.text.from_utf8(result.stdout) ?? "").trim()
+    if result.status != .Code(0) || !common.ends_with("/.git") || visible(common) != common { return checkout.clone() }
+    let base = std.path.parent(common) ?? ""
+    if base == root { return "." }
+    if base.starts_with("$root/") { return base[root.len() + 1..base.len()].clone() }
+    base.clone()
+}
+
+priv fn assign_groups(mut rows: Vec<Artifact>, inv: Inventory) needs { std.sys.Process, std.sys.Fs } {
+    let markers: Map<str, u64> = Map.new()
+    for i in 0..inv.boundaries.len() { markers.insert(inv.boundaries[i].path.clone(), i) }
+    let repositories: Map<str, str> = Map.new()
+    let projects: Map<str, GroupSize> = Map.new()
+    let checkouts: Map<str, GroupSize> = Map.new()
+    let repos: Map<str, GroupSize> = Map.new()
+    for row in mut rows {
+        let path = row.project.clone()
+        let found = false
+        row.checkout = path.clone()
+        loop {
+            if markers.lookup(path) is .Some(i) {
+                let boundary = inv.boundaries[i]
+                if !found && (boundary.manifest || boundary.git) {
+                    row.project = path.clone()
+                    row.checkout = path.clone()
+                    found = true
+                }
+                if boundary.git {
+                    row.checkout = path.clone()
+                    row.linked_checkout = boundary.linked
+                    break
+                }
+            }
+            if path == "." || path.is_empty() { break }
+            path = std.path.parent(path) ?? "."
+            if path.is_empty() { path = "." }
+        }
+        if row.linked_checkout && !repositories.contains(row.checkout) {
+            repositories.insert(row.checkout.clone(), repository_label(inv.root, row.checkout))
+        }
+        row.repository = repositories.lookup(row.checkout) ?? row.checkout.clone()
+        add_group(mut projects, row.project, row)
+        add_group(mut checkouts, row.checkout, row)
+        add_group(mut repos, row.repository, row)
+    }
+    for row in mut rows {
+        row.project_total = projects.lookup(row.project) ?? GroupSize {}
+        row.checkout_total = checkouts.lookup(row.checkout) ?? GroupSize {}
+        row.repository_total = repos.lookup(row.repository) ?? GroupSize {}
+    }
+}
+
+priv struct ArtifactGroup {
+    label: str
+    size: GroupSize = GroupSize {}
+    indices: Vec<u64> = []
+    checked: u64 = 0
+}
+
+priv fn group_name(row: Artifact, mode: u64) -> str {
+    if mode == 1 { row.project.clone() } else if mode == 2 { row.checkout.clone() }
+    else if mode == 3 { row.repository.clone() } else { row.path.clone() }
+}
+
+priv fn group_title(mode: u64) -> str {
+    if mode == 1 { "Projects" } else if mode == 2 { "Worktrees" }
+    else if mode == 3 { "Repositories" } else { "Artifacts" }
+}
+
+priv fn grouped_rows(rows: Vec<Artifact>, mode: u64, inside: str, only: bool, query: str, selected: Set<u64>)
+    -> Vec<ArtifactGroup> needs { SearchText } {
+    let groups: Vec<ArtifactGroup> = []
+    let slots: Map<str, u64> = Map.new()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if only && !row.plan.eligible { continue }
+        let key = group_name(row, mode)
+        if !inside.is_empty() && key != inside { continue }
+        if !search_match(row.path, query) && !search_match(key, query) { continue }
+        let name = if inside.is_empty() { key.clone() } else { row.path.clone() }
+        let j = slots.lookup(name) ?? groups.len()
+        if j == groups.len() {
+            slots.insert(name.clone(), j)
+            groups.push(ArtifactGroup { label: name })
+        }
+        groups[j].indices.push(i)
+        add_artifact(mut groups[j].size, row)
+        if selected.contains(i) { groups[j].checked += 1 }
+    }
+    groups
+}

@@ -251,12 +251,13 @@ priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
         std.sys.Stdio.write_out("Type $phrase to move this directory, or press Return to cancel\n")?
         let answer = std.bytes.Bytes.new()
         let _ = std.sys.Stdio.read_in_max(mut answer, 64)?
-        if (answer.to_str() ?? "") != "${phrase}\n" {
+        let confirmed = (answer.to_str() ?? "") == "${phrase}\n"
+        if !confirmed {
             std.sys.Stdio.eprintln("Cancelled")
             return 1
         }
         let moved = std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
-            apply_move(inv, item, state, plan, std.sys.Clock.wall().ns)?
+            apply_move(inv, item, state, plan, std.sys.Clock.wall().ns, confirmed)?
         }?
         if !moved {
             std.sys.Stdio.eprintln("Target or eligibility changed. Run discovery again.")
@@ -269,11 +270,11 @@ priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
     1
 }
 
-priv fn apply_move(inv: Inventory, item: Finding, state: str, plan: Preview, batch: i64) -> bool
+priv fn apply_move(inv: Inventory, item: Finding, state: str, plan: Preview, batch: i64, confirmed: bool) -> bool
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, MacTrash } fails { std.sys.IoError } {
     std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
         let fresh = preview(inv, item, state)
-        if !fresh.eligible || fresh.stamp != plan.stamp || fresh.destination != plan.destination { return false }
+        if !move_allowed(confirmed, fresh.eligible, fresh.stamp == plan.stamp && fresh.destination == plan.destination) { return false }
         journal_move(state, item, fresh, batch)?
     }?
 }

@@ -1,6 +1,6 @@
 # Drift
 
-Drift 1.6.1 is a native macOS terminal tool for finding what grew, which
+Drift 1.7.0 is a native macOS terminal tool for finding what grew, which
 project or tool might account for it, and what to check before removing it.
 The usage browser ranks files and directories by **allocated
 disk blocks** by default. Worktree comparisons and discovery history track
@@ -73,7 +73,9 @@ related history. Marking a parent replaces nested marks and vice versa.
 Downloads or the selected root. Modification age cannot establish disuse.
 In usage and purge, **Enter** finishes a filter and **Esc** clears it while
 typing. Type **q** to search for that letter. **Ctrl-C** cancels even during
-a search. Commands following a filter use the updated results.
+a search. Arrow keys never type letters. Matching ignores case and handles
+composed and decomposed Unicode. Backspace removes one grapheme at a time.
+Commands following a filter use the updated results.
 
 ### How shared files count
 
@@ -177,20 +179,35 @@ across commands if you override `DRIFT_STATE_DIR`.
   `drift daemon status --json` for the current launchd PID, heartbeat,
   last measurement, skipped and shared counts, rescans and last error.
   macOS privacy restrictions can leave parts of a tree unreadable.
-- A private `monitor` subdirectory in Drift state holds status and up to
-  192 recent windows or gap markers across roots. Changes observed in the
-  same 15-minute UTC bucket are grouped. Each record shows up to eight
-  paths plus totals for repeated stores such as `node_modules`. Category
-  totals summarize the same bytes as the folder rows.
-  The monitor tracks up to 4,096 contributing directories per window.
-  Omitted contributors still count toward the net. It reads no file
-  contents, samples no processes and performs no cleanup.
-- Alerts flag measured net growth reaching 100 MiB in a window. The peak
-  survives later shrinkage. Folder labels are path evidence and cannot
-  identify a writer. For optional macOS notifications, start with
+- Drift keeps up to 1,024 active 15-minute UTC windows and gap markers
+  per root in private `monitor/history-*.json` files, capped at 64 MiB each.
+  A continuously active week needs 672 windows. Frequent gaps or unusually
+  large records can shorten coverage. Check the first row for
+  `history_truncated`. Quiet hours create no rows. Older shared journals
+  remain readable and intact. Previously dropped history cannot be recovered.
+- The overall net includes muted paths. Each window tracks up to 4,096
+  folders for detail and shows up to eight, plus overlapping category totals.
+  Omitted changes still affect the net. Check `truncated` and `trigger_truncated`.
+- An alert records at least 100 MiB of net **unmuted** growth within a window.
+  `unmuted_peak_bytes` and `trigger_folders` preserve the largest such rise
+  and its leading positive contributors even if other paths shrink or
+  later changes are muted. `unmuted_delta_bytes` is the current unmuted net.
+  `peak_growth_bytes` measures the overall peak, which can be zero.
+  Older windows may have unknown unmuted evidence. Mutes leave duplicate
+  and repeated environment warnings visible.
+- For optional macOS notifications, start with
   `drift daemon start --notify`. Drift requests at most one notification
   per hour via macOS Script Editor. The message omits paths. Delivery
   depends on notification permissions and Focus settings.
+- Writer sampling is off by default. `drift daemon start --processes` opts
+  in until stopped. On growth, Drift considers up to 128 file events and
+  asks macOS `lsof` about at most 16 files in growing folders, at most once
+  per 30 seconds. It saves up to four directory, time and process name
+  observations per window. `writers` and `writer_status` remain in history
+  after stopping. A writable handle is weak evidence. Short-lived processes
+  can disappear before sampling. Drift reads no file contents for monitoring
+  and saves no process arguments, descriptor lists or PIDs in these samples.
+  Directory and process names can be sensitive. The daemon performs no cleanup.
 
 ## Volume capacity
 
@@ -203,10 +220,16 @@ used space and available space separately because APFS shares capacity.
 Seven-day change compares actual volume use with a reading seven days
 earlier (up to six hours older). Drift requires readings on at least six
 UTC days, no gaps above 48 hours and a consistent volume capacity.
-Time to full uses the rate of decline in available bytes, independently
-of file growth. A missing UUID, sparse history or non-declining available
-space leaves the estimate unavailable. A linear estimate cannot predict
-future writes, snapshots or purging by macOS.
+Daily rates use the median of at least five roughly daily intervals from
+actual observations. A one-time download followed by flat days yields no
+projection. Time to full requires an overall drop in available space, a
+positive median loss, declines in at least two thirds of intervals and a
+majority of rates within a factor of two of the median. Confidence is high
+when all of at least six intervals agree, moderate for other qualifying
+trends, low for inconsistent trends and `insufficient` when observations are missing.
+JSON includes `confidence`, `declining_intervals` and `trend_intervals`.
+These describe historical consistency. Snapshots, future writes and macOS
+purging can change available space abruptly.
 
 ## Watch live changes
 
@@ -334,11 +357,22 @@ expected growth. Measurements remain visible. Mutes apply to manual alerts
 and future background growth, without erasing earlier windows. Rules live
 under `~/.config/drift`, independently of the selected history directory.
 
-After `drift discover`, run `drift purge` to review artifacts by project path.
-Use **/** to filter, **e** for eligible items, **Space** to select and
-**Enter** to review paths, consequences and the logical total. Type the
-displayed phrase to confirm. Each item is rechecked independently. A skipped
-move returns status 2. Piped output and `drift purge --json` only preview.
+After `drift discover`, run `drift purge`. **Tab** cycles through artifacts,
+projects, worktrees and repositories. Project boundaries follow the nearest
+recognized manifest or Git root. Linked worktrees use Git's common directory
+when available. Missing evidence falls back to separate path labels. Refresh
+discovery to record boundaries for older inventories.
+
+Use **/** to filter and **e** to show eligible items. Group totals reflect
+the filter. **Enter** opens a group and **Backspace** goes up. **Space**
+toggles eligible members once across views. **v** reviews the selection
+from any view, including marks outside the current filter. **Enter** also
+reviews from an artifact list. Check every path, consequence and the
+logical total before typing the displayed phrase. Each item is rechecked
+independently. A skipped move returns status 2. Piped output and
+`drift purge --json` only preview. JSON repeats `project_total`,
+`checkout_total` and `repository_total` for each member. Never sum
+repeated totals. `delta_bytes` compares the last two recorded inventories.
 Age and earlier size changes are clues, never permission. Rust, SwiftPM,
 Gradle and custom JavaScript outputs stay review-only.
 
@@ -377,9 +411,20 @@ Check for a newly created directory first. Run `discover` again to refresh.
 
 ### Undo a move
 
-`drift clean history` lists recent moves and checks restoration availability.
-`drift undo` previews the most recent outstanding batch. Add `--json` to
-either for a script preview. `drift undo --apply` requires typed confirmation.
+`drift clean history` lists recent moves with batch IDs and restore checks.
+`drift undo` previews the most recent outstanding batch, even when blocked.
+To choose an older one, copy the exact ID from history. For scripts use
+the string `batch_id` to avoid rounding nanosecond identifiers.
+
+```bash
+drift clean history --json
+drift undo --batch ID --json
+drift undo --batch ID --apply
+```
+
+Replace `ID` with the chosen value. Only `--apply` can restore, after
+typing `RESTORE ID`. Missing IDs fail and a fully restored batch shows
+no outstanding operations. Neither falls back to another batch.
 Drift rechecks directory identities, nested metadata, protection and conflicts
 before restoring each available directory. It never replaces an existing
 path. A partial restore exits 2. The journal retains at most 256 entries,
@@ -429,7 +474,8 @@ All sources share one Blood package.
 
 | Directory | Responsibility |
 | --- | --- |
-| [commands](src/commands) | Storage commands and the independent cleanup policy |
+| [commands](src/commands) | CLI routes and live cleanup eligibility checks |
+| [cleanup](src/cleanup) | Grouping, protection, Trash decisions, move journal and undo |
 | [discovery](src/discovery) | Filesystem walk, metadata collectors, detectors and inventory |
 | [usage](src/usage) | Live disk usage totals, reports and interactive drill-down |
 | [worktrees](src/worktrees) | T3 snapshots and change calculations |
@@ -440,6 +486,9 @@ All sources share one Blood package.
 | [terminal](src/terminal) | Keyboard navigation, layouts and drill-down |
 | [tests](tests) | Black-box CLI and pseudo-terminal tests |
 
+The walker delegates file handling to a feature-specific visitor. Inventory
+alone needs bundle metadata, usage needs clone information, and worktree
+and foreground watch scans need neither. Cleanup policy runs outside the walk.
 Blood unit tests live next to the code they exercise.
 
 ## Build and install locally
@@ -466,8 +515,10 @@ drift --version
 
 ## Check a change
 
-Install `tmux` for screen tests. Blood fetches the pinned terminal package
-and its dependencies with `blood pkg fetch`.
+Install `tmux` for screen tests. `blood pkg fetch` retrieves the pinned
+terminal package and the test-only `verify` dependency. See
+[verification notes](VERIFICATION.md) for the finite proofs, failure
+control, stress commands, measurements and their limits.
 
 ```bash
 export BLOOD_CC=/usr/bin/clang
