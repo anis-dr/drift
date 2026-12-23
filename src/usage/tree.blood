@@ -54,14 +54,6 @@ priv fn usage_folder(mut output: Collector, path: str, name: str, move sum: Aggr
     up
 }
 
-priv fn measure_usage(root: str, interactive_mode: bool, progress: WalkProgress) -> UsageTree
-    needs { CatalogInfo, CloneInfo, std.os.Libc } fails { std.sys.IoError } {
-    let walk = Walk { strict: false, one_volume: true, output: Collector { mode: .Usage, retain_children: interactive_mode } }
-    walk.account.track_blocks = true
-    provide { UsageFiles } { measured_walk(root, mut walk, progress)? }
-    UsageTree { accounting_version: ACCOUNTING_VERSION, root: root.clone(), folders: walk.output.folders, skipped: walk.skipped }
-}
-
 priv fn amount_for(item: UsageEntry, logical: bool) -> i64 {
     if logical { item.logical_bytes } else { item.allocated_bytes }
 }

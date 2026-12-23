@@ -16,13 +16,14 @@ priv fn scan_interactive(mut host: terminal.Host, mut out: Page, root: str) -> O
     needs { CatalogInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     let progress = WalkProgress { enabled: true }
+    let workers = usage_workers()
     let label = short_root(root)
     scanning(mut out, label, 0)
     present(mut host, mut out)?
     scope {
         let worker = fork {
             defer { progress.done.store(true, .Release) }
-            measure_usage(root, true, progress)?
+            measure_usage(root, true, workers, progress)?
         }
         let error: Option<std.sys.IoError> = .None
         while !progress.done.load(.Acquire) {

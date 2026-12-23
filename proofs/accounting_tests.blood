@@ -45,3 +45,65 @@ priv fn observe_accounting(i: u64) -> i64 {
 test "exhaustive accounting agrees across orders filters and marks" {
     assert prove_cases(.Accounting, 384) == 385
 }
+
+// Four completed folders arrive in any order. A/B alias one inode, C
+// shares their data fork and D is independent. Compare every prefix.
+priv fn expect_delivery(i: u64) -> i64 {
+    let order = i / 4
+    let available: Vec<u64> = [0, 1, 2, 3]
+    let present: Set<u64> = Set.new()
+    for _ in 0..(1 + i % 4) {
+        let id = available[order % available.len()]
+        order /= available.len()
+        let _ = present.insert(id)
+        available = available.filter { value => value != id }
+    }
+    let result: i64 = 0
+    for id in 0u64..4 {
+        let owns_inode = present.contains(id) && (id != 1 || !present.contains(0))
+        let owns_data = owns_inode && (id != 2 || (!present.contains(0) && !present.contains(1)))
+        result = result * 100 + 12 * flag(owns_inode) + 6 * flag(owns_data)
+    }
+    result
+}
+
+priv fn observe_delivery(i: u64) -> i64 {
+    let listing = Listing { path: "", entries: [], allocated_bytes: 0, logical_bytes: 0 }
+    let order = i / 4
+    let available: Vec<u64> = [0, 1, 2, 3]
+    for _ in 0..(1 + i % 4) {
+        let id = available[order % available.len()]
+        order /= available.len()
+        available = available.filter { value => value != id }
+        let name = "$id"
+        listing.entries.push(UsageEntry { name: name.clone(), directory: true, complete: true,
+            logical_bytes: 10, standalone_logical_bytes: 10, allocated_bytes: 8, standalone_allocated_bytes: 8 })
+        if id < 3 {
+            listing.members.push(Membership { name: name.clone(), stream: Stream { id: 7, length: 10, allocated: 6 } })
+        }
+        if id < 2 {
+            listing.members.push(Membership { name: name.clone(), stream: Stream {
+                id: 3, hard_link: true, logical: 10, length: 10, allocated: 2 } })
+        }
+        reconcile(mut listing) catch { std.sys.IoError { .. } => return -1 }
+        rank_usage(mut listing, false)
+    }
+    let result: i64 = 0
+    let logical = listing.logical_bytes
+    let allocated = listing.allocated_bytes
+    for id in 0u64..4 {
+        result *= 100
+        for row in listing.entries {
+            if row.name == "$id" {
+                result += row.logical_bytes + row.allocated_bytes
+                logical -= row.logical_bytes
+                allocated -= row.allocated_bytes
+            }
+        }
+    }
+    if logical == 0 && allocated == 0 { result } else { -1 }
+}
+
+test "exhaustive progressive ownership agrees at every completion prefix" {
+    assert prove_cases(.Delivery, 96) == 97
+}

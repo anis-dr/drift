@@ -18,7 +18,7 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - Keep native `requires` for actual caller obligations. Express guarantees
   with `ensures` and keep expected refusals on ordinary control paths.
   Run `python3 tests/contracts.py` when changing contract enforcement.
-- Run `scripts/verify-proofs` before pushing. All 29 required checks must
+- Run `scripts/verify-proofs` before pushing. All 30 required checks must
   run uncached. Demand exact exploration and conformance with `.Proved`
   for each positive graph. Keep the negative controls for broken consent,
   stale reviews, lost keepers, incorrect provider or app evidence and

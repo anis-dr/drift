@@ -77,7 +77,7 @@ modeled every relevant hazard. Review the model and adapter together.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 29 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 30 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
@@ -92,6 +92,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Provider evidence](proofs/provider_tests.blood) | 2,049 | 2,048 | Proved | Proved |
 | [Exclusive app ownership](proofs/app_removal_tests.blood) | 1,537 | 1,536 | Proved | Proved |
 | [Protection](proofs/protection_tests.blood) | 49 | 48 | Proved | Proved |
+| [Progressive allocation](proofs/accounting_tests.blood) | 97 | 96 | Proved | Proved |
 | [Accounting](proofs/accounting_tests.blood) | 385 | 384 | Proved | Proved |
 | [Selection](proofs/selection_tests.blood) | 6 | 24 | Proved | Proved |
 | [Mixed mute window](proofs/alerts_tests.blood) | 49 | 90 | Proved | Proved |
@@ -244,6 +245,8 @@ around 100 MiB and four timestamps covering clock reversal, just before,
 at and just after one hour. It checks both the decision and saved timestamp.
 
 ### Accounting, selection and history
+
+The progressive allocation proof checks each prefix of all 24 completion orders for four folders. Two share an inode, a third shares their data fork and the last is independent. For stable observations it checks ownership by name and conservation after each update and rerank. Task scheduling, kernel metadata and concurrent changes require separate fixture tests.
 
 The accounting proof visits all 24 permutations and 16 subsets of four
 files on one device. Two names share an inode, a second inode shares the

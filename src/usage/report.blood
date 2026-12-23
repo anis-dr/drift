@@ -77,7 +77,7 @@ priv fn usage(dir: str, logical: bool, json: bool, cache: CacheOptions, state: s
     if !old && !json && interactive() { return browse_usage(root, logical, cache, state)? }
     if !cache.cached && std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Measuring ${visible(root)} · Ctrl-C cancels") }
     let identity = std.sys.Fs.lstat(root)?
-    let tree = if cache.cached { load_tree(state, root)? } else { measure_usage(root, cache.refresh, WalkProgress {})? }
+    let tree = if cache.cached { load_tree(state, root)? } else { measure_usage(root, cache.refresh, usage_workers(), WalkProgress {})? }
     if !tree.cached { tree.measured = std.time.format_rfc3339(std.sys.Clock.wall()) }
     if cache.refresh { tree.device = identity.dev; tree.inode = identity.inode; save_tree(state, tree)? }
     let last = tree.folders.len() - 1

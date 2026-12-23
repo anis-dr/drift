@@ -82,46 +82,76 @@ priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
     let folder = enter(walk.output, parent, path, name, entries, dir.raw_fd())
     let result = Aggregate { newest: meta.modified.ns }
     for entry in entries {
-        if progress.enabled {
-            if progress.cancelled.load(.Relaxed) { break }
-            let _ = progress.visited.fetch_add(1, .Relaxed)
-        }
-        let raw = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => {
-            gap(mut walk, std.path.join(path, entry.name), e)?
-            continue
-        } }
-        let st = std.sys.stat_meta(raw)
-        if dataless(raw) {
-            if walk.strict { fail std.sys.io(.Invalid, entry.name) }
-            walk.skipped.push("${std.path.join(path, entry.name)} (online only)")
-            unavailable(walk.output, mut result, path, entry.name)
-            continue
-        }
-        if walk.one_volume && st.dev != meta.dev {
-            walk.skipped.push("${std.path.join(path, entry.name)} (mount boundary)")
-            if st.kind is .Dir { unavailable(walk.output, mut result, path, entry.name) }
-            continue
-        }
-        if st.kind is .File {
-            let size = charge(mut walk.account, raw, st, path)?
-            FileVisitor.visit(mut walk.output, folder, mut result, path, entry.name, st, size, dir.raw_fd())?
-            result.newest = std.num.max(result.newest, st.modified.ns)
-        } else if st.kind is .Dir {
-            if walk.exclude.is_some() && st.file_id() == walk.exclude { continue }
-            if excluded(walk.output, entry.name) { continue }
-            let next = std.path.join(path, entry.name)
-            if !walk.visited.insert(observed_key(st)) { continue }
-            let child = dir.open_dir_at_nofollow(entry.name) catch { e => {
-                gap(mut walk, next, e)?
-                unavailable(walk.output, mut result, path, entry.name)
-                continue
-            } }
-            defer std.os.DirFd.close_quiet(move child)
-            let part = walk_dir(child, next, entry.name, st, folder.scope, mut walk, progress)?
-            combine(mut result, part)
-        }
+        if progress.enabled && progress.cancelled.load(.Relaxed) { break }
+        walk_entry(dir, path, meta, folder, entry, mut walk, progress, mut result) { child, next, st, mut branch =>
+            walk_dir(child, next, entry.name, st, folder.scope, mut branch, progress)?
+        }?
     }
     leave(mut walk.output, folder, path, name, meta, move result, prior == walk.skipped.len())
+}
+
+@inline
+priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Folder, entry: std.sys.DirEntry,
+                   mut walk: Walk, progress: WalkProgress, mut result: Aggregate,
+                   descend: (std.os.DirFd, str, std.sys.Stat, mut Walk) -> Aggregate fails E)
+    needs { FileVisitor, std.os.Libc } fails { std.sys.IoError, E } {
+    if progress.enabled {
+        if progress.cancelled.load(.Relaxed) { return }
+        let _ = progress.visited.fetch_add(1, .Relaxed)
+    }
+    let raw = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => {
+        gap(mut walk, std.path.join(path, entry.name), e)?
+        return
+    } }
+    let st = std.sys.stat_meta(raw)
+    if dataless(raw) {
+        if walk.strict { fail std.sys.io(.Invalid, entry.name) }
+        walk.skipped.push("${std.path.join(path, entry.name)} (online only)")
+        unavailable(walk.output, mut result, path, entry.name)
+        return
+    }
+    if walk.one_volume && st.dev != meta.dev {
+        walk.skipped.push("${std.path.join(path, entry.name)} (mount boundary)")
+        if st.kind is .Dir { unavailable(walk.output, mut result, path, entry.name) }
+        return
+    }
+    if st.kind is .File {
+        let size = charge(mut walk.account, raw, st, path)?
+        FileVisitor.visit(mut walk.output, folder, mut result, path, entry.name, st, size, dir.raw_fd())?
+        result.newest = std.num.max(result.newest, st.modified.ns)
+    } else if st.kind is .Dir {
+        if walk.exclude.is_some() && st.file_id() == walk.exclude { return }
+        if excluded(walk.output, entry.name) { return }
+        let next = std.path.join(path, entry.name)
+        // Only Explore has multiple concurrent descriptor stacks. Bound
+        // each one independently and surface any truncation as partial.
+        if walk.output.mode is .Usage && next.len() >= 192 && next.split("/").len() > 96 {
+            walk.skipped.push("$next (depth limit)")
+            unavailable(walk.output, mut result, path, entry.name)
+            return
+        }
+        if !walk.visited.insert(observed_key(st)) { return }
+        let child = dir.open_dir_at_nofollow(entry.name) catch { e => {
+            gap(mut walk, next, e)?
+            unavailable(walk.output, mut result, path, entry.name)
+            return
+        } }
+        defer std.os.DirFd.close_quiet(move child)
+        if walk.output.mode is .Usage {
+            let actual = child.borrow().fstat() catch { e => {
+                gap(mut walk, next, e)?
+                unavailable(walk.output, mut result, path, entry.name)
+                return
+            } }
+            if dataless(actual) || observed_key(std.sys.stat_meta(actual)) != observed_key(st) {
+                walk.skipped.push("$next (changed)")
+                unavailable(walk.output, mut result, path, entry.name)
+                return
+            }
+        }
+        let part = descend(child, next, st, mut walk)?
+        combine(mut result, part)
+    }
 }
 
 priv fn traverse(root: str, mut walk: Walk) needs { CatalogInfo, FileVisitor, std.os.Libc } fails { std.sys.IoError } {
