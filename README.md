@@ -11,6 +11,7 @@ Selecting Apple Clang keeps the linker and SDK together.
 
 ```bash
 export BLOOD_CC=/usr/bin/clang
+blood pkg fetch
 blood build
 ./drift discover --root "$HOME/Projects"
 # After a build or another work session
@@ -39,6 +40,9 @@ Drift never requests elevated access or installs a background service.
 **Enter**, switch views with **Tab** and quit with **q**. In storage,
 **[** selects an older baseline and **]** a newer one. **p** runs a live
 preview. It cannot move files. Set `NO_COLOR` for monochrome output.
+
+Blood generates help and completions from the same command definitions. Try
+`drift watch --help` or `drift --completions zsh` (also `bash` and `fish`).
 
 **Scripts** · Piping a report gives plain text. Add `--json` to `diff`,
 `discover`, `storage`, `alerts`, `history`, `watch` or a cleanup preview.
@@ -180,18 +184,22 @@ Blood unit tests live next to the code they exercise.
 
 ## Check a change
 
+Install `tmux` for screen tests. Blood fetches the pinned terminal package
+and its dependencies with `blood pkg fetch`.
+
 ```bash
 export BLOOD_CC=/usr/bin/clang
 blood test --engine native
 blood check
-blood lint
+blood lint src/
 blood build
 python3 -m unittest discover -s tests -v
 python3 tests/benchmark.py
 ```
 
 The Python standard-library tests run the built executable against temporary
-fixtures on macOS, including a pseudo-terminal for keyboard navigation.
+fixtures on macOS. A pseudo-terminal tests restoration and fragmented input.
+Isolated tmux sessions check screen contents after incremental redraws.
 
 The benchmark creates 100 dependency trees, 1,000 Python environments and
 20 sparse disk images. It checks the totals and measures five warm runs

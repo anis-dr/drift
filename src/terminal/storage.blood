@@ -1,52 +1,52 @@
 namespace drift
 
-priv fn severity(risk: str) -> str {
-    if risk == REBUILD { return MINT }
-    if risk == REVIEW { return "38;2;232;182;99" }
-    if risk == PROTECT { return "38;2;239;132;138" }
-    DIM
+priv fn severity(risk: str) -> Ink {
+    if risk == REBUILD { return Ink.Mint }
+    if risk == REVIEW { return Ink.Warning }
+    if risk == PROTECT { return Ink.Protected }
+    Ink.Dim
 }
 
-priv fn inventory_row(item: Finding, selected: bool, width: u64, color: bool, alerts: bool, peak: i64) -> str {
+priv fn inventory_row(mut out: Page, item: Finding, selected: bool, width: u64, alerts: bool, peak: i64) {
     let risk = visible(item.rule.risk)
     let style = severity(risk)
     let owner = visible(item.rule.owner)
     let size = readable(item.logical_bytes, false)
-    let out = if selected { paint(color, MINT, "› ") } else { "  " }
+    tint(mut out, .Mint, if selected { "› " } else { "  " })
     let note = if alerts && !item.alerts.is_empty() { visible(item.alerts[0]) } else { visible(item.path) }
     let prefix = if !item.complete { "? " } else if !item.alerts.is_empty() { "! " } else { "  " }
     if width >= 78 {
-        out.push(paint(color && selected, "1", fit(owner, 24)))
-        out.push(paint(color, style, fit(risk, 16)))
-        out.push(paint(color, "33", prefix))
+        tint(mut out, if selected { .Bold } else { .Plain }, fit(owner, 24))
+        tint(mut out, style, fit(risk, 16))
+        tint(mut out, Ink.Warning, prefix)
         let extra: u64 = if width >= 105 { 22 } else if width >= 88 { 12 } else { 0 }
-        out.push(muted(color, fit(note, width - 55 - extra)))
+        tint(mut out, .Dim, fit(note, width - 55 - extra))
         if width >= 105 {
             let blocks: u64 = if item.logical_bytes == 0 { 0 } else {
                 std.num.max(1, (item.logical_bytes.to_f64() / peak.to_f64() * 8.0).to_u64())
             }
-            out.push("  ")
-            out.push(paint(color, BLUE, std.text.repeat("▮", std.num.min(8, blocks))))
-            out.push(muted(color, std.text.repeat("·", 8 - std.num.min(8, blocks))))
+            put(mut out, "  ")
+            tint(mut out, Ink.Blue, std.text.repeat("▮", std.num.min(8, blocks)))
+            tint(mut out, .Dim, std.text.repeat("·", 8 - std.num.min(8, blocks)))
         }
         if width >= 88 {
             let delta = if item.delta_bytes is .Some(d) { readable(d, true) } else { "—" }
-            let ink = if (item.delta_bytes ?? 0) > 0 { MINT } else if (item.delta_bytes ?? 0) < 0 { "33" } else { DIM }
-            out.push(std.text.repeat(" ", 12 - std.text.str_width(delta)))
-            out.push(paint(color, ink, delta))
+            let ink = if (item.delta_bytes ?? 0) > 0 { Ink.Mint } else if (item.delta_bytes ?? 0) < 0 { Ink.Warning } else { Ink.Dim }
+            put(mut out, std.text.repeat(" ", 12 - std.text.str_width(delta)))
+            tint(mut out, ink, delta)
         }
     } else {
-        out.push(paint(color && selected, "1", fit(owner, width - 13)))
+        tint(mut out, if selected { .Bold } else { .Plain }, fit(owner, width - 13))
     }
-    out.push(std.text.repeat(" ", 11 - size.len()))
-    out.push(paint(color, "1", size))
+    put(mut out, std.text.repeat(" ", 11 - size.len()))
+    tint(mut out, Ink.Bold, size)
     if width < 78 {
-        out.push("\r\n  ")
-        out.push(paint(color, style, fit(risk, 16)))
-        out.push(paint(color, "33", prefix))
-        out.push(muted(color, fit(note, width - 20)))
+        newline(mut out)
+        put(mut out, "  ")
+        tint(mut out, style, fit(risk, 16))
+        tint(mut out, Ink.Warning, prefix)
+        tint(mut out, .Dim, fit(note, width - 20))
     }
-    out
 }
 
 priv struct Panel {
@@ -64,33 +64,36 @@ priv fn tabs_for(inv: Inventory) -> Vec<str> {
     tabs
 }
 
-priv fn storage_page(inv: Inventory, tabs: Vec<str>, indices: Vec<u64>, panel: Panel,
-                     width: u64, height: u64, color: bool) -> (str, u64) needs { std.sys.Env } {
-    let out = "\x1b[H\x1b[2J"
-    if width < 36 || height < 12 { return ("${out}Enlarge terminal · q quit", 0) }
+priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec<u64>, panel: Panel,
+                     width: u64, height: u64, color: bool) -> u64 needs { std.sys.Env } {
+    begin_page(mut out)
+    if width < 36 || height < 12 {
+        put(mut out, "Enlarge terminal · q quit")
+        return 0
+    }
     let title = tabs[panel.tab]
     let count = if panel.tab == 0 { inv.findings.len() } else { indices.len() }
     let size = readable(inv.logical_bytes, false)
     let status = if inv.skipped.is_empty() { "logical" } else { "partial" }
     let right = "$size $status"
-    let rule = paint(color, "38;2;78;86;97", std.text.repeat("─", width))
-    out.push(paint(color, MINT, "≋ "))
-    out.push(paint(color, "1", "drift  "))
-    out.push(muted(color, fit(short_root(inv.root), width - 10 - right.len())))
-    out.push(" ")
-    out.push(paint(color, if status == "partial" { "33" } else { MINT }, right))
-    out.push("\r\n$rule\r\n")
+    tint(mut out, Ink.Mint, "≋ ")
+    tint(mut out, Ink.Bold, "drift  ")
+    tint(mut out, .Dim, fit(short_root(inv.root), width - 10 - right.len()))
+    put(mut out, " ")
+    tint(mut out, if status == "partial" { Ink.Warning } else { Ink.Mint }, right)
+    divider(mut out, width)
     if width < 48 {
-        out.push(paint(color, MINT, "[${title}]  ${panel.tab + 1}/${tabs.len()}"))
+        tint(mut out, Ink.Mint, "[${title}]  ${panel.tab + 1}/${tabs.len()}")
     }
     for i in 0..tabs.len() {
         if width < 48 { break }
-        if i > 0 { out.push("  ") }
+        if i > 0 { put(mut out, "  ") }
         if i == panel.tab {
-            out.push(if color { paint(true, MINT, tabs[i]) } else { "[${tabs[i]}]" })
-        } else { out.push(muted(color, tabs[i])) }
+            tint(mut out, .Mint, if color { tabs[i].clone() } else { "[${tabs[i]}]" })
+        } else { tint(mut out, .Dim, tabs[i]) }
     }
-    out.push("\r\n\r\n")
+    newline(mut out)
+    newline(mut out)
     let limit = height - 8
     let showing = !panel.preview_lines.is_empty()
     let maximum: u64 = 0
@@ -124,24 +127,25 @@ priv fn storage_page(inv: Inventory, tabs: Vec<str>, indices: Vec<u64>, panel: P
         let start = std.num.min(panel.offset, maximum)
         for i in start..std.num.min(lines.len(), start + limit) {
             let line = lines[i]
-            if i == 0 { out.push(paint(color, BLUE, line)) }
-            else if line.starts_with("› ") || line.starts_with("Move to ") { out.push(paint(color, MINT, line)) }
-            else if line.starts_with("Blocked") { out.push(paint(color, "33", line)) }
+            if i == 0 { tint(mut out, Ink.Blue, line) }
+            else if line.starts_with("› ") || line.starts_with("Move to ") { tint(mut out, Ink.Mint, line) }
+            else if line.starts_with("Blocked") { tint(mut out, Ink.Warning, line) }
             else if panel.detail && !showing && (try line.split_once(" · ")) is .Ok(parts) {
-                out.push(paint(color, if line.starts_with("Prevention") { MINT } else { BLUE }, parts.before))
-                out.push(" · ${parts.after}")
-            } else { out.push(line) }
-            out.push("\r\n")
+                tint(mut out, if line.starts_with("Prevention") { Ink.Mint } else { Ink.Blue }, parts.before)
+                put(mut out, " · ${parts.after}")
+            } else { put(mut out, line) }
+            newline(mut out)
         }
         if maximum > 0 { position = "${start + 1}/${lines.len()}" }
     } else if count == 0 {
-        out.push("  No matching findings\r\n")
+        put(mut out, "  No matching findings")
+        newline(mut out)
     } else {
         if width >= 88 {
             let left = "  ${fit("SOURCE", 24)}${fit("ASSESSMENT", 18)}"
             let column = if panel.tab == 1 { "SIGNAL" } else { "PATH" }
-            out.push(muted(color, "${left}${fit(column, width - 67)}      CHANGE       SIZE"))
-            out.push("\r\n")
+            tint(mut out, .Dim, "${left}${fit(column, width - 67)}      CHANGE       SIZE")
+            newline(mut out)
         }
         let cap = if width < 78 { limit / 2 } else if width >= 88 { limit - 1 } else { limit }
         let start = if panel.cursor < cap { 0 } else { panel.cursor + 1 - cap }
@@ -149,17 +153,17 @@ priv fn storage_page(inv: Inventory, tabs: Vec<str>, indices: Vec<u64>, panel: P
         position = "${panel.cursor + 1}/$count"
         for i in start..std.num.min(count, start + cap) {
             let index = if panel.tab == 0 { i } else { indices[i] }
-            out.push(inventory_row(inv.findings[index], panel.cursor == i, width, color, panel.tab == 1, std.num.max(1, inv.findings[0].logical_bytes)))
-            out.push("\r\n")
+            inventory_row(mut out, inv.findings[index], panel.cursor == i, width, panel.tab == 1, std.num.max(1, inv.findings[0].logical_bytes))
+            newline(mut out)
         }
     }
-    out.push("\r\n$rule\r\n")
+    divider(mut out, width)
     let period = if inv.baseline_scans_ago == 1 { "since last scan" } else { "over ${inv.baseline_scans_ago} scans" }
     let net = if inv.net_logical_bytes is .Some(n) { "${readable(n, true)} $period  ·  " } else { "" }
     let footer = if width >= 82 { "${net}${indices.len()} flagged  ·  Recoverable space unknown" } else { "Recoverable space unknown" }
-    out.push(muted(color, fit(footer, width - position.len())))
-    out.push(position)
-    out.push("\r\n")
+    tint(mut out, .Dim, fit(footer, width - position.len()))
+    put(mut out, position)
+    newline(mut out)
     let keys = if panel.tab == 2 && width >= 55 { "[ ] baseline   ↑↓ scroll   Tab switch   q quit" }
                else if panel.tab == 2 { "[ ] base  ↑↓  Tab view  q quit" }
                else if panel.tab >= 2 { "↑↓ scroll   Tab switch   q quit" }
@@ -167,8 +171,8 @@ priv fn storage_page(inv: Inventory, tabs: Vec<str>, indices: Vec<u64>, panel: P
                else if width < 56 { "↑↓ Enter  p plan  Tab view  q quit" }
                else if panel.detail { "↑↓ scroll   Enter back   p preview   Tab view   q quit" }
                else { "↑↓ move   Enter inspect   p preview   Tab view   q quit" }
-    out.push(muted(color, keys))
-    (out, maximum)
+    tint(mut out, .Dim, keys)
+    maximum
 }
 
 priv fn flagged(inv: Inventory) -> Vec<u64> {
@@ -179,19 +183,19 @@ priv fn flagged(inv: Inventory) -> Vec<u64> {
     indices
 }
 
-priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, stdin: std.os.Fd, color: bool)
-    needs { std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, mut host: terminal.Host, mut out: Page)
+    needs { terminal.HostSys, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let inv = analyze(journal, since)
     let indices = flagged(inv)
     let tabs = tabs_for(inv)
     let panel = Panel { tab: if alerts { 1 } else { 0 } }
-    let esc: u8 = 0
     loop {
-        let size = std.sys.Tty.winsize(stdin)?
-        let (page, max_scroll) = storage_page(inv, tabs, indices, panel, std.num.min(size.cols.to_u64(), 150),
-                                              size.rows.to_u64(), color)
-        std.sys.Stdio.write_out(page)?
-        for key in keys(mut esc)? {
+        let width = std.num.min(150, out.screen.cols.to_u64())
+        let height = out.screen.rows.to_u64()
+        let color = out.color
+        let max_scroll = storage_page(mut out, inv, tabs, indices, panel, width, height, color)
+        present(mut host, mut out)?
+        for key in keys(mut host, mut out, 0) {
             if key == 'q' { return }
             if key == '\t' {
                 panel = Panel { tab: (panel.tab + 1) % tabs.len() }
@@ -233,6 +237,6 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, std
 }
 
 priv fn browse_storage(journal: Journal, since: u64, alerts: bool, state: str)
-    needs { std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
-    terminal() { stdin, color => storage_loop(journal, since, alerts, state, stdin, color)? }?
+    needs { terminal.HostSys, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    with_terminal() { mut host, mut out => storage_loop(journal, since, alerts, state, mut host, mut out)? }?
 }

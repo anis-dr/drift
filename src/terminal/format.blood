@@ -56,16 +56,6 @@ priv fn fit(text: str, width: u64) -> str {
     "${text[0..at]}…${text[tail..text.len()]}${std.text.repeat(" ", width - used - suffix - 1)}"
 }
 
-priv fn paint(color: bool, style: str, text: str) -> str {
-    if color { "\x1b[${style}m${text}\x1b[0m" } else { text.clone() }
-}
-
-priv const MINT: str = "1;38;2;53;211;167"
-priv const BLUE: str = "1;38;2;112;168;255"
-priv const DIM: str = "38;2;148;156;166"
-
-priv fn muted(color: bool, text: str) -> str { paint(color, DIM, text) }
-
 priv fn stamp(raw: str, format: str) -> str needs { std.sys.Clock } {
     let time = std.time.parse_rfc3339(raw) catch { std.Malformed { .. } => return "?" }
     let local = std.time.local(time) catch { std.sys.IoError { .. } => return "?" }

@@ -1,0 +1,50 @@
+namespace drift
+
+@derive(Copy)
+priv enum Ink { Plain, Bold, Mint, Blue, Dim, Rule, Warning, Protected }
+
+priv fn style(ink: Ink) -> terminal.Style {
+    let fg = match ink {
+        .Mint => terminal.hex_color(0x35D3A7),
+        .Blue => terminal.hex_color(0x70A8FF),
+        .Dim => terminal.hex_color(0x949CA6),
+        .Rule => terminal.hex_color(0x4E5661),
+        .Warning => terminal.hex_color(0xE8B663),
+        .Protected => terminal.hex_color(0xEF848A),
+        _ => terminal.Color.Default,
+    }
+    let attr = if ink is .Bold | .Mint | .Blue { terminal.ATTR_BOLD } else { terminal.ATTR_NONE }
+    terminal.style_full(fg, .Default, attr)
+}
+
+// Flow the report's text into the terminal package's persistent cell grid.
+priv struct Page {
+    screen: terminal.Screen
+    color: bool
+    x: u64 = 0
+    y: u64 = 0
+}
+
+priv fn begin_page(mut page: Page) {
+    terminal.clear(mut page.screen.grid)
+    page.x = 0
+    page.y = 0
+}
+
+priv fn tint(mut page: Page, ink: Ink, text: str) {
+    let pen = if page.color { style(ink) } else { terminal.default_style() }
+    page.x = terminal.put_str(mut page.screen.grid, page.x, page.y, text, pen)
+}
+
+priv fn newline(mut page: Page) {
+    page.x = 0
+    page.y += 1
+}
+
+priv fn put(mut page: Page, text: str) { tint(mut page, .Plain, text) }
+
+priv fn divider(mut page: Page, width: u64) {
+    newline(mut page)
+    tint(mut page, .Rule, std.text.repeat("─", width))
+    newline(mut page)
+}

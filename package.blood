@@ -2,6 +2,7 @@ Package {
     name: "drift"
     version: "1.0.0"
     entry: "drift.main"
+    deps: [Dep { name: "terminal", source: .Blood, caps: [.Env, .Tty], allow_ffi: true }]
     ffi: Ffi {
         symbols: ["renameatx_np", "drift_usage", "drift_name"]
         macos: Link { c_sources: ["src/monitoring/macos.c"] }

@@ -1,20 +1,18 @@
 """End-to-end tests with isolated roots, history, home and Trash."""
 
-import fcntl
 import json
 import os
 from pathlib import Path
 import pty
 import re
 import select
-import struct
 import subprocess
-import termios
 import tempfile
 import time
 import unittest
 
 from test_cli import BINARY, MIB
+from terminal_session import Terminal
 
 
 class Storage(unittest.TestCase):
@@ -300,36 +298,14 @@ class Storage(unittest.TestCase):
         self.make("app/uv.lock")
         self.make("app/.venv/pyvenv.cfg")
         self.make("app/.venv/edited.py")
-        self.make("app/.gitignore").write_text("node_modules/\\n.venv/\\n")
+        self.make("app/.gitignore").write_text("node_modules/\n.venv/\n")
         items = {f["path"]: f["rule"] for f in self.inventory()["findings"]}
         for self.target in ["app/node_modules", "app/.venv"]:
             self.assertEqual(items[self.target]["risk"], "Review")
             self.assertFalse(self.preview()["eligible"])
 
     def terminal(self, command="storage", cols=108):
-        master, slave = pty.openpty()
-        self.addCleanup(os.close, master)
-        self.addCleanup(os.close, slave)
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 28, cols, 0, 0))
-        mode = termios.tcgetattr(slave)
-        proc = subprocess.Popen([BINARY, command], stdin=slave, stdout=slave, stderr=slave, env=self.env)
-        self.addCleanup(proc.wait, 3)
-        self.addCleanup(proc.kill)
-
-        def screen(keys=b""):
-            if keys:
-                os.write(master, keys)
-            until = b"\x1b[?1049l" if keys == b"q" else b"q quit"
-            data = b""
-            deadline = time.monotonic() + 6
-            while until not in data:
-                self.assertTrue(select.select([master], [], [], max(0, deadline - time.monotonic()))[0], data)
-                data += os.read(master, 32768)
-            if keys == b"q":
-                self.assertEqual(proc.wait(timeout=3), 0)
-                self.assertEqual(termios.tcgetattr(slave), mode)
-            return data.decode()
-        return screen
+        return Terminal(self, self.env, BINARY, command, cols=cols)
 
     def test_preview_is_bound_to_visible_selection_and_rechecked(self):
         file = self.project()

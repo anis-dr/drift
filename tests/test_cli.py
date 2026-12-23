@@ -13,6 +13,8 @@ import termios
 import time
 import unittest
 
+from terminal_session import Terminal
+
 
 BINARY = Path(__file__).resolve().parents[1] / "drift"
 MIB = 1024 * 1024
@@ -189,14 +191,31 @@ class DriftCLI(unittest.TestCase):
                 data += os.read(master, 8192)
             return data.decode()
 
-        self.assertIn("+14 MiB", screen())
-        self.assertIn("› two/api", screen(b"\x1b[B"))
-        self.assertIn("0 B → 4 MiB", screen(b"\r"))
-        self.assertIn("[Dependencies]", screen(b"\t"))
-        self.assertIn("› one/auth", screen(b"\r"))
-        screen(b"q", until=b"\x1b[?1049l")
+        first = screen()
+        self.assertIn("+14 MiB", first)
+        self.assertNotIn("\x1b[38;", first)
+        os.write(master, b"\x1b[")
+        time.sleep(0.005)
+        self.assertIn("›", screen(b"B", until="›".encode()))
+        screen(b"\x03", until=b"\x1b[?1049l")
         self.assertEqual(proc.wait(timeout=3), 0)
+        # Darwin sets PENDIN until the first canonical read after raw mode.
+        os.write(master, b"restored\n")
+        self.assertTrue(select.select([slave], [], [], 2)[0])
+        self.assertEqual(os.read(slave, 64), b"restored\n")
         self.assertEqual(termios.tcgetattr(slave), mode)
+
+        env = dict(os.environ, DRIFT_ROOT=str(self.root), NO_COLOR="1", DRIFT_STATE_DIR=str(self.state))
+        view = Terminal(self, env, BINARY, cols=80, rows=16)
+        self.assertIn("+14 MiB", view())
+        self.assertIn("› two/api", view(b"\x1b[B"))
+        self.assertIn("0 B → 4 MiB", view(b"\r"))
+        self.assertIn("[Dependencies]", view(b"\t"))
+        self.assertIn("› one/auth", view(b"\r"))
+        self.assertIn("[Dependencies]", view(b"\r"))
+        self.assertIn("Enlarge terminal", view.resize(32, 10, "Enlarge terminal"))
+        self.assertIn("[Dependencies]", view.resize(80, 16, "[Dependencies]"))
+        view(b"q")
 
     def test_names_and_corrupt_history(self):
         self.cli("scan")

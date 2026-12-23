@@ -64,8 +64,8 @@ test "logical sizes and terminal labels" {
 
 test "keyboard navigation keeps the parent selection and resets on tab" {
     let view = View {}
-    navigate(mut view, 'B', 2)
-    navigate(mut view, 'B', 2)
+    navigate(mut view, 'j', 2)
+    navigate(mut view, 'j', 2)
     assert view.cursor == 1
     navigate(mut view, '\r', 2)
     assert view.cursor == 0 && view.parent == .Some(1)
@@ -80,9 +80,18 @@ test "narrow reports fit terminal cells and keep the selected tab without color"
         let report = sample()
         let rows = summary(report, false)
         for width in 36..100 {
-            let page = frame(report, "/root", rows, View {}, "", width, 14, false)
-            assert page.contains("[Worktrees]")
-            for line in page.replace("\x1b[H\x1b[2J", "").lines() { assert std.text.str_width(line) <= width }
+            let page = Page {
+                screen: terminal.Screen.new(terminal.Look { theme: .Dark, depth: .Truecolor }, width.to_u16(), 14)
+                color: false
+            }
+            frame(mut page, report, "/root", rows, View {}, "", width, 14, false)
+            let text = ""
+            let grid = page.screen.grid
+            for y in 0..grid.rows {
+                for x in 0..grid.cols { text.push(terminal.cell_text(grid, x, y)) }
+            }
+            assert text.contains("[Worktrees]")
+            assert page.y < 14 && page.x <= width
         }
     }
 }

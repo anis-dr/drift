@@ -16,7 +16,7 @@ priv fn refresh(root: str, state: str, file: str, options: Discovery) -> Journal
 }
 
 priv fn storage(command: Action, root: str, state: str) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.os.Libc, MacTrash }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, MacTrash }
     fails { std.sys.IoError } {
     let file = std.path.join(state, "storage-${std.hash.fnv1a(root)}.json")
     let journal = if command is .Discover { discovery, .. } {
