@@ -1,7 +1,7 @@
 namespace drift
 
 priv fn run(options: Invocation) -> u8
-    needs { CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
+    needs { VolumeInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
     fails { std.sys.IoError } {
     let command = options.action
     match command {
@@ -41,6 +41,7 @@ priv fn run(options: Invocation) -> u8
         if default_root { root_arg = std.path.join(root_arg, "Downloads") }
         return usage(root_arg, false, output.json, live, state, true)?
     }
+    if command is .Status { record, output } { return capacity_status(root_arg, state, record, output.json)? }
     if command is .Undo { apply, output } { return undo(state, false, apply, output.json)? }
     if command is .Clean { request } && request.target == "history" {
         if request.apply { return 1 }
@@ -96,7 +97,7 @@ priv fn run(options: Invocation) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, MacTrash, Darwin } {
+    provide { VolumeInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, MacTrash, Darwin } {
         let invocation = read_command() catch { usage => {
             // Exit 2 is reserved for a partial scan.
             return if cli.report(move usage) == 0 { 0 } else { 1 }

@@ -91,6 +91,7 @@ class Monitor(unittest.TestCase):
         initial = self.ready()
         self.assertEqual(initial["root"], str(self.home))
         self.assertFalse(initial["notifications"])
+        self.assertEqual(json.loads(self.cli("status", "--json"))["samples"], 1)
         self.cli("daemon", "start", "--notify", status=1)
         self.assertEqual(initial["pid"], self.ready()["pid"])
         data = self.root / "app/node_modules/pkg/file"

@@ -44,7 +44,7 @@ priv fn coverage(mut h: MonitorHealth, index: DiskIndex, time: str) {
 }
 
 priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Env } fails { std.sys.IoError } {
+    needs { VolumeInfo, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Env } fails { std.sys.IoError } {
     let root = h.root.clone()
     let log = read_timeline(job.dir)?
     let meta = std.sys.Fs.lstat(root)?
@@ -77,9 +77,16 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
     let from = if prior > 0 && log.periods[prior - 1].root == root { log.periods[prior - 1].to.clone() } else { start.clone() }
     gap_period(mut log, root, from, at, if prior == 0 { "Initial baseline" } else { "New baseline · gap since previous session" }, index)
     std.sys.write_text("${job.dir}/history.json", std.json.encode(log))?
+    let next_sample: i64 = 0
     coverage(mut h, index, start)
     checkpoint(job.dir, mut h)?
     loop {
+        let hour = std.sys.Clock.wall().ns / HOUR
+        if hour >= next_sample {
+            let reading = try read_capacity(root, state, true)
+            if reading.is_err() { h.error = "Volume reading unavailable" }
+            next_sample = hour + 1
+        }
         let _ = std.sys.pal_watch_darwin_wait(handles, 120000)?
         if !std.sys.Fs.exists(job.plist)? { return }
         let batch = EventBatch {}
@@ -132,7 +139,7 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
 }
 
 priv fn monitor(job: Agent, root: str, state: str, notify: bool) -> u8
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Env } fails { std.sys.IoError } {
+    needs { VolumeInfo, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Env } fails { std.sys.IoError } {
     if !(std.sys.Fs.lstat(job.dir)?.kind is .Dir) || !std.sys.Fs.exists(job.plist)? {
         fail std.sys.io(.Invalid, "Missing monitor configuration")
     }

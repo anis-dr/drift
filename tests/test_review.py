@@ -100,3 +100,20 @@ class Review(unittest.TestCase):
         self.assertIn("changed", self.cli("undo"))
         trash.rename(self.trash / "different")
         self.assertIn("Missing", self.cli("undo"))
+
+    def test_volume_status_matches_macos_and_coalesces_hourly(self):
+        raw = json.loads(self.cli("status", "--json"))
+        self.assertFalse(self.state.exists())
+        self.assertIsNone(raw["days_until_full"])
+        self.assertIsNone(raw["seven_day_change_bytes"])
+        fields = subprocess.check_output(["df", "-k", self.root], text=True).splitlines()[-1].split()
+        for n, name in enumerate(("capacity_bytes", "used_bytes", "available_bytes"), 1):
+            self.assertAlmostEqual(raw["current"][name], int(fields[n]) * 1024, delta=64 * 1024**2)
+        for i in range(2):
+            self.make("growth", i + 1)
+            saved = json.loads(self.cli("status", "--record", "--json"))
+            self.assertEqual(saved["volume"], raw["volume"])
+            self.assertEqual(saved["samples"], 1)
+        view = Terminal(self, self.env, BINARY, "status")
+        self.assertIn("Volume health", view())
+        view(b"q")

@@ -1,0 +1,98 @@
+namespace drift
+
+priv const HOUR: i64 = 3600000000000
+priv const DAY: i64 = 24 * HOUR
+
+@derive(std.Json, Copy)
+priv struct Reading {
+    ns: i64
+    capacity_bytes: i64
+    used_bytes: i64
+    available_bytes: i64
+}
+
+@derive(std.Json)
+priv struct Capacity {
+    volume: str
+    timestamp: str
+    current: Reading
+    samples: u64 = 0
+    since: str = ""
+    seven_day_change_bytes: Option<i64> = .None
+    daily_growth_bytes: Option<i64> = .None
+    daily_available_loss_bytes: Option<i64> = .None
+    days_until_full: Option<f64> = .None
+    evidence: str = "Need a week of volume readings"
+}
+
+priv fn add_reading(mut readings: Vec<Reading>, now: Reading) {
+    if !readings.is_empty() {
+        let last = readings[readings.len() - 1]
+        if last.capacity_bytes != now.capacity_bytes || now.ns < last.ns { readings = [] }
+        else if last.ns / HOUR == now.ns / HOUR { return }
+    }
+    if readings.len() >= 336 { readings = readings.slice(1, readings.len()) }
+    readings.push(now)
+}
+
+// Only an actual observation near the seven-day boundary is comparable.
+// Treat long gaps and a changed volume size as discontinuities.
+priv fn forecast(volume: str, now: Reading, readings: Vec<Reading>) -> Capacity {
+    let report = Capacity { volume: volume.clone(), timestamp: std.time.format_rfc3339(std.time.Timestamp { ns: now.ns }),
+                            current: now, samples: readings.len() }
+    if volume.is_empty() {
+        report.evidence = "No stable volume UUID · trend unavailable"
+        return report
+    }
+    let newer = now.ns
+    let days: Set<i64> = Set.new()
+    for i in 0..readings.len() {
+        let sample = readings[readings.len() - 1 - i]
+        if sample.ns <= 0 || sample.ns > newer || newer - sample.ns > 2 * DAY ||
+           now.capacity_bytes != sample.capacity_bytes || sample.used_bytes < 0 || sample.used_bytes > now.capacity_bytes ||
+           sample.available_bytes < 0 || sample.available_bytes > now.capacity_bytes {
+            report.evidence = "Inconsistent readings or gap over 48 hours"
+            return report
+        }
+        newer = sample.ns
+        let _ = days.insert(sample.ns / DAY)
+        let age = now.ns - sample.ns
+        if age < 7 * DAY { continue }
+        if age > 7 * DAY + 6 * HOUR || days.len() < 6 { return report }
+        let change = now.used_bytes - sample.used_bytes
+        let loss = sample.available_bytes - now.available_bytes
+        let span = age.to_f64() / DAY.to_f64()
+        report.since = std.time.format_rfc3339(std.time.Timestamp { ns: sample.ns })
+        report.seven_day_change_bytes = .Some(change)
+        report.daily_growth_bytes = .Some((change.to_f64() / span).to_i64())
+        report.daily_available_loss_bytes = .Some((loss.to_f64() / span).to_i64())
+        report.evidence = "Available space stable or increasing"
+        if (report.daily_available_loss_bytes ?? 0) > 0 {
+            report.days_until_full = .Some(now.available_bytes.to_f64() * span / loss.to_f64())
+            report.evidence = "Linear estimate from available space · shared storage and purgeable data can change it"
+        }
+        break
+    }
+    report
+}
+
+priv fn capacity_fixture(ns: i64, used: i64) -> Reading {
+    Reading { ns, capacity_bytes: 1000000, used_bytes: used, available_bytes: 1000000 - used }
+}
+
+test "volume forecast requires dense comparable endpoints, no projection from sparse data" {
+    let points: Vec<Reading> = []
+    let end = capacity_fixture(10 * DAY, 100000)
+    assert forecast("test", end, [capacity_fixture(3 * DAY, 30000)]).days_until_full.is_none()
+    for i in 3..11 { add_reading(mut points, capacity_fixture(i.to_i64() * DAY, i.to_i64() * 10000)) }
+    let report = forecast("test", end, points)
+    assert report.seven_day_change_bytes == .Some(70000)
+    assert report.daily_growth_bytes == .Some(10000)
+    assert report.days_until_full == .Some(90.0)
+    assert forecast("test", capacity_fixture(10 * DAY, 100), points).days_until_full.is_none()
+    assert forecast("", end, points).days_until_full.is_none()
+    points[1].capacity_bytes = 1
+    assert forecast("test", end, points).seven_day_change_bytes.is_none()
+    for i in 0..400 { add_reading(mut points, capacity_fixture(i.to_i64() * HOUR, 1)) }
+    assert points.len() == 336
+}

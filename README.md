@@ -1,6 +1,6 @@
 # Drift
 
-Drift 1.3 is a native macOS terminal tool for finding what grew, which
+Drift 1.4 is a native macOS terminal tool for finding what grew, which
 project or tool might account for it, and what to check before removing it.
 The usage browser ranks files and directories by **allocated
 disk blocks** by default. Worktree comparisons and discovery history track
@@ -145,6 +145,22 @@ across commands if you override `DRIFT_STATE_DIR`.
   `drift daemon start --notify`. Drift requests at most one notification
   per hour via macOS Script Editor. The message omits paths. Delivery
   depends on notification permissions and Focus settings.
+
+## Volume capacity
+
+`drift status` shows the volume containing the selected root. Use
+`drift status --json` for a read-only reading. Add `--record` to start
+history manually. The optional background monitor samples once an hour.
+Drift retains up to 336 hourly readings per volume UUID. macOS reports
+used space and available space separately because APFS shares capacity.
+
+Seven-day change compares actual volume use with a reading seven days
+earlier (up to six hours older). Drift requires readings on at least six
+UTC days, no gaps above 48 hours and a consistent volume capacity.
+Time to full uses the rate of decline in available bytes, independently
+of file growth. A missing UUID, sparse history or non-declining available
+space leaves the estimate unavailable. A linear estimate cannot predict
+future writes, snapshots or purging by macOS.
 
 ## Watch live changes
 

@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(cli.Command)
-@cli.Command(name: "drift", version: "drift 1.3.0",
+@cli.Command(name: "drift", version: "drift 1.4.0",
     about: "Run drift to browse disk usage in your home directory. No baseline required.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nWorktrees, scan and diff use ~/.t3/worktrees. Other commands start at home.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
@@ -35,6 +35,12 @@ priv enum Action {
     Discover { discovery: Discovery, output: Output },
     @cli.Command(help: "Browse findings and compare earlier scans")
     Storage { comparison: Comparison, output: Output },
+    @cli.Command(help: "Show volume capacity and seven-day trend")
+    Status {
+        @cli.Command(help: "Save an hourly reading for this volume")
+        record: bool,
+        output: Output,
+    },
     @cli.Command(help: "Manage optional background monitoring at login")
     Daemon { operation: DaemonAction },
     @cli.Command(help: "Review anomalies from discovery or background monitoring")
