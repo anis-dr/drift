@@ -291,8 +291,10 @@ to open a group. Personal files have a separate tab because they may be your onl
   comparison. Comparing duplicates reads local file contents and requires
   choosing a keeper.
 
-Sizes are allocated estimates. APFS clones can share blocks. When a source
-only reports logical lengths, allocation stays unknown. A mixed selection
+Discovery estimates disk use from allocated blocks. APFS clones can share
+blocks. For eligible local items, Drift measures the files again during
+review and uses that allocation for selection and confirmation. If a block
+count is unavailable, allocation stays unknown. A mixed selection
 shows how many measurements are available. Open details for logical lengths.
 Neither figure predicts the change in free space.
 

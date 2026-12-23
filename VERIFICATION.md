@@ -29,7 +29,7 @@ python3 tests/contracts.py
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 55 individually registered critical cases against the exported
+3. Run the 56 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests and [gate regressions](tests/test_verification.py).
@@ -98,8 +98,14 @@ checked status, both eligibility decisions and member presence. It checks
 `same_mark` and `mark_candidate` with an empty selection and requires a
 counterexample when comparing paths alone. The size model combines two
 logical GiB files with independent unknown, zero, 4 KiB or maximum signed
-allocations. An overflow or a missing measurement leaves the aggregate
-unknown. The PTY fixtures exercise sparse and mixed selections, conflicting
+allocations. The adapter gives discovery a conflicting size and checks
+`reviewed_allocation` for one manifest and `selection_size` for two.
+Directory metadata contributes zero. Overflow or a missing measurement
+leaves the aggregate unknown. The [nested project fixture](tests/test_clean.py)
+replaces a file with a sparse file of equal length under an unchanged
+cache directory. Clean, targeted preview and purge must use the blocks
+observed on the same descriptors as the reviewed file identities.
+The PTY fixtures exercise sparse and mixed selections, conflicting
 actions, partial projects, narrow screens, review, cancellation, independent
 confirmations and actual outcomes on disposable files and a provider double.
 The summary model varies both status flags and allocation availability on

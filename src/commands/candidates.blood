@@ -126,7 +126,7 @@ priv fn check_candidate(inv: Inventory, state: str, mut row: Candidate, mut plan
         row.reason = "Changed since scan · reopen to review the current item"
         return
     }
-    item.allocated_bytes = row.allocated_bytes
+    row.allocated_bytes = plan.allocated_bytes
     let request = ReviewedItem { item: item.clone(), plan: plan.clone() }
     if plan.target != row.path || !ready_for_review(plan_items(inv, state, [request.clone()])) {
         row.reason = "Cannot establish exact review scope"

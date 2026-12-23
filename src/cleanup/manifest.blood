@@ -10,6 +10,7 @@ priv extern service RemovalIO {
 
 @derive(std.Json)
 priv struct Member {
+    allocated_bytes: Option<i64> = .None
     path: str
     device: u64
     parent: u64
@@ -21,9 +22,10 @@ priv struct Member {
 }
 
 priv fn local_member(path: str) -> Option<Member> needs { RemovalIO } {
-    let facts: [u64; 7] = [0; 7]
+    let facts: [u64; 8] = [0; 8]
     if RemovalIO.inspect(path, mut facts) == 0 { return .None }
-    .Some(Member { path: path.clone(), device: facts[0], parent: facts[1], inode: facts[2],
+    let allocated: Option<i64> = if facts[7] <= std.i64.MAX.to_u64() { .Some(facts[7].to_i64()) } else { .None }
+    .Some(Member { allocated_bytes: allocated, path: path.clone(), device: facts[0], parent: facts[1], inode: facts[2],
                    changed: facts[3], modified: facts[4], bytes: facts[5], directory: facts[6] != 0 })
 }
 

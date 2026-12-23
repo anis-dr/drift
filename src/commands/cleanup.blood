@@ -1,7 +1,7 @@
 namespace drift
 
 priv fn plan_lines(plan: Preview) -> Vec<str> {
-    let lines: Vec<str> = ["${visible(plan.target)} · ${readable(plan.logical_bytes, false)} logical", visible(plan.reason)]
+    let lines: Vec<str> = ["${visible(plan.target)} · ${allocation_label(plan.allocated_bytes)} · ${readable(plan.logical_bytes, false)} logical", visible(plan.reason)]
     if !plan.consequence.is_empty() { lines.push(visible(plan.consequence)) }
     if !plan.eligible { lines.push("Blocked · no action") }
     else if plan.category != "cloud" { lines.push("Permanent deletion · no undo. Recovered space unknown.") }

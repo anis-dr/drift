@@ -13,7 +13,7 @@ extern int drift_clone_info(int, const unsigned char *, size_t, uint64_t *, size
 // A single entry only. Keep the parent and the object open across the last
 // lookup. Never enumerate here, follow a link, or retry a failed unlink.
 static int entry(const unsigned char *path, size_t len, uint64_t *out,
-                 const uint64_t *expected, const char *temporary, const char *keeper, const uint64_t *saved) {
+                 const uint64_t *expected, const char *temporary, const char *keeper, const uint64_t *saved, uint64_t *allocated) {
     char file[PATH_MAX], actual[PATH_MAX], attrs[8192];
     if (!len || len >= sizeof file || path[0] != '/' || memchr(path,0,len)) return 0;
     memcpy(file,path,len);
@@ -51,7 +51,15 @@ static int entry(const unsigned char *path, size_t len, uint64_t *out,
         item.st_ctimespec.tv_sec*1000000000ULL+item.st_ctimespec.tv_nsec,
         item.st_mtimespec.tv_sec*1000000000ULL+item.st_mtimespec.tv_nsec,
         dir ? 0 : (uint64_t)item.st_size, dir};
-    if (out) { memcpy(out,facts,sizeof facts); ok = 1; goto done; }
+    if (out) {
+        // The same descriptor supplies identity and allocation. Directory
+        // metadata is outside the regular-file accounting used by scans.
+        if (allocated) *allocated = dir ? 0 :
+            (item.st_blocks < 0 || item.st_blocks > INT64_MAX / 512 ? UINT64_MAX : (uint64_t)item.st_blocks * 512);
+        memcpy(out,facts,sizeof facts);
+        ok = 1;
+        goto done;
+    }
     // Removing reviewed children updates the directory times. rmdir itself
     // rejects new children. Compare all file facts, even for zero bytes.
     if (expected[6] != (uint64_t)dir || memcmp(facts,expected,(dir ? 3 : 7)*sizeof *facts) ||
@@ -69,7 +77,7 @@ static int entry(const unsigned char *path, size_t len, uint64_t *out,
     }
     if (renameatx_np(parent,name,parent,temporary,RENAME_EXCL)) goto done;
     uint64_t current[7];
-    if ((!keeper || (entry((const unsigned char *)keeper,strlen(keeper),current,NULL,NULL,NULL,NULL) &&
+    if ((!keeper || (entry((const unsigned char *)keeper,strlen(keeper),current,NULL,NULL,NULL,NULL,NULL) &&
                      !memcmp(current,saved,sizeof current))) &&
         !fstatat(parent,temporary,&last,AT_SYMLINK_NOFOLLOW) &&
         last.st_dev == item.st_dev && last.st_ino == item.st_ino &&
@@ -86,7 +94,7 @@ done:
 }
 
 int drift_inspect_entry(const unsigned char *path,size_t len,uint64_t *out,size_t count) {
-    return count == 7 && entry(path,len,out,NULL,NULL,NULL,NULL);
+    return count == 8 && entry(path,len,out,NULL,NULL,NULL,NULL,out + 7);
 }
 uint64_t drift_nonce(void) {
     uint64_t n;
@@ -104,5 +112,5 @@ int drift_remove_entry(const unsigned char *path,size_t len,const uint64_t *expe
     memcpy(temporary,tmp,tlen);
     temporary[tlen] = 0;
     if (klen) { memcpy(keeper,keep,klen); keeper[klen] = 0; }
-    return entry(path,len,NULL,expected,temporary,klen ? keeper : NULL,saved);
+    return entry(path,len,NULL,expected,temporary,klen ? keeper : NULL,saved,NULL);
 }

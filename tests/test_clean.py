@@ -202,3 +202,49 @@ class Clean(unittest.TestCase):
         self.assertIn("unknown", next(line for line in page.splitlines() if "6.txt" in line))
         view(b"q")
         self.assertFalse(self.state.exists())
+
+    def test_project_review_measures_live_nested_blocks(self):
+        import subprocess
+
+        for i in range(7):
+            self.make(f"demo{i}/.gitignore").write_text(".pytest_cache/\n")
+            tag = self.make(f"demo{i}/.pytest_cache/CACHEDIR.TAG")
+            tag.write_text("tag")
+            file = self.make(f"demo{i}/.pytest_cache/sub/item")
+            file.write_bytes(os.urandom(1 << 20))
+            subprocess.run(["/usr/bin/git", "init", "-q", self.root / f"demo{i}"], env=self.env, check=True)
+        target = "demo6/.pytest_cache"
+        view = Terminal(self, self.env, BINARY, cols=105, rows=30)
+        view(until="Q Quit")
+        view(b"1", until="Scan complete")
+        view(b"\r", until="Space mark")
+        self.assertIn("Check", view(b"G", until="Press p"))
+        original = tag.parent.stat()
+        replacement = self.root / "replacement"
+        with replacement.open("wb") as stream:
+            stream.write(b"x")
+            stream.truncate(1 << 20)
+        os.replace(replacement, file)
+        self.assertEqual(original.st_ctime_ns, tag.parent.stat().st_ctime_ns)
+        blocks = (tag.stat().st_blocks + file.stat().st_blocks) * 512
+        self.assertLess(blocks, file.stat().st_size)
+        estimate = f"{blocks // 1024} KiB allocated"
+        self.assertIn(estimate, view(b" ", until="1 selected"))
+        self.assertIn(estimate, view(b"\r", until="Final review"))
+        prompt = view(b"j\r", until="to confirm")
+        self.assertIn(estimate, prompt)
+        self.assertIn("1 MiB logical", prompt)
+        self.assertNotIn("1 MiB allocated", prompt)
+        view(b"\r", until="Cancelled")
+        view(b"q", until="0 selected")
+        view(b"q", until="Q Quit")
+        view(b"q")
+        preview = json.loads(self.cli("clean", target, "--json"))
+        self.assertTrue(preview["eligible"], preview["reason"])
+        self.assertEqual(preview["allocated_bytes"], blocks)
+        self.assertIn(estimate, self.cli("clean", target))
+        artifacts = json.loads(self.cli("purge", "--json"))
+        row, = [r for r in artifacts if r["path"] == target]
+        self.assertEqual(row["plan"]["allocated_bytes"], blocks)
+        self.assertTrue(file.exists())
+        self.assertFalse(self.state.exists())

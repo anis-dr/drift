@@ -10,6 +10,7 @@ priv struct Preview {
     keeper_id: Vec<Member> = []
     owner: Vec<Member> = []
     logical_bytes: i64 = 0
+    allocated_bytes: Option<i64> = .None
     eligible: bool = false
     reason: str
     consequence: str = ""

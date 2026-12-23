@@ -189,6 +189,7 @@ priv fn qualify(root: str, state: str, detectors: Vec<Detector>, item: Finding, 
     }
     plan.parent_inode = entry.parent
     plan.logical_bytes = scope.total
+    plan.allocated_bytes = reviewed_allocation(scope.entries)
     plan.members = scope.entries
     plan.eligible = true
 }

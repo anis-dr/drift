@@ -1,7 +1,8 @@
 namespace drift
 
 // A path is a label. Bind a deferred live check to the observation that
-// produced it, before saving a manifest or trusting its allocation.
+// produced it before saving a manifest. Only the live manifest supplies
+// the reviewed allocation, even when identity and logical size match.
 @derive(Copy, std.Json)
 priv struct SeenTarget {
     device: u64 = 0

@@ -60,15 +60,15 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
     loop {
         let visible_rows = grouped_rows(rows, level, inside, only, query, selected)
         let grouping = level > 0 && inside.is_empty()
-        let total: i64 = 0
-        for i in selected.items_view() { total += rows[i].plan.logical_bytes }
+        let total: Option<i64> = .Some(0)
+        for i in selected.items_view() { total = add_measurement(total, rows[i].plan.allocated_bytes) }
         let width = out.screen.cols.to_u64()
         let height = out.screen.rows.to_u64()
         begin_page(mut out)
         tint(mut out, .Mint, "≋ drift  ·  Project artifacts  ·  ${group_title(level)}  ${visible(inside)}")
         divider(mut out, width)
         let mode = if selected.len() > ACTIVITY_LIMIT { "Limit $ACTIVITY_LIMIT" } else if only { "Eligible" } else { "All" }
-        put(mut out, "$mode  /${visible(query)}   ·   ${selected.len()} selected   ${readable(total, false)} logical")
+        put(mut out, "$mode  /${visible(query)}   ·   ${selected.len()} selected   ${allocation_label(total)}")
         newline(mut out)
         let cap = if height > 10 { (height - 7) / 3 } else { 1 }
         let first = if cursor >= cap { cursor + 1 - cap } else { 0 }
@@ -92,7 +92,7 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
             let days = if row.age_days is .Some(d) { "${d}d" } else { "age unknown" }
             tint(mut out, if pos == cursor { .Mint } else { .Bold }, fit("$arrow $mark  ${visible(row.path)}", width))
             newline(mut out)
-            put(mut out, fit("     ${readable(row.plan.logical_bytes, false)}   $days   ${row.activity}   ·   ${visible(row.project)}", width))
+            put(mut out, fit("     ${allocation_label(row.plan.allocated_bytes)} · ${readable(row.plan.logical_bytes, false)} logical   $days   ${row.activity}   ·   ${visible(row.project)}", width))
             newline(mut out)
             tint(mut out, if row.plan.eligible { .Dim } else { .Warning }, fit("     ${row.plan.reason}", width))
             newline(mut out)

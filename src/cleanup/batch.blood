@@ -78,7 +78,6 @@ priv fn review_batch(move plan: BatchPlan) -> BatchResult
     std.sys.Stdio.write_out(screen)?
     let size = selection_size(plan.items)
     for m in plan.items {
-        std.sys.Stdio.write_out("${allocation_label(m.item.allocated_bytes)} · estimate\n")?
         std.sys.Stdio.write_out("${std.text.join(plan_lines(m.plan), "\n")}\n")?
         for entry in m.plan.members {
             if entry.path != m.plan.target { std.sys.Stdio.write_out("  ${entry.path} · ${entry.bytes} B\n")? }

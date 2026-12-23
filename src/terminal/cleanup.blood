@@ -88,7 +88,7 @@ priv fn review_selection_list(mut basket: Vec<ReviewedItem>, state: str) -> Opti
         let options: Vec<Choice> = [option("Back", "Keep choosing"), option("Final review", "Separate confirmation per action and volume"),
                        option("Clear selection", "Discard all marks")]
         for m in basket {
-            options.push(option("Deselect · ${short_root(m.plan.target)}", "${action_name(m.plan)} · ${allocation_label(m.item.allocated_bytes)}"))
+            options.push(option("Deselect · ${short_root(m.plan.target)}", "${action_name(m.plan)} · ${allocation_label(m.plan.allocated_bytes)}"))
         }
         let size = selection_size(basket)
         let .Some(choice) = choose("${basket.len()} selected · ${selection_label(size, basket.len())}", "${measured_text(size.logical)} logical · blocks may be shared · recoverable space unknown", options, 0, .None)? else { return .None }

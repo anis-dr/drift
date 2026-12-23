@@ -1,6 +1,6 @@
 namespace drift
 
-// Allocation comes from discovery. Missing measurements never contribute
+// Allocation comes from the live review. Missing measurements never contribute
 // logical bytes to an allocated total. An estimate cannot predict free space.
 @derive(Copy)
 priv struct SelectionSize {
@@ -14,10 +14,22 @@ priv fn add_measurement(sum: Option<i64>, value: Option<i64>) -> Option<i64> {
     .None
 }
 
+// Only eligible, local, single-link members contribute. The existing
+// manifest walk rejects shared/uncertain data forks and resource forks.
+// A missing observation or overflow makes the entire estimate unknown.
+priv fn reviewed_allocation(members: Vec<Member>) -> Option<i64> {
+    if members.is_empty() { return .None }
+    let total: Option<i64> = .Some(0)
+    for m in members {
+        if !m.directory { total = add_measurement(total, m.allocated_bytes) }
+    }
+    total
+}
+
 priv fn selection_size(items: Vec<ReviewedItem>) -> SelectionSize {
     let size = SelectionSize {}
     for m in items {
-        let bytes = m.item.allocated_bytes
+        let bytes = m.plan.allocated_bytes
         if bytes.is_some() { size.measured += 1 }
         size.allocated = add_measurement(size.allocated, bytes)
         size.logical = add_measurement(size.logical, .Some(m.plan.logical_bytes))

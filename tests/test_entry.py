@@ -32,9 +32,12 @@ int main(int argc, char **argv) {
     assert(argc == 4);
     scenario = atoi(argv[1]);
     unsigned char *file = (void *)argv[2], *keep = (void *)argv[3];
-    uint64_t item[7], copy[7];
-    assert(drift_inspect_entry(file,strlen((char *)file),item,7));
-    assert(drift_inspect_entry(keep,strlen((char *)keep),copy,7));
+    uint64_t item[8], copy[8];
+    struct stat observed;
+    assert(!stat((char *)file,&observed));
+    assert(drift_inspect_entry(file,strlen((char *)file),item,8));
+    assert(item[7] == (uint64_t)observed.st_blocks * 512);
+    assert(drift_inspect_entry(keep,strlen((char *)keep),copy,8));
     int result = drift_remove_entry(file,strlen((char *)file),item,7,
         (const unsigned char *)"Drift-review-9",14,keep,strlen((char *)keep),copy,7);
     assert(result == (scenario == 3 ? -1 : 0));

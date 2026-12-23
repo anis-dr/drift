@@ -47,7 +47,9 @@ Start with `drift clean --root "$root" --json` for read-only discovery or
 `allocated_bytes`, `logical_bytes`, `checked`, `eligible` and `reason`.
 Only the first six rows per group get automatic checks. Treat unchecked
 rows as unresolved. Preview each specific target separately with its
-`relative` and `kind`. Discovery cannot authorize any action.
+`relative` and `kind`. Use the targeted preview's `allocated_bytes` for
+review. It reflects the files inspected for that plan. Treat null as
+unknown. Discovery cannot authorize any action.
 
 - Use `drift optimize --root "$root" --json` for cache and project diagnostics.
   Counts separate ready, blocked and unchecked items. Groups can overlap.

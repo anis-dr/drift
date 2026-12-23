@@ -57,14 +57,23 @@ priv fn expect_clean_size(i: u64) -> i64 {
 
 priv fn observe_clean_size(i: u64) -> i64 {
     let items: Vec<ReviewedItem> = []
+    let together: Vec<Member> = []
     let blocks: Vec<Option<i64>> = [.None, .Some(0), .Some(4096), .Some(std.i64.MAX)]
     for n in [i % 4, i / 4] {
         let item = Finding { path: "test", rule: keep("test", "fixture"), modified_ns: 0,
-                             logical_bytes: 1073741824, allocated_bytes: blocks[n] }
-        let plan = Preview { target: "/test", logical_bytes: item.logical_bytes, reason: "test" }
+                             logical_bytes: 1073741824, allocated_bytes: .Some(1073741824) }
+        let file = Member { path: "/test/file", device: 1, inode: 2, parent: 3, changed: 1, modified: 1,
+            bytes: 1073741824, directory: false, allocated_bytes: blocks[n] }
+        let dir = Member { path: "/test", device: 1, inode: 3, parent: 4, changed: 1, modified: 1,
+            bytes: 0, directory: true, allocated_bytes: .Some(8192) }
+        together.push(file.clone())
+        together.push(dir.clone())
+        let plan = Preview { target: "/test", logical_bytes: item.logical_bytes, reason: "test",
+            allocated_bytes: reviewed_allocation([file, dir]) }
         items.push(ReviewedItem { item, plan })
     }
     let size = selection_size(items)
+    if reviewed_allocation(together) != size.allocated { return -1 }
     if size.logical != .Some(2147483648) { return -1 }
     let label = selection_label(size, items.len())
     if size.allocated.is_none() {
@@ -81,6 +90,7 @@ priv fn observe_clean_size(i: u64) -> i64 {
 }
 
 test "exhaustive cleanup totals keep sparse mixed and missing allocations separate" {
+    assert reviewed_allocation([]).is_none()
     assert prove_cases(.CleanSize, 16) == 17
 }
 
