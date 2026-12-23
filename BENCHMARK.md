@@ -42,3 +42,28 @@ Keep `report.json` and the adjacent `.raw` transcripts together. Each run record
 Lead with the median and range of `usable_s` for both sides, trial count, scale and versions. Report the full listing and JSON completion separately. Compare CPU seconds to elapsed seconds and logical core count as a utilization check. Check the Python observer’s own `observer_cpu_s` for saturation. Profile a separate, unreported run with Activity Monitor or Instruments. Tie any proposed limiter to measured stacks or I/O evidence. Treat the verdict as inconclusive if work differs, a side is untuned, load interferes or the limiter is unknown. A gap within run-to-run variation shows no measurable difference.
 
 This fixture exercises nested, populated local folders. It excludes permissions failures, cloud placeholders, duplicate links, clones, mounted volumes and repeated application-cache hits. It cannot establish the cause of a wait at 20,454,824 inspected entries or predict home-directory latency. For a code change, repeat the same settings with each release build and keep both sets of evidence.
+
+## Local result on 23 December 2026
+
+Mole displayed the first usable row sooner on this generated tree. Drift displayed its progress message sooner and used less CPU time. The test ran on a 10-core Apple silicon Mac with macOS 27.0.1. The release build of Drift 3.0.0 ran `usage ROOT` and Homebrew Mole 1.74.0 ran `analyze-go ROOT`. JSON runs added `--json` before the root.
+
+```bash
+python3 tests/benchmark_usage.py --drift ./drift --batches 1000 --trials 5 --timeout 120 --output /private/tmp/usage-210006
+```
+
+The fixture held 192,000 files and 18,006 directories. File lengths and allocated blocks both summed to 1,736,704,000 bytes. All 24 runs passed, including four warmups. There were no timeouts. The final inventory matched the initial inventory. Each cell gives the median and range of five measured runs.
+
+| Measurement | Drift | Mole |
+| --- | ---: | ---: |
+| First progress, ms | 8.2 (7.6–8.5) | 48.2 (46.9–49.1) |
+| First usable listing, s | 2.653 (2.593–2.901) | 0.900 (0.897–1.013) |
+| Full listing, s | 2.653 (2.593–2.901) | 1.215 (1.165–1.365) |
+| Interactive CPU, s | 2.148 (2.098–2.484) | 8.122 (7.885–8.366) |
+| Interactive peak RSS, MiB | 44.0 (44.0–44.2) | 24.2 (23.3–25.0) |
+| JSON completion, s | 2.300 (2.147–2.720) | 0.915 (0.910–1.096) |
+| JSON CPU, s | 1.680 (1.674–2.115) | 4.894 (4.865–5.913) |
+| JSON peak RSS, MiB | 8.4 (8.4–8.5) | 19.0 (19.0–19.4) |
+
+One-minute load averages fell from about 27 to 17 during the trials after earlier builds. No project tests or builds ran during measurement. The observer used at most 1.2% of one core per measured interactive run. Drift averaged 0.81 cores and Mole 6.59 cores at the median of the per-run CPU-to-wall ratios. Both fit within the 10 available cores. The byte count describes the fixture. It cannot be used to calculate read bandwidth.
+
+The [interactive explorer](src/usage/browser.blood) waits for the full tree before drawing results. In all five Drift trials the first correct row arrived with the full listing. Mole showed usable results 0.27–0.40 seconds before its complete listing. In an untimed one-second sample of the same Drift workload, one scan thread handled the [directory walk](src/traversal/walk.blood). Of 621 samples on that thread, 297 were in `openat`, 144 in `fstatat`, 104 in `getattrlistat` for [clone checks](src/platform/clone.c) and 59 in directory enumeration. A separate half-scale Mole sample showed multiple threads opening and inspecting files. The observations point to serial metadata work and waiting for the full tree as constraints on Drift's first result here. They do not establish what caused a particular user's long scan.

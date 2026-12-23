@@ -145,6 +145,10 @@ class Screen:
                     # redraw may still show the preceding frame's footer.
                     if side == "mole" and args.endswith(";"):
                         yield "\n".join(self.lines)
+                elif op == "d":
+                    self.row = count - 1
+                elif op == "G":
+                    self.col = count - 1
                 elif op in "AB":
                     self.row += count if op == "B" else -count
                 elif op in "CD":

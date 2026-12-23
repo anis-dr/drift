@@ -84,6 +84,12 @@ class Benchmark(unittest.TestCase):
                 self.child("json", f"print({json.dumps(report | change)!r})")
             self.assertEqual(self.result["status"], 0)
 
+    def test_absolute_row_and_column_in_incremental_drift_paints(self):
+        screen = bench.Screen()
+        for chunk in (b"000\x1b[", b"2d123\x1b[1d\x1b[", b"2G42"):
+            frame, = screen.frames(chunk, "drift")
+        self.assertEqual(frame.splitlines()[:2], ["042", "   123"])
+
     def test_progress_placeholder_then_one_usable_row_then_complete(self):
         screen = bench.Screen()
         result = {}
