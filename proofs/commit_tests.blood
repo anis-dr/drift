@@ -1,0 +1,172 @@
+namespace drift
+
+// The production commit on real disposable files, not a copy of its rules.
+// Home cache or system file, consent, administrator access, a current or an
+// expired review, four rules saved after the review and five changes to the
+// file after the review. The stand-in sudo only runs the command it is given.
+priv const COMMIT_INPUTS: u64 = 320
+
+@derive(Copy)
+priv struct CommitInput {
+    system: bool
+    confirmed: bool
+    granted: bool
+    current: bool
+    rule: u64
+    change: u64
+}
+
+priv fn commit_input(i: u64) -> CommitInput {
+    CommitInput { system: bit(i, 1), confirmed: !bit(i, 2), granted: !bit(i, 4), current: !bit(i, 8), rule: i / 16 % 4, change: i / 64 }
+}
+
+@derive(Copy, std.Eq, std.Hash)
+priv struct RealCommit {
+    index: u64 = 0
+    // 0 no record, 1 skipped, 2 failed, 3 deleted, 9 anything else.
+    record: u64 = 0
+    counted: u64 = 0
+    present: bool = false
+    bystander: bool = false
+}
+
+@derive(Copy)
+priv struct CommitModel {}
+
+impl verify.Model<RealCommit, u64> for CommitModel {
+    fn init(_m: Self, mut out: Vec<RealCommit>) { out.push(RealCommit {}) }
+    fn actions(_m: Self, s: RealCommit, mut out: Vec<u64>) { if s.index == 0 { for i in 0..COMMIT_INPUTS { out.push(i) } } }
+    fn step(_m: Self, s: RealCommit, i: u64) -> Option<RealCommit> {
+        if s.index != 0 || i >= COMMIT_INPUTS { return .None }
+        let c = commit_input(i)
+        let taken = c.confirmed && c.current
+        let access = !c.system || c.granted
+        let removed = taken && access && c.rule == 0 && c.change == 0
+        let record: u64 = if !taken { 0 } else if !access { 1 } else if removed { 3 } else { 2 }
+        .Some(RealCommit { index: i + 1, record, counted: if removed { 1 } else { 0 }, present: !removed, bystander: true })
+    }
+}
+
+impl verify.Named<u64> for CommitModel {
+    fn action_name(_m: Self, i: u64) -> str { "commit $i" }
+}
+
+priv struct CommitRuns {
+    points: Vec<RealCommit> = []
+    index: u64 = 0
+}
+
+impl verify.Sut<RealCommit, u64> for CommitRuns {
+    fn reset(mut sut: Self) { sut.index = 0 }
+    fn observe(sut: Self) -> RealCommit { if sut.index == 0 { RealCommit {} } else { sut.points[sut.index - 1] } }
+    fn apply(mut sut: Self, i: u64) fails { verify.Refused } {
+        if sut.index != 0 || i >= sut.points.len() { fail verify.Refused {} }
+        sut.index = i + 1
+    }
+}
+
+priv const COMMIT_BUILD: str = "set -e
+mkdir -p tools; printf '#!/bin/sh\nshift 2\nexec \"$$@\"\n' > tools/sudo; chmod 755 tools/sudo
+i=0
+while [ $$i -lt 320 ]; do
+  mkdir -p $$i/settings $$i/Library/Caches/com.example.a $$i/machine/usr/bin $$i/machine/Library/Logs/DiagnosticReports
+  ln -s ../../../../tools/sudo $$i/machine/usr/bin/sudo; ln -s /usr/bin/find $$i/machine/usr/bin/find
+  echo data > $$i/Library/Caches/com.example.a/data; echo data > $$i/machine/Library/Logs/DiagnosticReports/a.ips
+  echo keep > $$i/machine/Library/Logs/DiagnosticReports/z.txt
+  i=$$((i+1))
+done
+find . -name data -o -name a.ips -o -name com.example.a | xargs touch -t 202001010000"
+
+priv const COMMIT_CHANGE: str = "set -e
+i=0
+while [ $$i -lt 320 ]; do
+  f=$$i/Library/Caches/com.example.a/data; to=$$i/Library/Caches/com.example.a/moved
+  [ $$((i%2)) = 1 ] && f=$$i/machine/Library/Logs/DiagnosticReports/a.ips && to=$$i/machine/Library/Logs/DiagnosticReports/b.ips
+  case $$((i/64)) in
+    1) echo more >> $$f; touch -t 202001010000 $$f;;
+    2) mv $$f $$to;;
+    3) rm $$f; echo data > $$f; touch -t 202001010000 $$f;;
+    4) ln $$f $$i/second;;
+  esac
+  case $$((i/64)) in 2|3) touch -t 202001010000 $$i/Library/Caches/com.example.a;; esac
+  i=$$((i+1))
+done"
+
+priv fn commit_shell(base: str, script: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", script.clone()]
+    cmd.cwd = base.clone()
+    std.sys.run_bytes(cmd, 65536)?.status == .Code(0)
+}
+
+priv fn commit_place(home: str, granted: bool) -> SystemScope needs { std.os.Libc } {
+    SystemScope { prefix: "$home/machine", owner: std.os.current_euid() ?? 0, available: true, granted }
+}
+
+priv fn commit_runs(mut runs: CommitRuns)
+    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.test.Asserts }
+    fails { std.sys.IoError } {
+    let tmp = std.test.TempDir.with_prefix("drift-commit")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let base = location(tmp.path())?.path
+    assert commit_shell(base, COMMIT_BUILD)?
+    let _ = ActivityInfo.refresh()
+    let reviews: Vec<CacheTarget> = []
+    for i in 0..COMMIT_INPUTS {
+        let home = "$base/$i"
+        let place = commit_place(home, true)
+        let ctx = CacheContext { home, root: "$base/$i", state: "$base/$i/state", jobs: all_jobs(place), prefs: Preferences {}, settings: "$base/$i/settings", place }
+        let members: Vec<CacheMember> = []
+        let row = if bit(i, 1) { review_system(ctx, "${ctx.home}/machine/Library/Logs/DiagnosticReports/a.ips") }
+                  else { review_cache(ctx, SweepControl {}, "Library/Caches/com.example.a", std.sys.Clock.now() + JOB_LIMIT, mut members, false) }
+        assert row.eligible
+        reviews.push(row)
+    }
+    assert commit_shell(base, COMMIT_CHANGE)?
+    for i in 0..COMMIT_INPUTS {
+        let c = commit_input(i)
+        let home = "$base/$i"
+        let row = reviews[i].clone()
+        let above = if c.system { "$home/machine/Library/Logs/DiagnosticReports" } else { "$home/Library/Caches/com.example.a" }
+        let rules = Preferences {}
+        match c.rule {
+            1 => { rules.protected = [Guard { path: above.clone(), device: 1, inode: 1 }] },
+            2 => { rules.excluded = [row.job.clone()] },
+            3 => { rules.excluded = [row.relative.clone()] },
+            _ => (),
+        }
+        std.sys.write_text("$home/settings/rules.json", std.json.encode(rules))?
+        let now = std.sys.Clock.wall().ns
+        let plan = SweepPlan { state: "$home/state", home: home.clone(), root: home.clone(), review: if c.current { now } else { now - REVIEW_LIFETIME - 1 }, targets: [row] }
+        let feed = std.sync.Mutex.new(SweepFeed {})
+        defer { let _ = std.sync.Mutex.into_inner(move feed) }
+        let result = commit_sweep(plan, c.confirmed, SweepControl {}, feed, "$home/settings/operations.lock", commit_place(home, c.granted))?
+        let records = activity_records(plan.state)?
+        let point = RealCommit { index: i + 1, bystander: std.sys.Fs.exists("$home/machine/Library/Logs/DiagnosticReports/z.txt")? }
+        if records.len() == 1 {
+            point.record = match records[0].state { "skipped" => 1, "failed" => 2, "deleted" => 3, _ => 9 }
+            if records[0].completed_entries != (if point.record == 3 { 1 } else { 0 }) { point.record = 9 }
+        } else if !records.is_empty() || result.accepted { point.record = 9 }
+        for job in result.jobs { point.counted += job.done }
+        point.present = std.sys.Fs.exists(if c.system { "$above/a.ips" } else { "$above/data" })? ||
+            std.sys.Fs.exists(if c.system { "$above/b.ips" } else { "$above/moved" })?
+        runs.points.push(point)
+    }
+}
+
+test "exhaustive commits on real files obey consent access expiry rules and identity" {
+    let runs = CommitRuns {}
+    provide { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } { commit_runs(mut runs)? }
+    let sp = verify.spec<CommitModel, RealCommit, u64>(CommitModel {})
+    let graph = sp.try_explore(.{ name: "commits" })
+    graph.verdict.assert_proved()
+    assert graph.space.states_len() == 321 && graph.space.generated_edges() == 320
+    sp.try_conform(graph.space, mut runs, .{ name: "commits" }).assert_proved()
+    // A run that removed one excluded system file must be rejected.
+    let at: u64 = 1 + 32
+    assert runs.points[at].present && runs.points[at].record == 2
+    runs.points[at].present = false
+    runs.points[at].record = 3
+    let rejected = sp.try_conform(graph.space, mut runs, .{ name: "ignored exclusion" })
+    assert match rejected { .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 1 && steps[0] == at, _ => false }
+}

@@ -10,7 +10,8 @@ priv struct CleanJob {
     // the first wildcard matched, such as a container or cache identifier.
     owner: str = ""
     days: i64 = 0
-    leftover: bool = false
+    // A folder outside the home directory whose files need administrator access.
+    admin: bool = false
     paths: Vec<str>
 }
 
@@ -81,7 +82,6 @@ priv fn clean_jobs() -> Vec<CleanJob> {
         job(apple, "Sandboxed app cache", "*", 0, ["$box/*/Data/Library/Caches/*"]),
         job(apple, "Sandboxed app temporary files", "*", 1, ["$box/*/Data/tmp/*"]),
         job(apple, "Sandboxed app logs", "*", 7, ["$box/*/Data/Library/Logs/*"]),
-        job(apple, "Shared container cache", "", 1, ["Library/Group Containers/*/Library/Caches/*"]),
         job(apple, "Apple services cache", "", 0, each(CACHES, ["GeoServices", "com.apple.AppleMediaServices",
             "com.apple.helpd", "com.apple.parsecd", "com.apple.python", "com.apple.duetexpertd"])),
         job(apple, "Media analysis cache", "", 1, ["$box/com.apple.mediaanalysisd/Data/Library/Caches/*",
@@ -114,9 +114,9 @@ priv fn clean_jobs() -> Vec<CleanJob> {
         job(web, "Orion cache", "Orion", 0, ["$CACHES/com.kagi.kagimacOS/*"]),
         job(web, "Google updater cache", "", 1, ["$SUPPORT/Google/GoogleUpdater/crx_cache/*", "$SUPPORT/Google/GoogleUpdater/*.old"]),
 
-        job(office, "Word cache", "Microsoft Word", 0, each("$box/com.microsoft.Word/Data", ["Library/Caches", "Library/Logs", "tmp"])),
-        job(office, "Excel cache", "Microsoft Excel", 0, each("$box/com.microsoft.Excel/Data", ["Library/Caches", "Library/Logs", "tmp"])),
-        job(office, "PowerPoint cache", "Microsoft PowerPoint", 0, each("$box/com.microsoft.Powerpoint/Data", ["Library/Caches", "Library/Logs", "tmp"])),
+        job(office, "Word cache", "Microsoft Word", 0, each("$box/com.microsoft.Word/Data", ["Library/Caches", "Library/Logs"])),
+        job(office, "Excel cache", "Microsoft Excel", 0, each("$box/com.microsoft.Excel/Data", ["Library/Caches", "Library/Logs"])),
+        job(office, "PowerPoint cache", "Microsoft PowerPoint", 0, each("$box/com.microsoft.Powerpoint/Data", ["Library/Caches", "Library/Logs"])),
         job(office, "Outlook cache", "Microsoft Outlook", 0, ["$CACHES/com.microsoft.Outlook/*"]),
         job(office, "Dropbox cache", "Dropbox", 0, ["$CACHES/com.getdropbox.dropbox/*"]),
         job(office, "Box cache", "Box", 0, ["$CACHES/com.box.desktop/*"]),
@@ -173,7 +173,7 @@ priv fn clean_jobs() -> Vec<CleanJob> {
         job(apps, "Telegram cache", "Telegram", 0, ["$CACHES/ru.keepcoder.Telegram/*"]),
         job(apps, "WhatsApp cache", "WhatsApp", 0, ["$CACHES/net.whatsapp.WhatsApp/*"]),
         job(apps, "WeChat cache", "WeChat", 0, ["$CACHES/com.tencent.xinWeChat/*"]),
-        job(apps, "Spotify cache", "Spotify", 0, ["$CACHES/com.spotify.client/Data/*", "$SUPPORT/Spotify/PersistentCache/Update/*"]),
+        job(apps, "Spotify cache", "Spotify", 0, ["$SUPPORT/Spotify/PersistentCache/Update/*"]),
         job(apps, "VLC cache", "VLC", 0, ["$CACHES/org.videolan.vlc/*"]),
         job(apps, "Steam cache", "steam_osx", 0, each("$SUPPORT/Steam", ["appcache", "depotcache", "htmlcache", "logs", "steamapps/shadercache"])),
         job(apps, "Minecraft logs", "", 7, each("$SUPPORT/minecraft", ["logs", "crash-reports", "webcache", "webcache2"])),
@@ -189,9 +189,6 @@ priv fn clean_jobs() -> Vec<CleanJob> {
         job(machines, "Vagrant temporary files", "vagrant", 0, [".vagrant.d/tmp/*"]),
 
         job("Application Support", "App support cache", "*", 0, each("$SUPPORT/*", electron_folders())),
-
-        CleanJob { section: "App leftovers", label: "Uninstalled app data", days: 90, leftover: true,
-            paths: ["Library/HTTPStorages/*", "Library/WebKit/*"] },
     ]
 }
 
@@ -226,6 +223,26 @@ priv fn fits(pattern: str, path: Vec<str>) -> Fit {
 
 priv fn general(item: CleanJob) -> bool { item.owner == "*" }
 
+// Folders where every child belongs to a different application.
+priv fn shared_folder(path: str) -> bool {
+    path == CACHES || path == "Library/Logs" || path == SUPPORT || path == "Library/Containers" || path == "Library/Group Containers" ||
+        path == "Library/Saved Application State" || path == "Library/HTTPStorages" || path == "Library/WebKit"
+}
+
+// Decided by the patterns alone. A wildcard directly inside a shared folder
+// can match any application, whatever owner the job states.
+priv fn broad(item: CleanJob) -> bool {
+    if item.admin { return general(item) }
+    for pattern in item.paths {
+        let above = ""
+        for part in pattern.split("/") {
+            if part.contains("*") && shared_folder(above) { return true }
+            above = if above.is_empty() { part.clone() } else { "$above/$part" }
+        }
+    }
+    false
+}
+
 // One job governs each path. Named jobs win, then the first broad one.
 priv fn governing_job(jobs: Vec<CleanJob>, relative: str) -> Option<u64> {
     if !safe_relative(relative) { return .None }
@@ -233,7 +250,7 @@ priv fn governing_job(jobs: Vec<CleanJob>, relative: str) -> Option<u64> {
     let broad: Option<u64> = .None
     let claimed = false
     for i in 0..jobs.len() {
-        if general(jobs[i]) && broad.is_some() { continue }
+        if jobs[i].admin || (general(jobs[i]) && broad.is_some()) { continue }
         for pattern in jobs[i].paths {
             match fits(pattern, path) {
                 .Exact => {
@@ -251,7 +268,7 @@ priv fn governing_job(jobs: Vec<CleanJob>, relative: str) -> Option<u64> {
 
 // The part of the path that names the application.
 priv fn job_owner(item: CleanJob, relative: str) -> str {
-    if !general(item) && !item.leftover { return item.owner.clone() }
+    if !general(item) { return item.owner.clone() }
     let path = relative.split("/")
     for pattern in item.paths {
         if !(fits(pattern, path) is .Exact) { continue }
@@ -259,7 +276,8 @@ priv fn job_owner(item: CleanJob, relative: str) -> str {
         for i in 0..parts.len() {
             if parts[i].contains("*") {
                 let name = path[i].clone()
-                return if name.ends_with(".savedState") { name[0..name.len() - 11].clone() } else { name }
+                for ending in [".savedState", ".binarycookies"] { if name.ends_with(ending) { return name[0..name.len() - ending.len()].clone() } }
+                return name
             }
         }
     }

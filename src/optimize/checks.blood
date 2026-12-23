@@ -1,10 +1,13 @@
 namespace drift
 
 @derive(Copy, std.Json)
-priv enum TaskState { Ready, Unchanged, Skipped, Unavailable, Attention, Failed, Applied }
+priv enum TaskState { Ready, Unchanged, Skipped, Unavailable, Attention, Failed, Applied, Requested }
 
 // One task, checked without changing anything. work is exactly what a
 // confirmed run executes. evidence is what must still hold at that moment.
+// targets lists every file or folder the work may change, so protections and
+// exclusions reach all of them. settled lists those found to need nothing.
+// settles means that a second check can see the result.
 @derive(std.Json)
 priv struct TaskCheck {
     id: str
@@ -14,8 +17,11 @@ priv struct TaskCheck {
     detail: Vec<str> = []
     work: Vec<ToolCall> = []
     evidence: Vec<str> = []
+    targets: Vec<str> = []
+    settled: Vec<str> = []
     admin: bool = false
     settles: bool = false
+    partial: bool = false
 }
 
 priv struct TaskContext {
@@ -39,14 +45,26 @@ priv fn admin_call(program: str, args: Vec<str>) -> ToolCall { ToolCall { progra
 priv fn found(ctx: TaskContext, id: str, state: TaskState, note: str) -> TaskCheck {
     let label = ""
     for (key, name) in task_names() { if key == id { label = name.clone() } }
-    TaskCheck { id: id.clone(), label, state, note: note.clone() }
+    TaskCheck { id: id.clone(), label, state, note: note.clone(), partial: state is .Failed }
 }
 
+// A check that could not look at everything. The run is reported as partial.
+priv fn unseen(ctx: TaskContext, id: str, state: TaskState, note: str) -> TaskCheck {
+    let task = found(ctx, id, state, note)
+    task.partial = true
+    task
+}
+
+priv const NO_READ: str = "no permission to read"
 priv const NO_TOOL: str = "not available on this version of macOS"
 
-priv fn check_finder(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs } {
+priv fn check_finder(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
     if !has_tool(ctx.place, "/usr/bin/qlmanage") { return found(ctx, "finder-cache", .Unavailable, NO_TOOL) }
+    let run = ask_tool(ctx.place, "/usr/bin/getconf", ["DARWIN_USER_CACHE_DIR"])
+    let folder = run.text.trim().clone()
+    if !run.ok || !folder.starts_with("/") { return unseen(ctx, "finder-cache", .Skipped, "could not find the thumbnail cache") }
     let task = found(ctx, "finder-cache", .Ready, "Refresh Quick Look thumbnails and previews")
+    task.targets = [std.path.join(folder, "com.apple.QuickLook.thumbnailcache"), "${ctx.cache.home}/Library/Caches/com.apple.QuickLook.thumbnailcache"]
     task.work = [call("/usr/bin/qlmanage", ["-r", "cache"]), call("/usr/bin/qlmanage", ["-r"])]
     task
 }
@@ -95,7 +113,7 @@ priv fn plain_files(dir: str, ends: Vec<str>) -> Option<Vec<str>> needs { std.sy
 
 priv fn check_lint(ctx: TaskContext, id: str, files: Option<Vec<str>>, noun: str, healthy: str) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
     if !has_tool(ctx.place, "/usr/bin/plutil") { return found(ctx, id, .Unavailable, NO_TOOL) }
-    let .Some(paths) = files else { return found(ctx, id, .Unavailable, "no permission to read") }
+    let .Some(paths) = files else { return unseen(ctx, id, .Unavailable, NO_READ) }
     let .Some(bad) = damaged(ctx, paths) else { return found(ctx, id, .Failed, "check did not finish") }
     if bad.is_empty() { return found(ctx, id, .Unchanged, if paths.is_empty() { "Nothing to check" } else { healthy }) }
     let task = found(ctx, id, .Attention, "$noun, left in place")
@@ -157,9 +175,10 @@ priv fn check_network(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys
     let names = ask_tool(ctx.place, "/usr/bin/dscacheutil", ["-q", "host", "-a", "name", "example.com"])
     if !names.ran || names.late { return found(ctx, "network-stack", .Failed, "name lookup did not finish") }
     if names.ok && names.text.contains("address:") { return found(ctx, "network-stack", .Unchanged, "Network already works") }
-    let task = found(ctx, "network-stack", .Ready, "Name lookups fail. Refresh routes and the ARP cache")
-    task.work = [admin_call("/sbin/route", ["-n", "flush"]), admin_call("/usr/sbin/arp", ["-a", "-d"])]
-    task.admin = true
+    // Flushing routes can drop the working default route with nothing to
+    // restore it, so Drift never does that.
+    let task = found(ctx, "network-stack", .Attention, "Name lookups fail, network settings left in place")
+    task.detail = ["Renew the DHCP lease or restart the network service in System Settings > Network"]
     task
 }
 
@@ -168,16 +187,24 @@ priv fn truthy(run: ToolRun) -> bool {
     run.ok && (value == "1" || value == "true" || value == "yes")
 }
 
+priv fn settled(task: TaskCheck, targets: Vec<str>) -> TaskCheck {
+    let done = task.clone()
+    done.settled = targets.clone()
+    done
+}
+
 priv fn check_ds_store(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
     if !has_tool(ctx.place, "/usr/bin/defaults") { return found(ctx, "ds-store", .Unavailable, NO_TOOL) }
+    let targets: Vec<str> = ["${ctx.cache.home}/Library/Preferences/com.apple.desktopservices.plist"]
     let task = found(ctx, "ds-store", .Ready, "Stop writing .DS_Store on network and USB volumes")
     for key in ["DSDontWriteNetworkStores", "DSDontWriteUSBStores"] {
         if !truthy(ask_tool(ctx.place, "/usr/bin/defaults", ["read", "com.apple.desktopservices", key.clone()])) {
             task.work.push(call("/usr/bin/defaults", ["write", "com.apple.desktopservices", key.clone(), "-bool", "true"]))
         }
     }
+    if task.work.is_empty() { return settled(found(ctx, "ds-store", .Unchanged, "Already off for network and USB volumes"), targets) }
     task.settles = true
-    if task.work.is_empty() { return found(ctx, "ds-store", .Unchanged, "Already off for network and USB volumes") }
+    task.targets = targets
     task
 }
 
@@ -193,8 +220,11 @@ priv fn check_overrides(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.s
         task.work.push(call("/usr/bin/defaults", ["delete", domain.clone(), key.clone()]))
         task.detail.push(text.clone())
     }
+    let targets: Vec<str> = ["${ctx.cache.home}/Library/Preferences/.GlobalPreferences.plist",
+        "${ctx.cache.home}/Library/Preferences/com.apple.frameworks.diskimages.plist"]
+    if task.work.is_empty() { return settled(found(ctx, "legacy-overrides", .Unchanged, "No App Nap or disk image overrides"), targets) }
     task.settles = true
-    if task.work.is_empty() { return found(ctx, "legacy-overrides", .Unchanged, "No App Nap or disk image overrides") }
+    task.targets = targets
     task
 }
 
@@ -206,10 +236,12 @@ priv fn check_permissions(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std
         let .Ok(st) = try dir.borrow().fstat() else { continue }
         if std.sys.stat_uid(st) != ctx.uid || (std.sys.stat_mode(st) & 0o700) != 0o700 { bad.push(home_path(ctx, path)) }
     }
-    if bad.is_empty() { return found(ctx, "permissions", .Unchanged, "Home folder permissions are correct") }
+    if bad.is_empty() { return settled(found(ctx, "permissions", .Unchanged, "Home folder permissions are correct"), [ctx.cache.home.clone()]) }
     if !has_tool(ctx.place, "/usr/sbin/diskutil") { return found(ctx, "permissions", .Unavailable, NO_TOOL) }
     let task = found(ctx, "permissions", .Ready, "Reset permissions of your home folder")
     task.detail = bad
+    // macOS resets the whole home folder, including anything protected in it.
+    task.targets = [ctx.cache.home.clone()]
     task.work = [admin_call("/usr/sbin/diskutil", ["resetUserPermissions", "/", "${ctx.uid}"])]
     task.work[0].seconds = 600
     task.admin = true
@@ -233,21 +265,17 @@ priv fn check_spotlight(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.s
     }
     let task = found(ctx, "spotlight", .Ready, "Search is slow. Rebuild the index, 1 to 2 hours in the background")
     task.work = [admin_call("/usr/bin/mdutil", ["-E", "/"])]
+    task.targets = ["${ctx.place.prefix}/.Spotlight-V100"]
     task.admin = true
     task
 }
 
+// These scripts delete old files from shared folders without listing them, so
+// no review could cover what they remove. macOS runs them on its own.
 priv fn check_periodic(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Clock } {
     if !has_tool(ctx.place, "/usr/sbin/periodic") { return found(ctx, "periodic", .Unavailable, NO_TOOL) }
-    if (try std.sys.Fs.stat("${ctx.place.prefix}/private/var/log/daily.out")) is .Ok(st) {
-        let days = (std.sys.Clock.wall().ns - st.modified.ns) / DAY
-        if days < 7 { return found(ctx, "periodic", .Unchanged, "Ran ${days}d ago") }
-    }
-    let task = found(ctx, "periodic", .Ready, "Run the macOS daily, weekly and monthly scripts")
-    task.work = [admin_call("/usr/sbin/periodic", ["daily", "weekly", "monthly"])]
-    task.work[0].seconds = 600
-    task.admin = true
-    task
+    let .Ok(st) = try std.sys.Fs.stat("${ctx.place.prefix}/private/var/log/daily.out") else { return found(ctx, "periodic", .Skipped, "left to macOS, no earlier run found") }
+    found(ctx, "periodic", .Skipped, "left to macOS, last ran ${(std.sys.Clock.wall().ns - st.modified.ns) / DAY}d ago")
 }
 
 priv fn check_disk(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
@@ -275,7 +303,7 @@ priv fn check_databases(ctx: TaskContext) -> TaskCheck needs { ActivityInfo, std
     for app in ["Mail", "Safari", "Messages"] {
         let run = ask_tool(ctx.place, "/usr/bin/pgrep", ["-x", app.clone()])
         if run.ok { busy.push(app.clone()) }
-        else if !run.ran || run.late || !run.text.is_empty() { return found(ctx, "databases", .Skipped, "could not check running apps") }
+        else if !run.ran || run.late || !run.text.is_empty() { return unseen(ctx, "databases", .Skipped, UNKNOWN_APPS) }
     }
     if !busy.is_empty() { return found(ctx, "databases", .Skipped, "close ${std.text.join(busy, ", ")} first") }
     let home = ctx.cache.home
@@ -284,7 +312,8 @@ priv fn check_databases(ctx: TaskContext) -> TaskCheck needs { ActivityInfo, std
     let paths: Vec<str> = expansion.paths.clone()
     for path in ["Library/Messages/chat.db", "Library/Safari/History.db", "Library/Safari/TopSites.db"] { paths.push(path.clone()) }
     let task = found(ctx, "databases", .Ready, "")
-    let small: u64 = 0
+    let compact_: Vec<str> = []
+    let ruled: u64 = 0
     let denied: u64 = 0
     let held: u64 = 0
     let large: u64 = 0
@@ -295,6 +324,7 @@ priv fn check_databases(ctx: TaskContext) -> TaskCheck needs { ActivityInfo, std
             .Err(e) => { if e.kind is .Denied { denied += 1 }; continue },
         }
         if !(st.kind is .File) || (try std.sys.Fs.resolve(path)) != Result.Ok(path.clone()) { continue }
+        if !ruled_out(ctx, [path.clone()]).is_empty() { ruled += 1; continue }
         if st.len > 104857600 { large += 1; continue }
         if ActivityInfo.file(st.dev, st.inode) != 0 { held += 1; continue }
         let pages = ask_tool(ctx.place, "/usr/bin/sqlite3", sqlite(true, path, "PRAGMA page_count; PRAGMA freelist_count;"))
@@ -302,15 +332,21 @@ priv fn check_databases(ctx: TaskContext) -> TaskCheck needs { ActivityInfo, std
         if !pages.ok || numbers.len() != 2 { denied += 1; continue }
         let total = std.text.parse_u64(numbers[0]) ?? 0
         let spare = std.text.parse_u64(numbers[1]) ?? 0
-        if spare * 20 < total || total == 0 { small += 1; continue }
+        if spare * 20 < total || total == 0 { compact_.push(path); continue }
         let check = call("/usr/bin/sqlite3", sqlite(true, path, "PRAGMA integrity_check;"))
         check.expect = "ok"
+        check.reads = true
         task.work.push(check)
         task.work.push(call("/usr/bin/sqlite3", sqlite(false, path, "VACUUM;")))
-        task.evidence.push("${st.dev}:${st.inode}:${st.modified.ns}:${st.len}")
+        task.evidence.push("${st.dev}:${st.inode}:${st.modified.ns}:${st.len}:${file_stamp("$path-wal")}")
+        task.targets.push(path.clone())
         task.detail.push(home_path(ctx, path))
     }
+    task.settles = true
+    task.settled = compact_.clone()
+    task.partial = denied > 0
     let kept: Vec<str> = []
+    if ruled > 0 { kept.push("$ruled protected or excluded") }
     if held > 0 { kept.push("$held in use") }
     if large > 0 { kept.push("$large over 100MB") }
     if denied > 0 { kept.push("$denied not readable") }
@@ -318,8 +354,14 @@ priv fn check_databases(ctx: TaskContext) -> TaskCheck needs { ActivityInfo, std
         task.note = "Compact ${plural(task.evidence.len(), "database", "databases")}${if kept.is_empty() { "" } else { ", ${std.text.join(kept, ", ")}" }}"
         return task
     }
-    if !kept.is_empty() { return found(ctx, "databases", .Skipped, std.text.join(kept, ", ")) }
-    found(ctx, "databases", .Unchanged, if small > 0 { "Mail, Safari and Messages already compact" } else { "No databases found" })
+    task.state = if kept.is_empty() { .Unchanged } else { .Skipped }
+    task.note = if !kept.is_empty() { std.text.join(kept, ", ") } else if !compact_.is_empty() { "Mail, Safari and Messages already compact" } else { "No databases found" }
+    task
+}
+
+// Pending writes sit beside the main file, which alone would look unchanged.
+priv fn file_stamp(path: str) -> str needs { std.sys.Fs } {
+    match (try std.sys.Fs.lstat(path)) { .Ok(st) => "${st.inode}/${st.modified.ns}/${st.len}", .Err(_) => "" }
 }
 
 // A user's .sqliterc could run anything, so it is never read.
@@ -341,12 +383,8 @@ priv fn check_quarantine(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.
     let .Some(count) = parsed else { return found(ctx, "quarantine", .Failed, "could not read the download history") }
     if !rows.ok { return found(ctx, "quarantine", .Failed, "could not read the download history") }
     if count == 0 { return found(ctx, "quarantine", .Unchanged, "Download history already empty") }
-    let task = found(ctx, "quarantine", .Ready, "Delete ${plural(count, "download history record", "download history records")}")
-    task.detail = ["Files keep their own security flags"]
-    task.work = [call("/usr/bin/sqlite3", sqlite(false, path, "DELETE FROM LSQuarantineEvent; VACUUM;"))]
-    task.evidence = ["${st.dev}:${st.inode}:$count"]
-    task.settles = true
-    task
+    // A record of what you downloaded cannot be recreated. Reported only.
+    found(ctx, "quarantine", .Skipped, "${plural(count, "download history record", "download history records")}, left in place")
 }
 
 priv fn agent_program(ctx: TaskContext, path: str) -> Option<str> needs { std.sys.Process } {
@@ -361,7 +399,7 @@ priv fn agent_program(ctx: TaskContext, path: str) -> Option<str> needs { std.sy
 priv fn check_agents(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
     let dir = "${ctx.cache.home}/Library/LaunchAgents"
     if (try std.sys.Fs.exists(dir)) == Result.Ok(false) { return found(ctx, "launch-agents", .Unchanged, "No launch agents") }
-    let .Some(files) = plain_files(dir, [".plist"]) else { return found(ctx, "launch-agents", .Unavailable, "no permission to read") }
+    let .Some(files) = plain_files(dir, [".plist"]) else { return unseen(ctx, "launch-agents", .Unavailable, NO_READ) }
     let task = found(ctx, "launch-agents", .Attention, "")
     for path in files {
         let .Some(program) = agent_program(ctx, path) else { return found(ctx, "launch-agents", .Failed, "check did not finish") }
@@ -384,7 +422,7 @@ priv fn check_size(ctx: TaskContext, id: str, relative: str, limit: i64, name: s
     for tail in ["", "-wal"] {
         match (try std.sys.Fs.lstat("${ctx.cache.home}/$relative$tail")) {
             .Ok(st) => total += st.len.to_i64(),
-            .Err(e) => if !(e.kind is .NotFound) { return found(ctx, id, .Unavailable, "no permission to read") },
+            .Err(e) => if !(e.kind is .NotFound) { return unseen(ctx, id, .Unavailable, NO_READ) },
         }
     }
     if total == 0 { return found(ctx, id, .Unavailable, "$name not found") }
@@ -394,7 +432,7 @@ priv fn check_size(ctx: TaskContext, id: str, relative: str, limit: i64, name: s
 
 // Old window states go through the same review and removal as Clean.
 priv fn state_targets(ctx: TaskContext, control: SweepControl) -> JobReport
-    needs { ActivityInfo, CloneInfo, BundleInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let feed = std.sync.Mutex.new(SweepFeed {})
     defer { let _ = std.sync.Mutex.into_inner(move feed) }
     for i in 0..ctx.cache.jobs.len() {
@@ -404,18 +442,60 @@ priv fn state_targets(ctx: TaskContext, control: SweepControl) -> JobReport
 }
 
 priv fn check_app_state(ctx: TaskContext, control: SweepControl) -> TaskCheck
-    needs { ActivityInfo, CloneInfo, BundleInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
-    if ctx.cache.prefs.excluded.contains("saved-app-states") { return found(ctx, "app-state", .Skipped, "excluded by you") }
+    needs { ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    if ctx.cache.prefs.excluded.contains("saved-app-states") { return found(ctx, "app-state", .Skipped, OWN_RULE) }
     let report = state_targets(ctx, control)
-    if report.ready.is_empty() { return found(ctx, "app-state", .Unchanged, "No window states older than 30 days") }
+    let missed = false
+    let kept: u64 = 0
+    for row in report.skipped {
+        if partial_reason(row.reason) { missed = true }
+        if row.reason != "recently used" { kept += 1 }
+    }
+    if report.ready.is_empty() {
+        let task = found(ctx, "app-state", if kept > 0 { .Skipped } else { .Unchanged },
+            if kept > 0 { "kept ${plural(kept, "window state", "window states")}, ${reason_counts(report.skipped)}" } else { "No window states older than 30 days" })
+        task.partial = missed
+        return task
+    }
     let task = found(ctx, "app-state", .Ready,
         "Remove ${plural(report.ready.len(), "window state", "window states")} older than 30 days, ${compact(total_allocated(report.ready))}")
-    for row in report.ready { task.evidence.push(std.json.encode(row)) }
+    for row in report.ready { task.evidence.push(std.json.encode(row)); task.targets.push(target_path(ctx.cache, row.relative)) }
+    task.settles = true
+    task.partial = missed
     task
 }
 
+priv const OWN_RULE: str = "excluded by you"
+
+// The same protections and exclusions as Clean, for a path that may not
+// exist yet. An answer that cannot be established counts as protected.
+priv fn ruled_out(ctx: TaskContext, targets: Vec<str>) -> str needs { std.sys.Fs } {
+    for path in targets {
+        for rule in ctx.cache.prefs.protected { if overlaps(path, rule.path) { return "protected" } }
+        match (try std.sys.Fs.exists(path)) {
+            .Ok(there) => if there && (try guarded(path, ctx.cache.prefs.protected)) != Result.Ok(false) { return "protected" },
+            .Err(_) => if !ctx.cache.prefs.protected.is_empty() { return "could not check protections" },
+        }
+        for rule in ctx.cache.prefs.excluded {
+            if overlaps(path, target_path(ctx.cache, rule)) { return OWN_RULE }
+        }
+    }
+    ""
+}
+
+// Every check, before and after consent, passes through here. Nothing is
+// ready while a rule covers the task or anything it may change.
 priv fn check_task(ctx: TaskContext, id: str, control: SweepControl) -> TaskCheck
-    needs { ActivityInfo, CloneInfo, BundleInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    needs { ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if ctx.cache.prefs.excluded.contains(id) { return found(ctx, id, .Skipped, OWN_RULE) }
+    let task = look_at_task(ctx, id, control)
+    if !(task.state is .Ready) { return task }
+    let reason = ruled_out(ctx, task.targets)
+    if reason.is_empty() { task } else { found(ctx, id, .Skipped, reason) }
+}
+
+priv fn look_at_task(ctx: TaskContext, id: str, control: SweepControl) -> TaskCheck
+    needs { ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     match id {
         "finder-cache" => check_finder(ctx),
         "app-state" => check_app_state(ctx, control),

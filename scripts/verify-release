@@ -78,6 +78,16 @@ REQUIRED = {
     "test_sweep.Sweep.test_exclusions_persist_and_apply_everywhere",
     "test_sweep.Sweep.test_exact_path_needs_its_current_phrase",
     "test_sweep.Sweep.test_launcher_runs_clean_and_narrow_terminals_stay_readable",
+    "test_sweep.Sweep.test_excluding_the_only_system_job_ends_the_run",
+    "test_sweep.Sweep.test_excluding_a_system_job_keeps_the_rest_of_the_plan",
+    "test_sweep.Sweep.test_rules_changed_while_waiting_reach_system_files",
+    "test_sweep.Sweep.test_system_files_are_bound_to_their_reviewed_identity",
+    "test_sweep.Sweep.test_only_a_confirmed_system_removal_is_counted",
+    "test_sweep.Sweep.test_incomplete_checks_are_never_called_clean",
+    "test_sweep.Sweep.test_personal_app_data_is_never_a_target",
+    "test_sweep.Sweep.test_a_file_opened_after_removal_began_is_kept",
+    "test_sweep.Sweep.test_locked_and_half_removed_folders_are_reported",
+    "test_sweep.Sweep.test_a_process_without_descriptors_does_not_block_the_check",
     "test_optimize.Optimize.test_checks_report_without_changing",
     "test_optimize.Optimize.test_apply_verifies_records_and_withdraws_access",
     "test_optimize.Optimize.test_refusals_and_signals_change_nothing",
@@ -85,6 +95,11 @@ REQUIRED = {
     "test_optimize.Optimize.test_change_after_review_is_skipped",
     "test_optimize.Optimize.test_a_refused_or_forgotten_change_is_a_failure",
     "test_optimize.Optimize.test_uncertain_or_unsafe_state_is_never_ready",
+    "test_optimize.Optimize.test_rules_cover_every_file_a_task_may_change",
+    "test_optimize.Optimize.test_rules_added_while_waiting_stop_each_task",
+    "test_optimize.Optimize.test_a_half_removed_window_state_is_a_failure",
+    "test_optimize.Optimize.test_network_repair_and_unlisted_deletions_are_left_to_the_user",
+    "test_optimize.Optimize.test_a_task_can_be_excluded_by_name",
 }
 
 

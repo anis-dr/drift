@@ -75,6 +75,7 @@ exec "$@"''')
         """Every program Optimize can call, on a healthy and connected Mac."""
         settings = self.home / "defaults"
         self.tool("usr/bin/qlmanage", "exit 0")
+        self.tool("usr/bin/getconf", f'echo "{self.home}/cache-folder/"')
         self.tool("usr/bin/dscacheutil", '[ "$1" = -q ] && echo "ip_address: 192.0.2.1"\nexit 0')
         self.tool("usr/bin/killall", "exit 0")
         self.tool("usr/sbin/scutil", 'echo "Available network connection services in the current set:"')

@@ -26,7 +26,9 @@ priv struct CacheTarget {
     logical_bytes: i64 = 0
     allocated_bytes: i64 = 0
     newest_ns: i64 = 0
+    changed_ns: i64 = 0
     digest: u64 = 0
+    admin: bool = false
 }
 
 priv struct CacheMember {
@@ -42,7 +44,6 @@ priv struct CacheFacts {
     unprotected: bool = false
     included: bool = false
     owned: bool = false
-    orphaned: bool = false
     known: bool = false
     idle: bool = false
     closed: bool = false
@@ -54,23 +55,45 @@ priv struct CacheFacts {
 // The only decision that makes a cache removable. The scan, the JSON preview
 // and the check immediately before removal all end here.
 priv fn cache_refusal(f: CacheFacts) -> str
-    ensures { reason => !reason.is_empty() || (f.listed && f.unprotected && f.included && f.owned && f.orphaned &&
+    ensures { reason => !reason.is_empty() || (f.listed && f.unprotected && f.included && f.owned &&
         f.known && f.idle && f.closed && f.contained && f.complete && f.aged) } {
     if !f.listed { return "not a supported cache location" }
     if !f.unprotected { return "protected" }
     if !f.included { return "excluded by you" }
     if !f.owned { return "another owner, volume or a link" }
-    if !f.orphaned { return "app may be installed" }
-    if !f.known { return "could not check running apps" }
+    if !f.known { return UNKNOWN_APPS }
     if !f.idle { return "app is running" }
     if !f.closed { return "in use" }
     if !f.contained { return "holds files that need a manual review" }
-    if !f.complete { return "could not check everything inside" }
+    if !f.complete { return UNCHECKED }
     if !f.aged { return "recently used" }
     ""
 }
 
 priv const RECENT: i64 = 300000000000
+priv const DENIED: str = "no permission"
+priv const CHANGED: str = "changed while checking"
+priv const UNCHECKED: str = "could not check everything inside"
+priv const UNKNOWN_APPS: str = "could not check running apps"
+priv const LATE: str = "time limit reached"
+priv const FULL: str = "more files than one run reviews"
+priv const NO_ADMIN: str = "no administrator access"
+
+// These say that something was not looked at. A result that contains one is
+// partial everywhere. The other reasons are decisions about a known item.
+priv fn partial_reason(reason: str) -> bool {
+    reason == LATE || reason == DENIED || reason == UNKNOWN_APPS || reason == CHANGED || reason == UNCHECKED || reason == FULL ||
+        reason == "could not prevent cloud downloads"
+}
+
+// One lifetime for every review. Waiting at a question, a password prompt or
+// a lock never extends it.
+priv const REVIEW_LIFETIME: i64 = 300000000000
+
+priv fn review_current(review: i64, now: i64) -> bool
+    ensures { ok => !ok || (review > 0 && review <= now) } {
+    review > 0 && review <= now && now - review <= REVIEW_LIFETIME
+}
 
 priv struct CacheContext {
     home: str
@@ -79,6 +102,7 @@ priv struct CacheContext {
     jobs: Vec<CleanJob>
     prefs: Preferences
     settings: str
+    place: SystemScope
 }
 
 priv struct SweepControl {
@@ -105,9 +129,10 @@ priv struct Survey {
     members: Vec<CacheMember> = []
 }
 
-priv fn cache_context(home: str, root: str, state: str) -> CacheContext
-    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    CacheContext { home: home.clone(), root: root.clone(), state: state.clone(), jobs: clean_jobs(), prefs: preferences()?, settings: settings_dir()? }
+priv fn cache_context(home: str, root: str, state: str, whole: bool) -> CacheContext
+    needs { ActivityInfo, std.os.Libc, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let place = system_scope(home, whole)
+    CacheContext { home: home.clone(), root: root.clone(), state: state.clone(), jobs: all_jobs(place), prefs: preferences()?, settings: settings_dir()?, place }
 }
 
 // Exact blocks when the file has them to itself. A clone or a second link can
@@ -118,6 +143,10 @@ priv fn exclusive_blocks(dir: std.os.DirFd, name: str, st: std.sys.Stat, blocks:
     if CloneInfo.read(dir.raw_fd(), name, mut info) != 0 || info[0] != st.inode || info[4] != 1 || info[5] != 0 { return 0 }
     blocks
 }
+
+// Immutable, append-only or protected by macOS. The unlink would fail after
+// its neighbours were already gone.
+priv fn locked_file(raw: std.sys.CStat) -> bool { (std.sys.stat_flags(raw) & 0x001e0006u32) != 0 }
 
 // Postorder, through directory descriptors, without following a link. False
 // means the contents could not be established and the location is refused.
@@ -130,6 +159,7 @@ priv fn survey_entry(mut s: Survey, control: SweepControl, dir: std.os.DirFd, na
     }
     if cache_forbidden(name) { s.forbidden = true; return false }
     let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    if locked_file(raw) { s.forbidden = true; return false }
     let st = std.sys.stat_meta(raw)
     let folder = st.kind is .Dir
     let links = std.sys.stat_nlink(raw)
@@ -184,7 +214,7 @@ priv fn owner_state(owner: str) -> i32 needs { ActivityInfo } {
 }
 
 priv fn cache_facts(ctx: CacheContext, control: SweepControl, mut row: CacheTarget, mut s: Survey, mut members: Vec<CacheMember>) -> CacheFacts
-    needs { ActivityInfo, CloneInfo, BundleInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
+    needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
     let facts = CacheFacts {}
     let .Some(index) = governing_job(ctx.jobs, row.relative) else { return facts }
     let item = ctx.jobs[index]
@@ -215,9 +245,6 @@ priv fn cache_facts(ctx: CacheContext, control: SweepControl, mut row: CacheTarg
     if st.dev != std.sys.Fs.stat(ctx.home)?.dev || std.sys.stat_uid(raw) != s.uid || s.uid == 0 || !(st.kind is .File | .Dir) { return facts }
     facts.owned = true
     let owner = job_owner(item, row.relative)
-    facts.orphaned = !item.leftover || leftover_hint(OwnershipCheck { coverage: true, complete: true, old: true, matched: false,
-        managed: app_system_id(std.text.ascii_lower_str(owner)), registered: BundleInfo.registered(owner) })
-    if !facts.orphaned { return facts }
     let running = owner_state(owner)
     let open = ActivityInfo.path(path)
     facts.known = running >= 0 && open >= 0
@@ -242,7 +269,7 @@ priv fn cache_facts(ctx: CacheContext, control: SweepControl, mut row: CacheTarg
 // Members are returned only for the removal itself. A preview keeps the
 // digest instead of holding every descendant in memory.
 priv fn review_cache(ctx: CacheContext, control: SweepControl, relative: str, deadline: u64, mut members: Vec<CacheMember>, keep: bool) -> CacheTarget
-    needs { ActivityInfo, CloneInfo, BundleInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { ActivityInfo, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let row = CacheTarget { relative: relative.clone() }
     members = []
     let prior = CatalogInfo.policy(1)
@@ -252,13 +279,13 @@ priv fn review_cache(ctx: CacheContext, control: SweepControl, relative: str, de
     let s = Survey { device: 0, uid: std.os.current_euid() ?? 0, guards: ctx.prefs.protected.clone(), keep, deadline, base }
     let facts = cache_facts(ctx, control, mut row, mut s, mut members) catch {
         std.os.Errno { code } => {
-            row.reason = if code == 1 || code == 13 { "no permission" } else { "changed while checking" }
+            row.reason = if code == 1 || code == 13 { DENIED } else { CHANGED }
             members = []
             return row
         },
-        std.sys.IoError { .. } => { row.reason = "changed while checking"; members = []; return row },
+        e => { row.reason = if e.kind is .Denied { DENIED } else { CHANGED }; members = []; return row },
     }
-    row.reason = if s.late { "time limit reached" } else { cache_refusal(facts) }
+    row.reason = if s.late { LATE } else { cache_refusal(facts) }
     row.eligible = row.reason.is_empty()
     if !row.eligible { members = [] }
     row
@@ -272,7 +299,7 @@ priv fn same_cache(prior: CacheTarget, fresh: CacheTarget) -> bool {
 // A saved exclusion is a job, or one location with everything around it.
 priv fn excluded_cache(saved: Vec<str>, id: str, relative: str) -> bool {
     for rule in saved {
-        if rule == id || (rule.contains("/") && overlaps(relative, rule)) { return true }
+        if rule == id || overlaps(relative, rule) { return true }
     }
     false
 }

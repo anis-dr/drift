@@ -44,6 +44,7 @@ test "exclusions cover one job or a location with its surroundings" {
     assert excluded_cache(["npm-cache"], "npm-cache", ".npm/_cacache")
     assert excluded_cache(["Library/Caches/app"], "x", "Library/Caches/app/inner") && excluded_cache(["Library/Caches/app/inner"], "x", "Library/Caches/app")
     assert !excluded_cache(["Library/Caches/app"], "x", "Library/Caches/app2") && !excluded_cache([], "x", "a/b")
+    assert excluded_cache([".npm"], "x", ".npm/_cacache") && !excluded_cache(["npm-cache"], "x", ".npm/_cacache")
 }
 
 test "sizes use decimal units and never round up a unit" {
@@ -69,4 +70,58 @@ test "a tunnel is ruled out only by complete evidence" {
     assert tunnel_state(services, ToolRun { ran: true, text: "route: writing to routing socket: not in table" }) is .None
     assert tunnel_state(services, ToolRun { ran: true, late: true, text: "not in table" }) is .Unknown
     assert tunnel_state(ToolRun {}, wired) is .Unknown && tunnel_state(services, ToolRun { ran: true, ok: true }) is .Unknown
+}
+
+test "jobs that match any name in a shared folder keep every built-in protection" {
+    for item in clean_jobs() {
+        let wide = false
+        for path in item.paths {
+            for folder in ["Library/Group Containers", "Library/HTTPStorages", "Library/WebKit", "Library/Cookies"] { assert !path.starts_with(folder) }
+            let above = ""
+            for part in path.split("/") {
+                if part.contains("*") && shared_folder(above) { wide = true }
+                above = if above.is_empty() { part.clone() } else { "$above/$part" }
+            }
+        }
+        assert wide == broad(item)
+        if !wide { continue }
+        for path in item.paths { assert !job_owner(item, path.replace("*", "com.example")).is_empty() }
+    }
+    let named = job("Two", "Named", "com.app", 0, ["Library/Containers/*/Data/Library/Caches"])
+    assert broad(named) && !protected_cache(named, "Library/Containers/com.1password.8/Data/Library/Caches").is_empty()
+    let states = job("A", "B", "*", 0, ["Library/Saved Application State/*"])
+    assert job_owner(states, "Library/Saved Application State/com.app.savedState") == "com.app"
+    let cookies = job("A", "B", "*", 0, ["Library/Cookies/*"])
+    assert job_owner(cookies, "Library/Cookies/com.app.binarycookies") == "com.app"
+}
+
+test "system files and tasks use the same saved rules as home caches" {
+    let place = SystemScope { available: true }
+    let ids: Set<str> = Set.new()
+    for item in all_jobs(place) { assert ids.insert(job_id(item)) }
+    for id in ["databases", "disk-health", "dns-cache", "ds-store", "finder-cache", "launch-agents", "legacy-overrides", "login-items",
+        "network-stack", "periodic", "permissions", "quarantine", "shared-lists", "spotlight", "app-state"] { assert !ids.contains(id) }
+    assert exclusion_rule("Library/Caches/app") && exclusion_rule("/Library/Logs/DiagnosticReports/a.ips") && exclusion_rule("system-crash-reports")
+    assert !exclusion_rule("") && !exclusion_rule("/") && !exclusion_rule("../up") && !exclusion_rule("/Library/../etc")
+    let plan = SweepPlan { state: "/s", home: "/h", root: "/h", review: 1, targets: [
+        CacheTarget { job: "system-crash-reports", relative: "/Library/Logs/DiagnosticReports/a.ips" },
+        CacheTarget { job: "npm-cache", relative: ".npm/_cacache" }] }
+    assert without_excluded(plan, []).targets.len() == 2
+    let rest = without_excluded(plan, ["system-crash-reports"])
+    assert rest.targets.len() == 1 && rest.targets[0].job == "npm-cache" && sweep_stamp(rest) != sweep_stamp(plan)
+    assert without_excluded(plan, ["/Library/Logs/DiagnosticReports", ".npm"]).targets.is_empty()
+}
+
+test "a review expires after five minutes and never comes from the future" {
+    assert review_current(10, 10) && review_current(10, 10 + REVIEW_LIFETIME) && !review_current(10, 11 + REVIEW_LIFETIME)
+    assert !review_current(10, 9) && !review_current(0, 5)
+}
+
+test "a system removal names exact files and treats wildcards as text" {
+    let folder = "/Library/Logs/DiagnosticReports"
+    let args = system_arguments(SystemScope { available: true }, folder, [CacheTarget { relative: "$folder/a*[b]?.ips", inode: 42, changed_ns: 1 }])
+    assert literal("a*[b]?\\") == "a\\*\\[b\\]\\?\\\\"
+    assert args.contains(literal("a*[b]?.ips")) && !args.contains("a*[b]?.ips")
+    let text = std.text.join(args, " ")
+    assert text.starts_with("-x $folder -maxdepth 1 -type f -links 1 -uid 0 (") && text.contains("-inum 42 ! -newerct 1970-01-01 00:00:01 UTC")
 }

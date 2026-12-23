@@ -17,6 +17,7 @@ priv fn state_mark(state: TaskState) -> (Hue, str) {
     match state {
         .Applied | .Unchanged => (.Green, "✓"),
         .Ready => (.Blue, "→"),
+        .Requested => (.Blue, "⊙"),
         .Skipped | .Unavailable => (.Gray, "◎"),
         .Attention | .Failed => (.Yellow, "◎"),
     }
@@ -36,7 +37,7 @@ priv fn print_task(mut ui: Inline, task: TaskCheck) needs { std.sys.Stdio } fail
 }
 
 priv fn check_all(ctx: TaskContext, control: SweepControl, feed: std.sync.Mutex<TaskFeed>)
-    needs { ActivityInfo, CloneInfo, BundleInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    needs { ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     defer { control.done.store(true, .Release) }
     let _ = ActivityInfo.refresh()
     for (id, label) in task_names() {
@@ -48,15 +49,14 @@ priv fn check_all(ctx: TaskContext, control: SweepControl, feed: std.sync.Mutex<
     }
 }
 
-priv fn apply_all(ctx: TaskContext, tasks: Vec<TaskCheck>, granted: bool, control: SweepControl, feed: std.sync.Mutex<TaskFeed>, lock: str)
-    needs { ActivityInfo, CacheRemoval, CloneInfo, BundleInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
+priv fn apply_all(ctx: TaskContext, tasks: Vec<TaskCheck>, review: i64, control: SweepControl, feed: std.sync.Mutex<TaskFeed>, lock: str)
+    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
     fails { std.sys.IoError } {
     defer { control.done.store(true, .Release) }
     for task in tasks {
         if control.cancelled.load(.Relaxed) { return }
         feed.with { mut f => f.label = task.label.clone() }
-        let done = if task.admin && !granted { result_of(task, .Skipped, "no administrator access") }
-                   else { apply_task(ctx, task, true, control, lock)? }
+        let done = apply_task(ctx, task, review, true, control, lock)?
         feed.with { mut f => f.finished.push(done.clone()) }
     }
 }
@@ -123,6 +123,11 @@ priv fn count_state(tasks: Vec<TaskCheck>, wanted: fn(TaskState) -> bool) -> u64
     n
 }
 
+priv fn incomplete(tasks: Vec<TaskCheck>) -> bool {
+    for task in tasks { if task.partial { return true } }
+    false
+}
+
 priv fn outcome_line(tasks: Vec<TaskCheck>) -> str {
     let parts: Vec<str> = []
     let same = count_state(tasks) { s => s is .Unchanged }
@@ -139,11 +144,12 @@ priv fn outcome_line(tasks: Vec<TaskCheck>) -> str {
 }
 
 priv fn optimize(home: str, state: str, whole: bool, dry_run: bool, json: bool) -> u8
-    needs { ActivityInfo, CacheRemoval, CloneInfo, BundleInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
+    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
         terminal.HostSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let place = system_scope(home, whole)
+    let cache = cache_context(home, home, state, whole)?
+    let place = cache.place.clone()
     if !place.available { fail std.sys.io(.Invalid, "Optimize works on your own account, without --root") }
-    let ctx = TaskContext { cache: cache_context(home, home, state)?, place, uid: std.os.current_euid() ?? 0 }
+    let ctx = TaskContext { cache, place, uid: std.os.current_euid() ?? 0 }
     if ctx.uid == 0 { fail std.sys.io(.Invalid, "Run Drift without sudo. It asks when a step needs it") }
     let reading = status_reading(home)?
     if json {
@@ -151,7 +157,7 @@ priv fn optimize(home: str, state: str, whole: bool, dry_run: bool, json: bool) 
         let feed = std.sync.Mutex.new(TaskFeed {})
         check_all(ctx, control, feed)
         let tasks = std.sync.Mutex.into_inner(move feed).finished
-        let complete = count_state(tasks) { s => s is .Failed } == 0
+        let complete = !incomplete(tasks)
         std.sys.Stdio.write_out("${std.json.encode(OptimizeReport { complete, capacity: reading, tasks })}\n")?
         return if complete { 0 } else { 2 }
     }
@@ -164,7 +170,7 @@ priv fn optimize(home: str, state: str, whole: bool, dry_run: bool, json: bool) 
 }
 
 priv fn optimize_session(mut ui: Inline, ctx: TaskContext, reading: Capacity, dry_run: bool) -> SessionEnd
-    needs { ActivityInfo, CacheRemoval, CloneInfo, BundleInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
+    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
         std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     optimize_header(mut ui, reading, dry_run)?
     say(mut ui, "")?
@@ -194,14 +200,19 @@ priv fn optimize_session(mut ui: Inline, ctx: TaskContext, reading: Capacity, dr
     }
     let ready = tasks.filter { task => task.state is .Ready }
     let rest = tasks.filter { task => !(task.state is .Ready) }
-    let code: u8 = if (count_state(rest) { s => s is .Failed }) > 0 { 2 } else { 0 }
+    let review = std.sys.Clock.wall().ns
+    let partial = incomplete(tasks)
+    let code: u8 = if partial { 2 } else { 0 }
+    let unseen_ = if partial { "Some checks could not finish." } else { "" }
     if dry_run {
         summary_block(mut ui, "Dry run complete, no changes made", .Blue,
-            ["Would apply ${hue(ui, .Yellow, "${ready.len()}")} ${if ready.len() == 1 { "optimization" } else { "optimizations" }}", outcome_line(rest), "Apply with: drift optimize"])?
+            ["Would apply ${hue(ui, .Yellow, "${ready.len()}")} ${if ready.len() == 1 { "optimization" } else { "optimizations" }}", outcome_line(rest), if partial { "$unseen_ Apply with: drift optimize" } else { "Apply with: drift optimize" }])?
         return SessionEnd { state: .Done, code }
     }
     if ready.is_empty() {
-        summary_block(mut ui, "Already optimized", .Blue, [outcome_line(rest)])?
+        let lines: Vec<str> = [outcome_line(rest)]
+        if partial { lines.push(unseen_) }
+        summary_block(mut ui, if partial { "Check incomplete" } else { "Already optimized" }, if partial { .Yellow } else { .Blue }, lines)?
         return SessionEnd { state: .Done, code }
     }
     let stamp = std.hash.fnv1a(std.json.encode(ready))
@@ -213,16 +224,17 @@ priv fn optimize_session(mut ui: Inline, ctx: TaskContext, reading: Capacity, dr
         summary_block(mut ui, "Optimization cancelled", .Yellow, ["Nothing was changed."])?
         return SessionEnd { state: .Idle, code: if TtySession.stopped() != 0 { 130 } else { 0 } }
     }
-    apply_tasks(mut ui, ctx, ready, rest)?
+    apply_tasks(mut ui, ctx, ready, rest, review, partial)?
 }
 
-priv fn apply_tasks(mut ui: Inline, ctx: TaskContext, ready: Vec<TaskCheck>, rest: Vec<TaskCheck>) -> SessionEnd
-    needs { ActivityInfo, CacheRemoval, CloneInfo, BundleInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
+priv fn apply_tasks(mut ui: Inline, ctx: TaskContext, ready: Vec<TaskCheck>, rest: Vec<TaskCheck>, review: i64, partial: bool) -> SessionEnd
+    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
         std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let opened = false
     let admin = false
     for task in ready { if task.admin { admin = true } }
-    let granted = admin && authorize_system(mut ui, ctx.place, "Some steps", mut opened)?
+    let now = ctx.clone()
+    if admin && review_current(review, std.sys.Clock.wall().ns) { now.place.granted = authorize_system(mut ui, ctx.place, "Some steps", mut opened)? }
     defer { if opened { let _ = sudo_status(ctx.place, ["-k"], false) } }
     let control = SweepControl {}
     let feed = std.sync.Mutex.new(TaskFeed {})
@@ -231,7 +243,7 @@ priv fn apply_tasks(mut ui: Inline, ctx: TaskContext, ready: Vec<TaskCheck>, res
     let done: Vec<TaskCheck> = []
     if TtySession.stopped() == 0 {
         let result = scope {
-            let worker = fork { apply_all(ctx, ready, granted, control, feed, lock)? }
+            let worker = fork { apply_all(now, ready, review, control, feed, lock)? }
             let drawn = try watch_tasks(mut ui, control, feed, mut done)
             if drawn is .Err(_) { control.cancelled.store(true, .Relaxed) }
             std.tasks.Task.join(move worker)
@@ -240,15 +252,19 @@ priv fn apply_tasks(mut ui: Inline, ctx: TaskContext, ready: Vec<TaskCheck>, res
     }
     let applied = count_state(done) { s => s is .Applied }
     let failed = count_state(done) { s => s is .Failed }
+    let requested = count_state(done) { s => s is .Requested }
     let stopped = control.cancelled.load(.Relaxed) || TtySession.stopped() != 0
     let all = rest.clone()
-    for task in done { if !(task.state is .Applied) { all.push(task.clone()) } }
+    for task in done { if !(task.state is .Applied | .Requested) { all.push(task.clone()) } }
     let lines: Vec<str> = ["Applied ${hue(ui, .Green, "$applied")} ${if applied == 1 { "optimization" } else { "optimizations" }}"]
+    if requested > 0 { lines.push("Requested $requested, macOS does not report the result") }
     if done.len() < ready.len() { lines.push("${ready.len() - done.len()} not started") }
     let tail = outcome_line(all)
     if !tail.is_empty() { lines.push(tail) }
-    summary_block(mut ui, if stopped { "Optimization interrupted" } else { "Optimization complete" }, if stopped || failed > 0 { .Yellow } else { .Blue }, lines)?
+    if partial { lines.push("Some checks could not finish.") }
+    let short = applied + requested < ready.len()
+    summary_block(mut ui, if stopped { "Optimization interrupted" } else if applied + requested == 0 { "Nothing was changed" } else if short { "Optimization finished, some steps did not run" } else { "Optimization complete" }, if stopped || short { .Yellow } else { .Blue }, lines)?
     if stopped { return SessionEnd { state: .Idle, code: 130 } }
     if failed > 0 { return SessionEnd { state: .Failed, code: 1 } }
-    SessionEnd { state: .Done, code: 0 }
+    SessionEnd { state: .Done, code: if short || partial { 2 } else { 0 } }
 }

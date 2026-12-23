@@ -23,7 +23,6 @@ priv struct SweepFeed {
 }
 
 priv const JOB_LIMIT: u64 = 20000000000
-priv const LATE: str = "time limit reached"
 
 priv struct Expansion {
     paths: Vec<str> = []
@@ -53,7 +52,7 @@ priv fn expand(home: str, parts: Vec<str>, at: u64, relative: str, mut out: Expa
 }
 
 priv fn scan_path(ctx: CacheContext, control: SweepControl, path: str, deadline: u64, feed: std.sync.Mutex<SweepFeed>) -> CacheTarget
-    needs { ActivityInfo, CloneInfo, BundleInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { ActivityInfo, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     if control.cancelled.load(.Relaxed) { return CacheTarget { relative: path.clone(), reason: "cancelled" } }
     feed.with { mut f => f.at += 1; f.target = path.clone() }
     let members: Vec<CacheMember> = []
@@ -61,12 +60,12 @@ priv fn scan_path(ctx: CacheContext, control: SweepControl, path: str, deadline:
 }
 
 priv fn scan_job(ctx: CacheContext, control: SweepControl, index: u64, feed: std.sync.Mutex<SweepFeed>) -> JobReport
-    needs { ActivityInfo, CloneInfo, BundleInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let item = ctx.jobs[index]
     let report = JobReport { index }
     let found = Expansion {}
     for pattern in item.paths { expand(ctx.home, pattern.split("/"), 0, "", mut found) }
-    for path in found.denied { report.skipped.push(SkippedCache { relative: path.clone(), reason: "no permission" }) }
+    for path in found.denied { report.skipped.push(SkippedCache { relative: path.clone(), reason: DENIED }) }
     let paths: Vec<str> = []
     let seen: Set<str> = Set.new()
     for path in found.paths {
@@ -83,21 +82,25 @@ priv fn scan_job(ctx: CacheContext, control: SweepControl, index: u64, feed: std
         if row.eligible { if row.entries > 1 || row.logical_bytes > 0 { report.ready.push(row) } }
         else { report.skipped.push(SkippedCache { relative: row.relative.clone(), reason: row.reason.clone() }) }
     }
-    report.ready.sort_by { a, b =>
+    sort_targets(mut report.ready)
+    report
+}
+
+priv fn sort_targets(mut rows: Vec<CacheTarget>) {
+    rows.sort_by { a, b =>
         if a.allocated_bytes > b.allocated_bytes { .Less } else if a.allocated_bytes < b.allocated_bytes { .Greater }
         else { std.text.cmp(a.relative, b.relative) }
     }
-    report
 }
 
 // Excluded jobs are not walked at all.
 priv fn scan_jobs(ctx: CacheContext, control: SweepControl, feed: std.sync.Mutex<SweepFeed>)
-    needs { ActivityInfo, CloneInfo, BundleInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let _ = ActivityInfo.refresh()
     for i in 0..ctx.jobs.len() {
         if control.cancelled.load(.Relaxed) { break }
         if ctx.prefs.excluded.contains(job_id(ctx.jobs[i])) { continue }
-        let report = scan_job(ctx, control, i, feed)
+        let report = if ctx.jobs[i].admin { scan_system(ctx, control, i, feed) } else { scan_job(ctx, control, i, feed) }
         if control.cancelled.load(.Relaxed) { break }
         feed.with { mut f => f.reports.push(report.clone()) }
     }

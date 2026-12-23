@@ -41,8 +41,11 @@ overlapping groups or totals repeated on each member. Check
 
 ## Find candidates
 
-Use `drift clean --json` for caches, logs and app leftovers in the user's home.
-Every entry was checked live and lists its `job`, `eligible` and `reason`.
+Use `drift clean --json` for caches and logs in the user's home.
+Every entry was checked live and lists its `job`, `kind`, `eligible` and
+`reason`. Entries of kind `system` have absolute paths and need the user's own
+terminal session. If `complete` is false, say that the check is unfinished
+and never report the Mac as already clean.
 For projects, installers and personal files start with
 `drift review --root "$root" --json`. Verify `read_only`, `root`,
 `complete` and `skipped`. For each entry check `path`, `relative`, `kind`,
@@ -55,7 +58,8 @@ unknown. Discovery cannot authorize any action.
 
 - Use `drift optimize --json` for maintenance checks on this Mac. It takes no
   root and changes nothing. `Ready` tasks list the exact programs they would
-  run. Leave applying them to the user in a terminal.
+  run. Leave applying them to the user in a terminal. `Requested` means macOS
+  accepted a request and reported no result.
 - `drift uninstall --root "$root" --json` lists apps and matched caches.
   Shared and system apps in the default catalog are review-only. Incomplete
   catalogs block removal. An app mark never includes its cache implicitly.

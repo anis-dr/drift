@@ -14,15 +14,13 @@ priv fn total_allocated(rows: Vec<CacheTarget>) -> i64 {
     total
 }
 
-// Applications that are still installed are the normal case for leftovers,
-// so they are not worth a line each.
 priv fn print_job(mut ui: Inline, item: CleanJob, report: JobReport) needs { std.sys.Stdio } fails { std.sys.IoError } {
     begin_section(mut ui, item.section)
     if !report.ready.is_empty() {
         row_line(mut ui, .Green, "✓", item.label,
-            "${plural(report.ready.len(), "item", "items")}, ${size_text(ui, total_allocated(report.ready))}")?
+            "${plural(report.ready.len(), "item", "items")}, ${size_text(ui, total_allocated(report.ready))}${if item.admin { hue(ui, .Gray, " · needs administrator access") } else { "" }}")?
     }
-    let skipped = report.skipped.filter { row => row.reason != "app may be installed" }
+    let skipped = report.skipped.clone()
     if skipped.is_empty() { return }
     let late = skipped.filter { row => row.reason == LATE }
     if !late.is_empty() {

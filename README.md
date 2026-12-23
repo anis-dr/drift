@@ -19,8 +19,8 @@ drift clean
 Press **Enter** to open Clean. Use the arrow keys and **Enter**, or press
 a number to open an action immediately.
 
-1. **Clean** checks named caches, logs and app leftovers, printing each
-   result as it arrives. Nothing is removed until you confirm once.
+1. **Clean** checks named caches and logs, printing each result as it
+   arrives. Nothing is removed until you confirm once.
 2. **Uninstall** searches applications and shows individual cache entries.
    Mark each item explicitly. You can still cancel at final review.
 3. **Optimize** checks 18 maintenance tasks, then applies the ones that are
@@ -270,15 +270,19 @@ independently. A skipped item returns status 2. Piped output and
 repeated totals. Rust, SwiftPM, Gradle and custom JavaScript outputs stay
 review-only.
 
-## Clean caches, logs and leftovers
+## Clean caches and logs
 
 Press **Enter** on **Clean** or run `drift clean`. Output stays in the
 terminal's scrollback. Drift checks about 95 named jobs in fixed locations
 under your home folder and never walks the rest of it. Jobs cover app caches
 and logs, browsers, cloud and office apps, developer tools, package
-managers, utilities, virtual machines and data left by removed apps.
+managers, utilities and virtual machines.
 Personal files, projects, installers and duplicates are never part of Clean.
 Use `drift review` for those.
+
+Clean also leaves app data that may be personal: cookies, website storage,
+app group containers, offline music and temporary Office files. It does not
+guess which apps were removed. `drift apps` lists possible leftovers.
 
 ```bash
 drift clean --dry-run
@@ -292,37 +296,54 @@ drift clean --exclusions
 - A job stops looking after 20 seconds and reports what it could not check.
 - Type `yes` to remove everything listed, **e** to exclude jobs or single
   locations, or press **Enter** to cancel. Removal is permanent.
+- A review expires after five minutes, including time spent in the exclusion
+  list or at the password prompt. Run Clean again after that.
 - **q**, **Esc** or Ctrl-C stops at the next entry. Finished removals stand.
-  A large folder can be left partly removed.
-- Drift checks each location again under lock just before removing it. A
-  location that changed, opened or gained a file since the review is kept.
+  A folder that stopped halfway is reported as partly removed.
+- Drift reads your rules again and checks each location under lock just
+  before removing it. A location that changed, opened or gained a file since
+  the review is kept. So is one whose owning app cannot be ruled out.
+- "Already clean" means every check finished. Otherwise Drift says that the
+  check is incomplete and lists what it could not read.
 - The summary counts removed items and their allocated size. The measured
   change in free space is a separate figure. Other apps, snapshots and
   shared blocks also move it.
 
-Exclusions are saved under `~/.config/drift` and apply to every later run.
-Built-in protections always apply to broad jobs. They cover AI models,
+Exclusions are saved under `~/.config/drift` and apply at once and to every
+later run, including system files and Optimize. Built-in protections always
+apply to jobs that match any name in a shared folder. They cover AI models,
 password managers, VPN and security software, input methods, containers,
-backups, JetBrains caches and Apple data that has no named job.
+backups, offline media, JetBrains caches and Apple data that has no named job.
 
 Three groups of system files need administrator access: old system crash
-reports, rotated system logs and old files in `/Library/Caches`. After you
-confirm, macOS `sudo` asks for the password in the terminal. Drift never
-reads or stores it, and only the listed removals use the access. Decline
-to clean your own files only. A dry run and JSON output never ask.
+reports, rotated system logs and old files in `/Library/Caches`. They are
+part of the same list, exclusions, confirmation and final check as your own
+files. After you confirm, macOS `sudo` asks for the password in the terminal.
+Drift never reads or stores it, and only the listed files use the access.
+Each file must still have its reviewed name, identity and change time, and
+counts as removed only when the removal finished and the file is gone.
+Decline to clean your own files only. A dry run and JSON output never ask.
+One run reviews up to 500 files in each system folder.
 
 `drift clean --json` reports `entries` with `path`, `relative`, `group`,
-`job`, sizes, `eligible` and `reason`, plus `system` groups, `complete` and
-`skipped`. Preview one entry with `drift clean RELATIVE --kind cache --json`.
-Exit 0 means finished or cancelled at the prompt, 2 means something was
-kept or could not be checked, 1 means a failed or uncertain removal and 130
-means interrupted.
+`job`, `kind`, sizes, `eligible` and `reason`, plus `complete` and `skipped`.
+`kind` is `cache` or `system`. System entries carry an absolute path and can
+only be removed from the interactive list. Preview a cache entry with
+`drift clean RELATIVE --kind cache --json`.
+Exit 0 means finished or cancelled at the prompt. Exit 2 means something was
+kept, partly removed or could not be checked, or that you declined
+administrator access. Exit 1 means an expired review or a failed or uncertain
+removal, and 130 means interrupted.
 
 Clean does not empty Trash or clear recent items, Mail downloads,
 incomplete downloads, browser service workers, the Go module cache or
 `.gradle`. It does not run `brew cleanup` or change Time Machine. Activity
-checks see only your own processes. macOS may ask separately before letting
-the terminal read another app's data.
+checks see only your own processes. The final check uses a process list that
+is at most a quarter of a second old for your own files, and one list per
+folder for system files. An app that opens a file after that can still lose
+it. macOS may ask separately
+before letting the terminal read another app's data. Without that access the
+check stays incomplete and exits 2.
 
 ## Optimize this Mac
 
@@ -332,15 +353,21 @@ checked again before it runs and gets a record in `drift receipts`.
 
 | Result | Tasks |
 | --- | --- |
-| Can apply | Quick Look cache, old saved app states, DNS cache, database compaction for closed Apple apps, network `.DS_Store` setting, invalid legacy system overrides, network routes, home folder permissions, Spotlight, periodic maintenance, download quarantine history |
-| Reports only | Damaged preferences, Finder shared lists, disk health, launch agents, notification and usage database size |
+| Can apply | Quick Look cache, old saved app states, DNS cache, database compaction for closed Apple apps, network `.DS_Store` setting, invalid legacy system overrides, home folder permissions, Spotlight |
+| Reports only | Network connection, periodic maintenance, download history, damaged preferences, Finder shared lists, disk health, launch agents, notification and usage database size |
 | Always skipped | Login items. Reading them needs Automation permission. Drift points to System Settings |
 
 Tasks report **Unchanged** when there is nothing to do and **Unavailable**
-when this Mac lacks a tool or the data cannot be read. Clearing quarantine history deletes the local
-list of past downloads. It does not change the quarantine flag on any file.
+when this Mac lacks a tool or the data cannot be read. **Applied** means that
+Drift checked the result afterwards. macOS gives no result to check for the
+Quick Look, DNS and Spotlight requests, so those say **Requested**. Drift never flushes network routes or deletes
+your download history.
+
+Protected paths, saved exclusions and the five-minute expiry apply to every
+file a task may change. Exclude a whole task from the list in
+`drift clean --exclusions`.
 Steps that need administrator access use the same `sudo` prompt as Clean.
-Decline it and the other tasks still run. Optimize works only on your own
+Decline it and the other tasks still run, with exit 2. Optimize works only on your own
 account. It refuses `--root` and running as root. The DNS check looks up
 `example.com`. Use `--dry-run` or `--json` to check without applying.
 

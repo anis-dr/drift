@@ -17,6 +17,7 @@ priv fn protected_names() -> Vec<(str, Vec<str>)> {
             "com.paloaltonetworks.*", "com.cisco.*", "com.alibaba.security.*", "com.microsoft.wdav*", "com.malwarebytes.*", "com.objective-see.*"]),
         ("Input methods", ["*inputmethod*", "im.rime.*", "*.ime"]),
         ("Containers and machines", ["*docker*", "*orbstack*", "com.apple.containermanagerd"]),
+        ("Offline media", ["*spotify*", "*tidal*", "*deezer*", "*audible*"]),
         ("Backups", ["*mobilesync*", "*timemachine*", "*backup*"]),
         ("Drift", ["drift*"]),
         // Named jobs list the Apple caches that are known to be rebuilt.
@@ -32,9 +33,10 @@ priv fn protected_name(name: str) -> str {
     ""
 }
 
-// A named job states its exact location, so only a broad match needs the list.
+// Every job that can match any application needs the list. The others state
+// their exact application.
 priv fn protected_cache(item: CleanJob, relative: str) -> str {
-    if !general(item) && !item.leftover { return "" }
+    if !broad(item) { return "" }
     for part in relative.split("/") {
         if part == "Library" || part == "Caches" { continue }
         let reason = protected_name(part)

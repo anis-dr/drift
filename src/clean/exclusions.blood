@@ -19,28 +19,31 @@ priv fn exclusion_rows(ctx: CacheContext, reports: Vec<JobReport>, saved: Vec<st
         rows.push(ExclusionRow { key: job_id(item), label: item.label.clone(), note: compact(total_allocated(report.ready)) })
         for row in report.ready {
             let _ = shown.insert(row.relative.clone())
-            rows.push(ExclusionRow { key: row.relative.clone(), label: "~/${visible(row.relative)}", note: compact(row.allocated_bytes), nested: true })
+            rows.push(ExclusionRow { key: row.relative.clone(), label: target_name(row.relative), note: compact(row.allocated_bytes), nested: true })
         }
     }
     for item in ctx.jobs {
         if shown.insert(job_id(item)) { rows.push(ExclusionRow { key: job_id(item), label: item.label.clone(), note: item.section.clone() }) }
     }
-    for group in system_groups(SystemScope { available: true }) {
-        if shown.insert(system_id(group)) { rows.push(ExclusionRow { key: system_id(group), label: group.label.clone(), note: "System" }) }
-    }
-    for rule in saved { if shown.insert(rule.clone()) { rows.push(ExclusionRow { key: rule.clone(), label: "~/${visible(rule)}", note: "Saved" }) } }
+    for (id, label) in task_names() { if shown.insert(id.clone()) { rows.push(ExclusionRow { key: id.clone(), label: label.clone(), note: "Optimize" }) } }
+    for rule in saved { if shown.insert(rule.clone()) { rows.push(ExclusionRow { key: rule.clone(), label: target_name(rule), note: "Saved" }) } }
     rows
 }
 
-priv fn save_exclusions(rules: Vec<str>) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let _ = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+priv fn target_name(path: str) -> str { if path.contains("/") && !path.starts_with("/") { "~/${visible(path)}" } else { visible(path) } }
+
+// Only what was toggled here changes. A rule that another run saved while
+// this list was open stays.
+priv fn save_exclusions(before: Vec<str>, marked: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
         let prefs = preferences()?
-        prefs.excluded = rules.clone()
-        for rule in rules { if !safe_relative(rule) { fail std.sys.io(.Invalid, rule) } }
+        prefs.excluded.retain { rule => marked.contains(rule) || !before.contains(rule) }
+        for rule in marked { if !before.contains(rule) && !prefs.excluded.contains(rule) { prefs.excluded.push(rule.clone()) } }
+        for rule in prefs.excluded { if !exclusion_rule(rule) { fail std.sys.io(.Invalid, rule) } }
         let body = std.json.encode(prefs)
         if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
         std.sys.Fs.write_durable("${settings_dir()?}/rules.json", body, .Stable)?
-        true
+        prefs.excluded.clone()
     }?
 }
 
@@ -104,7 +107,5 @@ priv fn edit_exclusions(ctx: CacheContext, reports: Vec<JobReport>) -> Vec<str>
             }
         }
     }?
-    if !keep { return saved }
-    save_exclusions(marked)?
-    marked
+    if keep { save_exclusions(saved, marked)? } else { preferences()?.excluded }
 }

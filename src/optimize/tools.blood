@@ -10,6 +10,8 @@ priv struct ToolCall {
     account: str = ""
     expect: str = ""
     optional: bool = false
+    // Changes nothing, so a failure leaves nothing half done.
+    reads: bool = false
     seconds: u64 = 60
 }
 
@@ -20,6 +22,7 @@ priv struct ToolRun {
     text: str = ""
 }
 
+// late covers every run whose end was not observed. It may still be working.
 priv fn has_tool(place: SystemScope, program: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.exists("${place.prefix}$program")) == Result.Ok(true)
 }
@@ -36,7 +39,7 @@ priv fn run_tool(place: SystemScope, call: ToolCall) -> ToolRun needs { std.sys.
     for arg in call.args { cmd.args.push(arg.clone()) }
     cmd.cwd = "/"
     std.sys.timeout(mut cmd, call.seconds * 1000000000)
-    let done = std.sys.run_bytes(cmd, 1048576) catch { std.sys.IoError { .. } => return ToolRun {} }
+    let done = std.sys.run_bytes(cmd, 1048576) catch { std.sys.IoError { .. } => return ToolRun { ran: true, late: true } }
     if done.spawn.is_some() { return ToolRun {} }
     let text = "${std.text.from_utf8_slice(done.stdout) ?? ""}${std.text.from_utf8_slice(done.stderr) ?? ""}"
     let good = !done.timed_out && !done.truncated && done.status == .Code(0)

@@ -1,24 +1,24 @@
 namespace drift
 
-// Eleven live facts, then consent and an unchanged second review. The
+// Ten live facts, then consent and an unchanged second review. The
 // expected refusal is the first fact that fails, stated here by position.
 priv fn expect_cache_rule(i: u64) -> i64 {
     let first: i64 = 0
-    for n in 0..11 { if first == 0 && bit(i, 1u64 << n) { first = n.to_i64() + 1 } }
+    for n in 0..10 { if first == 0 && bit(i, 1u64 << n) { first = n.to_i64() + 1 } }
     let remove = i == 0
     first + 16 * flag(remove)
 }
 
 priv fn observe_cache_rule(i: u64) -> i64 {
-    let facts = CacheFacts { listed: !bit(i, 1), unprotected: !bit(i, 2), included: !bit(i, 4), owned: !bit(i, 8), orphaned: !bit(i, 16),
-        known: !bit(i, 32), idle: !bit(i, 64), closed: !bit(i, 128), contained: !bit(i, 256), complete: !bit(i, 512), aged: !bit(i, 1024) }
+    let facts = CacheFacts { listed: !bit(i, 1), unprotected: !bit(i, 2), included: !bit(i, 4), owned: !bit(i, 8),
+        known: !bit(i, 16), idle: !bit(i, 32), closed: !bit(i, 64), contained: !bit(i, 128), complete: !bit(i, 256), aged: !bit(i, 512) }
     let code: i64 = match cache_refusal(facts) {
         "" => 0, "not a supported cache location" => 1, "protected" => 2, "excluded by you" => 3,
-        "another owner, volume or a link" => 4, "app may be installed" => 5, "could not check running apps" => 6,
-        "app is running" => 7, "in use" => 8, "holds files that need a manual review" => 9,
-        "could not check everything inside" => 10, "recently used" => 11, _ => -1,
+        "another owner, volume or a link" => 4, "could not check running apps" => 5,
+        "app is running" => 6, "in use" => 7, "holds files that need a manual review" => 8,
+        "could not check everything inside" => 9, "recently used" => 10, _ => -1,
     }
-    code + 16 * flag(action_allowed(!bit(i, 2048), code == 0, !bit(i, 4096)))
+    code + 16 * flag(action_allowed(!bit(i, 1024), code == 0, !bit(i, 2048)))
 }
 
 // Consent, a certain result, whether anything was unlinked, and zero to two
@@ -85,26 +85,51 @@ priv fn observe_sweep_plan(i: u64) -> i64 {
     flag(sweep_approval(plan, reply, now))
 }
 
-// Consent, readiness, four ways the second check can differ, then zero to
-// two of zero to two steps and whether the new state was observed.
+// Consent, administrator access, a needed grant and four ways the second
+// check can differ. Then zero to two of two steps, a failure that may have
+// acted, an unseen end, and whether the result can be and was observed.
 priv fn expect_maintenance(i: u64) -> i64 {
-    let go = i % 32 == 0
-    let done = i / 32 % 3
-    let count = i / 96 % 3
-    let applied = go && count > 0 && done == count && i / 288 == 0
-    flag(go) + 2 * (if applied { 2 } else if go { 1 } else { 0 })
+    let go = !bit(i, 1) && !(bit(i, 2) && bit(i, 4)) && i / 8 % 32 == 0
+    let run = i / 256
+    let done = run % 3
+    let touched = bit(run / 3, 1)
+    let late = bit(run / 3, 2)
+    let settles = bit(run / 3, 4)
+    let settled = bit(run / 3, 8)
+    let end: i64 = if !go { 0 } else if late { 1 } else if done == 2 { if !settles { 5 } else if settled { 4 } else { 3 } }
+        else if done > 0 || touched { 3 } else { 2 }
+    flag(go) + 2 * end
 }
 
 priv fn observe_maintenance(i: u64) -> i64 {
-    let prior = TaskCheck { id: "ds-store", label: "", state: .Ready, note: "", work: [ToolCall { program: "/usr/bin/defaults", args: ["write"] }], evidence: ["1:2:3"] }
+    let prior = TaskCheck { id: "ds-store", label: "", state: .Ready, note: "", work: [ToolCall { program: "/usr/bin/defaults", args: ["write"] }],
+        evidence: ["1:2:3"], targets: ["/a"] }
     let fresh = prior.clone()
-    if bit(i, 2) { fresh.state = .Unchanged }
-    if bit(i, 4) { fresh.work[0].args = ["delete"] }
-    if bit(i, 8) { fresh.evidence = ["1:2:4"] }
-    if bit(i, 16) { fresh.work[0].admin = true }
-    let go = action_allowed(!bit(i, 1), fresh.state is .Ready, same_task(prior, fresh))
-    let end = task_outcome(go, i / 32 % 3, i / 96 % 3, i / 288 == 0)
-    flag(go) + 2 * (match end { .Applied => 2, .Failed => 1, .Skipped => 0, _ => -1 })
+    if bit(i, 8) { fresh.state = .Unchanged }
+    if bit(i, 16) { fresh.work[0].args = ["delete"] }
+    if bit(i, 32) { fresh.evidence = ["1:2:4"] }
+    if bit(i, 64) { fresh.work[0].admin = true }
+    if bit(i, 128) { fresh.targets.push("/b") }
+    let go = action_allowed(sweep_authorized(!bit(i, 1), bit(i, 2), !bit(i, 4)), fresh.state is .Ready, same_task(prior, fresh))
+    let run = i / 256
+    let steps = StepRun { done: run % 3, count: 2, touched: bit(run / 3, 1), late: bit(run / 3, 2) }
+    let after = TaskCheck { id: "ds-store", label: "", state: .Unchanged, note: "" }
+    if bit(run / 3, 8) { after.settled = ["/a"] }
+    let end = task_outcome(go, steps, bit(run / 3, 4), task_settled(prior, after))
+    let shown = task_state(end)
+    let code: i64 = match end { "skipped" => 0, "unknown" => 1, "failed" => 2, "partial" => 3, "applied" => 4, "requested" => 5, _ => -10 }
+    // Only two words on screen may read as success.
+    let honest = (shown is .Applied) == (code == 4) && (shown is .Requested) == (code == 5) && (shown is .Skipped) == (code == 0)
+    if honest { flag(go) + 2 * code } else { -1 }
+}
+
+// Started, ended well, ended unseen, printed, unlink refused, still there.
+priv fn expect_system_end(i: u64) -> i64 {
+    if bit(i, 4) { 2 } else if !bit(i, 1) || bit(i, 32) { 0 } else if !bit(i, 2) { 2 } else { flag(bit(i, 8) && !bit(i, 16)) }
+}
+
+priv fn observe_system_end(i: u64) -> i64 {
+    match system_end(ToolRun { ran: bit(i, 1), ok: bit(i, 2), late: bit(i, 4) }, bit(i, 8), bit(i, 16), bit(i, 32)) { .Kept => 0, .Removed => 1, .Uncertain => 2 }
 }
 
 // Two locations of one job finish in any order under one durable intent.
@@ -175,7 +200,7 @@ impl verify.Sut<SweepPoint, u64> for SweepAdapter {
 }
 
 test "exhaustive cache removal requires every live fact consent and an unchanged review" {
-    assert prove_cases(.CacheRule, 8192) == 8193
+    assert prove_cases(.CacheRule, 4096) == 4097
 }
 
 test "exhaustive sweep outcomes never call a short or uncertain removal deleted" {
@@ -187,7 +212,11 @@ test "exhaustive sweep plans reject overlaps unfit rows and stale phrases" {
 }
 
 test "exhaustive maintenance needs consent the same check and an observed result" {
-    assert prove_cases(.Maintenance, 576) == 577
+    assert prove_cases(.Maintenance, 12288) == 12289
+}
+
+test "exhaustive system removals need a finished run that names the missing file" {
+    assert prove_cases(.SystemEnd, 64) == 65
 }
 
 test "exhaustive sweep records agree when locations finish in any order" {

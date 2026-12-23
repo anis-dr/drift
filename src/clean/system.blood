@@ -1,24 +1,9 @@
 namespace drift
 
-// Machine-wide locations stay outside the user catalog. Drift itself never
-// runs as root. After consent, macOS sudo asks the user in its own prompt and
-// runs /usr/bin/find on inodes that were reviewed here.
-@derive(std.Json)
-priv struct SystemFile {
-    path: str
-    inode: u64
-    bytes: i64
-}
-
-@derive(std.Json)
-priv struct SystemGroup {
-    label: str
-    folder: str
-    days: i64
-    files: Vec<SystemFile> = []
-    allocated_bytes: i64 = 0
-    denied: bool = false
-}
+// Machine-wide locations. Their files are ordinary cache targets with the
+// same plan, consent, rules, journal and refusals. Only the last step differs:
+// Drift never runs as root, so macOS sudo asks the user in its own prompt and
+// runs /usr/bin/find on the exact files that passed the second review.
 
 // Empty for this Mac. A test points it at a fixture that has its own sudo and
 // find, so no check can reach the real machine.
@@ -26,6 +11,7 @@ priv struct SystemScope {
     prefix: str = ""
     owner: u32 = 0
     available: bool = false
+    granted: bool = false
 }
 
 priv fn system_scope(home: str, whole: bool) -> SystemScope needs { ActivityInfo, std.sys.Env, std.os.Libc } {
@@ -36,13 +22,21 @@ priv fn system_scope(home: str, whole: bool) -> SystemScope needs { ActivityInfo
     SystemScope { available: whole && ActivityInfo.own_home(home) == 1 }
 }
 
-priv fn system_groups(scope: SystemScope) -> Vec<SystemGroup> {
-    if !scope.available { return [] }
-    [
-        SystemGroup { label: "System crash reports", folder: "${scope.prefix}/Library/Logs/DiagnosticReports", days: 7 },
-        SystemGroup { label: "Rotated system logs", folder: "${scope.prefix}/private/var/log", days: 7 },
-        SystemGroup { label: "Shared temporary files", folder: "${scope.prefix}/Library/Caches", days: 30 },
+priv fn system_jobs(place: SystemScope) -> Vec<CleanJob> {
+    if !place.available { return [] }
+    let rows: Vec<CleanJob> = [
+        CleanJob { section: "System", label: "System crash reports", days: 7, paths: ["${place.prefix}/Library/Logs/DiagnosticReports"] },
+        CleanJob { section: "System", label: "Rotated system logs", days: 7, paths: ["${place.prefix}/private/var/log"] },
+        CleanJob { section: "System", label: "Shared temporary files", owner: "*", days: 30, paths: ["${place.prefix}/Library/Caches"] },
     ]
+    for item in mut rows { item.admin = true }
+    rows
+}
+
+priv fn all_jobs(place: SystemScope) -> Vec<CleanJob> {
+    let rows = system_jobs(place)
+    for item in clean_jobs() { rows.push(item.clone()) }
+    rows
 }
 
 priv fn system_name(label: str, name: str) -> bool {
@@ -57,48 +51,198 @@ priv fn system_name(label: str, name: str) -> bool {
     }
 }
 
-// Direct children only. The folder must belong to the system owner, so that
-// another account cannot swap it between the review and the removal.
-priv fn scan_system(scope: SystemScope, mut group: SystemGroup) needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
-    try {
-        if std.sys.Fs.resolve(group.folder)? != group.folder { return }
-        let dir = std.os.DirFd.open_dir_nofollow(group.folder)?
-        defer std.os.DirFd.close_quiet(move dir)
-        let base = dir.borrow().fstat()?
-        if std.sys.stat_uid(base) != scope.owner { return }
-        let device = std.sys.stat_meta(base).dev
-        let names = dir.list_dir()?
-        names.sort_by { a, b => std.text.cmp(a.name, b.name) }
-        let oldest = std.sys.Clock.wall().ns - group.days * DAY
-        for item in names {
-            if !system_name(group.label, item.name) || group.files.len() >= 500 { continue }
-            let raw = dir.fstatat(item.name, std.os.AT_SYMLINK_NOFOLLOW)?
-            let st = std.sys.stat_meta(raw)
-            if !(st.kind is .File) || st.dev != device || std.sys.stat_nlink(raw) != 1 || std.sys.stat_uid(raw) != scope.owner ||
-               st.modified.ns > oldest { continue }
-            let bytes = std.sys.stat_blocks(raw) * 512
-            group.files.push(SystemFile { path: std.path.join(group.folder, item.name), inode: st.inode, bytes })
-            group.allocated_bytes += bytes
-        }
-    } catch {
-        std.os.Errno { code } => { group.denied = code == 1 || code == 13; group.files = []; group.allocated_bytes = 0 },
-        e => { group.denied = e.kind is .Denied },
+priv fn system_path(path: str) -> bool { path.len() > 1 && path.starts_with("/") && safe_relative(path[1..path.len()]) }
+
+// Direct children of one listed folder, and nothing below them.
+priv fn system_job(jobs: Vec<CleanJob>, path: str) -> Option<u64> {
+    if !system_path(path) { return .None }
+    for i in 0..jobs.len() {
+        if jobs[i].admin && path == "${jobs[i].paths[0]}/${app_leaf(path)}" && system_name(jobs[i].label, app_leaf(path)) { return .Some(i) }
     }
+    .None
 }
 
-// The reviewed inodes, still single-linked regular files of the same owner
-// and age, directly inside one folder. find does not follow links.
-priv fn system_arguments(scope: SystemScope, group: SystemGroup) -> Vec<str> {
-    let args: Vec<str> = ["-n", "--", "${scope.prefix}/usr/bin/find", "-x", group.folder.clone(), "-maxdepth", "1", "-type", "f", "-links", "1",
-        "-uid", "${scope.owner}", "-mtime", "+${group.days - 1}", "("]
-    for i in 0..group.files.len() {
-        if i > 0 { args.push("-o") }
-        args.push("-inum")
-        args.push("${group.files[i].inode}")
+// The folder must belong to the system owner, so another account cannot swap
+// it. Every fact is established again right before the removal.
+priv fn system_facts(ctx: CacheContext, mut row: CacheTarget) -> CacheFacts
+    needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
+    let facts = CacheFacts {}
+    let .Some(index) = system_job(ctx.jobs, row.relative) else { return facts }
+    let item = ctx.jobs[index]
+    row.job = job_id(item)
+    row.section = item.section.clone()
+    row.admin = true
+    facts.listed = true
+    let path = row.relative
+    let name = app_leaf(path)
+    let folder = item.paths[0]
+    if overlaps(path, ctx.state) || overlaps(path, ctx.settings) || (broad(item) && !protected_name(name).is_empty()) ||
+       guarded(path, ctx.prefs.protected)? { return facts }
+    if std.sys.Fs.resolve(folder)? != folder { facts.unprotected = true; facts.included = true; return facts }
+    let dir = std.os.DirFd.open_dir_nofollow(folder)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let above = dir.borrow().fstat()?
+    let base = std.sys.stat_meta(above)
+    let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    let st = std.sys.stat_meta(raw)
+    for rule in ctx.prefs.protected {
+        if guarded_identity(rule, st.dev, st.inode) || guarded_identity(rule, base.dev, base.inode) { return facts }
     }
-    args.push(")")
-    args.push("-delete")
+    facts.unprotected = true
+    if excluded_cache(ctx.prefs.excluded, row.job, path) { return facts }
+    facts.included = true
+    row.device = st.dev
+    row.inode = st.inode
+    row.parent = base.inode
+    facts.owned = std.sys.stat_uid(above) == ctx.place.owner && std.sys.stat_uid(raw) == ctx.place.owner &&
+        st.kind is .File && st.dev == base.dev && std.sys.stat_nlink(raw) == 1
+    if !facts.owned { return facts }
+    let open = ActivityInfo.path(path)
+    let held = ActivityInfo.file(st.dev, st.inode)
+    facts.known = open >= 0 && held >= 0
+    facts.idle = true
+    facts.closed = open == 0 && held == 0
+    facts.contained = !cache_forbidden(name) && !locked_file(raw)
+    facts.complete = !dataless(raw) && st.len <= 4611686018427387904
+    row.entries = 1
+    row.logical_bytes = if facts.complete { st.len.to_i64() } else { 0 }
+    row.allocated_bytes = exclusive_blocks(dir, name, st, std.sys.stat_blocks(raw) * 512, 1)
+    row.newest_ns = st.modified.ns
+    row.changed_ns = st.changed.ns
+    row.digest = std.hash.fnv1a("$name/${st.inode}/${st.changed.ns}/${st.modified.ns}/${st.len}")
+    facts.aged = std.sys.Clock.wall().ns - st.modified.ns >= std.num.max(item.days * DAY, RECENT)
+    facts
+}
+
+priv fn review_system(ctx: CacheContext, path: str) -> CacheTarget
+    needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    let row = CacheTarget { relative: path.clone() }
+    let facts = system_facts(ctx, mut row) catch {
+        std.os.Errno { code } => { row.reason = if code == 1 || code == 13 { DENIED } else { CHANGED }; return row },
+        e => { row.reason = if e.kind is .Denied { DENIED } else { CHANGED }; return row },
+    }
+    row.reason = cache_refusal(facts)
+    row.eligible = row.reason.is_empty()
+    row
+}
+
+priv const SYSTEM_LIMIT: u64 = 500
+
+// A folder that cannot be listed, a full list and a late scan are all
+// reported. None of them may look like an empty folder.
+priv fn scan_system(ctx: CacheContext, control: SweepControl, index: u64, feed: std.sync.Mutex<SweepFeed>) -> JobReport
+    needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    let item = ctx.jobs[index]
+    let folder = item.paths[0]
+    let report = JobReport { index }
+    feed.with { mut f => f.label = item.label.clone(); f.at = 0; f.total = 0; f.target = "" }
+    let names = try {
+        let dir = std.os.DirFd.open_dir_nofollow(folder)?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.list_dir()?
+    } catch { std.os.Errno { code } => {
+        if code != 2 { report.skipped.push(SkippedCache { relative: folder.clone(), reason: if code == 1 || code == 13 { DENIED } else { UNCHECKED } }) }
+        return report
+    } }
+    names.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    let deadline = std.sys.Clock.now() + JOB_LIMIT
+    for entry in names {
+        if control.cancelled.load(.Relaxed) { break }
+        if !system_name(item.label, entry.name) { continue }
+        let stop = if report.ready.len() >= SYSTEM_LIMIT { FULL } else if std.sys.Clock.now() > deadline { LATE } else { "" }
+        if !stop.is_empty() { report.skipped.push(SkippedCache { relative: folder.clone(), reason: stop }); break }
+        let row = review_system(ctx, "$folder/${entry.name}")
+        if row.eligible { report.ready.push(row) } else { report.skipped.push(SkippedCache { relative: row.relative.clone(), reason: row.reason.clone() }) }
+    }
+    sort_targets(mut report.ready)
+    report
+}
+
+priv fn literal(name: str) -> str {
+    let text = name.replace("\\", "\\\\")
+    for mark in ["*", "?", "[", "]"] { text = text.replace(mark, "\\$mark") }
+    text
+}
+
+priv fn second_after(ns: i64) -> i64 { (ns / 1000000000 + 1) * 1000000000 }
+
+// Each file by exact name, inode, owner, single link and last change, in one
+// folder. Any change or rename after the review moves the change time past
+// the limit, so find itself skips that file. It follows no link.
+priv fn system_arguments(place: SystemScope, folder: str, rows: Vec<CacheTarget>) -> Vec<str> {
+    let args: Vec<str> = ["-x", folder.clone(), "-maxdepth", "1", "-type", "f", "-links", "1", "-uid", "${place.owner}", "("]
+    for i in 0..rows.len() {
+        if i > 0 { args.push("-o") }
+        let stamp = std.time.format_rfc3339(std.time.Timestamp { ns: second_after(rows[i].changed_ns) })
+        let day = stamp[0..10].clone()
+        let hour = stamp[11..19].clone()
+        let limit = "$day $hour UTC"
+        for part in ["(", "-name", literal(app_leaf(rows[i].relative)), "-inum", "${rows[i].inode}", "!", "-newerct", limit.clone(), ")"] { args.push(part.clone()) }
+    }
+    for part in [")", "-delete", "-print"] { args.push(part.clone()) }
     args
+}
+
+@derive(Copy)
+priv enum SystemEnd { Kept, Removed, Uncertain }
+
+// find prints a name even when its unlink failed, and exits 0. Removed needs
+// a finished run, the printed name, no failed unlink and no reviewed file.
+priv fn system_end(run: ToolRun, matched: bool, refused: bool, present: bool) -> SystemEnd
+    ensures { end => !(end is .Removed) || (run.ran && run.ok && !run.late && matched && !refused && !present) } {
+    if run.late { return .Uncertain }
+    if !run.ran || present { return .Kept }
+    if !run.ok { return .Uncertain }
+    if matched && !refused { .Removed } else { .Kept }
+}
+
+// Consent alone never covers a step that needs administrator access.
+priv fn sweep_authorized(confirmed: bool, admin: bool, granted: bool) -> bool
+    ensures { ok => !ok || (confirmed && (!admin || granted)) } {
+    confirmed && (!admin || granted)
+}
+
+// All rows belong to one job and so to one folder. The guard lock is held.
+priv fn sweep_system(ctx: CacheContext, prior: Vec<CacheTarget>, authorized: bool, control: SweepControl) -> Vec<SweptTarget>
+    needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let done: Vec<SweptTarget> = []
+    let last: i64 = 0
+    for row in prior { done.push(SweptTarget {}); last = std.num.max(last, row.changed_ns) }
+    if control.cancelled.load(.Relaxed) { return done }
+    if !authorized { for one in mut done { one.reason = NO_ADMIN }; return done }
+    // Change times are compared in whole seconds. Wait until a new change
+    // cannot share a second with a reviewed one.
+    let ready = second_after(last) + 1000000000 - std.sys.Clock.wall().ns
+    if ready > 0 { std.sys.Clock.sleep(std.time.millis(std.num.min(2000, ready / 1000000 + 1))) }
+    let _ = ActivityInfo.refresh()
+    let chosen: Vec<CacheTarget> = []
+    let at: Vec<u64> = []
+    for i in 0..prior.len() {
+        let fresh = review_system(ctx, prior[i].relative)
+        if action_allowed(authorized, fresh.eligible, same_cache(prior[i], fresh)) { chosen.push(fresh); at.push(i) }
+        else { done[i].reason = if fresh.eligible { "changed since the scan" } else { fresh.reason.clone() } }
+    }
+    if chosen.is_empty() || control.cancelled.load(.Relaxed) { return done }
+    let call = ToolCall { program: "/usr/bin/find", args: system_arguments(ctx.place, std.path.parent(chosen[0].relative) ?? "", chosen), admin: true }
+    let run = run_tool(ctx.place, call)
+    let printed: Set<str> = Set.new()
+    for line in run.text.split("\n") { let _ = printed.insert(line.clone()) }
+    for i in 0..chosen.len() {
+        let path = chosen[i].relative
+        let present: Option<bool> = match (try std.sys.Fs.lstat(path)) {
+            .Ok(st) => Option.Some(st.inode == chosen[i].inode && st.dev == chosen[i].device),
+            .Err(e) => if e.kind is .NotFound { Option.Some(false) } else { Option.None },
+        }
+        let end = if present is .Some(here) { system_end(run, printed.contains(path), run.text.contains("unlink($path)"), here) } else { SystemEnd.Uncertain }
+        match end {
+            .Removed => {
+                done[at[i]] = SweptTarget { done: true, touched: true, entries: 1, allocated_bytes: chosen[i].allocated_bytes, logical_bytes: chosen[i].logical_bytes }
+            },
+            .Kept => { done[at[i]].reason = if present == .Some(true) { "macOS refused to remove it" } else { "gone before removal" } },
+            .Uncertain => { done[at[i]].certain = false; done[at[i]].reason = "removal could not be confirmed" },
+        }
+    }
+    done
 }
 
 priv fn sudo_status(scope: SystemScope, args: Vec<str>, shown: bool) -> bool needs { std.sys.Process } {
@@ -139,39 +283,4 @@ priv fn authorize_system(mut ui: Inline, scope: SystemScope, what: str, mut open
     report_state(ui, .Working)
     opened = granted
     granted
-}
-
-priv fn remove_system(scope: SystemScope, group: SystemGroup, state: str, home: str) -> SweepJobResult
-    needs { VolumeInfo, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let result = SweepJobResult { job: group.label.clone(), section: "System", count: group.files.len() }
-    std.sys.Fs.make_dir_all(state)?
-    let _ = std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
-        let rows = activity_records(state)?
-        let batch = std.sys.Clock.wall().ns
-        if !reserve_batch(mut rows, batch, ACTIVITY_LIMIT) { fail std.sys.io(.Invalid, "Activity journal full") }
-        let meta = std.sys.Fs.lstat(group.folder)?
-        let row = ActivityRecord { batch, batch_id: "$batch", original: "System · ${group.folder}", category: "system",
-            device: meta.dev, inode: meta.inode, parent: 0, logical_bytes: group.allocated_bytes,
-            digest: std.hash.fnv1a(std.json.encode(group)), reviewed_entries: result.count, state: "unknown",
-            reason: "Interrupted. Some items may be gone. Never resumed.", before_available_bytes: free_space(home, meta.dev) }
-        for file in group.files { if row.items.len() < 200 { row.items.push(file.path.clone()) } }
-        rows.push(row.clone())
-        persist_activity(state, rows)?
-        let _ = sudo_status(scope, system_arguments(scope, group), false)
-        // Count what is really gone instead of trusting an exit status.
-        for file in group.files {
-            let gone = !std.sys.Fs.exists(file.path)?
-            if gone { result.done += 1; result.allocated_bytes += file.bytes }
-            else { result.skipped.push(SkippedCache { relative: file.path.clone(), reason: "kept by macOS" }) }
-        }
-        row.completed_entries = recorded_prefix(result.done, row.reviewed_entries)
-        row.state = sweep_outcome(true, true, result.done, result.count, false)
-        row.reason = if result.skipped.is_empty() { "" } else { "${result.skipped[0].relative}: ${result.skipped[0].reason}" }
-        row.after_available_bytes = free_space(home, meta.dev)
-        rows[rows.len() - 1] = row
-        result.state = rows[rows.len() - 1].state.clone()
-        persist_activity(state, rows)?
-        true
-    }?
-    result
 }

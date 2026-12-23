@@ -2,6 +2,7 @@
 import json
 import os
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -21,6 +22,7 @@ class Sweep(unittest.TestCase):
         self.home = self.mac.home
         self.state = self.home / "state"
         self.env = self.mac.environment()
+        self.reports = self.mac.root / "Library/Logs/DiagnosticReports"
 
     def cli(self, *args, status=0):
         run = subprocess.run([BINARY, *args], env=self.env, text=True, capture_output=True, timeout=30, cwd=self.home)
@@ -94,8 +96,8 @@ class Sweep(unittest.TestCase):
         report = json.loads(raw)
         self.assertTrue(report["read_only"] and report["complete"])
         self.assertEqual({row["relative"] for row in report["entries"] if row["eligible"]},
-                         {"Library/Caches/com.example.one", "Library/Caches/com.example.two"})
-        self.assertEqual([len(group["files"]) for group in report["system"]], [1, 0, 0])
+                         {"Library/Caches/com.example.one", "Library/Caches/com.example.two", str(self.reports / "app.ips")})
+        self.assertEqual([row["job"] for row in report["entries"] if row["kind"] == "system"], ["system-crash-reports"])
         view = self.open("clean", "--dry-run")
         self.assertEqual(view.finish(), 0)
         self.assertEqual(view.states, ["working", "done"])
@@ -166,6 +168,7 @@ class Sweep(unittest.TestCase):
         self.assertIn("Cleanup interrupted", view.text)
         self.assertEqual(view.states[-1], "idle")
         self.assertEqual(self.journal()[-1]["state"], "partial")
+        self.assertRegex(view.text, r"Removed: .* items?(, \d+ partly)?")
         self.assertGreater(sum(len(files) for _, _, files in os.walk(root)), 0)
         self.assertEqual(list(root.rglob("Drift-review-*")), [])
 
@@ -178,14 +181,18 @@ class Sweep(unittest.TestCase):
         self.assertEqual(self.mac.calls("sudo"), [])
         os.write(view.fd, b"yes\r")
         view.expect("skip: ", b" ")
-        self.assertEqual(view.finish(), 0)
+        self.assertEqual(view.finish(), 2)
         self.assertIn("no administrator access", view.text)
+        self.assertIn("Nothing was removed", view.text)
+        row, = self.journal()
+        self.assertEqual((row["category"], row["state"], row["completed_entries"]), ("system", "skipped", 0))
+        self.assertIn("no administrator access", row["reason"])
         self.assertTrue(report.exists())
         # A wrong password leaves the user's own files as the only scope.
         cache = self.caches()[0]
         view = self.open()
         view.expect(ASK, b"yes\r").expect("skip: ", b"\r").expect("Password:", b"wrong\r")
-        self.assertEqual(view.finish(), 0)
+        self.assertEqual(view.finish(), 2)
         self.assertTrue(report.exists())
         self.assertFalse(cache.exists())
         view = self.open()
@@ -194,6 +201,7 @@ class Sweep(unittest.TestCase):
         self.assertEqual(view.states, ["working", "blocked:kind=permission", "working", "blocked:kind=permission",
                                        "blocked:kind=auth", "working", "done"])
         self.assertFalse(report.exists())
+        self.assertEqual((self.journal()[-1]["state"], self.journal()[-1]["items"]), ("deleted", [str(report)]))
         self.assertTrue(fresh.exists() and live.exists())
         self.assertFalse((self.home / "granted").exists())
         self.assertEqual(self.mac.calls("sudo")[-1], "sudo -k")
@@ -241,6 +249,188 @@ class Sweep(unittest.TestCase):
         self.assertEqual(narrow.finish(), 0)
         self.assertIn("=" * 44 + "\n", narrow.text)
         self.assertNotIn("=" * 45, narrow.text)
+
+    # Every case below reproduces a defect in which one destructive path
+    # skipped a rule that the others obeyed.
+
+    def crash(self, name="app.ips", days=40):
+        return self.mac.file(f"machine/Library/Logs/DiagnosticReports/{name}", 4000, days)
+
+    def exclude(self, view, name):
+        view.expect(ASK, b"e\r").expect("Enter save", b"/" + name.encode() + b"\r")
+        time.sleep(.4)
+        os.write(view.fd, b" ")
+        view.expect("●")
+        os.write(view.fd, b"\r")
+
+    def rules(self, **change):
+        path = self.home / ".config/drift/rules.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        saved = json.loads(path.read_text()) if path.exists() else {"protected": [], "locations": []}
+        path.write_text(json.dumps({**saved, **change}))
+
+    def granted(self, view):
+        view.expect("skip: ", b"\r").expect("Password:", b"ok\r")
+        return view
+
+    def test_excluding_the_only_system_job_ends_the_run(self):
+        report = self.crash()
+        view = Session(self, self.env, BINARY)
+        view.expect("Q Quit", b"\r").expect("System crash reports").expect("needs administrator access")
+        self.exclude(view, "System crash reports")
+        self.assertEqual(view.finish(), 0)
+        self.assertIn("Everything is excluded", view.text)
+        self.assertEqual(json.loads(self.cli("clean", "--exclusions", "--json")), ["system-crash-reports"])
+        self.assertEqual(view.text.count("Permanently remove"), 1)
+        self.assertTrue(report.exists())
+        self.assertEqual(self.mac.calls("sudo"), [])
+        self.assertFalse(self.state.exists())
+
+    def test_excluding_a_system_job_keeps_the_rest_of_the_plan(self):
+        report, other = self.crash(), self.mac.file("machine/private/var/log/old.gz", 4000)
+        caches = self.caches()
+        view = self.open()
+        self.exclude(view, "System crash reports")
+        view.expect("Permanently remove 3 items").expect(ASK, b"yes\r")
+        self.assertEqual(self.granted(view).finish(), 0)
+        self.assertTrue(report.exists())
+        self.assertFalse(other.exists() or any(path.exists() for path in caches))
+        self.assertFalse(any("-inum" in call and "app.ips" in call for call in self.mac.calls("sudo")))
+        self.assertEqual({row["original"] for row in self.journal()}, {"System · rotated-system-logs", "User essentials · user-app-cache"})
+
+    def test_rules_changed_while_waiting_reach_system_files(self):
+        report, log = self.crash(), self.mac.file("machine/private/var/log/old.gz", 4000)
+        view = self.open()
+        view.expect(ASK)
+        self.cli("protect", self.reports)
+        os.write(view.fd, b"yes\r")
+        view.expect("skip: ", b"\r").expect("Password:")
+        self.rules(excluded=["rotated-system-logs"])
+        os.write(view.fd, b"ok\r")
+        self.assertEqual(view.finish(), 2)
+        self.assertTrue(report.exists() and log.exists())
+        self.assertEqual({row["state"] for row in self.journal()}, {"failed"})
+        self.assertIn("protected", view.text)
+        self.assertIn("excluded by you", view.text)
+        self.assertFalse(any("find" in call for call in self.mac.calls("sudo")))
+        self.assertFalse(any(row["eligible"] for row in json.loads(self.cli("clean", "--json"))["entries"]))
+
+    def test_system_files_are_bound_to_their_reviewed_identity(self):
+        names = ["renamed.ips", "touched.ips", "replaced.ips", "linked.ips", "missing.ips", "held.ips", "odd[1]*?.ips", "plain.ips"]
+        path = {name: self.crash(name) for name in names}
+        bystander = self.crash("odd1xy.txt")
+        view = self.open()
+        view.expect(ASK)
+        path["renamed.ips"].rename(self.reports / "other.ips")
+        self.mac.age(path["touched.ips"], 50)
+        path["replaced.ips"].unlink()
+        self.crash("replaced.ips")
+        os.link(path["linked.ips"], self.home / "second-name")
+        path["missing.ips"].unlink()
+        with path["held.ips"].open("rb"):
+            os.write(view.fd, b"yes\r")
+            self.assertEqual(self.granted(view).finish(), 2)
+        self.assertEqual({item.name for item in self.reports.iterdir()},
+                         {"other.ips", "touched.ips", "replaced.ips", "linked.ips", "held.ips", bystander.name})
+        self.assertRegex(view.text, r"Removed: .* · 2 items")
+        self.assertIn("Kept: 6 items", view.text)
+        row = self.journal()[-1]
+        self.assertEqual((row["state"], row["completed_entries"], row["reviewed_entries"]), ("partial", 2, 8))
+
+    def test_only_a_confirmed_system_removal_is_counted(self):
+        report = self.crash()
+        find = self.mac.root / "usr/bin/find"
+        # Prints the name like the real tool after a failed unlink.
+        self.mac.tool("usr/bin/find", f'echo "find: -delete: unlink({report}): Operation not permitted" >&2; echo "{report}"')
+        view = self.open()
+        view.expect(ASK, b"yes\r")
+        self.assertEqual(self.granted(view).finish(), 2)
+        self.assertIn("macOS refused to remove it", view.text)
+        self.assertEqual(self.journal()[-1]["state"], "failed")
+        # Removes the file and ends before it could say so.
+        self.mac.tool("usr/bin/find", f'rm "{report}"; kill -9 $$')
+        caches = self.caches()
+        view = self.open()
+        view.expect(ASK, b"yes\r")
+        self.assertEqual(self.granted(view).finish(), 1)
+        self.assertEqual(view.states[-1], "error")
+        self.assertIn("could not be confirmed", view.text)
+        self.assertRegex(view.text, r"Removed: .* · 0 items")
+        self.assertIn("Not started: 2 items", view.text)
+        self.assertEqual([row["state"] for row in self.journal()[-2:]], ["unknown", "not attempted"])
+        self.assertTrue(all(path.exists() for path in caches))
+        self.assertTrue(find.exists())
+
+    def test_incomplete_checks_are_never_called_clean(self):
+        self.assertIn("Already clean", self.cli("clean", "--dry-run"))
+        self.crash()
+        self.reports.chmod(0)
+        self.addCleanup(self.reports.chmod, 0o755)
+        text = self.cli("clean", "--dry-run", status=2)
+        self.assertIn("no permission", text)
+        self.assertIn("Check incomplete", text)
+        self.assertNotIn("Already clean", text)
+        report = json.loads(self.cli("clean", "--json", status=2))
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["skipped"], [str(self.reports)])
+        self.reports.chmod(0o755)
+        for number in range(501):
+            self.crash(f"{number}.ips")
+        report = json.loads(self.cli("clean", "--json", status=2))
+        self.assertFalse(report["complete"])
+        self.assertEqual(sum(row["eligible"] for row in report["entries"]), 500)
+        self.assertIn("more files than one run reviews", self.cli("clean", "--dry-run", status=2))
+
+    def test_personal_app_data_is_never_a_target(self):
+        for path in ("HTTPStorages/com.example.app.binarycookies", "HTTPStorages/com.example.app/httpstorages.sqlite",
+                     "WebKit/com.example.app/WebsiteData/LocalStorage/store.db", "Caches/com.spotify.client/Data/song", "Caches/com.spotify.client/other",
+                     *(f"Group Containers/{name}/Library/Caches/item/data" for name in
+                       ("2BUA8C4S2C.com.1password", "W5364U7YZB.group.io.tailscale.ipn.macos", "group.com.docker", "group.com.apple.notes", "group.com.example.app"))):
+            self.mac.file(f"Library/{path}", 9000, 400)
+        self.assertEqual([row for row in json.loads(self.cli("clean", "--json"))["entries"] if row["eligible"]], [])
+
+    def test_a_file_opened_after_removal_began_is_kept(self):
+        paths = [self.mac.file(f"Library/Caches/com.example.app{number:02}/{item}", 100) for number in range(60) for item in range(40)]
+        view = self.open()
+        view.expect(ASK, b"yes\r")
+        deadline = time.monotonic() + 10
+        while all(path.exists() for path in paths[::40]) and time.monotonic() < deadline:
+            pass
+        alive = [path for path in paths if path.exists() and path.name == "39"]
+        with alive[-1].open("rb") as held:
+            self.assertEqual(view.finish(), 2)
+            self.assertTrue(alive[-1].exists())
+            self.assertEqual(len(held.read()), 100)
+        self.assertIn("in use", view.text)
+        self.assertEqual(self.journal()[-1]["state"], "partial")
+
+    def test_locked_and_half_removed_folders_are_reported(self):
+        locked = self.mac.file("Library/Caches/com.example.locked/b", 9000)
+        beside = self.mac.file("Library/Caches/com.example.locked/a", 9000)
+        os.chflags(locked, stat.UF_IMMUTABLE)
+        self.addCleanup(lambda: locked.exists() and os.chflags(locked, 0))
+        self.assertFalse(any(row["eligible"] for row in json.loads(self.cli("clean", "--json"))["entries"]))
+        self.assertTrue(beside.exists())
+        # An access rule is invisible to the review, so its unlink fails late.
+        first, last = (self.mac.file(f"Library/Caches/com.example.rule/{name}", 9000) for name in ("a", "b"))
+        subprocess.run(["/bin/chmod", "+a", "everyone deny delete", last], check=True)
+        self.addCleanup(subprocess.run, ["/bin/chmod", "-N", last])
+        view = self.open()
+        view.expect(ASK, b"yes\r")
+        self.assertEqual(view.finish(), 2)
+        self.assertTrue(last.exists())
+        self.assertFalse(first.exists())
+        self.assertRegex(view.text, r"Removed: .* · 0 items, 1 partly")
+        self.assertNotIn("Kept:", view.text)
+        self.assertEqual(self.journal()[-1]["state"], "partial")
+
+    def test_a_process_without_descriptors_does_not_block_the_check(self):
+        self.caches()
+        child = subprocess.Popen(["/usr/bin/python3", "-c", "import os,time\nos.closerange(0,256)\ntime.sleep(30)"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        time.sleep(.5)
+        self.assertEqual(sum(row["eligible"] for row in json.loads(self.cli("clean", "--json"))["entries"]), 2)
 
 
 if __name__ == "__main__":

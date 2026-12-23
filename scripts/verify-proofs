@@ -50,6 +50,8 @@ REQUIRED = {
     "drift.exhaustive sweep plans reject overlaps unfit rows and stale phrases",
     "drift.exhaustive maintenance needs consent the same check and an observed result",
     "drift.exhaustive sweep records agree when locations finish in any order",
+    "drift.exhaustive system removals need a finished run that names the missing file",
+    "drift.exhaustive commits on real files obey consent access expiry rules and identity",
 }
 
 

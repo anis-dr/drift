@@ -32,6 +32,9 @@ priv fn preferences() -> Preferences needs { std.sys.Fs, std.sys.Env } fails { s
     read_preferences("${settings_dir()?}/rules.json")?
 }
 
+// A job name, a location under home, or one system file.
+priv fn exclusion_rule(rule: str) -> bool { safe_relative(rule) || system_path(rule) }
+
 priv fn read_preferences(file: str) -> Preferences needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(file)? { return Preferences {} }
     let data = std.sys.Fs.read_regular_bounded_nofollow(file, 2097152)?
@@ -41,7 +44,7 @@ priv fn read_preferences(file: str) -> Preferences needs { std.sys.Fs } fails { 
             if !entry.path.starts_with("/") || entry.inode == 0 { fail std.sys.io(.Invalid, file) }
         }
     }
-    for rule in prefs.excluded { if !safe_relative(rule) { fail std.sys.io(.Invalid, file) } }
+    for rule in prefs.excluded { if !exclusion_rule(rule) { fail std.sys.io(.Invalid, file) } }
     prefs
 }
 
