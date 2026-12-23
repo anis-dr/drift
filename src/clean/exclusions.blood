@@ -1,0 +1,110 @@
+namespace drift
+
+priv struct ExclusionRow {
+    key: str
+    label: str
+    note: str = ""
+    nested: bool = false
+}
+
+// Found locations first, then every other job, then saved rules that no
+// longer match anything. Nothing saved can disappear from this list.
+priv fn exclusion_rows(ctx: CacheContext, reports: Vec<JobReport>, saved: Vec<str>) -> Vec<ExclusionRow> {
+    let rows: Vec<ExclusionRow> = []
+    let shown: Set<str> = Set.new()
+    for report in reports {
+        if report.ready.is_empty() { continue }
+        let item = ctx.jobs[report.index]
+        let _ = shown.insert(job_id(item))
+        rows.push(ExclusionRow { key: job_id(item), label: item.label.clone(), note: compact(total_allocated(report.ready)) })
+        for row in report.ready {
+            let _ = shown.insert(row.relative.clone())
+            rows.push(ExclusionRow { key: row.relative.clone(), label: "~/${visible(row.relative)}", note: compact(row.allocated_bytes), nested: true })
+        }
+    }
+    for item in ctx.jobs {
+        if shown.insert(job_id(item)) { rows.push(ExclusionRow { key: job_id(item), label: item.label.clone(), note: item.section.clone() }) }
+    }
+    for group in system_groups(SystemScope { available: true }) {
+        if shown.insert(system_id(group)) { rows.push(ExclusionRow { key: system_id(group), label: group.label.clone(), note: "System" }) }
+    }
+    for rule in saved { if shown.insert(rule.clone()) { rows.push(ExclusionRow { key: rule.clone(), label: "~/${visible(rule)}", note: "Saved" }) } }
+    rows
+}
+
+priv fn save_exclusions(rules: Vec<str>) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+        let prefs = preferences()?
+        prefs.excluded = rules.clone()
+        for rule in rules { if !safe_relative(rule) { fail std.sys.io(.Invalid, rule) } }
+        let body = std.json.encode(prefs)
+        if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
+        std.sys.Fs.write_durable("${settings_dir()?}/rules.json", body, .Stable)?
+        true
+    }?
+}
+
+// Space changes one row, Enter saves, Escape leaves the saved list as it was.
+priv fn edit_exclusions(ctx: CacheContext, reports: Vec<JobReport>) -> Vec<str>
+    needs { SearchText, std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    let saved = preferences()?.excluded
+    let marked = saved.clone()
+    let rows = exclusion_rows(ctx, reports, saved)
+    let cursor: u64 = 0
+    let query = ""
+    let typing = false
+    let keep = false
+    with_terminal() { mut host, mut out =>
+        loop {
+            let shown: Vec<u64> = []
+            for i in 0..rows.len() { if search_match(rows[i].label, query) { shown.push(i) } }
+            if cursor >= shown.len() { cursor = if shown.is_empty() { 0 } else { shown.len() - 1 } }
+            begin_page(mut out)
+            let w = std.num.min(100, out.screen.cols.to_u64())
+            let h = out.screen.rows.to_u64()
+            if w < 36 || h < 9 { put(mut out, "Enlarge terminal · Esc back") }
+            else {
+                tint(mut out, .Mint, "Exclusions")
+                tint(mut out, .Dim, "   ${marked.len()} kept by Clean")
+                newline(mut out)
+                tint(mut out, .Blue, if typing || !query.is_empty() { "/${visible(query)}" } else { "" })
+                newline(mut out)
+                let room = h - 5
+                let top = if cursor < room { 0 } else { cursor + 1 - room }
+                for i in top..std.num.min(top + room, shown.len()) {
+                    let row = rows[shown[i]]
+                    let on = marked.contains(row.key)
+                    tint(mut out, .Mint, if i == cursor { "➤ " } else { "  " })
+                    tint(mut out, if on { .Mint } else { .Dim }, if on { "● " } else { "○ " })
+                    if row.nested { put(mut out, "  ") }
+                    let lead: u64 = if row.nested { 6 } else { 4 }
+                    tint(mut out, if i == cursor { .Mint } else if row.nested { .Plain } else { .Bold }, fit(row.label, w - lead - 22))
+                    tint(mut out, .Dim, "  ${row.note}")
+                    newline(mut out)
+                }
+                out.x = 0
+                out.y = h - 1
+                tint(mut out, .Dim, if w >= 60 { "↑↓ move  |  Space keep  |  / Filter  |  Enter save  |  Esc back" } else { "↑↓ Space keep Enter save Esc back" })
+            }
+            present(mut host, mut out)?
+            let .Some(key) = next_key(mut host, mut out, typing) else { continue }
+            if key == CANCEL_KEY { break }
+            if typing {
+                if key == '\r' || key == 27 { typing = false; if key == 27 { query = "" } } else { edit_search(mut query, key) }
+                continue
+            }
+            if key == 27 || key == 'q' { break }
+            if key == '\r' { keep = true; break }
+            if key == '/' { typing = true }
+            if key == 'k' && cursor > 0 { cursor -= 1 }
+            if key == 'j' && cursor + 1 < shown.len() { cursor += 1 }
+            if key == ' ' && !shown.is_empty() {
+                let rule = rows[shown[cursor]].key.clone()
+                if marked.contains(rule) { marked.retain { item => item != rule } } else { marked.push(rule) }
+            }
+        }
+    }?
+    if !keep { return saved }
+    save_exclusions(marked)?
+    marked
+}

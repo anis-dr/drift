@@ -1,6 +1,6 @@
 namespace drift
 
-priv extern service VolumeInfo {
+priv shareable extern service VolumeInfo {
     fn system(mut values: [u64]) -> i32 = "drift_system_reading"
     fn read(root: [u8], mut values: [u64]) -> i32 = "drift_volume"
 }

@@ -1,0 +1,161 @@
+namespace drift
+
+// Maintenance runs write to the main screen, so the result stays in
+// scrollback. Only the last line is ever redrawn.
+priv extern service TtySession {
+    fn begin(reporting: i32) -> i32 = "drift_tty_begin"
+    fn quiet(on: i32) -> i32 = "drift_tty_quiet"
+    fn end() -> i32 = "drift_tty_end"
+    fn stopped() -> i32 = "drift_tty_stopped"
+    fn flush() -> i32 = "drift_tty_flush"
+    fn columns() -> i32 = "drift_tty_columns"
+    fn key(wait_ms: i32) -> i32 = "drift_tty_key"
+}
+
+priv struct Inline {
+    tty: bool
+    color: bool
+    section: str = ""
+    pending: bool = false
+    live: bool = false
+    frame: u64 = 0
+}
+
+@derive(Copy)
+priv enum Hue { Plain, Bold, Purple, Blue, Green, Yellow, Red, Gray }
+
+priv fn escape(code: str) -> str {
+    let text = ""
+    std.text.push_char(mut text, std.text.Char(27))
+    text.push(code)
+    text
+}
+
+priv fn hue(ui: Inline, ink: Hue, text: str) -> str {
+    let code = match ink { .Plain => "", .Bold => "1", .Purple => "1;35", .Blue => "34", .Green => "32", .Yellow => "33", .Red => "31", .Gray => "90" }
+    if !ui.color || code.is_empty() || text.is_empty() { return text.clone() }
+    "${escape("[${code}m")}$text${escape("[0m")}"
+}
+
+// Decimal units, as Finder shows them.
+priv fn compact(bytes: i64) -> str {
+    let n = bytes.unsigned_abs()
+    if n < 1000 { return "${n}B" }
+    if n < 1000000 { return "${(n + 500) / 1000}KB" }
+    let (scale, unit): (u64, str) = if n < 1000000000 { (1000000, "MB") } else if n < 1000000000000 { (1000000000, "GB") } else { (1000000000000, "TB") }
+    if unit == "MB" {
+        let tenths = n / (scale / 10)
+        return "${tenths / 10}.${tenths % 10}MB"
+    }
+    let part = n / (scale / 100)
+    "${part / 100}.${part / 10 % 10}${part % 10}$unit"
+}
+
+priv fn size_text(ui: Inline, bytes: i64) -> str {
+    hue(ui, if bytes >= 1000000000 { .Red } else if bytes >= 1000000 { .Yellow } else if bytes >= 1000 { .Green } else { .Gray }, compact(bytes))
+}
+
+priv fn plural(n: u64, one: str, many: str) -> str { "$n ${if n == 1 { one } else { many }}" }
+
+@derive(Copy)
+priv enum ProgramState { Idle, Working, Permission, Auth, Done, Failed }
+
+// Program status for terminals that show what a pane is doing. Each report
+// replaces the last. Terminals without support ignore the sequence.
+priv fn status_sequence(state: ProgramState) -> str {
+    let body = match state {
+        .Idle => "state=idle", .Working => "state=working", .Permission => "state=blocked:kind=permission",
+        .Auth => "state=blocked:kind=auth", .Done => "state=done", .Failed => "state=error",
+    }
+    "${escape("]7501;$body:app=drift")}${escape("\\")}"
+}
+
+priv fn report_state(ui: Inline, state: ProgramState) needs { std.sys.Stdio } {
+    if ui.tty { let _ = try std.sys.Stdio.write_out(status_sequence(state)) }
+}
+
+priv fn open_inline() -> Inline needs { TtySession, std.sys.Env, std.sys.Stdio } {
+    let tty = interactive() && TtySession.begin(1) == 1
+    let ui = Inline { tty, color: tty && std.sys.Env.var("NO_COLOR").is_none() }
+    report_state(ui, .Working)
+    if tty { let _ = TtySession.quiet(1) }
+    ui
+}
+
+// The last status is written before the terminal is handed back, so a shell
+// prompt never follows a pane that still says it is working.
+priv fn close_inline(mut ui: Inline, state: ProgramState) -> i32 needs { TtySession, std.sys.Stdio } {
+    if ui.live { let _ = try std.sys.Stdio.write_out("\r${escape("[2K")}"); ui.live = false }
+    report_state(ui, state)
+    TtySession.end()
+}
+
+priv fn say(mut ui: Inline, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let lead = if ui.live { "\r${escape("[2K")}" } else { "" }
+    ui.live = false
+    std.sys.Stdio.write_out("$lead$text\n")?
+}
+
+// A section heading waits for its first row, so empty sections take no space.
+priv fn begin_section(mut ui: Inline, name: str) {
+    if ui.section == name { return }
+    ui.section = name.clone()
+    ui.pending = true
+}
+
+priv fn row_line(mut ui: Inline, ink: Hue, icon: str, label: str, note: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if ui.pending {
+        ui.pending = false
+        say(mut ui, "")?
+        say(mut ui, hue(ui, .Purple, "➤ ${ui.section}"))?
+    }
+    let tail = if note.is_empty() { "" } else { " ${hue(ui, .Gray, "·")} $note" }
+    say(mut ui, "  ${hue(ui, ink, icon)} $label$tail")?
+}
+
+priv fn spinner_line(mut ui: Inline, text: str) needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
+    if !ui.tty { return }
+    let frames: Vec<str> = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    ui.frame = (ui.frame + 1) % frames.len()
+    let columns = TtySession.columns()
+    let room = if columns >= 24 { columns.to_u64() - 6 } else { 40 }
+    let shown = if std.text.str_width(text) > room { fit(text, room) } else { text.clone() }
+    std.sys.Stdio.write_out("\r${escape("[2K")}  ${hue(ui, .Blue, frames[ui.frame])} $shown")?
+    ui.live = true
+}
+
+priv fn summary_block(mut ui: Inline, title: str, ink: Hue, lines: Vec<str>) needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
+    let columns = TtySession.columns()
+    let rule = std.text.repeat("=", if ui.tty && columns > 0 { std.num.min(70, columns.to_u64()) } else { 70 })
+    say(mut ui, "")?
+    say(mut ui, rule)?
+    say(mut ui, hue(ui, ink, title))?
+    for line in lines { say(mut ui, line)? }
+    say(mut ui, rule)?
+}
+
+// A short typed reply with its own echo. Input typed before the question was
+// drawn is dropped. Escape, a signal or end of input gives no reply.
+priv fn ask_line(mut ui: Inline, prompt: str) -> Option<str> needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
+    if !ui.tty { return .None }
+    let _ = TtySession.flush()
+    std.sys.Stdio.write_out("${if ui.live { "\r${escape("[2K")}" } else { "" }}$prompt${escape("[?25h")}")?
+    ui.live = false
+    let reply = ""
+    let result: Option<str> = .None
+    loop {
+        let key = TtySession.key(200)
+        if TtySession.stopped() != 0 || key == -2 || key == 27 || key == 3 || key == 4 { break }
+        if key == 13 || key == 10 { result = .Some(reply.clone()); break }
+        if (key == 127 || key == 8) && !reply.is_empty() {
+            reply = reply[0..reply.len() - 1].clone()
+            std.sys.Stdio.write_out("${std.text.from_utf8_slice([8u8, 32u8, 8u8]) ?? ""}")?
+        }
+        if key >= 32 && key < 127 && reply.len() < 32 {
+            std.text.push_char(mut reply, std.text.Char(key.to_u32()))
+            std.sys.Stdio.write_out(reply[reply.len() - 1..reply.len()])?
+        }
+    }
+    std.sys.Stdio.write_out("${escape("[?25l")}\n")?
+    result
+}

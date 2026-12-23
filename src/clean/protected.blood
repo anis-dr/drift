@@ -1,0 +1,54 @@
+namespace drift
+
+// Names that no broad job may touch, compared without case. These caches are
+// downloads that are expensive or impossible to repeat, credentials, live
+// network configuration, or files that security software watches.
+priv fn protected_names() -> Vec<(str, Vec<str>)> {
+    [
+        ("Test browsers", ["ms-playwright*", "camoufox*", "cypress*", "puppeteer*"]),
+        ("AI models", ["*ollama*", "llama.cpp", "huggingface*", "*lmstudio*", "lm studio", "torch", "buzz"]),
+        ("Environments", ["uv", "renv", "org.r-project.r", "virtualenvs*", "dlx*", "tealdeer", "kitty", "deno", "coursier"]),
+        ("JetBrains", ["jetbrains*", "com.jetbrains.*"]),
+        ("Password managers", ["*1password*", "*agilebits*", "*lastpass*", "*dashlane*", "*bitwarden*", "*keepass*", "*authy*", "*yubico*", "*enpass*"]),
+        ("VPN and proxies", ["*clash*", "*surge*", "*mihomo*", "*openvpn*", "*shadowsocks*", "*v2ray*", "*v2box*", "*nekoray*",
+            "*sing-box*", "*hiddify*", "*quantumult*", "*tailscale*", "*zerotier*", "*wireguard*", "*amnezia*", "*nordvpn*",
+            "*expressvpn*", "*protonvpn*", "*surfshark*", "*windscribe*", "*mullvad*", "*1dot1dot1dot1*"]),
+        ("Security software", ["com.crowdstrike.*", "com.sentinelone.*", "com.sentinel-labs.*", "com.eset.*", "com.jamf*",
+            "com.paloaltonetworks.*", "com.cisco.*", "com.alibaba.security.*", "com.microsoft.wdav*", "com.malwarebytes.*", "com.objective-see.*"]),
+        ("Input methods", ["*inputmethod*", "im.rime.*", "*.ime"]),
+        ("Containers and machines", ["*docker*", "*orbstack*", "com.apple.containermanagerd"]),
+        ("Backups", ["*mobilesync*", "*timemachine*", "*backup*"]),
+        ("Drift", ["drift*"]),
+        // Named jobs list the Apple caches that are known to be rebuilt.
+        ("macOS", ["com.apple.*", "cloudkit*", "familycircle", "askpermission*", "passkit", "group.com.apple.*", "metadata", "identitycaches"]),
+    ]
+}
+
+priv fn protected_name(name: str) -> str {
+    let lower = std.text.ascii_lower_str(name)
+    for (label, patterns) in protected_names() {
+        for pattern in patterns { if glob(pattern, lower) { return label.clone() } }
+    }
+    ""
+}
+
+// A named job states its exact location, so only a broad match needs the list.
+priv fn protected_cache(item: CleanJob, relative: str) -> str {
+    if !general(item) && !item.leftover { return "" }
+    for part in relative.split("/") {
+        if part == "Library" || part == "Caches" { continue }
+        let reason = protected_name(part)
+        if !reason.is_empty() { return reason }
+    }
+    ""
+}
+
+// Checked against every descendant. A folder with one of these is refused as
+// a whole instead of being removed around it.
+priv fn cache_forbidden(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    visible(name) != name || docker_disk(lower) || lower.starts_with("drift-review-") || lower == ".git" || lower == ".ssh" ||
+        lower == ".gnupg" || lower == "keychains" || lower == ".env" || lower.starts_with(".env.") || lower.ends_with(".keychain-db") ||
+        lower.ends_with(".p12") || lower.ends_with(".pem") || lower.ends_with(".key") || lower.ends_with(".sparseimage") ||
+        lower.ends_with(".app") || lower.ends_with(".xcarchive") || managed_collection("/$lower/").is_some()
+}

@@ -1,0 +1,264 @@
+namespace drift
+
+// Every location Clean may remove is written here. A pattern is relative to
+// the home directory, * stands for part of one visible name, and the matched
+// path itself is the item. Nothing outside this list can become a target.
+priv struct CleanJob {
+    section: str
+    label: str
+    // The process or bundle that must not be running. "*" means the name that
+    // the first wildcard matched, such as a container or cache identifier.
+    owner: str = ""
+    days: i64 = 0
+    leftover: bool = false
+    paths: Vec<str>
+}
+
+priv fn job(section: str, label: str, owner: str, days: i64, paths: Vec<str>) -> CleanJob {
+    CleanJob { section: section.clone(), label: label.clone(), owner: owner.clone(), days, paths: paths.clone() }
+}
+
+// Stable across releases, so a saved exclusion keeps its meaning.
+priv fn job_id(item: CleanJob) -> str { std.text.ascii_lower_str(item.label).replace(" ", "-") }
+
+priv fn each(base: str, names: Vec<str>) -> Vec<str> {
+    let paths: Vec<str> = []
+    for name in names { paths.push("$base/$name/*") }
+    paths
+}
+
+priv fn with_paths(first: Vec<str>, more: Vec<str>) -> Vec<str> {
+    let all = first.clone()
+    for path in more { all.push(path.clone()) }
+    all
+}
+
+priv const SUPPORT: str = "Library/Application Support"
+priv const CACHES: str = "Library/Caches"
+
+// Rebuilt by the engine. Cookies, history, passwords, local storage, service
+// workers and offline databases sit beside these folders and are not listed.
+priv fn chromium(label: str, owner: str, support: str, caches: Vec<str>) -> CleanJob {
+    let profile: Vec<str> = ["Cache", "Code Cache", "GPUCache", "DawnCache", "GraphiteDawnCache", "DawnGraphiteCache",
+        "DawnWebGPUCache", "GrShaderCache", "Application Cache"]
+    let shared: Vec<str> = ["GrShaderCache", "GraphiteDawnCache", "ShaderCache", "GPUPersistentCache",
+        "component_crx_cache", "extensions_crx_cache", "Crashpad/completed"]
+    let paths = with_paths(each("$SUPPORT/$support/*", profile), each("$SUPPORT/$support", shared))
+    for base in caches {
+        paths.push("$CACHES/$base/*/Cache/*")
+        paths.push("$CACHES/$base/*/Code Cache/*")
+    }
+    job("Browsers", label, owner, 0, paths)
+}
+
+priv fn electron_folders() -> Vec<str> {
+    ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache",
+     "CachedData", "CachedExtensionVSIXs", "Crashpad/completed", "logs"]
+}
+
+priv fn electron(section: str, label: str, owner: str, support: str, more: Vec<str>) -> CleanJob {
+    job(section, label, owner, 0, with_paths(each("$SUPPORT/$support", electron_folders()), more))
+}
+
+priv fn clean_jobs() -> Vec<CleanJob> {
+    let user = "User essentials"
+    let apple = "App caches"
+    let web = "Browsers"
+    let office = "Cloud & Office"
+    let dev = "Developer tools"
+    let apps = "Apps & utilities"
+    let machines = "Virtualization"
+    let box = "Library/Containers"
+    [
+        job(user, "User app cache", "*", 0, ["$CACHES/*"]),
+        job(user, "User app logs", "*", 7, ["Library/Logs/*"]),
+        job(user, "Crash reports", "", 7, ["Library/Logs/DiagnosticReports/*", "$SUPPORT/CrashReporter/*.crash"]),
+
+        job(apple, "Saved app states", "*", 30, ["Library/Saved Application State/*.savedState"]),
+        job(apple, "Sandboxed app cache", "*", 0, ["$box/*/Data/Library/Caches/*"]),
+        job(apple, "Sandboxed app temporary files", "*", 1, ["$box/*/Data/tmp/*"]),
+        job(apple, "Sandboxed app logs", "*", 7, ["$box/*/Data/Library/Logs/*"]),
+        job(apple, "Shared container cache", "", 1, ["Library/Group Containers/*/Library/Caches/*"]),
+        job(apple, "Apple services cache", "", 0, each(CACHES, ["GeoServices", "com.apple.AppleMediaServices",
+            "com.apple.helpd", "com.apple.parsecd", "com.apple.python", "com.apple.duetexpertd"])),
+        job(apple, "Media analysis cache", "", 1, ["$box/com.apple.mediaanalysisd/Data/Library/Caches/*",
+            "$box/com.apple.mediaanalysisd/Data/tmp/*"]),
+        job(apple, "App Store cache", "App Store", 0, ["$box/com.apple.AppStore/Data/Library/Caches/*"]),
+        job(apple, "Apple Music cache", "Music", 0, ["$CACHES/com.apple.Music/*", "$box/com.apple.AMPArtworkAgent/Data/Library/Caches/*"]),
+        job(apple, "Apple TV cache", "TV", 0, ["$CACHES/com.apple.TV/*"]),
+        job(apple, "Podcasts cache", "Podcasts", 1, ["$CACHES/com.apple.podcasts/*", "$box/com.apple.podcasts/Data/tmp/*"]),
+        job(apple, "Messages preview cache", "Messages", 0, ["Library/Messages/Caches/Previews/Attachments/*",
+            "Library/Messages/Caches/Previews/StickerCache/*"]),
+
+        job(web, "Safari cache", "Safari", 0, ["$CACHES/com.apple.Safari/*", "$box/com.apple.Safari/Data/Library/Caches/*"]),
+        chromium("Chrome cache", "Google Chrome", "Google/Chrome", ["Google/Chrome"]),
+        chromium("Chromium cache", "Chromium", "Chromium", ["Chromium"]),
+        chromium("Edge cache", "Microsoft Edge", "Microsoft Edge", ["Microsoft Edge"]),
+        chromium("Arc cache", "Arc", "Arc/User Data", ["Arc/User Data"]),
+        chromium("Dia cache", "Dia", "Dia/User Data", ["Dia/User Data"]),
+        chromium("Brave cache", "Brave Browser", "BraveSoftware/Brave-Browser", ["BraveSoftware/Brave-Browser"]),
+        chromium("Vivaldi cache", "Vivaldi", "Vivaldi", ["Vivaldi"]),
+        chromium("Helium cache", "Helium", "net.imput.helium", ["net.imput.helium"]),
+        chromium("Comet cache", "Comet", "Comet", ["Comet"]),
+        chromium("Yandex cache", "Yandex", "Yandex/YandexBrowser", ["Yandex/YandexBrowser"]),
+        chromium("BrowserOS cache", "BrowserOS", "BrowserOS", ["BrowserOS"]),
+        chromium("QQ Browser cache", "QQBrowser", "QQBrowser3", []),
+        job(web, "Opera cache", "Opera", 0, with_paths(each("$SUPPORT/com.operasoftware.Opera", ["GPUCache", "ShaderCache",
+            "GrShaderCache", "DawnCache", "Code Cache"]), ["$CACHES/com.operasoftware.Opera/*"])),
+        job(web, "Firefox cache", "firefox", 0, ["$CACHES/Firefox/Profiles/*/cache2/*", "$CACHES/Firefox/Profiles/*/startupCache/*",
+            "$CACHES/Firefox/Profiles/*/thumbnails/*"]),
+        job(web, "Zen cache", "zen", 0, ["$CACHES/zen/Profiles/*/cache2/*", "$CACHES/zen/Profiles/*/startupCache/*"]),
+        job(web, "Orion cache", "Orion", 0, ["$CACHES/com.kagi.kagimacOS/*"]),
+        job(web, "Google updater cache", "", 1, ["$SUPPORT/Google/GoogleUpdater/crx_cache/*", "$SUPPORT/Google/GoogleUpdater/*.old"]),
+
+        job(office, "Word cache", "Microsoft Word", 0, each("$box/com.microsoft.Word/Data", ["Library/Caches", "Library/Logs", "tmp"])),
+        job(office, "Excel cache", "Microsoft Excel", 0, each("$box/com.microsoft.Excel/Data", ["Library/Caches", "Library/Logs", "tmp"])),
+        job(office, "PowerPoint cache", "Microsoft PowerPoint", 0, each("$box/com.microsoft.Powerpoint/Data", ["Library/Caches", "Library/Logs", "tmp"])),
+        job(office, "Outlook cache", "Microsoft Outlook", 0, ["$CACHES/com.microsoft.Outlook/*"]),
+        job(office, "Dropbox cache", "Dropbox", 0, ["$CACHES/com.getdropbox.dropbox/*"]),
+        job(office, "Box cache", "Box", 0, ["$CACHES/com.box.desktop/*"]),
+
+        job(dev, "npm cache", "npm", 0, each(".npm", ["_cacache", "_logs", "_npx", "_prebuilds"])),
+        job(dev, "Yarn cache", "yarn", 0, ["$CACHES/Yarn/*"]),
+        job(dev, "pnpm metadata cache", "pnpm", 0, ["$CACHES/pnpm/metadata*/*"]),
+        job(dev, "Bun cache", "bun", 0, [".bun/install/cache/*"]),
+        job(dev, "Corepack cache", "", 0, [".cache/node/corepack/*"]),
+        job(dev, "Node build cache", "", 0, with_paths([".node-gyp/*", "$CACHES/node-gyp/*", "$CACHES/electron/*", "$CACHES/typescript/*",
+            ".turbo/cache/*", ".vite/cache/*", ".parcel-cache/*"], each(".cache", ["node-gyp", "electron", "typescript",
+            "vite", "webpack", "eslint", "prettier", "prisma"]))),
+        job(dev, "pip cache", "pip", 0, ["$CACHES/pip/*", ".cache/pip/*"]),
+        job(dev, "Poetry cache", "poetry", 0, ["$CACHES/pypoetry/artifacts/*", "$CACHES/pypoetry/cache/*", ".cache/poetry/*"]),
+        job(dev, "Python tool cache", "", 0, with_paths([".pyenv/cache/*", ".pytest_cache/*"], each(".cache", ["ruff", "mypy", "pre-commit"]))),
+        job(dev, "Go build cache", "go", 0, ["$CACHES/go-build/*"]),
+        job(dev, "Cargo download cache", "cargo", 0, [".cargo/registry/cache/*", ".rustup/downloads/*"]),
+        job(dev, "Ruby cache", "", 0, [".gem/ruby/*/cache/*.gem", ".gem/specs/*", ".bundle/cache/*", ".rbenv/cache/*"]),
+        job(dev, "PHP Composer cache", "", 0, [".composer/cache/*", "$CACHES/composer/*"]),
+        job(dev, "Homebrew downloads", "brew", 1, ["$CACHES/Homebrew/downloads/*", "Library/Logs/Homebrew/*"]),
+        job(dev, "CocoaPods cache", "pod", 0, ["$CACHES/CocoaPods/*"]),
+        job(dev, "Swift package cache", "swift-package", 0, ["$CACHES/org.swift.swiftpm/*", ".cache/swift-package-manager/*"]),
+        job(dev, "Xcode derived data", "Xcode", 0, ["Library/Developer/Xcode/DerivedData/*"]),
+        job(dev, "Xcode documentation cache", "Xcode", 0, ["Library/Developer/Xcode/DocumentationCache/*", "$CACHES/com.apple.dt.Xcode/*"]),
+        job(dev, "Simulator cache", "Simulator", 0, ["Library/Developer/CoreSimulator/Caches/*", "Library/Logs/CoreSimulator/*"]),
+        job(dev, "Android build cache", "studio", 0, [".android/build-cache/*", ".android/cache/*", "$CACHES/Google/AndroidStudio*/*"]),
+        job(dev, "Expo cache", "", 0, each(".expo", ["android-apk-cache", "expo-go", "ios-simulator-app-cache",
+            "native-modules-cache", "schema-cache", "template-cache", "versions-cache"])),
+        job(dev, "Zig cache", "zig", 0, [".cache/zig/*"]),
+        job(dev, "Cloud CLI cache", "", 0, [".aws/cli/cache/*", ".azure/logs/*", ".config/gcloud/logs/*", ".kube/cache/*",
+            ".docker/buildx/cache/*", ".cache/terraform/*", ".circleci/cache/*"]),
+        job(dev, "Command line cache", "", 0, with_paths([".oh-my-zsh/cache/*", ".opam/download-cache/*", ".hex/cache/*",
+            ".grafana/cache/*"], each(".cache", ["curl", "wget", "gitlab-runner"]))),
+        job(dev, "JetBrains logs", "", 7, ["Library/Logs/JetBrains/*"]),
+        electron(dev, "VS Code cache", "com.microsoft.VSCode", "Code", ["$CACHES/com.microsoft.VSCode.ShipIt/*"]),
+        electron(dev, "Cursor cache", "Cursor", "Cursor", []),
+        electron(dev, "Windsurf cache", "Windsurf", "Windsurf", []),
+        electron(dev, "Antigravity cache", "Antigravity", "Antigravity", []),
+        job(dev, "Zed cache", "Zed", 0, ["$CACHES/Zed/*", "Library/Logs/Zed/*", "$SUPPORT/Zed/node/cache/*"]),
+        job(dev, "Database client cache", "", 1, ["$CACHES/com.tinyapp.TablePlus/*", "$CACHES/com.sequel-ace.sequel-ace/*",
+            "$CACHES/redis-desktop-manager/*", "$CACHES/com.mongodb.compass/*"]),
+        electron(dev, "Postman cache", "Postman", "Postman", ["$CACHES/com.postmanlabs.mac/*"]),
+        electron(dev, "GitHub Desktop cache", "GitHub Desktop", "GitHub Desktop", ["$CACHES/com.github.GitHubDesktop/*"]),
+
+        electron(apps, "Slack cache", "Slack", "Slack", []),
+        electron(apps, "Discord cache", "Discord", "discord", []),
+        electron(apps, "Teams cache", "MSTeams", "Microsoft/Teams", ["$CACHES/com.microsoft.teams2/*"]),
+        electron(apps, "Claude cache", "Claude", "Claude", ["Library/Logs/Claude/*", "$CACHES/com.anthropic.claudefordesktop/*"]),
+        electron(apps, "Notion cache", "Notion", "Notion", ["$CACHES/notion.id/*"]),
+        electron(apps, "Obsidian cache", "Obsidian", "obsidian", ["$CACHES/md.obsidian/*"]),
+        electron(apps, "Figma cache", "Figma", "Figma", ["$CACHES/com.figma.Desktop/*"]),
+        job(apps, "ChatGPT cache", "ChatGPT", 0, ["$CACHES/com.openai.chat/*"]),
+        job(apps, "Zoom cache", "zoom.us", 0, ["$CACHES/us.zoom.xos/*"]),
+        job(apps, "Telegram cache", "Telegram", 0, ["$CACHES/ru.keepcoder.Telegram/*"]),
+        job(apps, "WhatsApp cache", "WhatsApp", 0, ["$CACHES/net.whatsapp.WhatsApp/*"]),
+        job(apps, "WeChat cache", "WeChat", 0, ["$CACHES/com.tencent.xinWeChat/*"]),
+        job(apps, "Spotify cache", "Spotify", 0, ["$CACHES/com.spotify.client/Data/*", "$SUPPORT/Spotify/PersistentCache/Update/*"]),
+        job(apps, "VLC cache", "VLC", 0, ["$CACHES/org.videolan.vlc/*"]),
+        job(apps, "Steam cache", "steam_osx", 0, each("$SUPPORT/Steam", ["appcache", "depotcache", "htmlcache", "logs", "steamapps/shadercache"])),
+        job(apps, "Minecraft logs", "", 7, each("$SUPPORT/minecraft", ["logs", "crash-reports", "webcache", "webcache2"])),
+        job(apps, "Battle.net cache", "Battle.net", 0, ["$SUPPORT/Battle.net/Cache/*", "$CACHES/com.blizzard.Battle.net/*"]),
+        job(apps, "Sketch cache", "Sketch", 0, ["$CACHES/com.bohemiancoding.sketch3/*", "$SUPPORT/com.bohemiancoding.sketch3/cache/*"]),
+        job(apps, "Adobe media cache", "Adobe Premiere Pro", 0, ["$SUPPORT/Adobe/Common/Media Cache Files/*", "$SUPPORT/Adobe/Common/Peak Files/*"]),
+        job(apps, "Final Cut cache", "Final Cut Pro", 0, ["$CACHES/com.apple.FinalCut/*"]),
+
+        job(machines, "UTM cache", "UTM", 0, ["$CACHES/com.utmapp.UTM/*", "$box/com.utmapp.UTM/Data/Library/Caches/*", "$box/com.utmapp.UTM/Data/tmp/*"]),
+        job(machines, "VMware cache", "vmware-vmx", 0, ["$CACHES/com.vmware.fusion/*"]),
+        job(machines, "Parallels cache", "prl_client_app", 0, ["$CACHES/com.parallels.*"]),
+        job(machines, "Lima download cache", "limactl", 0, ["$CACHES/lima/download/by-url-sha256/*"]),
+        job(machines, "Vagrant temporary files", "vagrant", 0, [".vagrant.d/tmp/*"]),
+
+        job("Application Support", "App support cache", "*", 0, each("$SUPPORT/*", electron_folders())),
+
+        CleanJob { section: "App leftovers", label: "Uninstalled app data", days: 90, leftover: true,
+            paths: ["Library/HTTPStorages/*", "Library/WebKit/*"] },
+    ]
+}
+
+// * never matches a leading dot, a separator or nothing at the end of a path.
+priv fn glob(pattern: str, name: str) -> bool {
+    if !pattern.contains("*") { return pattern == name }
+    if name.starts_with(".") && !pattern.starts_with(".") { return false }
+    let parts = pattern.split("*")
+    let at = parts[0].len()
+    if !name.starts_with(parts[0]) { return false }
+    let last = parts.len() - 1
+    for i in 1..last {
+        if parts[i].is_empty() { continue }
+        let found = name.find_from(parts[i], at) catch { NotFound { .. } => return false }
+        at = found + parts[i].len()
+    }
+    name.len() >= at + parts[last].len() && name.ends_with(parts[last])
+}
+
+@derive(Copy)
+priv enum Fit { Outside, Overlaps, Exact }
+
+// Overlaps covers both directions. A broad job must not remove a folder that
+// a named job governs, nor something inside it.
+priv fn fits(pattern: str, path: Vec<str>) -> Fit {
+    let parts = pattern.split("/")
+    for i in 0..std.num.min(parts.len(), path.len()) {
+        if !glob(parts[i], path[i]) { return .Outside }
+    }
+    if parts.len() == path.len() { .Exact } else { .Overlaps }
+}
+
+priv fn general(item: CleanJob) -> bool { item.owner == "*" }
+
+// One job governs each path. Named jobs win, then the first broad one.
+priv fn governing_job(jobs: Vec<CleanJob>, relative: str) -> Option<u64> {
+    if !safe_relative(relative) { return .None }
+    let path = relative.split("/")
+    let broad: Option<u64> = .None
+    let claimed = false
+    for i in 0..jobs.len() {
+        if general(jobs[i]) && broad.is_some() { continue }
+        for pattern in jobs[i].paths {
+            match fits(pattern, path) {
+                .Exact => {
+                    if !general(jobs[i]) { return .Some(i) }
+                    broad = .Some(i)
+                    break
+                },
+                .Overlaps => { if !general(jobs[i]) { claimed = true } },
+                .Outside => (),
+            }
+        }
+    }
+    if claimed { .None } else { broad }
+}
+
+// The part of the path that names the application.
+priv fn job_owner(item: CleanJob, relative: str) -> str {
+    if !general(item) && !item.leftover { return item.owner.clone() }
+    let path = relative.split("/")
+    for pattern in item.paths {
+        if !(fits(pattern, path) is .Exact) { continue }
+        let parts = pattern.split("/")
+        for i in 0..parts.len() {
+            if parts[i].contains("*") {
+                let name = path[i].clone()
+                return if name.ends_with(".savedState") { name[0..name.len() - 11].clone() } else { name }
+            }
+        }
+    }
+    ""
+}

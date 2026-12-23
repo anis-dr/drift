@@ -1,0 +1,104 @@
+namespace drift
+
+// Results leave the worker one finished job at a time. The foreground owns
+// the terminal and never waits for a directory.
+priv struct SkippedCache {
+    relative: str
+    reason: str
+}
+
+priv struct JobReport {
+    index: u64
+    ready: Vec<CacheTarget> = []
+    skipped: Vec<SkippedCache> = []
+}
+
+priv struct SweepFeed {
+    label: str = ""
+    target: str = ""
+    at: u64 = 0
+    total: u64 = 0
+    reports: Vec<JobReport> = []
+    removed: Vec<SweepJobResult> = []
+}
+
+priv const JOB_LIMIT: u64 = 20000000000
+priv const LATE: str = "time limit reached"
+
+priv struct Expansion {
+    paths: Vec<str> = []
+    denied: Vec<str> = []
+}
+
+// List only folders that a pattern names. No recursion happens here.
+priv fn expand(home: str, parts: Vec<str>, at: u64, relative: str, mut out: Expansion) needs { std.os.Libc } {
+    if at == parts.len() { out.paths.push(relative.clone()); return }
+    if !parts[at].contains("*") {
+        let next = if relative.is_empty() { parts[at].clone() } else { "$relative/${parts[at]}" }
+        expand(home, parts, at + 1, next, mut out)
+        return
+    }
+    let names = try {
+        let dir = std.os.DirFd.open_dir_nofollow(std.path.join(home, relative))?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.list_dir()?
+    } catch { std.os.Errno { code } => {
+        if code == 1 || code == 13 { out.denied.push(relative.clone()) }
+        return
+    } }
+    names.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for entry in names {
+        if glob(parts[at], entry.name) && entry.name != ".DS_Store" { expand(home, parts, at + 1, "$relative/${entry.name}", mut out) }
+    }
+}
+
+priv fn scan_path(ctx: CacheContext, control: SweepControl, path: str, deadline: u64, feed: std.sync.Mutex<SweepFeed>) -> CacheTarget
+    needs { ActivityInfo, CloneInfo, BundleInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    if control.cancelled.load(.Relaxed) { return CacheTarget { relative: path.clone(), reason: "cancelled" } }
+    feed.with { mut f => f.at += 1; f.target = path.clone() }
+    let members: Vec<CacheMember> = []
+    review_cache(ctx, control, path, deadline, mut members, false)
+}
+
+priv fn scan_job(ctx: CacheContext, control: SweepControl, index: u64, feed: std.sync.Mutex<SweepFeed>) -> JobReport
+    needs { ActivityInfo, CloneInfo, BundleInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    let item = ctx.jobs[index]
+    let report = JobReport { index }
+    let found = Expansion {}
+    for pattern in item.paths { expand(ctx.home, pattern.split("/"), 0, "", mut found) }
+    for path in found.denied { report.skipped.push(SkippedCache { relative: path.clone(), reason: "no permission" }) }
+    let paths: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for path in found.paths {
+        if seen.insert(path.clone()) && governing_job(ctx.jobs, path) == .Some(index) &&
+           protected_cache(item, path).is_empty() { paths.push(path.clone()) }
+    }
+    let total = paths.len()
+    feed.with { mut f => f.label = item.label.clone(); f.at = 0; f.total = total; f.target = "" }
+    let deadline = std.sys.Clock.now() + JOB_LIMIT
+    let rows = std.tasks.par_map_dynamic(paths, 1) { path =>
+        scan_path(ctx, control, path, deadline, feed)
+    }
+    for row in move rows {
+        if row.eligible { if row.entries > 1 || row.logical_bytes > 0 { report.ready.push(row) } }
+        else { report.skipped.push(SkippedCache { relative: row.relative.clone(), reason: row.reason.clone() }) }
+    }
+    report.ready.sort_by { a, b =>
+        if a.allocated_bytes > b.allocated_bytes { .Less } else if a.allocated_bytes < b.allocated_bytes { .Greater }
+        else { std.text.cmp(a.relative, b.relative) }
+    }
+    report
+}
+
+// Excluded jobs are not walked at all.
+priv fn scan_jobs(ctx: CacheContext, control: SweepControl, feed: std.sync.Mutex<SweepFeed>)
+    needs { ActivityInfo, CloneInfo, BundleInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    let _ = ActivityInfo.refresh()
+    for i in 0..ctx.jobs.len() {
+        if control.cancelled.load(.Relaxed) { break }
+        if ctx.prefs.excluded.contains(job_id(ctx.jobs[i])) { continue }
+        let report = scan_job(ctx, control, i, feed)
+        if control.cancelled.load(.Relaxed) { break }
+        feed.with { mut f => f.reports.push(report.clone()) }
+    }
+}

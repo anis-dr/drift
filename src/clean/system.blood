@@ -1,0 +1,176 @@
+namespace drift
+
+// Machine-wide locations stay outside the user catalog. Drift itself never
+// runs as root. After consent, macOS sudo asks the user in its own prompt and
+// runs /usr/bin/find on inodes that were reviewed here.
+@derive(std.Json)
+priv struct SystemFile {
+    path: str
+    inode: u64
+    bytes: i64
+}
+
+@derive(std.Json)
+priv struct SystemGroup {
+    label: str
+    folder: str
+    days: i64
+    files: Vec<SystemFile> = []
+    allocated_bytes: i64 = 0
+    denied: bool = false
+}
+
+// Empty for this Mac. A test points it at a fixture that has its own sudo and
+// find, so no check can reach the real machine.
+priv struct SystemScope {
+    prefix: str = ""
+    owner: u32 = 0
+    available: bool = false
+}
+
+priv fn system_scope(home: str, whole: bool) -> SystemScope needs { ActivityInfo, std.sys.Env, std.os.Libc } {
+    if std.sys.Env.var("DRIFT_SYSTEM_ROOT") is .Some(prefix) {
+        return SystemScope { prefix: prefix.clone(), owner: std.os.current_euid() ?? 0,
+            available: whole && prefix.starts_with("/") && prefix.len() > 1 && !prefix.ends_with("/") }
+    }
+    SystemScope { available: whole && ActivityInfo.own_home(home) == 1 }
+}
+
+priv fn system_groups(scope: SystemScope) -> Vec<SystemGroup> {
+    if !scope.available { return [] }
+    [
+        SystemGroup { label: "System crash reports", folder: "${scope.prefix}/Library/Logs/DiagnosticReports", days: 7 },
+        SystemGroup { label: "Rotated system logs", folder: "${scope.prefix}/private/var/log", days: 7 },
+        SystemGroup { label: "Shared temporary files", folder: "${scope.prefix}/Library/Caches", days: 30 },
+    ]
+}
+
+priv fn system_name(label: str, name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    if name.starts_with(".") || visible(name) != name { return false }
+    let ext = std.path.extension(lower) ?? ""
+    match label {
+        "System crash reports" => ext == "ips" || ext == "crash" || ext == "diag" || ext == "panic" || ext == "spin" || ext == "hang",
+        "Rotated system logs" => ext == "gz" || ext == "bz2" || ext == "old" || lower.ends_with(".log.0") || lower.ends_with(".log.1"),
+        "Shared temporary files" => ext == "tmp" || ext == "log" || ext == "cache",
+        _ => false,
+    }
+}
+
+// Direct children only. The folder must belong to the system owner, so that
+// another account cannot swap it between the review and the removal.
+priv fn scan_system(scope: SystemScope, mut group: SystemGroup) needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    try {
+        if std.sys.Fs.resolve(group.folder)? != group.folder { return }
+        let dir = std.os.DirFd.open_dir_nofollow(group.folder)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let base = dir.borrow().fstat()?
+        if std.sys.stat_uid(base) != scope.owner { return }
+        let device = std.sys.stat_meta(base).dev
+        let names = dir.list_dir()?
+        names.sort_by { a, b => std.text.cmp(a.name, b.name) }
+        let oldest = std.sys.Clock.wall().ns - group.days * DAY
+        for item in names {
+            if !system_name(group.label, item.name) || group.files.len() >= 500 { continue }
+            let raw = dir.fstatat(item.name, std.os.AT_SYMLINK_NOFOLLOW)?
+            let st = std.sys.stat_meta(raw)
+            if !(st.kind is .File) || st.dev != device || std.sys.stat_nlink(raw) != 1 || std.sys.stat_uid(raw) != scope.owner ||
+               st.modified.ns > oldest { continue }
+            let bytes = std.sys.stat_blocks(raw) * 512
+            group.files.push(SystemFile { path: std.path.join(group.folder, item.name), inode: st.inode, bytes })
+            group.allocated_bytes += bytes
+        }
+    } catch {
+        std.os.Errno { code } => { group.denied = code == 1 || code == 13; group.files = []; group.allocated_bytes = 0 },
+        std.sys.IoError { .. } => (),
+    }
+}
+
+// The reviewed inodes, still single-linked regular files of the same owner
+// and age, directly inside one folder. find does not follow links.
+priv fn system_arguments(scope: SystemScope, group: SystemGroup) -> Vec<str> {
+    let args: Vec<str> = ["-n", "--", "${scope.prefix}/usr/bin/find", "-x", group.folder.clone(), "-maxdepth", "1", "-type", "f", "-links", "1",
+        "-uid", "${scope.owner}", "-mtime", "+${group.days - 1}", "("]
+    for i in 0..group.files.len() {
+        if i > 0 { args.push("-o") }
+        args.push("-inum")
+        args.push("${group.files[i].inode}")
+    }
+    args.push(")")
+    args.push("-delete")
+    args
+}
+
+priv fn sudo_status(scope: SystemScope, args: Vec<str>, shown: bool) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("${scope.prefix}/usr/bin/sudo")
+    cmd.args = args.clone()
+    cmd.cwd = "/"
+    // sudo talks to the terminal itself. Drift never reads what is typed.
+    cmd.stdout = if shown { .Inherit } else { .Null }
+    cmd.stderr = if shown { .Inherit } else { .Null }
+    if !shown { std.sys.timeout(mut cmd, 60000000000) }
+    let done = std.sys.run_bytes(cmd, 65536) catch { std.sys.IoError { .. } => return false }
+    done.spawn.is_none() && !done.timed_out && done.status == .Code(0)
+}
+
+// Ask only when something needs it. True means sudo can run without another
+// prompt. opened tells the caller to withdraw a permission it caused.
+priv fn authorize_system(mut ui: Inline, scope: SystemScope, mut opened: bool) -> bool
+    needs { TtySession, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if !ui.tty { return false }
+    if sudo_status(scope, ["-n", "-v"], false) { return true }
+    report_state(ui, .Permission)
+    say(mut ui, "")?
+    std.sys.Stdio.write_out("${hue(ui, .Purple, "➤")} System files need administrator access. ${hue(ui, .Green, "Enter")} continue, ${hue(ui, .Gray, "Space")} skip: ")?
+    let _ = TtySession.flush()
+    let agreed = false
+    loop {
+        let key = TtySession.key(200)
+        if TtySession.stopped() != 0 || key == -2 || key == ' ' || key == 27 || key == 'q' { break }
+        if key == 13 || key == 10 { agreed = true; break }
+    }
+    std.sys.Stdio.write_out("\n")?
+    if !agreed { report_state(ui, .Working); return false }
+    report_state(ui, .Auth)
+    let _ = TtySession.quiet(0)
+    let granted = sudo_status(scope, ["-v"], true)
+    let _ = TtySession.quiet(1)
+    report_state(ui, .Working)
+    opened = granted
+    granted
+}
+
+priv fn remove_system(scope: SystemScope, group: SystemGroup, state: str, home: str) -> SweepJobResult
+    needs { VolumeInfo, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let result = SweepJobResult { job: group.label.clone(), section: "System", count: group.files.len() }
+    std.sys.Fs.make_dir_all(state)?
+    let _ = std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
+        let rows = activity_records(state)?
+        let batch = std.sys.Clock.wall().ns
+        if !reserve_batch(mut rows, batch, ACTIVITY_LIMIT) { fail std.sys.io(.Invalid, "Activity journal full") }
+        let meta = std.sys.Fs.lstat(group.folder)?
+        let row = ActivityRecord { batch, batch_id: "$batch", original: "System · ${group.folder}", category: "system",
+            device: meta.dev, inode: meta.inode, parent: 0, logical_bytes: group.allocated_bytes,
+            digest: std.hash.fnv1a(std.json.encode(group)), reviewed_entries: result.count, state: "unknown",
+            reason: "Interrupted. Some items may be gone. Never resumed.", before_available_bytes: free_space(home, meta.dev) }
+        for file in group.files { if row.items.len() < 200 { row.items.push(file.path.clone()) } }
+        rows.push(row.clone())
+        persist_activity(state, rows)?
+        let _ = sudo_status(scope, system_arguments(scope, group), false)
+        // Count what is really gone instead of trusting an exit status.
+        for file in group.files {
+            let gone = !std.sys.Fs.exists(file.path)?
+            if gone { result.done += 1; result.allocated_bytes += file.bytes }
+            else { result.skipped.push(SkippedCache { relative: file.path.clone(), reason: "kept by macOS" }) }
+        }
+        row.completed_entries = recorded_prefix(result.done, row.reviewed_entries)
+        row.state = sweep_outcome(true, true, result.done, result.count, false)
+        row.reason = if result.skipped.is_empty() { "" } else { "${result.skipped[0].relative}: ${result.skipped[0].reason}" }
+        row.after_available_bytes = free_space(home, meta.dev)
+        rows[rows.len() - 1] = row
+        result.state = rows[rows.len() - 1].state.clone()
+        persist_activity(state, rows)?
+        true
+    }?
+    result
+}

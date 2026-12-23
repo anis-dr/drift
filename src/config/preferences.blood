@@ -11,6 +11,8 @@ priv struct Guard {
 priv struct Preferences {
     protected: Vec<Guard> = []
     locations: Vec<Guard> = []
+    // Clean jobs by name and cache locations relative to the home directory.
+    excluded: Vec<str> = []
 }
 
 // Independent of scan roots and DRIFT_STATE_DIR. Changing the state directory cannot
@@ -27,7 +29,10 @@ priv fn guard_lock() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.Io
 }
 
 priv fn preferences() -> Preferences needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let file = "${settings_dir()?}/rules.json"
+    read_preferences("${settings_dir()?}/rules.json")?
+}
+
+priv fn read_preferences(file: str) -> Preferences needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(file)? { return Preferences {} }
     let data = std.sys.Fs.read_regular_bounded_nofollow(file, 2097152)?
     let prefs = std.json.decode<Preferences>(data.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
@@ -36,6 +41,7 @@ priv fn preferences() -> Preferences needs { std.sys.Fs, std.sys.Env } fails { s
             if !entry.path.starts_with("/") || entry.inode == 0 { fail std.sys.io(.Invalid, file) }
         }
     }
+    for rule in prefs.excluded { if !safe_relative(rule) { fail std.sys.io(.Invalid, file) } }
     prefs
 }
 

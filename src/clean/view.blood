@@ -1,0 +1,83 @@
+namespace drift
+
+priv fn reason_counts(rows: Vec<SkippedCache>) -> str {
+    let counts: Map<str, u64> = Map.new()
+    for row in rows { counts.insert(row.reason.clone(), (counts.lookup(row.reason) ?? 0u64) + 1) }
+    let parts: Vec<str> = []
+    counts.for_each { reason, n => parts.push(if n == rows.len() { reason.clone() } else { "$n $reason" }) }
+    std.text.join(parts, ", ")
+}
+
+priv fn total_allocated(rows: Vec<CacheTarget>) -> i64 {
+    let total: i64 = 0
+    for row in rows { total += row.allocated_bytes }
+    total
+}
+
+// Applications that are still installed are the normal case for leftovers,
+// so they are not worth a line each.
+priv fn print_job(mut ui: Inline, item: CleanJob, report: JobReport) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    begin_section(mut ui, item.section)
+    if !report.ready.is_empty() {
+        row_line(mut ui, .Green, "✓", item.label,
+            "${plural(report.ready.len(), "item", "items")}, ${size_text(ui, total_allocated(report.ready))}")?
+    }
+    let skipped = report.skipped.filter { row => row.reason != "app may be installed" }
+    if skipped.is_empty() { return }
+    let late = skipped.filter { row => row.reason == LATE }
+    if !late.is_empty() {
+        row_line(mut ui, .Yellow, "◎", item.label,
+            hue(ui, .Gray, "time limit reached, skipped ${plural(late.len(), "slow folder", "slow folders")}"))?
+    }
+    let rest = skipped.filter { row => row.reason != LATE }
+    if !rest.is_empty() {
+        row_line(mut ui, .Gray, "◎", item.label, hue(ui, .Gray, "skipped ${plural(rest.len(), "item", "items")}, ${reason_counts(rest)}"))?
+    }
+}
+
+priv fn print_removed(mut ui: Inline, label: str, job: SweepJobResult) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    begin_section(mut ui, "Cleaning")
+    if job.done > 0 || job.allocated_bytes > 0 {
+        let note = if job.done == 0 { "partly removed, ${size_text(ui, job.allocated_bytes)}" }
+                   else { "${plural(job.done, "item", "items")}, ${size_text(ui, job.allocated_bytes)}" }
+        row_line(mut ui, if job.done == job.count { .Green } else { .Yellow }, if job.done == job.count { "✓" } else { "◎" }, label, note)?
+    }
+    if !job.skipped.is_empty() {
+        row_line(mut ui, .Gray, "◎", label, hue(ui, .Gray, "kept ${plural(job.skipped.len(), "item", "items")}, ${reason_counts(job.skipped)}"))?
+    }
+}
+
+priv fn free_bytes(home: str) -> Option<i64> needs { VolumeInfo } {
+    let values: [u64; 5] = [0; 5]
+    if VolumeInfo.read(home, mut values) == 0 || values[2] > std.i64.MAX.to_u64() { return .None }
+    .Some(values[2].to_i64())
+}
+
+priv fn clean_header(mut ui: Inline, ctx: CacheContext, dry_run: bool) needs { VolumeInfo, std.sys.Stdio } fails { std.sys.IoError } {
+    say(mut ui, "")?
+    say(mut ui, hue(ui, .Purple, "Clean Your Mac"))?
+    say(mut ui, "")?
+    if dry_run { say(mut ui, "${hue(ui, .Yellow, "◎")} Dry run, nothing will be removed")? }
+    else { say(mut ui, hue(ui, .Gray, "◎ Use --dry-run to preview, --exclusions to manage what stays"))? }
+    let free = free_bytes(ctx.home)
+    say(mut ui, "${hue(ui, .Blue, "⚙")} ${if ctx.root == ctx.home { "Home" } else { visible(ctx.root) }} | Free space: ${if free is .Some(n) { hue(ui, .Green, compact(n)) } else { "unknown" }}")?
+    let own = ctx.prefs.excluded.len() + ctx.prefs.protected.len()
+    say(mut ui, "${hue(ui, .Blue, "⚙")} Protections: ${protected_names().len()} built in${if own > 0 { ", $own of yours" } else { "" }}")?
+}
+
+// Large items that Clean never removes. Each points at the tool that owns it.
+priv fn review_hints(mut ui: Inline, home: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    begin_section(mut ui, "Review yourself")
+    let disk = "$home/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+    if (try std.sys.Fs.exists(disk)) == Result.Ok(true) {
+        row_line(mut ui, .Blue, "⊙", "Docker storage", hue(ui, .Gray, "docker system df"))?
+    }
+    let backups = "$home/Library/Application Support/MobileSync/Backup"
+    if (try std.sys.Fs.list(backups)) is .Ok(names) {
+        if !names.is_empty() { row_line(mut ui, .Blue, "⊙", "Device backups", hue(ui, .Gray, "${plural(names.len(), "backup", "backups")} · manage in Finder"))? }
+    }
+    if (try std.sys.Fs.list("$home/Library/Developer/Xcode/Archives")) is .Ok(names) {
+        if !names.is_empty() { row_line(mut ui, .Blue, "⊙", "Xcode archives", hue(ui, .Gray, "manage in Xcode Organizer"))? }
+    }
+    row_line(mut ui, .Blue, "⊙", "Projects, installers and personal files", hue(ui, .Gray, "drift review"))?
+}

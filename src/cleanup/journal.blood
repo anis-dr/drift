@@ -18,6 +18,7 @@ priv struct ActivityRecord {
     digest: u64
     state: str = "unknown"
     reason: str = ""
+    items: Vec<str> = []
 }
 
 priv const ACTIVITY_LIMIT: u64 = 256

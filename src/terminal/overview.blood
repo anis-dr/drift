@@ -90,11 +90,12 @@ priv fn choose_root(roots: Vec<str>) -> Option<str>
 }
 
 priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
-    needs { BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO }
+    needs { BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, ActivityInfo, CacheRemoval, TtySession }
     fails { std.sys.IoError } {
     let sections = launch_actions()
     let more: Vec<Choice> = [
         option("Storage", "drift scan · storage by source"),
+        option("Review", "drift review · projects, installers, personal"),
         option("Projects", "drift purge · development artifacts"),
         option("Apps", "drift apps · inspect app storage"),
         option("Duplicates", "drift duplicates · read file contents"),
@@ -140,6 +141,10 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         }
         if section == "Settings" { configure() catch { e => read_panel("Settings unavailable", [visible(e.path)])? }; continue }
         if section == "Receipts" { read_panel("Receipts", activity_lines(activity_records(state)?))?; continue }
+        if section == "Clean" {
+            let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
+            return clean_caches(std.sys.Fs.resolve(home)?, std.sys.Fs.resolve(fallback)?, state, defaults, false, false)?
+        }
         if roots.is_empty() { read_panel(section, ["No saved location is available. Review Settings."])?; continue }
         if section == "Duplicates" {
             if choose("Compare local file contents?", "${roots.len()} available locations · read only · cloud folders skipped",
@@ -167,7 +172,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
                 "Uninstall" => { let _ = uninstall(root, state, false, defaults && preferences()?.locations.is_empty())? },
                 "Status" => { let _ = capacity_status(root, false)? },
                 "Optimize" => { let _ = optimize(root, state, locations, false)? },
-                "Clean" | "Projects" => { let _ = clean_browser(root, state, locations, if section == "Projects" { .Projects } else { .Clean })? },
+                "Review" | "Projects" => { let _ = clean_browser(root, state, locations, if section == "Projects" { .Projects } else { .Clean })? },
                 "Downloads" => {
                     let dir = if defaults && preferences()?.locations.is_empty() { std.path.join(root, "Downloads") } else { root.clone() }
                     let _ = review_files([dir], state, "downloads", all_files(), false)?

@@ -1,0 +1,221 @@
+namespace drift
+
+priv shareable extern service CacheRemoval {
+    fn remove(path: [u8], expected: [u64], temporary: [u8]) -> i32 = "drift_remove_cache"
+    fn nonce() -> u64 = "drift_nonce"
+}
+
+// Ephemeral, like every other review. Neither the plan nor the reply is ever
+// read back from disk.
+@derive(std.Json)
+priv struct SweepPlan {
+    state: str
+    home: str
+    root: str
+    review: i64
+    targets: Vec<CacheTarget> = []
+}
+
+priv struct SweepJobResult {
+    job: str
+    section: str = ""
+    done: u64 = 0
+    count: u64 = 0
+    allocated_bytes: i64 = 0
+    logical_bytes: i64 = 0
+    entries: u64 = 0
+    skipped: Vec<SkippedCache> = []
+    state: str = "not attempted"
+}
+
+priv struct SweepResult {
+    accepted: bool = false
+    reason: str = ""
+    jobs: Vec<SweepJobResult> = []
+    outcomes: Vec<ActivityRecord> = []
+}
+
+priv const SWEEP_PHRASE: str = "yes"
+
+priv fn sweep_stamp(plan: SweepPlan) -> u64 { std.hash.fnv1a(std.json.encode(plan)) }
+
+// Disjoint, eligible and relative to home. No item may contain another.
+priv fn sweep_ready(plan: SweepPlan) -> bool {
+    if plan.targets.is_empty() || plan.targets.len() > 100000 { return false }
+    let paths: Set<str> = Set.new()
+    let total: i64 = 0
+    for item in plan.targets {
+        if !item.eligible || !item.reason.is_empty() || item.entries == 0 || item.inode == 0 || !safe_relative(item.relative) ||
+           item.logical_bytes < 0 || item.logical_bytes > std.i64.MAX - total || !paths.insert(item.relative.clone()) { return false }
+        total += item.logical_bytes
+    }
+    for item in plan.targets {
+        let at = item.relative.len()
+        while at > 0 {
+            at -= 1
+            if item.relative.byte(at) == 47 && paths.contains(item.relative[0..at]) { return false }
+        }
+    }
+    true
+}
+
+// Deleted needs every reviewed item. Anything removed short of that is
+// partial, even when no single item was finished.
+priv fn sweep_outcome(authorized: bool, durable: bool, done: u64, count: u64, touched: bool) -> str
+    ensures { value => value != "deleted" || (authorized && durable && done == count && count > 0) } {
+    if !authorized { return "skipped" }
+    if !durable { return "unknown" }
+    if count > 0 && done == count { return "deleted" }
+    if done > 0 || touched { "partial" } else { "failed" }
+}
+
+priv fn sweep_record(batch: i64, plan: SweepPlan, first: u64, end: u64) -> ActivityRecord {
+    let row = ActivityRecord { batch, batch_id: "$batch", original: "${plan.targets[first].section} · ${plan.targets[first].job}",
+        category: "cache", device: plan.targets[first].device, inode: plan.targets[first].inode, parent: plan.targets[first].parent,
+        logical_bytes: 0, digest: 0, reviewed_entries: end - first, state: "not attempted" }
+    for i in first..end {
+        row.logical_bytes += plan.targets[i].logical_bytes
+        row.digest = std.hash.fnv1a_from(row.digest, std.json.encode(plan.targets[i]))
+        if row.items.len() < 200 { row.items.push(plan.targets[i].relative.clone()) }
+    }
+    row
+}
+
+priv struct SweptTarget {
+    done: bool = false
+    touched: bool = false
+    certain: bool = true
+    entries: u64 = 0
+    allocated_bytes: i64 = 0
+    logical_bytes: i64 = 0
+    reason: str = ""
+}
+
+// Review the location again and remove exactly what that review listed. A
+// name that appears later is never in the list, so its folder stays.
+priv fn sweep_target(ctx: CacheContext, prior: CacheTarget, confirmed: bool, temporary: str, control: SweepControl,
+                     halt: std.sync.Atomic<bool>, feed: std.sync.Mutex<SweepFeed>) -> SweptTarget
+    needs { ActivityInfo, CacheRemoval, CloneInfo, BundleInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    let result = SweptTarget {}
+    if control.cancelled.load(.Relaxed) || halt.load(.Acquire) { return result }
+    feed.with { mut f => f.at += 1; f.target = prior.relative.clone() }
+    let members: Vec<CacheMember> = []
+    let fresh = review_cache(ctx, control, prior.relative, std.sys.Clock.now() + 3 * JOB_LIMIT, mut members, true)
+    if !action_allowed(confirmed, fresh.eligible, same_cache(prior, fresh)) {
+        if !control.cancelled.load(.Relaxed) { result.reason = if fresh.eligible { "changed since the scan" } else { fresh.reason.clone() } }
+        return result
+    }
+    for member in members {
+        if control.cancelled.load(.Relaxed) || halt.load(.Acquire) { return result }
+        let status = CacheRemoval.remove(member.path, member.facts, temporary)
+        if status != 1 {
+            result.certain = status == 0
+            if !result.certain { halt.store(true, .Release) }
+            result.reason = "stopped at ${visible(app_leaf(member.path))}"
+            return result
+        }
+        result.touched = true
+        result.entries += 1
+        result.allocated_bytes += member.allocated
+        result.logical_bytes += if member.facts[6] == 0 { member.facts[5].to_i64() } else { 0 }
+    }
+    result.done = true
+    result
+}
+
+// The intent for the whole job is durable before its first removal. A crash
+// leaves the record unknown and it is never resumed. Each location uses its
+// own temporary name with the prefix in the record.
+priv fn sweep_job(plan: SweepPlan, first: u64, end: u64, index: u64, mut rows: Vec<ActivityRecord>, confirmed: bool,
+                  control: SweepControl, feed: std.sync.Mutex<SweepFeed>, lock: str) -> SweepJobResult
+    needs { ActivityInfo, CacheRemoval, CloneInfo, BundleInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let result = SweepJobResult { job: plan.targets[first].job.clone(), section: plan.targets[first].section.clone(), count: end - first }
+    let settings = std.path.parent(lock) ?? ""
+    let ctx = CacheContext { home: plan.home.clone(), root: plan.root.clone(), state: plan.state.clone(), jobs: clean_jobs(),
+        prefs: read_preferences("$settings/rules.json")?, settings }
+    let row = rows[index].clone()
+    let temporary = "Drift-review-${CacheRemoval.nonce()}"
+    row.before_available_bytes = free_space(plan.home, row.device)
+    row.state = "unknown"
+    row.reason = "Interrupted. Some items may be gone. Look for names that start with $temporary. Never resumed."
+    rows[index] = row.clone()
+    persist_activity(plan.state, rows)?
+    let _ = ActivityInfo.refresh()
+    feed.with { mut f => f.label = result.job.clone(); f.at = 0; f.total = result.count; f.target = "" }
+    let halt = std.sync.Atomic.new(false)
+    let order: Vec<u64> = []
+    for i in first..end { order.push(i) }
+    let swept = std.tasks.par_map_dynamic(order, 1) { i =>
+        sweep_target(ctx, plan.targets[i], confirmed, "$temporary-${i - first}", control, halt, feed)
+    }
+    let touched = false
+    let certain = true
+    for i in 0..swept.len() {
+        let one = swept[i]
+        if one.done { result.done += 1 }
+        if one.touched { touched = true }
+        if !one.certain { certain = false }
+        if !one.reason.is_empty() { result.skipped.push(SkippedCache { relative: plan.targets[first + i].relative.clone(), reason: one.reason.clone() }) }
+        result.entries += one.entries
+        result.allocated_bytes += one.allocated_bytes
+        result.logical_bytes += one.logical_bytes
+    }
+    row.completed_entries = recorded_prefix(result.done, row.reviewed_entries)
+    row.state = sweep_outcome(confirmed, certain, result.done, result.count, touched)
+    if certain { row.reason = if result.skipped.is_empty() { "" } else { "${result.skipped[0].relative}: ${result.skipped[0].reason}" } }
+    row.after_available_bytes = free_space(plan.home, row.device)
+    rows[index] = row.clone()
+    persist_activity(plan.state, rows)?
+    result.state = row.state.clone()
+    result
+}
+
+// Consume one accepted plan. No input is read while a lock is held.
+priv fn commit_sweep(plan: SweepPlan, confirmed: bool, control: SweepControl, feed: std.sync.Mutex<SweepFeed>, lock: str) -> SweepResult
+    needs { ActivityInfo, CacheRemoval, CloneInfo, BundleInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    if !confirmed || !sweep_ready(plan) { return SweepResult { reason: "Review changed. Nothing was removed." } }
+    std.sys.Fs.make_dir_all(plan.state)?
+    std.sys.Fs.with_lock(batch_lock(plan.state), .Exclusive) {
+        let result = SweepResult { accepted: true }
+        let batch = std.sys.Clock.wall().ns
+        let rows = activity_records(plan.state)?
+        for prior in rows { if prior.batch == batch { fail std.sys.io(.Invalid, "Batch ID collision") } }
+        let edges: Vec<u64> = []
+        for i in 0..plan.targets.len() {
+            if i > 0 && plan.targets[i].job == plan.targets[i - 1].job { continue }
+            edges.push(i)
+        }
+        for i in 0..edges.len() {
+            let end = if i + 1 < edges.len() { edges[i + 1] } else { plan.targets.len() }
+            if !reserve_batch(mut rows, batch, ACTIVITY_LIMIT) { fail std.sys.io(.Invalid, "Activity journal full") }
+            rows.push(sweep_record(batch, plan, edges[i], end))
+        }
+        persist_activity(plan.state, rows)?
+        let start = rows.len() - edges.len()
+        for i in 0..edges.len() {
+            let end = if i + 1 < edges.len() { edges[i + 1] } else { plan.targets.len() }
+            if control.cancelled.load(.Relaxed) { break }
+            let done = std.sys.Fs.with_lock(lock, .Exclusive) {
+                sweep_job(plan, edges[i], end, start + i, mut rows, confirmed, control, feed, lock)?
+            }?
+            let uncertain = done.state == "unknown"
+            feed.with { mut f => f.removed.push(done.clone()) }
+            result.jobs.push(done)
+            if uncertain { break }
+        }
+        result.outcomes = rows.slice(start, rows.len())
+        result
+    }?
+}
+
+priv fn sweep_phrase(plan: SweepPlan) -> str {
+    "DELETE ${plan.review} ${std.enc.hex_str(std.crypto.sha256(std.json.encode(plan)))}"
+}
+
+// The exact-path command carries one item for at most five minutes. The plan
+// is rebuilt from live files, so only its issue time comes from the reply.
+priv fn sweep_approval(plan: SweepPlan, reply: str, now: i64) -> bool {
+    if plan.targets.len() != 1 || !sweep_ready(plan) || plan.review <= 0 || plan.review > now ||
+       now - plan.review > 300000000000 { return false }
+    reply == sweep_phrase(plan)
+}
