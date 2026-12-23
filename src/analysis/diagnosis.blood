@@ -120,6 +120,7 @@ priv fn explain(mut item: Finding, writes: Vec<i64>, history: Vec<Summary>, copi
         item.alerts.push("Recurrence · size returned to at least 80% of the prior peak after halving")
         d.verification = "Recurrence observed after a reduction. Check the creator before repeating cleanup."
     } else if fell && active >= 2 && item.logical_bytes <= high / 2 && instant(history[peak_index]) > 0 &&
+              instant(history[n - 1]) > instant(history[peak_index]) &&
               instant(history[n - 1]) - instant(history[peak_index]) >= 3600000000000 {
         d.verification = "Observed improvement · at most half the peak after $active active intervals. Longer-term cause unverified."
     }

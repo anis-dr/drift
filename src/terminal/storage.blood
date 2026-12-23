@@ -123,7 +123,14 @@ priv fn storage_page(inv: Inventory, tabs: Vec<str>, indices: Vec<u64>, panel: P
         maximum = if lines.len() > limit { lines.len() - limit } else { 0 }
         let start = std.num.min(panel.offset, maximum)
         for i in start..std.num.min(lines.len(), start + limit) {
-            out.push(if i == 0 { paint(color, BLUE, lines[i]) } else { lines[i].clone() })
+            let line = lines[i]
+            if i == 0 { out.push(paint(color, BLUE, line)) }
+            else if line.starts_with("› ") || line.starts_with("Move to ") { out.push(paint(color, MINT, line)) }
+            else if line.starts_with("Blocked") { out.push(paint(color, "33", line)) }
+            else if panel.detail && !showing && (try line.split_once(" · ")) is .Ok(parts) {
+                out.push(paint(color, if line.starts_with("Prevention") { MINT } else { BLUE }, parts.before))
+                out.push(" · ${parts.after}")
+            } else { out.push(line) }
             out.push("\r\n")
         }
         if maximum > 0 { position = "${start + 1}/${lines.len()}" }

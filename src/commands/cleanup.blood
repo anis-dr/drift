@@ -83,8 +83,7 @@ priv fn audit_contents(dir: std.os.DirFd, mut audit: Audit) -> bool
 priv fn supported(item: Finding) -> bool {
     let p = "/${item.path}"
     if !item.complete || item.rule.extension || !safe_relative(item.path) { return false }
-    if p.contains("/.cache/uv/") || p.contains("/Caches/uv/") || p.contains("/.Trash/") ||
-       p.contains("/.ssh/") || p.contains("/.gnupg/") || p.contains(".photoslibrary/") { return false }
+    if protected_path(p) { return false }
     if item.rule.kind is .Dependencies { return p.ends_with("/node_modules") }
     return item.rule.risk == REBUILD && item.rule.kind is .Cache &&
            (p.ends_with("/.next/cache") || p.ends_with("/.turbo/cache") || p.ends_with("/.pytest_cache"))
@@ -99,13 +98,26 @@ priv fn eligible_layout(name: str, here: Markers, parent: Markers, grand: Marker
     name == "cache" && grand.package
 }
 
+// Also check absolute ancestors. A scan may have started inside a backup,
+// so its relative path alone cannot establish the surrounding context.
+priv fn protected_path(target: str) -> bool {
+    let path = ""
+    for name in target.split("/") {
+        if name.is_empty() { continue }
+        path.push("/$name")
+        if protected_store(path, name).is_some() || name == ".Trash" || name == ".Trashes" ||
+           path.ends_with("/.cache/uv") || path.ends_with("/Caches/uv") { return true }
+    }
+    false
+}
+
 priv fn check_target(root: str, item: Finding, state: str) -> Preview
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc }
     fails { std.sys.IoError, std.os.Errno } {
     let path = item.path
     let target = std.path.join(root, path)
     let plan = Preview { target: target.clone(), logical_bytes: item.logical_bytes, reason: "Protected or unverified finding" }
-    if !supported(item) { return plan }
+    if !supported(item) || protected_path(target) { return plan }
     let .Some(home) = std.sys.home_dir() else { return plan }
     let trash = std.path.join(std.sys.Fs.resolve(home)?, ".Trash")
     let uid = std.os.current_euid() ?? 0

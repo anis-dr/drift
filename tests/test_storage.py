@@ -64,6 +64,34 @@ class Storage(unittest.TestCase):
         self.assertEqual(self.inventory()["logical_bytes"], inv["logical_bytes"])
         self.assertIn("Xcode DerivedData", self.cli("storage"))
 
+    def test_nested_caches_in_backups_remain_protected(self):
+        self.target = "archive.backupbundle/project/.next/cache"
+        self.make(self.target + "/output", 1)
+        self.make("archive.backupbundle/project/package.json")
+        self.make("archive.backupbundle/pyvenv.cfg")
+        self.make("archive.backupbundle/project/.gitignore").write_text(".next/\n")
+        project = self.root / "archive.backupbundle/project"
+        subprocess.run(["/usr/bin/git", "init", "-q", project], check=True, env=self.env)
+        found, = self.inventory()["findings"]
+        self.assertEqual(found["path"], "archive.backupbundle")
+        self.assertEqual(found["rule"]["risk"], "Protected")
+        self.cli("clean", self.target, "--json", status=1)
+        self.env["DRIFT_ROOT"] = str(project)
+        self.target = ".next/cache"
+        self.inventory()
+        self.assertFalse(self.preview()["eligible"])
+
+    def test_corrupt_observations_cannot_override_saved_history(self):
+        self.make("worker.log", 12)
+        self.inventory()
+        file, = self.state.glob("storage-*.json")
+        raw = json.loads(file.read_text())
+        raw["latest"]["findings"][0]["observations"] = [1, 2, 3]
+        file.write_text(json.dumps(raw))
+        self.cli("storage", "--json", status=1)
+        self.cli("discover", "--json", status=1)
+        self.assertEqual(json.loads(file.read_text()), raw)
+
     def test_repeated_environments_and_attribution_limits(self):
         self.inventory()
         for i in range(5):

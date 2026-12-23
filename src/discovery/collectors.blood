@@ -60,22 +60,15 @@ priv fn enter(output: Collector, parent: Scope, path: str, name: str, entries: V
         let here = markers(entries)
         scope.parent = here
         scope.grand = parent.parent
-        scope.mcp = parent.mcp || here.mcp || name == ".mcp" || name == "mcp-servers"
+        scope.mcp = parent.mcp || mcp_context(here, name)
         if !path.is_empty() {
             detected = directory_rule(path, name, here, parent.parent, parent.grand)
             if detected.is_none() { detected = extension_rule(output.detectors, path, true) }
         }
         if detected is .Some(info) {
-            let match_info = info.clone()
-            if name == "Downloads" || info.kind is .Worktree || here.mcp || name == ".mcp" || name == "mcp-servers" {
-                match_info.grouping = .Mixed
-            } else if here.conda || name == ".git" || name == ".ssh" || name == ".gnupg" || name.ends_with(".photoslibrary") {
-                match_info.grouping = .Sealed
-            }
-            scope.environment = match_info.kind is .Environment
-            scope.sealed = match_info.grouping is .Sealed
-            scope.grouped = parent.grouped || !(match_info.grouping is .Mixed)
-            detected = .Some(match_info)
+            scope.environment = info.kind is .Environment
+            scope.sealed = info.grouping is .Sealed
+            scope.grouped = parent.grouped || !(info.grouping is .Mixed)
         }
     }
     let signatures: Vec<str> = []

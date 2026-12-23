@@ -86,9 +86,46 @@ priv fn dependency(owner: str, kind: Kind, evidence: str) -> Rule {
     }
 }
 
+// A protected container owns its descendants even when a backup contains
+// convincing project markers. Only mixed folders expose nested findings.
+priv fn protected_store(p: str, name: str) -> Option<Rule> {
+    if name == ".git" { return .Some(keep("Git history", ".git directory")) }
+    if name == ".ssh" || name == ".gnupg" || name == "Keychains" {
+        return .Some(keep("Private data", name))
+    }
+    if p.ends_with("/Library/Developer/Xcode/Archives") || name.ends_with(".xcarchive") {
+        return .Some(keep("Xcode archives", name))
+    }
+    if p.ends_with("/com.docker.docker/Data/vms") || p.ends_with("/docker/volumes") {
+        return .Some(keep("Docker storage", "May include persistent volumes. Inspect in Docker Desktop."))
+    }
+    if p.ends_with("/MobileSync/Backup") || name.ends_with(".backupbundle") || name.ends_with(".photoslibrary") {
+        return .Some(keep("Backups and libraries", name))
+    }
+    .None
+}
+
+priv fn mcp_context(here: Markers, name: str) -> bool {
+    here.mcp || name == ".mcp" || name == "mcp-servers"
+}
+
+priv fn mixed(move info: Rule) -> Rule {
+    info.grouping = .Mixed
+    info
+}
+
 priv fn directory_rule(path: str, name: str, here: Markers, parent: Markers, grand: Markers) -> Option<Rule> {
     let p = "/$path"
-    if here.conda { return .Some(rule("Conda environment", .Environment, REVIEW, "conda-meta directory", "Check the environment export and local packages.")) }
+    if protected_store(p, name) is .Some(data) {
+        let info = data.clone()
+        info.grouping = .Sealed
+        return .Some(info)
+    }
+    if here.conda {
+        let info = rule("Conda environment", .Environment, REVIEW, "conda-meta directory", "Check the environment export and local packages.")
+        info.grouping = .Sealed
+        return .Some(info)
+    }
     if here.pyvenv || classify(.Other, name) is .Python {
         return .Some(dependency("Python environment", .Environment, "No verified record of installed packages and local changes"))
     }
@@ -115,25 +152,12 @@ priv fn directory_rule(path: str, name: str, here: Markers, parent: Markers, gra
             kind: .Cache, grouping: .Sealed
         })
     }
-    if name == ".git" { return .Some(keep("Git history", ".git directory")) }
-    if name == ".ssh" || name == ".gnupg" || name == "Keychains" {
-        return .Some(keep("Private data", name))
-    }
     if p.ends_with("/.ollama/models") || p.ends_with("/huggingface/hub") || p.ends_with("/.lmstudio/models") {
         return .Some(rule("AI models", .Model, REVIEW, path, "Check for custom weights and offline use before redownloading."))
-    }
-    if p.ends_with("/Library/Developer/Xcode/Archives") || name.ends_with(".xcarchive") {
-        return .Some(keep("Xcode archives", name))
     }
     if name == "DerivedData" && p.contains("/Xcode/") { return .Some(managed("Xcode DerivedData", name)) }
     if p.ends_with("/CoreSimulator/Devices") || name.ends_with(".simruntime") || name.ends_with("DeviceSupport") {
         return .Some(rule("Apple simulators and devices", .Data, REVIEW, name, "Device data may be unique. Review in Xcode."))
-    }
-    if p.ends_with("/com.docker.docker/Data/vms") || p.ends_with("/docker/volumes") {
-        return .Some(keep("Docker storage", "May include persistent volumes. Inspect in Docker Desktop."))
-    }
-    if p.ends_with("/MobileSync/Backup") || name.ends_with(".backupbundle") || name.ends_with(".photoslibrary") {
-        return .Some(keep("Backups and libraries", name))
     }
     if p.ends_with("/.npm/_cacache") { return .Some(managed("npm cache", name)) }
     if p.ends_with("/.bun/install/cache") { return .Some(managed("Bun cache", name)) }
@@ -154,13 +178,13 @@ priv fn directory_rule(path: str, name: str, here: Markers, parent: Markers, gra
     if name == ".next" || name == ".turbo" {
         return .Some(rule("JavaScript builds", .Build, REVIEW, name, "Check build outputs and running development servers."))
     }
-    if p.ends_with("/.mcp") || name == "mcp-servers" || here.mcp {
-        return .Some(keep("MCP workspace", "MCP directory or configuration present. Creator unverified."))
+    if mcp_context(here, name) {
+        return .Some(mixed(keep("MCP workspace", "MCP directory or configuration present. Creator unverified.")))
     }
     if p.contains("/worktrees/") && (here.git || path.split("/").len() == 4) {
-        return .Some(rule("Agent worktree", .Worktree, PROTECT, "Worktree path", "Check local commits and untracked files."))
+        return .Some(mixed(rule("Agent worktree", .Worktree, PROTECT, "Worktree path", "Check local commits and untracked files.")))
     }
-    if name == "Downloads" { return .Some(keep("Downloads", name)) }
+    if name == "Downloads" { return .Some(mixed(keep("Downloads", name))) }
     .None
 }
 

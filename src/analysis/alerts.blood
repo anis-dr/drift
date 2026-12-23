@@ -110,7 +110,8 @@ priv fn analyze(journal: Journal, since: u64) -> Inventory {
             let delta = item.logical_bytes - before
             item.delta_bytes = .Some(delta)
             if delta >= LARGE || (kind is .Log && delta >= LOG_LIMIT) {
-                item.alerts.push("Large growth · ${readable(delta, true)} over ${n - base} intervals")
+                let period = if n - base == 1 { "since last scan" } else { "over ${n - base} intervals" }
+                item.alerts.push("Large growth · ${readable(delta, true)} $period")
             }
         } else if comparable && !indices[base].slots.contains(item.path) {
             let added = fresh.lookup(label) ?? 0
