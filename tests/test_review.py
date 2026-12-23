@@ -221,6 +221,39 @@ class Review(unittest.TestCase):
         self.assertEqual((conflict / "keep").read_text(), "preserve")
         self.assertTrue((Path(plans[1]["original"]) / "CACHEDIR.TAG").is_file())
 
+    def test_home_undo_requires_typed_confirmation(self):
+        file = self.project()
+        self.assertEqual(self.confirm(), 0)
+        row, = json.loads(self.cli("undo", "--json"))
+        view = Terminal(self, self.env, BINARY)
+        view()
+        view(b"Gkk\r", until="Select a batch")
+        view(b"\r", until="Restore preview")
+        view(b"\r", until="Restore available items?")
+        view(b"j\r", until="Type RESTORE")
+        self.assertFalse(file.exists())
+        view(("RESTORE " + row["batch_id"] + "\r").encode(), until="Restored")
+        self.assertTrue(file.exists())
+        view(b"q", until="Explore")
+        view(b"q")
+
+    def test_media_inside_an_ignored_cache_blocks_the_whole_target(self):
+        self.target = "web/.next/cache"
+        self.make("web/package.json")
+        self.make("web/.gitignore").write_text(".next/\n")
+        self.make(self.target + "/output", 1)
+        subprocess.run(["/usr/bin/git", "init", "-q", self.root / "web"], check=True, env=self.env)
+        self.inventory()
+        self.assertTrue(self.preview()["eligible"])
+        added = self.root / self.target / "original.CR3"
+        self.assertEqual(self.confirm(during=lambda: added.write_bytes(b"")), 1)
+        self.inventory()
+        self.assertFalse(self.preview()["eligible"])
+        added.rename(added.with_name("report.pdf"))
+        self.inventory()
+        self.assertFalse(self.preview()["eligible"])
+        self.assertFalse(list(self.trash.iterdir()))
+
     def test_follow_up_after_gap_recreation_and_restore(self):
         file = self.project()
         self.assertEqual(self.confirm(), 0)

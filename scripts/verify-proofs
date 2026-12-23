@@ -10,6 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "drift.exhaustive recognized personal collections and uncertain cloud contents stay restricted",
     "drift.exhaustive application hints require complete scans and absence evidence",
     "drift.exhaustive competing reviews serialize through crashes and rule changes",
     "drift.exhaustive cleanup observations require confirmed moves and complete evidence",

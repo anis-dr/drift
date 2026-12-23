@@ -1,0 +1,23 @@
+namespace drift
+
+priv fn expect_personal(i: u64) -> i64 {
+    // Ordinary project output and unflagged local storage are the controls.
+    flag(i % 16 != 0) + 2 * flag(i < 16)
+}
+
+priv fn observe_personal(i: u64) -> i64 {
+    let examples = ["build.bin", "x.jpg", "x.cr3", "x.mov", "x.m4a", "x.pdf", "x.pages", "x.csv",
+        "x.photoslibrary", "x.photolibrary", "x.aplibrary", ".snapshots", "x.sparsebundle", "mobilesync/backup",
+        "backups.backupdb", "x.backupbundle"]
+    let name = examples[i % 16]
+    let directory = i % 16 >= 8
+    let guarded = personal_member(name, directory)
+    if directory && !protected_path("/$name/project/.next/cache") { return -1 }
+    let locality = catalog_locality(bit(i, 16), bit(i, 32))
+    let allowed = inspectable(bit(i, 16), bit(i, 32), false)
+    if allowed != (locality == "local") { return -1 }
+    flag(guarded) + 2 * flag(allowed)
+}
+test "exhaustive recognized personal collections and uncertain cloud contents stay restricted" {
+    assert prove_cases(.Personal, 64) == 65
+}

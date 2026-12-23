@@ -107,23 +107,31 @@ priv fn junk_match(lower: str, kind: str, context: str) -> Option<CatalogMatch> 
     .None
 }
 
+priv fn managed_collection(lower: str) -> Option<CatalogMatch> {
+    if lower.contains("/mobilesync/backup/") {
+        return .Some(CatalogMatch { kind: "device-backup", reason: "MobileSync device backup" })
+    }
+    if lower.contains("/backups.backupdb/") || lower.contains("/.timemachine/") ||
+       lower.contains("/.snapshots/") || lower.contains(".backupbundle/") || lower.contains(".backup/") || lower.contains(".sparsebundle/") {
+        return .Some(CatalogMatch { kind: "snapshot-backup", reason: "Visible backup or snapshot tree" })
+    }
+    if lower.contains(".photoslibrary/") || lower.contains(".photolibrary/") || lower.contains(".aplibrary/") {
+        return .Some(CatalogMatch { kind: "photo-library", reason: "Managed photo library member" })
+    }
+    .None
+}
+
+priv fn media_kind(kind: str) -> bool {
+    kind == "photo" || kind == "raw" || kind == "video" || kind == "audio" || kind == "document"
+}
+
 priv fn catalog_match(mode: str, lower: str, ext: str, cloud: bool) -> Option<CatalogMatch> {
     let kind = catalog_kind(ext)
     if mode == "installers" && kind != "installer" { return .None }
     if mode == "media" || mode == "files" || mode == "downloads" {
-        if lower.contains("/mobilesync/backup/") {
-            return .Some(CatalogMatch { kind: "device-backup", reason: "MobileSync device backup" })
-        }
-        if lower.contains("/backups.backupdb/") || lower.contains("/.timemachine/") ||
-           lower.contains("/.snapshots/") || lower.contains(".backup/") || lower.contains(".sparsebundle/") {
-            return .Some(CatalogMatch { kind: "snapshot-backup", reason: "Visible backup or snapshot tree" })
-        }
-        if lower.contains(".photoslibrary/") || lower.contains(".photolibrary/") || lower.contains(".aplibrary/") {
-            return .Some(CatalogMatch { kind: "photo-library", reason: "Managed photo library member" })
-        }
+        if managed_collection(lower) is .Some(hit) { return .Some(hit.clone()) }
     }
-    if mode == "media" && !(kind == "photo" || kind == "raw" || kind == "video" ||
-                            kind == "audio" || kind == "document") {
+    if mode == "media" && !media_kind(kind) {
         if cloud { return .Some(CatalogMatch { kind: "cloud", reason: "Cloud provider or placeholder metadata" }) }
         return .None
     }

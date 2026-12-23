@@ -13,7 +13,7 @@ priv fn protected_store(p: str, name: str) -> Option<Rule> {
     if p.ends_with("/com.docker.docker/Data/vms") || p.ends_with("/docker/volumes") {
         return .Some(keep("Docker storage", "May include persistent volumes. Inspect in Docker Desktop."))
     }
-    if p.ends_with("/MobileSync/Backup") || name.ends_with(".backupbundle") || name.ends_with(".photoslibrary") {
+    if managed_collection(std.text.ascii_lower_str("$p/")).is_some() {
         return .Some(keep("Backups and libraries", name))
     }
     .None
