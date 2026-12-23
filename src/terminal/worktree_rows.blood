@@ -1,0 +1,71 @@
+namespace drift
+
+priv struct Row {
+    label: str
+    bucket: Bucket
+    hint: str
+    before: i64
+    after: i64
+}
+
+priv fn change(row: Row) -> i64 { row.after - row.before }
+
+priv fn summary(report: Report, dependencies: bool) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    if !dependencies {
+        for item in report.changes {
+            let bucket = driver(item.delta)
+            rows.push(Row {
+                label: visible(item.path), hint: category_name(bucket), bucket
+                before: total(item.before), after: total(item.after)
+            })
+        }
+        return rows
+    }
+    for bucket in buckets() {
+        let count: u64 = 0
+        let before: i64 = 0
+        let after: i64 = 0
+        for item in report.changes {
+            if amount(item.delta, bucket) == 0 { continue }
+            count += 1
+            before += amount(item.before, bucket)
+            after += amount(item.after, bucket)
+        }
+        if count == 0 { continue }
+        let hint = if count == 1 { "1 worktree" } else { "$count worktrees" }
+        rows.push(Row { label: category_name(bucket), bucket, hint, before, after })
+    }
+    rank(mut rows)
+    rows
+}
+
+priv fn rank(mut rows: Vec<Row>) {
+    rows.sort_by { a, b =>
+        if change(a) > change(b) { .Less }
+        else if change(a) < change(b) { .Greater }
+        else { std.text.cmp(a.label, b.label) }
+    }
+}
+
+priv fn detail(report: Report, dependencies: bool, index: u64, selected: Row) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for bucket in buckets() {
+        let name = category_name(bucket)
+        if dependencies && selected.bucket != bucket { continue }
+        for i in 0..report.changes.len() {
+            if !dependencies && i != index { continue }
+            let item = report.changes[i]
+            if amount(item.delta, bucket) == 0 { continue }
+            let before = amount(item.before, bucket)
+            let after = amount(item.after, bucket)
+            rows.push(Row {
+                label: if dependencies { visible(item.path) } else { name.clone() }
+                hint: "${readable(before, false)} → ${readable(after, false)}"
+                bucket, before, after
+            })
+        }
+    }
+    rank(mut rows)
+    rows
+}

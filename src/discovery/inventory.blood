@@ -1,0 +1,54 @@
+namespace drift
+
+priv const LARGE: i64 = 104857600
+priv const LOG_LIMIT: i64 = 10485760
+
+@derive(std.Json)
+priv struct Finding {
+    path: str
+    rule: Rule
+    logical_bytes: i64
+    device: u64 = 0
+    inode: u64 = 0
+    modified_ns: i64
+    fingerprint: str = ""
+    delta_bytes: Option<i64> = .None
+    alerts: Vec<str> = []
+    complete: bool = true
+    context: str = ""
+    observations: Vec<Option<i64>> = []
+    diagnosis: Diagnosis = Diagnosis {}
+}
+
+@derive(std.Json)
+priv struct Inventory {
+    root: str
+    timestamp: str
+    previous: str = ""
+    baseline_scans_ago: u64 = 0
+    history: Vec<Summary> = []
+    net_logical_bytes: Option<i64> = .None
+    unlisted: Vec<str> = []
+    ruleset: u64 = 0
+    logical_bytes: i64 = 0
+    findings: Vec<Finding> = []
+    skipped: Vec<str> = []
+    docker: Vec<str> = []
+}
+
+
+priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detector>) -> Inventory
+    needs { std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    let walk = Walk { strict: false, exclude: state, output: Collector { mode: .Inventory, detectors: detectors.clone() } }
+    traverse(root, mut walk)?
+    walk.output.findings.sort_by { a, b =>
+        if a.logical_bytes > b.logical_bytes { .Less }
+        else if a.logical_bytes < b.logical_bytes { .Greater }
+        else { std.text.cmp(a.path, b.path) }
+    }
+    Inventory {
+        ruleset: std.hash.fnv1a(std.json.encode(detectors)), root: root.clone(), timestamp: std.time.format_rfc3339(std.sys.Clock.wall())
+        logical_bytes: std.i64.MAX - walk.account.remaining, skipped: walk.skipped
+        findings: walk.output.findings
+    }
+}

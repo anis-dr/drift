@@ -1,0 +1,207 @@
+namespace drift
+
+// These labels describe reconstruction evidence, never permission to remove.
+priv const REBUILD: str = "Rebuildable"
+priv const REVIEW: str = "Review"
+priv const PROTECT: str = "Protected"
+priv const UNKNOWN: str = "Unknown"
+
+@derive(Copy, Eq, std.Json)
+priv enum Kind { Cache, Build, Environment, Dependencies, Worktree, Log, Model, Archive, Data, File, Collection }
+
+@derive(Copy, Eq, std.Json)
+priv enum Grouping { Mixed, Store, Sealed }
+
+@derive(std.Json)
+priv struct Rule {
+    kind: Kind
+    grouping: Grouping = .Store
+    extension: bool = false
+    owner: str
+    risk: str
+    evidence: str
+    impact: str
+}
+
+priv fn rule(owner: str, kind: Kind, risk: str, why: str, impact: str) -> Rule {
+    Rule { kind, owner: owner.clone(), risk: risk.clone(), evidence: why.clone(), impact: impact.clone() }
+}
+
+priv fn managed(owner: str, marker: str) -> Rule {
+    rule(owner, .Cache, REBUILD, "Recognized cache location · $marker",
+         "Use the owning tool. A rebuild or download may require time and network access.")
+}
+
+priv fn keep(owner: str, marker: str) -> Rule {
+    rule(owner, .Data, PROTECT, marker, "May contain unique user or application data. Keep and verify backups.")
+}
+
+@derive(Copy)
+priv struct Markers {
+    package: bool = false
+    npm_lock: bool = false
+    npm_record: bool = false
+    conflicting_lock: bool = false
+    pyvenv: bool = false
+    cargo: bool = false
+    git: bool = false
+    conda: bool = false
+    mcp: bool = false
+    cache_tag: bool = false
+}
+
+priv fn markers(entries: Vec<std.sys.DirEntry>) -> Markers {
+    let m = Markers {}
+    for entry in entries {
+        let name = entry.name
+        if name == ".git" && (entry.kind is .File || entry.kind is .Dir) { m.git = true }
+        if name == "conda-meta" && entry.kind is .Dir { m.conda = true }
+        if name == "npm-shrinkwrap.json" || name == "yarn.lock" || name == "pnpm-lock.yaml" ||
+           name == "bun.lock" || name == "bun.lockb" || name == ".modules.yaml" || name == ".yarn-integrity" {
+            m.conflicting_lock = true
+        }
+        if !(entry.kind is .File) { continue }
+        match name {
+            "package.json" => m.package = true,
+            "package-lock.json" => m.npm_lock = true,
+            ".package-lock.json" => m.npm_record = true,
+            "pyvenv.cfg" => m.pyvenv = true,
+            "Cargo.toml" => m.cargo = true,
+            ".mcp.json" | "mcp.json" => m.mcp = true,
+            "CACHEDIR.TAG" => m.cache_tag = true,
+            _ => (),
+        }
+    }
+    m
+}
+
+priv fn npm_layout(here: Markers, parent: Markers) -> bool {
+    parent.package && parent.npm_lock && here.npm_record && !parent.conflicting_lock && !here.conflicting_lock
+}
+
+priv fn dependency(owner: str, kind: Kind, evidence: str) -> Rule {
+    Rule {
+        owner: owner.clone(), kind, grouping: .Sealed, risk: REVIEW, evidence: evidence.clone()
+        impact: "Local packages or edits may be unique. Reinstallation can require network or registry access."
+    }
+}
+
+// A protected container owns its descendants even when a backup contains
+// convincing project markers. Only mixed folders expose nested findings.
+priv fn protected_store(p: str, name: str) -> Option<Rule> {
+    if name == ".git" { return .Some(keep("Git history", ".git directory")) }
+    if name == ".ssh" || name == ".gnupg" || name == "Keychains" {
+        return .Some(keep("Private data", name))
+    }
+    if p.ends_with("/Library/Developer/Xcode/Archives") || name.ends_with(".xcarchive") {
+        return .Some(keep("Xcode archives", name))
+    }
+    if p.ends_with("/com.docker.docker/Data/vms") || p.ends_with("/docker/volumes") {
+        return .Some(keep("Docker storage", "May include persistent volumes. Inspect in Docker Desktop."))
+    }
+    if p.ends_with("/MobileSync/Backup") || name.ends_with(".backupbundle") || name.ends_with(".photoslibrary") {
+        return .Some(keep("Backups and libraries", name))
+    }
+    .None
+}
+
+priv fn mcp_context(here: Markers, name: str) -> bool {
+    here.mcp || name == ".mcp" || name == "mcp-servers"
+}
+
+priv fn mixed(move info: Rule) -> Rule {
+    info.grouping = .Mixed
+    info
+}
+
+priv fn directory_rule(path: str, name: str, here: Markers, parent: Markers, grand: Markers) -> Option<Rule> {
+    let p = "/$path"
+    if protected_store(p, name) is .Some(data) {
+        let info = data.clone()
+        info.grouping = .Sealed
+        return .Some(info)
+    }
+    if here.conda {
+        let info = rule("Conda environment", .Environment, REVIEW, "conda-meta directory", "Check the environment export and local packages.")
+        info.grouping = .Sealed
+        return .Some(info)
+    }
+    if here.pyvenv || classify(.Other, name) is .Python {
+        return .Some(dependency("Python environment", .Environment, "No verified record of installed packages and local changes"))
+    }
+    if classify(.Other, name) is .Node {
+        return .Some(dependency("Node.js dependencies", .Dependencies, if npm_layout(here, parent) {
+                "npm records present · preview checks lock agreement and signs of local edits"
+            } else { "Missing or unsupported install evidence · inspect local edits manually" }))
+    }
+    if name == "target" && parent.cargo {
+        return .Some(rule("Cargo builds", .Build, REVIEW, "target beside Cargo.toml", "Check for custom outputs before using Cargo clean."))
+    }
+    if (p.ends_with("/.next/cache") || p.ends_with("/.turbo/cache")) && grand.package {
+        let owner = if p.ends_with("/.next/cache") { "Next.js cache" } else { "Turborepo cache" }
+        return .Some(Rule {
+            owner, risk: REBUILD, evidence: "Project cache under package.json"
+            impact: "The next build will regenerate cached output and may be slower."
+            kind: .Cache, grouping: .Sealed
+        })
+    }
+    if name == ".pytest_cache" && here.cache_tag {
+        return .Some(Rule {
+            owner: "pytest cache", risk: REBUILD, evidence: ".pytest_cache with CACHEDIR.TAG"
+            impact: "pytest will lose its last-failed and test selection history."
+            kind: .Cache, grouping: .Sealed
+        })
+    }
+    if p.ends_with("/.ollama/models") || p.ends_with("/huggingface/hub") || p.ends_with("/.lmstudio/models") {
+        return .Some(rule("AI models", .Model, REVIEW, path, "Check for custom weights and offline use before redownloading."))
+    }
+    if name == "DerivedData" && p.contains("/Xcode/") { return .Some(managed("Xcode DerivedData", name)) }
+    if p.ends_with("/CoreSimulator/Devices") || name.ends_with(".simruntime") || name.ends_with("DeviceSupport") {
+        return .Some(rule("Apple simulators and devices", .Data, REVIEW, name, "Device data may be unique. Review in Xcode."))
+    }
+    if p.ends_with("/.npm/_cacache") { return .Some(managed("npm cache", name)) }
+    if p.ends_with("/.bun/install/cache") { return .Some(managed("Bun cache", name)) }
+    if name == ".pnpm-store" || p.ends_with("/pnpm/store") { return .Some(managed("pnpm store", name)) }
+    if p.ends_with("/.cargo/registry") { return .Some(managed("Cargo registry", name)) }
+    if p.ends_with("/go/pkg/mod") { return .Some(managed("Go modules", name)) }
+    if p.ends_with("/.gradle/caches") { return .Some(managed("Gradle cache", name)) }
+    if p.ends_with("/.cache/uv") || p.ends_with("/Caches/uv") {
+        return .Some(rule("uv cache", .Cache, REVIEW, "uv managed storage", "Use uv cache commands. Direct removal can break linked environments."))
+    }
+    if p.ends_with("/Caches/pip") || p.ends_with("/.cache/pip") { return .Some(managed("pip cache", name)) }
+    if p.ends_with("/Caches/Homebrew") { return .Some(managed("Homebrew cache", name)) }
+    if p.ends_with("/Caches/go-build") || p.ends_with("/.cache/go-build") { return .Some(managed("Go builds", name)) }
+    if name == "ms-playwright" { return .Some(rule("Playwright", .Cache, REVIEW, name, "Browser binaries may be shared by several projects.")) }
+    if p.ends_with("/Caches/JetBrains") || p.ends_with("/Code/Cache") || p.ends_with("/Cursor/Cache") {
+        return .Some(rule("IDE cache", .Cache, REVIEW, path, "Use the IDE cache manager and preserve local history."))
+    }
+    if name == ".next" || name == ".turbo" {
+        return .Some(rule("JavaScript builds", .Build, REVIEW, name, "Check build outputs and running development servers."))
+    }
+    if mcp_context(here, name) {
+        return .Some(mixed(keep("MCP workspace", "MCP directory or configuration present. Creator unverified.")))
+    }
+    if p.contains("/worktrees/") && (here.git || path.split("/").len() == 4) {
+        return .Some(mixed(rule("Agent worktree", .Worktree, PROTECT, "Worktree path", "Check local commits and untracked files.")))
+    }
+    if name == "Downloads" { return .Some(mixed(keep("Downloads", name))) }
+    .None
+}
+
+priv fn file_rule(name: str) -> Rule {
+    let lower = std.text.ascii_lower_str(name)
+    if lower.ends_with(".db") || lower.ends_with(".sqlite") || lower.ends_with(".sqlite3") || lower.ends_with(".sql") {
+        return keep("Database", name)
+    }
+    if lower == "docker.raw" || lower == "docker.qcow2" { return keep("Docker disk", name) }
+    if lower.ends_with(".bak") || lower.ends_with(".backup") { return keep("Backup", name) }
+    if lower.ends_with(".mov") || lower.ends_with(".mp4") || lower.ends_with(".mkv") { return keep("Video", name) }
+    if lower.ends_with(".dmg") || lower.ends_with(".iso") || lower.ends_with(".pkg") {
+        return rule("Installer or disk image", .Archive, REVIEW, name, "Check where to obtain another copy.")
+    }
+    if lower.ends_with(".safetensors") || lower.ends_with(".gguf") {
+        return rule("Model weights", .Model, REVIEW, name, "Confirm these weights can be downloaded again.")
+    }
+    if lower.ends_with(".log") { return rule("Log", .Log, REVIEW, name, "Check the writer and retention settings.") }
+    rule("Large file", .File, UNKNOWN, "Large logical size", "Identify the owner before taking action.")
+}

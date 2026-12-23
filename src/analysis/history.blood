@@ -1,0 +1,93 @@
+namespace drift
+
+priv const WINDOW: u64 = 12
+
+@derive(std.Json)
+priv struct Summary {
+    timestamp: str
+    logical_bytes: i64
+    skipped: u64
+    count: u64
+}
+
+@derive(std.Json)
+priv struct Point {
+    path: str
+    kind: Kind
+    bytes: i64
+    modified_ns: i64
+}
+
+@derive(std.Json)
+priv struct Observation {
+    summary: Summary
+    points: Vec<Point> = []
+}
+
+// Retain a compact series, storing full evidence only for the latest inventory.
+@derive(std.Json)
+priv struct Journal {
+    latest: Inventory
+    past: Vec<Observation> = []
+}
+
+priv fn summarize(inv: Inventory) -> Summary {
+    Summary { timestamp: inv.timestamp.clone(), logical_bytes: inv.logical_bytes,
+              skipped: inv.skipped.len(), count: inv.findings.len() }
+}
+
+priv fn append_scan(previous: Option<Journal>, move inv: Inventory) -> Journal {
+    let past: Vec<Observation> = []
+    if previous is .Some(prior) && prior.latest.ruleset == inv.ruleset {
+        let first: u64 = if prior.past.len() >= WINDOW - 1 { 1 } else { 0 }
+        past = prior.past.slice(first, prior.past.len())
+        let last = Observation { summary: summarize(prior.latest) }
+        for f in prior.latest.findings {
+            if f.complete {
+                last.points.push(Point { path: f.path.clone(), kind: f.rule.kind, bytes: f.logical_bytes,
+                                         modified_ns: f.modified_ns })
+            }
+        }
+        past.push(last)
+    }
+    Journal { latest: inv, past }
+}
+
+priv fn inventory_read(file: str, root: str) -> Option<Journal>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(file)? { return .None }
+    let data = std.sys.Fs.read_text(file) catch {
+        std.Malformed { .. } => fail std.sys.io(.Invalid, file),
+        e => fail e,
+    }
+    let journal = std.json.decode<Journal>(data) catch { _ => fail std.sys.io(.Invalid, file) }
+    let saved = journal.latest
+    if saved.root != root || saved.logical_bytes < 0 || journal.past.len() >= WINDOW {
+        fail std.sys.io(.Invalid, file)
+    }
+    // Only raw scan results belong in the journal. Derived values must be
+    // rebuilt against exactly one set of retained observations.
+    if !saved.history.is_empty() || !saved.unlisted.is_empty() || saved.net_logical_bytes.is_some() ||
+       !saved.previous.is_empty() || saved.baseline_scans_ago != 0 ||
+       !(try std.time.parse_rfc3339(saved.timestamp)).is_ok() { fail std.sys.io(.Invalid, file) }
+    let latest_paths: Set<str> = Set.new()
+    let remaining = saved.logical_bytes
+    for item in saved.findings {
+        if item.path.is_empty() || !latest_paths.insert(item.path.clone()) || !item.observations.is_empty() ||
+           !item.alerts.is_empty() || item.delta_bytes.is_some() { fail std.sys.io(.Invalid, file) }
+        if item.logical_bytes < 0 || item.logical_bytes > remaining { fail std.sys.io(.Invalid, file) }
+        remaining -= item.logical_bytes
+    }
+    for scan in journal.past {
+        let budget = scan.summary.logical_bytes
+        let paths: Set<str> = Set.new()
+        if budget < 0 || !(try std.time.parse_rfc3339(scan.summary.timestamp)).is_ok() { fail std.sys.io(.Invalid, file) }
+        for p in scan.points {
+            if p.bytes < 0 || p.bytes > budget || p.path.is_empty() || !paths.insert(p.path.clone()) {
+                fail std.sys.io(.Invalid, file)
+            }
+            budget -= p.bytes
+        }
+    }
+    .Some(journal)
+}

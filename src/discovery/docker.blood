@@ -1,0 +1,17 @@
+namespace drift
+
+// Docker's logical categories can overlap the VM disk. Show them separately.
+priv fn docker_lines(home: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let cli = "/Applications/Docker.app/Contents/Resources/bin/docker"
+    let env: Vec<str> = ["HOME=$home", "PATH=/usr/bin:/bin", "DOCKER_HOST=unix://$home/.docker/run/docker.sock"]
+    let usage = tool_output(cli, ["system", "df", "--format", "{{.Type}} · {{.TotalCount}} · {{.Size}}"], env, "/")?
+    let stopped = tool_output(cli, ["container", "ls", "-aq", "--filter", "status=exited"], env, "/")?
+    if usage.status != .Code(0) || stopped.status != .Code(0) { fail std.sys.io(.Invalid, cli) }
+    let raw = std.text.from_utf8(usage.stdout) catch { _ => fail std.sys.io(.Invalid, cli) }
+    let ids = std.text.from_utf8(stopped.stdout) catch { _ => fail std.sys.io(.Invalid, cli) }
+    let lines = raw.trim().lines()
+    let count = if ids.trim().is_empty() { 0 } else { ids.trim().lines().len() }
+    lines.push("Exited containers · $count")
+    lines.push("Volumes may contain unique data. Review in Docker Desktop.")
+    lines
+}

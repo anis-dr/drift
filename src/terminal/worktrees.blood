@@ -1,0 +1,162 @@
+namespace drift
+
+priv fn row_text(row: Row, peak: u64, selected: bool, width: u64, detail_mode: bool, color: bool) -> str {
+    let n = change(row)
+    let style = if n < 0 { "1;33" } else if n == 0 { "1" } else if row.bucket is .Python { BLUE } else { MINT }
+    let size = readable(n, true)
+    let pad = std.text.repeat(" ", 11 - size.len())
+    let out = if selected { paint(color, MINT, "› ") } else { "  " }
+    let hint = if detail_mode { 23 } else { 14 }
+    let wide = width >= 62
+    let bar: u64 = if wide { std.num.min(28, width / 4) } else { width - 2 - hint }
+    let label = if wide { width - bar - hint - 15 } else { width - 13 }
+    out.push(paint(color && selected, "1", fit(row.label, label)))
+    if !wide {
+        out.push(pad)
+        out.push(paint(color, style, size))
+        out.push("\r\n  ")
+    }
+    if wide { out.push("  ") }
+    out.push(muted(color, fit(row.hint, hint)))
+    let blocks = if n == 0 { 0 } else {
+        std.num.max(1, (n.unsigned_abs().to_f64() / peak.to_f64() * bar.to_f64()).to_u64())
+    }
+    out.push(paint(color, style, std.text.repeat("▮", blocks)))
+    out.push(muted(color, std.text.repeat("·", bar - blocks)))
+    if wide {
+        out.push(pad)
+        out.push(paint(color, style, size))
+    }
+    out.push("\r\n")
+    out
+}
+
+@derive(Copy)
+priv struct View {
+    dependencies: bool = false
+    cursor: u64 = 0
+    parent: Option<u64> = .None
+}
+
+priv fn frame(report: Report, root: str, rows: Vec<Row>, view: View, selected: str,
+              width: u64, height: u64, color: bool) -> str needs { std.sys.Clock } {
+    let out = "\x1b[H\x1b[2J"
+    if width < 36 || height < 12 {
+        out.push("Enlarge terminal · q quit")
+        return out
+    }
+    let same_day = stamp(report.from, "%F") == stamp(report.to, "%F")
+    let format = if !same_day { "%b %d %H:%M" } else if width < 50 { "%H:%M" } else { "%H:%M:%S" }
+    let times = "${stamp(report.from, format)} → ${stamp(report.to, format)}"
+    let rule = paint(color, "38;2;78;86;97", std.text.repeat("─", width))
+    out.push(paint(color, MINT, "≋ "))
+    out.push(paint(color, "1", "drift  "))
+    let room = width - 9 - std.text.str_width(times)
+    if room > 12 {
+        out.push(muted(color, fit(root, room - 1)))
+        out.push(" ")
+    } else {
+        out.push(std.text.repeat(" ", room))
+    }
+    out.push(muted(color, times))
+    out.push("\r\n$rule\r\n")
+    let net = report.logical_delta_bytes
+    let amount_text = readable(net, true)
+    out.push(paint(color, if net < 0 { "1;33" } else { MINT }, amount_text))
+    out.push(" logical change")
+    if width >= 62 {
+        let count = "${report.changes.len()} changed"
+        out.push(std.text.repeat(" ", width - amount_text.len() - 15 - count.len()))
+        out.push(muted(color, count))
+    }
+    out.push("\r\n\r\n")
+    let nested = view.parent.is_some()
+    if nested {
+        out.push(muted(color, "↳ "))
+        out.push(paint(color, "1", fit(selected, width - 2)))
+    } else if !color {
+        out.push(if view.dependencies { " Worktrees    [Dependencies]" } else { "[Worktrees]    Dependencies" })
+    } else {
+        out.push(paint(color, if view.dependencies { DIM } else { MINT }, "Worktrees"))
+        out.push("   ")
+        out.push(paint(color, if view.dependencies { MINT } else { DIM }, "Dependencies"))
+    }
+    out.push("\r\n\r\n")
+    let peak: u64 = 1
+    for row in rows { peak = std.num.max(peak, change(row).unsigned_abs()) }
+    let capacity = (height - 10) / (if width >= 62 { 1 } else { 2 })
+    let start = if view.cursor >= capacity { view.cursor + 1 - capacity } else { 0 }
+    if rows.is_empty() { out.push("  No changes since the last scan\r\n") }
+    for i in start..std.num.min(rows.len(), start + capacity) {
+        out.push(row_text(rows[i], peak, view.cursor == i, width, nested, color))
+    }
+    out.push("\r\n$rule\r\n")
+    if width >= 54 {
+        out.push(paint(color, MINT, "● "))
+        out.push(muted(color, "Both scans complete · "))
+    }
+    out.push(muted(color, "Recoverable space unknown"))
+    out.push("\r\n")
+    let action = if nested { "back" } else { "open" }
+    let keys = if width >= 54 { "↑↓ move   Enter $action   Tab switch   q quit" } else { "↑↓  Enter $action  Tab view  q quit" }
+    out.push(muted(color, keys))
+    if rows.len() > capacity {
+        let position = "${view.cursor + 1}/${rows.len()}"
+        if width > std.text.str_width(keys) + position.len() {
+            out.push(std.text.repeat(" ", width - std.text.str_width(keys) - position.len()))
+            out.push(position)
+        }
+    }
+    out
+}
+
+priv fn navigate(mut view: View, key: u8, count: u64) {
+    if key == '\t' {
+        view = View { dependencies: !view.dependencies }
+    } else if (key == 'k' || key == 'A') && view.cursor > 0 {
+        view.cursor -= 1
+    } else if (key == 'j' || key == 'B') && view.cursor + 1 < count {
+        view.cursor += 1
+    } else if (key == '\r' || key == '\n' || key == 127) && count > 0 {
+        if view.parent is .Some(index) {
+            view.cursor = index
+            view.parent = .None
+        } else if key != 127 {
+            view.parent = .Some(view.cursor)
+            view.cursor = 0
+        }
+    }
+}
+
+priv fn browse(report: Report)
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Clock } fails { std.sys.IoError } {
+    terminal() { stdin, color => worktree_loop(report, stdin, color)? }?
+}
+
+priv fn worktree_loop(report: Report, stdin: std.os.Fd, color: bool)
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Clock } fails { std.sys.IoError } {
+    let root = short_root(report.root)
+    let view = View {}
+    let esc: u8 = 0
+    let rows = summary(report, false)
+    let selected = ""
+    loop {
+        let size = std.sys.Tty.winsize(stdin)?
+        let width = std.num.min(140, size.cols.to_u64())
+        let height = size.rows.to_u64()
+        std.sys.Stdio.write_out(frame(report, root, rows, view, selected, width, height, color))?
+        for key in keys(mut esc)? {
+            if key == 'q' { return }
+            let old = view.parent
+            navigate(mut view, key, rows.len())
+            if key == '\t' || old != view.parent {
+                if view.parent is .Some(index) {
+                    selected = rows[index].label.clone()
+                    rows = detail(report, view.dependencies, index, rows[index])
+                } else {
+                    rows = summary(report, view.dependencies)
+                }
+            }
+        }
+    }
+}

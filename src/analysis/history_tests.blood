@@ -1,0 +1,31 @@
+namespace drift
+
+priv fn series(sizes: Vec<i64>, writes: Vec<i64>) -> Finding {
+    let item = Finding {
+        path: "events.log", rule: file_rule("events.log")
+        logical_bytes: sizes[sizes.len() - 1], modified_ns: 1
+    }
+    let samples: Vec<Summary> = []
+    for i in 0..sizes.len() {
+        item.observations.push(.Some(sizes[i]))
+        samples.push(Summary { timestamp: "2026-12-10T0${i}:00:00Z", logical_bytes: sizes[i], skipped: 0, count: 1 })
+    }
+    explain(mut item, writes, samples, 0)
+    item
+}
+
+test "reduction requires activity and a recurrence supersedes improvement" {
+    let idle = series([100, 20, 20, 20], [1, 2, 2, 2])
+    assert idle.diagnosis.verification.contains("Insufficient")
+    let changed = series([100, 20, 21, 22], [1, 2, 3, 4])
+    assert changed.diagnosis.verification.contains("Observed improvement")
+    let recurrence = series([100, 20, 21, 90], [1, 2, 3, 4])
+    assert recurrence.diagnosis.verification.contains("Recurrence")
+}
+
+test "distinguish increasing size from accelerating growth" {
+    let rising = series([1, 100, 200000000], [1, 2, 3])
+    assert std.text.join(rising.alerts, " ").contains("runaway")
+    let steady = series([1, 200000001, 400000001], [1, 2, 3])
+    assert !std.text.join(steady.alerts, " ").contains("runaway")
+}

@@ -1,0 +1,82 @@
+namespace drift
+
+priv fn describe(item: Finding) -> Vec<str> {
+    let lines: Vec<str> = []
+    if !item.complete { lines.push("Partial measurement · some entries could not be read") }
+    if item.delta_bytes is .Some(delta) { lines.push("${readable(delta, true)} since the selected baseline") }
+    for alert in item.alerts { lines.push(visible(alert)) }
+    if !item.context.is_empty() { lines.push(visible(item.context)) }
+    lines.push(visible(item.rule.evidence))
+    lines.push(visible(item.rule.impact))
+    if item.complete {
+        let series: Vec<str> = []
+        for v in item.observations {
+            if v is .Some(bytes) { series.push(readable(bytes, false)) }
+            else { series.push("?") }
+        }
+        lines.push("History · ${std.text.join(series, " → ")}")
+        lines.push("Possible cause · ${item.diagnosis.explanation}")
+        lines.push("Alternative · ${item.diagnosis.alternative}")
+        lines.push("Prevention · ${item.diagnosis.prevention}")
+        lines.push("Tradeoff · ${item.diagnosis.tradeoff}")
+        lines.push("Follow-up · ${item.diagnosis.verification}")
+    }
+    if supported(item) {
+        lines.push("Preview with drift clean PATH · live checks required")
+    } else {
+        lines.push("No automated action")
+    }
+    lines
+}
+
+priv fn print_inventory(inv: Inventory, json: bool, alerts_only: bool)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if json {
+        if alerts_only {
+            let view = inv.clone()
+            view.findings = inv.findings.filter { f => !f.alerts.is_empty() }
+            std.sys.Stdio.write_out("${std.json.encode(view)}\n")?
+        } else { std.sys.Stdio.write_out("${std.json.encode(inv)}\n")? }
+        return
+    }
+    let out = "drift  ${visible(inv.root)}  ${visible(inv.timestamp)}\n"
+    out.push("${readable(inv.logical_bytes, false)} logical · recoverable space unknown\n")
+    let count: u64 = 0
+    for item in inv.findings {
+        if alerts_only && item.alerts.is_empty() { continue }
+        count += 1
+        out.push("\n${readable(item.logical_bytes, false)}  ${visible(item.rule.owner)}  [${visible(item.rule.risk)}]\n")
+        out.push("  ${visible(item.path)}\n")
+        for line in describe(item) { out.push("  $line\n") }
+    }
+    if count == 0 { out.push("\nNo matching findings.\n") }
+    if !inv.docker.is_empty() && !alerts_only {
+        out.push("\nDocker Desktop · separate from filesystem totals\n")
+        for line in inv.docker { out.push("  ${visible(line)}\n") }
+    }
+    if !inv.skipped.is_empty() {
+        out.push("\nPartial inventory · ${inv.skipped.len()} skipped\n")
+        for path in inv.skipped { out.push("  ${visible(path)}\n") }
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+priv fn history_lines(inv: Inventory) -> Vec<str> {
+    let lines: Vec<str> = []
+    for i in 0..inv.history.len() {
+        let sample = inv.history[i]
+        let ago = inv.history.len() - i - 1
+        let label = if ago == 0 { "now" } else { "-$ago" }
+        let coverage = if sample.skipped == 0 { "complete" } else { "${sample.skipped} skipped" }
+        let mark = if ago > 0 && ago == inv.baseline_scans_ago { "› " } else { "  " }
+        lines.push("${mark}${fit(label, 5)}${fit(visible(sample.timestamp), 31)}${fit(readable(sample.logical_bytes, false), 12)}$coverage")
+    }
+    if inv.net_logical_bytes is .Some(net) {
+        lines.push("Net logical change · ${readable(net, true)} since ${visible(inv.previous)}")
+    } else { lines.push("Net change unavailable · need two complete endpoints") }
+    if !inv.unlisted.is_empty() {
+        lines.push("No longer listed · removed, regrouped or below threshold")
+        for path in inv.unlisted { lines.push(visible(path)) }
+    }
+    lines
+}

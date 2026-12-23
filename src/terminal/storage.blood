@@ -1,0 +1,238 @@
+namespace drift
+
+priv fn severity(risk: str) -> str {
+    if risk == REBUILD { return MINT }
+    if risk == REVIEW { return "38;2;232;182;99" }
+    if risk == PROTECT { return "38;2;239;132;138" }
+    DIM
+}
+
+priv fn inventory_row(item: Finding, selected: bool, width: u64, color: bool, alerts: bool, peak: i64) -> str {
+    let risk = visible(item.rule.risk)
+    let style = severity(risk)
+    let owner = visible(item.rule.owner)
+    let size = readable(item.logical_bytes, false)
+    let out = if selected { paint(color, MINT, "› ") } else { "  " }
+    let note = if alerts && !item.alerts.is_empty() { visible(item.alerts[0]) } else { visible(item.path) }
+    let prefix = if !item.complete { "? " } else if !item.alerts.is_empty() { "! " } else { "  " }
+    if width >= 78 {
+        out.push(paint(color && selected, "1", fit(owner, 24)))
+        out.push(paint(color, style, fit(risk, 16)))
+        out.push(paint(color, "33", prefix))
+        let extra: u64 = if width >= 105 { 22 } else if width >= 88 { 12 } else { 0 }
+        out.push(muted(color, fit(note, width - 55 - extra)))
+        if width >= 105 {
+            let blocks: u64 = if item.logical_bytes == 0 { 0 } else {
+                std.num.max(1, (item.logical_bytes.to_f64() / peak.to_f64() * 8.0).to_u64())
+            }
+            out.push("  ")
+            out.push(paint(color, BLUE, std.text.repeat("▮", std.num.min(8, blocks))))
+            out.push(muted(color, std.text.repeat("·", 8 - std.num.min(8, blocks))))
+        }
+        if width >= 88 {
+            let delta = if item.delta_bytes is .Some(d) { readable(d, true) } else { "—" }
+            let ink = if (item.delta_bytes ?? 0) > 0 { MINT } else if (item.delta_bytes ?? 0) < 0 { "33" } else { DIM }
+            out.push(std.text.repeat(" ", 12 - std.text.str_width(delta)))
+            out.push(paint(color, ink, delta))
+        }
+    } else {
+        out.push(paint(color && selected, "1", fit(owner, width - 13)))
+    }
+    out.push(std.text.repeat(" ", 11 - size.len()))
+    out.push(paint(color, "1", size))
+    if width < 78 {
+        out.push("\r\n  ")
+        out.push(paint(color, style, fit(risk, 16)))
+        out.push(paint(color, "33", prefix))
+        out.push(muted(color, fit(note, width - 20)))
+    }
+    out
+}
+
+priv struct Panel {
+    tab: u64 = 0
+    cursor: u64 = 0
+    detail: bool = false
+    preview_lines: Vec<str> = []
+    offset: u64 = 0
+}
+
+priv fn tabs_for(inv: Inventory) -> Vec<str> {
+    let tabs: Vec<str> = ["Storage", "Alerts", "History"]
+    if !inv.docker.is_empty() { tabs.push("Docker") }
+    if !inv.skipped.is_empty() { tabs.push("Skipped") }
+    tabs
+}
+
+priv fn storage_page(inv: Inventory, tabs: Vec<str>, indices: Vec<u64>, panel: Panel,
+                     width: u64, height: u64, color: bool) -> (str, u64) needs { std.sys.Env } {
+    let out = "\x1b[H\x1b[2J"
+    if width < 36 || height < 12 { return ("${out}Enlarge terminal · q quit", 0) }
+    let title = tabs[panel.tab]
+    let count = if panel.tab == 0 { inv.findings.len() } else { indices.len() }
+    let size = readable(inv.logical_bytes, false)
+    let status = if inv.skipped.is_empty() { "logical" } else { "partial" }
+    let right = "$size $status"
+    let rule = paint(color, "38;2;78;86;97", std.text.repeat("─", width))
+    out.push(paint(color, MINT, "≋ "))
+    out.push(paint(color, "1", "drift  "))
+    out.push(muted(color, fit(short_root(inv.root), width - 10 - right.len())))
+    out.push(" ")
+    out.push(paint(color, if status == "partial" { "33" } else { MINT }, right))
+    out.push("\r\n$rule\r\n")
+    if width < 48 {
+        out.push(paint(color, MINT, "[${title}]  ${panel.tab + 1}/${tabs.len()}"))
+    }
+    for i in 0..tabs.len() {
+        if width < 48 { break }
+        if i > 0 { out.push("  ") }
+        if i == panel.tab {
+            out.push(if color { paint(true, MINT, tabs[i]) } else { "[${tabs[i]}]" })
+        } else { out.push(muted(color, tabs[i])) }
+    }
+    out.push("\r\n\r\n")
+    let limit = height - 8
+    let showing = !panel.preview_lines.is_empty()
+    let maximum: u64 = 0
+    let position = ""
+    if showing || panel.detail || panel.tab >= 2 {
+        let lines: Vec<str> = []
+        if showing {
+            lines.push("Cleanup preview · read only")
+            for line in panel.preview_lines { wrapped(mut lines, line, width) }
+        } else if panel.detail {
+            let index = if panel.tab == 0 { panel.cursor } else { indices[panel.cursor] }
+            let item = inv.findings[index]
+            wrapped(mut lines, "${visible(item.rule.owner)} · ${readable(item.logical_bytes, false)} · ${visible(item.rule.risk)}", width)
+            wrapped(mut lines, visible(item.path), width)
+            lines.push("")
+            for line in describe(item) { wrapped(mut lines, line, width) }
+        } else {
+            if title == "History" {
+                lines.push("Scan history · UTC")
+                lines.push("")
+                for line in history_lines(inv) { wrapped(mut lines, line, width) }
+            } else if title == "Docker" {
+                lines.push("Docker · separate totals")
+                for line in inv.docker { wrapped(mut lines, visible(line), width) }
+            } else {
+                lines.push("Skipped paths · partial coverage")
+                for path in inv.skipped { wrapped(mut lines, visible(path), width) }
+            }
+        }
+        maximum = if lines.len() > limit { lines.len() - limit } else { 0 }
+        let start = std.num.min(panel.offset, maximum)
+        for i in start..std.num.min(lines.len(), start + limit) {
+            let line = lines[i]
+            if i == 0 { out.push(paint(color, BLUE, line)) }
+            else if line.starts_with("› ") || line.starts_with("Move to ") { out.push(paint(color, MINT, line)) }
+            else if line.starts_with("Blocked") { out.push(paint(color, "33", line)) }
+            else if panel.detail && !showing && (try line.split_once(" · ")) is .Ok(parts) {
+                out.push(paint(color, if line.starts_with("Prevention") { MINT } else { BLUE }, parts.before))
+                out.push(" · ${parts.after}")
+            } else { out.push(line) }
+            out.push("\r\n")
+        }
+        if maximum > 0 { position = "${start + 1}/${lines.len()}" }
+    } else if count == 0 {
+        out.push("  No matching findings\r\n")
+    } else {
+        if width >= 88 {
+            let left = "  ${fit("SOURCE", 24)}${fit("ASSESSMENT", 18)}"
+            let column = if panel.tab == 1 { "SIGNAL" } else { "PATH" }
+            out.push(muted(color, "${left}${fit(column, width - 67)}      CHANGE       SIZE"))
+            out.push("\r\n")
+        }
+        let cap = if width < 78 { limit / 2 } else if width >= 88 { limit - 1 } else { limit }
+        let start = if panel.cursor < cap { 0 } else { panel.cursor + 1 - cap }
+        maximum = count - 1
+        position = "${panel.cursor + 1}/$count"
+        for i in start..std.num.min(count, start + cap) {
+            let index = if panel.tab == 0 { i } else { indices[i] }
+            out.push(inventory_row(inv.findings[index], panel.cursor == i, width, color, panel.tab == 1, std.num.max(1, inv.findings[0].logical_bytes)))
+            out.push("\r\n")
+        }
+    }
+    out.push("\r\n$rule\r\n")
+    let period = if inv.baseline_scans_ago == 1 { "since last scan" } else { "over ${inv.baseline_scans_ago} scans" }
+    let net = if inv.net_logical_bytes is .Some(n) { "${readable(n, true)} $period  ·  " } else { "" }
+    let footer = if width >= 82 { "${net}${indices.len()} flagged  ·  Recoverable space unknown" } else { "Recoverable space unknown" }
+    out.push(muted(color, fit(footer, width - position.len())))
+    out.push(position)
+    out.push("\r\n")
+    let keys = if panel.tab == 2 && width >= 55 { "[ ] baseline   ↑↓ scroll   Tab switch   q quit" }
+               else if panel.tab == 2 { "[ ] base  ↑↓  Tab view  q quit" }
+               else if panel.tab >= 2 { "↑↓ scroll   Tab switch   q quit" }
+               else if showing { "↑↓ scroll  Enter back  q quit" }
+               else if width < 56 { "↑↓ Enter  p plan  Tab view  q quit" }
+               else if panel.detail { "↑↓ scroll   Enter back   p preview   Tab view   q quit" }
+               else { "↑↓ move   Enter inspect   p preview   Tab view   q quit" }
+    out.push(muted(color, keys))
+    (out, maximum)
+}
+
+priv fn flagged(inv: Inventory) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    for i in 0..inv.findings.len() {
+        if !inv.findings[i].alerts.is_empty() { indices.push(i) }
+    }
+    indices
+}
+
+priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, stdin: std.os.Fd, color: bool)
+    needs { std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    let inv = analyze(journal, since)
+    let indices = flagged(inv)
+    let tabs = tabs_for(inv)
+    let panel = Panel { tab: if alerts { 1 } else { 0 } }
+    let esc: u8 = 0
+    loop {
+        let size = std.sys.Tty.winsize(stdin)?
+        let (page, max_scroll) = storage_page(inv, tabs, indices, panel, std.num.min(size.cols.to_u64(), 150),
+                                              size.rows.to_u64(), color)
+        std.sys.Stdio.write_out(page)?
+        for key in keys(mut esc)? {
+            if key == 'q' { return }
+            if key == '\t' {
+                panel = Panel { tab: (panel.tab + 1) % tabs.len() }
+                continue
+            }
+            if key == '[' || key == ']' {
+                let ago = inv.baseline_scans_ago
+                if (key == '[' && ago < journal.past.len()) || (key == ']' && ago > 1) {
+                    inv = analyze(journal, if key == '[' { ago + 1 } else { ago - 1 })
+                    indices = flagged(inv)
+                    panel = Panel { tab: panel.tab }
+                }
+                continue
+            }
+            let count = if panel.tab == 0 { inv.findings.len() } else { indices.len() }
+            if key == 'p' && panel.tab < 2 && count > 0 {
+                let index = if panel.tab == 0 { panel.cursor } else { indices[panel.cursor] }
+                let plan = preview(inv, inv.findings[index], state)
+                panel.preview_lines = plan_lines(plan)
+                panel.offset = 0
+            } else if !panel.preview_lines.is_empty() {
+                if key == '\r' || key == '\n' || key == 127 {
+                    panel.preview_lines = []
+                    panel.offset = 0
+                } else if key == 'j' && panel.offset < max_scroll { panel.offset += 1 }
+                else if key == 'k' && panel.offset > 0 { panel.offset -= 1 }
+            } else if panel.tab < 2 && count > 0 && (key == '\r' || key == '\n' || (key == 127 && panel.detail)) {
+                panel.detail = !panel.detail
+                panel.offset = 0
+            } else if panel.detail || panel.tab >= 2 {
+                if key == 'j' && panel.offset < max_scroll { panel.offset += 1 }
+                if key == 'k' && panel.offset > 0 { panel.offset -= 1 }
+            } else {
+                if key == 'j' && panel.cursor + 1 < count { panel.cursor += 1 }
+                if key == 'k' && panel.cursor > 0 { panel.cursor -= 1 }
+            }
+        }
+    }
+}
+
+priv fn browse_storage(journal: Journal, since: u64, alerts: bool, state: str)
+    needs { std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    terminal() { stdin, color => storage_loop(journal, since, alerts, state, stdin, color)? }?
+}
