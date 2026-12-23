@@ -38,10 +38,28 @@ priv struct FileKey {
     inode: u64
 }
 
-priv struct Scan {
-    trees: Vec<Tree> = []
+priv struct Accounting {
     links: Set<FileKey>
     remaining: i64 = std.i64.MAX
+}
+
+priv struct Scan {
+    trees: Vec<Tree> = []
+    accounting: Accounting
+}
+
+// Only multiply linked files need an entry in the identity set. Both scans
+// visit names in byte order and charge shared bytes to the first path.
+priv fn charge(mut account: Accounting, raw: std.sys.CStat, st: std.sys.Stat, path: str)
+    -> i64 fails { std.sys.IoError } {
+    if std.sys.stat_nlink(raw) > 1 {
+        let id = FileKey { device: st.dev, inode: st.inode }
+        if !account.links.insert(id) { return 0 }
+    }
+    let n = st.len.to_i64()
+    if n > account.remaining { fail std.sys.io(.Invalid, path) }
+    account.remaining -= n
+    n
 }
 
 priv fn visit(dir: std.os.DirFd, path: str, depth: u64, bucket: Bucket,
@@ -56,13 +74,7 @@ priv fn visit(dir: std.os.DirFd, path: str, depth: u64, bucket: Bucket,
         }
         let st = std.sys.stat_meta(raw)
         if st.kind is .File {
-            if std.sys.stat_nlink(raw) > 1 {
-                let id = FileKey { device: st.dev, inode: st.inode }
-                if !scan.links.insert(id) { continue }
-            }
-            let n = st.len.to_i64()
-            if n > scan.remaining { fail std.sys.io(.Invalid, path) }
-            scan.remaining -= n
+            let n = charge(mut scan.accounting, raw, st, path)?
             match bucket {
                 .Node => sizes.node_modules += n,
                 .Python => sizes.venv += n,
@@ -92,7 +104,7 @@ priv fn measure(root: str) -> Snapshot
     needs { std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
     let dir = std.os.DirFd.open_dir_nofollow(root) catch { e => fail std.sys.io_of(e.code, root) }
     defer std.os.DirFd.close_quiet(move dir)
-    let scan = Scan { links: Set.new() }
+    let scan = Scan { accounting: Accounting { links: Set.new() } }
     let loose = Sizes {}
     visit(dir, "", 0, .Other, mut scan, mut loose)?
     if total(loose) > 0 { scan.trees.push(Tree { path: ".", bytes: loose }) }

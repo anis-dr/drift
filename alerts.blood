@@ -1,0 +1,73 @@
+namespace drift
+
+priv fn environment(f: Finding) -> bool {
+    f.rule.owner == "Python environment" || f.rule.owner == "Conda environment"
+}
+
+priv fn count_one(mut counts: Map<str, u64>, key: str) {
+    let old = counts.lookup(key) ?? 0
+    counts.insert(key.clone(), old + 1)
+}
+
+// A missing path may just have crossed a reporting threshold. Only compare
+// like-for-like observations. Never treat an unreadable subtree as zero.
+priv fn annotate(mut current: Inventory, previous: Option<Inventory>, now: i64) {
+    let old: Map<str, i64> = Map.new()
+    let complete_before = false
+    if previous is .Some(past) {
+        current.previous = past.timestamp.clone()
+        complete_before = past.skipped.is_empty()
+        for item in past.findings {
+            if item.complete { old.insert(item.path.clone(), item.logical_bytes) }
+        }
+    }
+    let matches: Map<str, u64> = Map.new()
+    let fresh: Map<str, u64> = Map.new()
+    for item in current.findings {
+        if !item.complete { continue }
+        if !item.fingerprint.is_empty() { count_one(mut matches, item.fingerprint) }
+        if complete_before && !old.contains(item.path) && (environment(item) || item.rule.owner == "Node.js dependencies") {
+            count_one(mut fresh, item.rule.owner)
+        }
+    }
+    for item in mut current.findings {
+        if !item.complete { continue }
+        if old.lookup(item.path) is .Some(before) {
+            let delta = item.logical_bytes - before
+            item.delta_bytes = .Some(delta)
+            if delta >= LARGE || (item.rule.owner == "Log" && delta >= LOG_LIMIT) {
+                item.alerts.push("Rapid growth · ${readable(delta, true)} since previous inventory")
+            }
+        } else if complete_before {
+            let n = fresh.lookup(item.rule.owner) ?? 0
+            if n >= 5 { item.alerts.push("Burst · $n new ${item.rule.owner} paths since previous inventory") }
+            if item.logical_bytes >= LARGE { item.alerts.push("New large finding · previously unlisted") }
+        }
+        let copies = matches.lookup(item.fingerprint) ?? 0
+        if copies >= 3 {
+            item.alerts.push("Repeated environment · $copies matching sets of package names and versions")
+        }
+        if item.modified_ns > 0 && item.modified_ns < now - 7776000000000000 &&
+           (environment(item) || item.rule.candidate || item.rule.owner == "Node.js dependencies" ||
+            item.rule.owner == "Agent worktree" || item.rule.risk == REBUILD || item.rule.owner == "Cargo builds") {
+            item.alerts.push("Possibly abandoned · no recorded writes in 90 days")
+        }
+    }
+}
+
+priv fn inventory_read(file: str, root: str) -> Option<Inventory>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(file)? { return .None }
+    let data = std.sys.Fs.read_text(file) catch {
+        std.Malformed { .. } => fail std.sys.io(.Invalid, file),
+        e => fail e,
+    }
+    let saved = std.json.decode<Inventory>(data) catch { _ => fail std.sys.io(.Invalid, file) }
+    if saved.root != root || saved.logical_bytes < 0 { fail std.sys.io(.Invalid, file) }
+    let remaining = saved.logical_bytes
+    for item in saved.findings {
+        if item.logical_bytes < 0 || item.logical_bytes > remaining { fail std.sys.io(.Invalid, file) }
+        remaining -= item.logical_bytes
+    }
+    .Some(saved)
+}

@@ -1,0 +1,120 @@
+namespace drift
+
+priv fn tool_output(program: str, args: Vec<str>, env: Vec<str>, cwd: str) -> std.sys.BytesOutput
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some(env.clone())
+    std.sys.timeout(mut cmd, 15000000000)
+    let result = std.sys.run_bytes(cmd, 1048576)?
+    if result.timed_out || result.truncated || !result.stderr.is_empty() || result.spawn.is_some() {
+        fail std.sys.io(.Invalid, program)
+    }
+    result
+}
+
+// Docker's logical categories can overlap the VM disk. Show them separately.
+priv fn docker_lines(home: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let cli = "/Applications/Docker.app/Contents/Resources/bin/docker"
+    let env: Vec<str> = ["HOME=$home", "PATH=/usr/bin:/bin", "DOCKER_HOST=unix://$home/.docker/run/docker.sock"]
+    let usage = tool_output(cli, ["system", "df", "--format", "{{.Type}} · {{.TotalCount}} · {{.Size}}"], env, "/")?
+    let stopped = tool_output(cli, ["container", "ls", "-aq", "--filter", "status=exited"], env, "/")?
+    if usage.status != .Code(0) || stopped.status != .Code(0) { fail std.sys.io(.Invalid, cli) }
+    let raw = std.text.from_utf8(usage.stdout) catch { _ => fail std.sys.io(.Invalid, cli) }
+    let ids = std.text.from_utf8(stopped.stdout) catch { _ => fail std.sys.io(.Invalid, cli) }
+    let lines = raw.trim().lines()
+    let count = if ids.trim().is_empty() { 0 } else { ids.trim().lines().len() }
+    lines.push("Exited containers · $count")
+    lines.push("Volumes may contain unique data. Review in Docker Desktop.")
+    lines
+}
+
+priv fn refresh(root: str, state: str, file: str, docker: bool) -> Inventory
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    let previous = inventory_read(file, root)?
+    let result = discover(root, std.sys.Fs.stat(state)?.file_id())?
+    annotate(mut result, previous, std.sys.Clock.wall().ns)
+    if docker {
+        let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
+        result.docker = docker_lines(home) catch { std.sys.IoError { .. } =>
+            ["Docker Desktop unavailable · check the local engine"]
+        }
+    }
+    std.sys.write_text(file, std.json.encode(result))?
+    result
+}
+
+priv fn describe(item: Finding) -> Vec<str> {
+    let lines: Vec<str> = []
+    if !item.complete { lines.push("Partial measurement · some entries could not be read") }
+    if item.delta_bytes is .Some(delta) { lines.push("${readable(delta, true)} since the last inventory") }
+    for alert in item.alerts { lines.push(visible(alert)) }
+    if item.mcp_context { lines.push("MCP context detected · creator unverified") }
+    lines.push(visible(item.rule.evidence))
+    lines.push(visible(item.rule.impact))
+    if item.complete && item.rule.candidate {
+        lines.push("Preview with drift clean PATH · Git and open-file checks required")
+    } else {
+        lines.push("No automated action")
+    }
+    lines
+}
+
+priv fn print_inventory(inv: Inventory, json: bool, alerts_only: bool)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if json {
+        if alerts_only {
+            let view = inv.clone()
+            view.findings = inv.findings.filter { f => !f.alerts.is_empty() }
+            std.sys.Stdio.write_out("${std.json.encode(view)}\n")?
+        } else { std.sys.Stdio.write_out("${std.json.encode(inv)}\n")? }
+        return
+    }
+    let out = "drift  ${visible(inv.root)}  ${visible(inv.timestamp)}\n"
+    out.push("${readable(inv.logical_bytes, false)} logical · recoverable space unknown\n")
+    let count: u64 = 0
+    for item in inv.findings {
+        if alerts_only && item.alerts.is_empty() { continue }
+        count += 1
+        out.push("\n${readable(item.logical_bytes, false)}  ${visible(item.rule.owner)}  [${visible(item.rule.risk)}]\n")
+        out.push("  ${visible(item.path)}\n")
+        for line in describe(item) { out.push("  $line\n") }
+    }
+    if count == 0 { out.push("\nNo matching findings.\n") }
+    if !inv.docker.is_empty() && !alerts_only {
+        out.push("\nDocker Desktop · separate from filesystem totals\n")
+        for line in inv.docker { out.push("  ${visible(line)}\n") }
+    }
+    if !inv.skipped.is_empty() {
+        out.push("\nPartial inventory · ${inv.skipped.len()} skipped\n")
+        for path in inv.skipped { out.push("  ${visible(path)}\n") }
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+priv fn storage(options: Options, root: str, state: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.os.Libc, MacTrash }
+    fails { std.sys.IoError } {
+    let file = std.path.join(state, "storage-${std.hash.fnv1a(root)}.json")
+    let inventory = if options.command == "discover" {
+        if std.sys.Fs.exists(state)? && contains_state(state, root)? {
+            std.sys.Stdio.eprintln("Choose a root outside Drift's state directory")
+            return 1
+        }
+        std.sys.Fs.make_dir_all(state)?
+        if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Inspecting ${visible(root)} …") }
+        std.sys.Fs.with_lock("${file}.lock", .Exclusive) { refresh(root, state, file, options.docker)? }?
+    } else {
+        let .Some(saved) = inventory_read(file, root)? else {
+            std.sys.Stdio.eprintln("Run drift discover for ${visible(root)} first.")
+            return 1
+        }
+        saved
+    }
+    if options.command == "clean" { return clean(inventory, options, state)? }
+    let alerts_only = options.command == "alerts"
+    if !options.json && interactive() { browse_storage(inventory, alerts_only)? }
+    else { print_inventory(inventory, options.json, alerts_only)? }
+    if inventory.skipped.is_empty() { 0 } else { 2 }
+}

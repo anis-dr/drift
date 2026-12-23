@@ -1,14 +1,20 @@
 namespace drift
 
 priv const HELP: str = """
-drift · Compare logical file sizes across development worktrees
+drift 0.5.0 · See where storage goes on your Mac
 
-  drift [--root PATH]                Browse the last two complete scans
-  drift scan [--root PATH]           Save a snapshot without changing the tree
-  drift diff [--root PATH] [--json]  Print changes, optionally in exact bytes
+  drift                         Browse worktree changes
+  drift scan                    Save a worktree snapshot
+  drift diff [--json]           Compare the last two complete scans
 
-Root defaults to DRIFT_ROOT or ~/.t3/worktrees. Set DRIFT_STATE_DIR to
-store history outside the scanned root. Run scan twice to see a diff.
+  drift discover [--docker]     Inventory storage and flag unusual growth
+  drift storage                 Browse the latest inventory
+  drift alerts                  Show flagged items
+  drift clean PATH [--apply]    Preview a relative path. Apply requires confirmation.
+
+Use --root DIR or DRIFT_ROOT to override ~/.t3/worktrees for scan and
+diff, or your home for discovery, storage, alerts and clean.
+Use --json for discovery, storage, alerts and diff.
 """
 
 @derive(std.Json)
@@ -78,44 +84,72 @@ priv fn contains_state(root: str, state: str) -> bool needs { std.sys.Fs } fails
     }
 }
 
-priv fn run(args: Vec<str>) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.os.Libc }
-    fails { std.sys.IoError } {
-    let command = ""
-    let json = false
-    let root_arg = ""
+priv struct Options {
+    command: str = ""
+    root: str = ""
+    target: str = ""
+    json: bool = false
+    apply: bool = false
+    docker: bool = false
+}
+
+priv fn parse(args: Vec<str>) -> Option<Options> {
+    let opt = Options {}
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i]
         i += 1
-        if arg == "--help" || arg == "-h" {
-            std.sys.Stdio.write_out("$HELP\n")?
-            return 0
-        } else if arg == "--root" && root_arg.is_empty() && i < args.len() && !args[i].is_empty() && !args[i].starts_with("--") {
-            root_arg = args[i].clone()
+        if arg == "--root" && opt.root.is_empty() && i < args.len() && !args[i].is_empty() && !args[i].starts_with("-") {
+            opt.root = args[i].clone()
             i += 1
-        } else if arg == "--json" && !json {
-            json = true
-        } else if (arg == "scan" || arg == "diff") && command.is_empty() {
-            command = arg.clone()
-        } else {
-            std.sys.Stdio.eprintln(HELP)
-            return 1
-        }
+        } else if arg == "--json" && !opt.json { opt.json = true }
+        else if arg == "--docker" && !opt.docker { opt.docker = true }
+        else if arg == "--apply" && !opt.apply { opt.apply = true }
+        else if opt.command == "clean" && opt.target.is_empty() && !arg.starts_with("-") {
+            opt.target = arg.clone()
+        } else if opt.command.is_empty() {
+            match arg {
+                "scan" | "diff" | "discover" | "storage" | "alerts" | "clean" => opt.command = arg.clone(),
+                _ => return .None,
+            }
+        } else { return .None }
     }
-    if json && command != "diff" {
-        std.sys.Stdio.eprintln("Use --json with drift diff")
+    if opt.json && (opt.command.is_empty() || opt.command == "scan" || opt.apply) { return .None }
+    if opt.apply && opt.command != "clean" { return .None }
+    if opt.docker && opt.command != "discover" { return .None }
+    if opt.command == "clean" && opt.target.is_empty() { return .None }
+    .Some(opt)
+}
+
+priv fn interactive() -> bool needs { std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) && std.sys.Env.var("TERM") != .Some("dumb")
+}
+
+priv fn run(args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash }
+    fails { std.sys.IoError } {
+    if args.contains("--help") || args.contains("-h") {
+        std.sys.Stdio.write_out("$HELP\n")?
+        return 0
+    }
+    if args.len() == 1 && args[0] == "--version" {
+        std.sys.Stdio.write_out("drift 0.5.0\n")?
+        return 0
+    }
+    let .Some(options) = parse(args) else {
+        std.sys.Stdio.eprintln(HELP)
         return 1
     }
+    let command = options.command
+    let worktrees = command.is_empty() || command == "scan" || command == "diff"
+    let root_arg = options.root.clone()
+    if root_arg.is_empty() { root_arg = std.sys.Env.var("DRIFT_ROOT") ?? "" }
     if root_arg.is_empty() {
-        root_arg = std.sys.Env.var("DRIFT_ROOT") ?? ""
-        if root_arg.is_empty() {
-            let .Some(home) = std.sys.home_dir() else {
-                std.sys.Stdio.eprintln("Set --root or DRIFT_ROOT")
-                return 1
-            }
-            root_arg = std.path.join(home, ".t3/worktrees")
+        let .Some(home) = std.sys.home_dir() else {
+            std.sys.Stdio.eprintln("Set --root or DRIFT_ROOT")
+            return 1
         }
+        root_arg = if worktrees { std.path.join(home, ".t3/worktrees") } else { home.clone() }
     }
     let state_arg = std.sys.Env.var("DRIFT_STATE_DIR") ?? ""
     if state_arg.is_empty() {
@@ -131,12 +165,15 @@ priv fn run(args: Vec<str>) -> u8
     }
     let root = std.sys.Fs.resolve(root_arg)?
     let state = std.sys.Fs.resolve(state_arg)?
-    let file = std.path.join(state, "${std.hash.fnv1a(root)}.json")
-    if command == "scan" {
+    if command == "scan" || command == "discover" || command == "clean" {
         if !(std.sys.Fs.lstat(root_arg)?.kind is .Dir) {
             std.sys.Stdio.eprintln("Choose a directory as the scan root, without a trailing symlink")
             return 1
         }
+    }
+    if !worktrees { return storage(options, root, state)? }
+    let file = std.path.join(state, "${std.hash.fnv1a(root)}.json")
+    if command == "scan" {
         if contains_state(root, state)? {
             std.sys.Stdio.eprintln("Set DRIFT_STATE_DIR outside the scan root")
             return 1
@@ -153,9 +190,9 @@ priv fn run(args: Vec<str>) -> u8
         return 1
     }
     let report = compare(root, previous, history.latest)
-    if json {
+    if options.json {
         std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
-    } else if command.is_empty() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) && std.sys.Env.var("TERM") != .Some("dumb") {
+    } else if command.is_empty() && interactive() {
         browse(report)?
     } else {
         std.sys.Stdio.write_out(plain(report))?
@@ -164,7 +201,7 @@ priv fn run(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, MacTrash } {
         run(std.os.args()) catch { e => {
             std.sys.Stdio.eprintln("drift · ${visible(e.path)} · ${std.text.show(e.kind)}")
             1
