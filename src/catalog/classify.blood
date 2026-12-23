@@ -3,7 +3,11 @@ namespace drift
 // Darwin SF_DATALESS. Checking the flag is independent of the provider
 // name because a placeholder can be outside any conventional sync root.
 priv fn dataless(raw: std.sys.CStat) -> bool {
-    (std.sys.stat_flags(raw) & 0x40000000u32) != 0
+    placeholder_flags(std.sys.stat_flags(raw))
+}
+
+priv fn placeholder_flags(flags: u32) -> bool {
+    (flags & 0x40000000u32) != 0
 }
 
 priv fn cloud_source(lower: str) -> str {

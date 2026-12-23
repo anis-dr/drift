@@ -1,0 +1,135 @@
+namespace drift
+
+@derive(std.Json)
+priv struct InstalledApp {
+    name: str
+    path: str
+    bundle_id: str
+    version: str
+    logical_bytes: i64
+    complete: bool
+    associated_logical_bytes: i64 = 0
+    copies: u64 = 1
+    uninstall_plan: Vec<str> = []
+    exclusion: str = ""
+}
+
+@derive(std.Json)
+priv struct AppStorage {
+    path: str
+    category: str
+    key: str
+    logical_bytes: i64
+    modified_ns: i64
+    complete: bool
+    owners: Vec<str> = []
+    evidence: str = ""
+    exclusion: str = ""
+    possible_leftover: bool = false
+}
+
+@derive(std.Json)
+priv struct AppsReport {
+    roots: Vec<str>
+    apps: Vec<InstalledApp> = []
+    storage: Vec<AppStorage> = []
+    skipped: Vec<str> = []
+    complete: bool = true
+    review_only: bool = true
+    recoverable_bytes: Option<i64> = .None
+}
+
+priv fn app_system_id(key: str) -> bool {
+    key.starts_with("com.apple.") || key == "com.apple"
+}
+
+priv fn app_plan_exclusion(app: InstalledApp, complete: bool) -> str {
+    if !complete || !app.complete { return "Partial scan" }
+    if app_system_id(std.text.ascii_lower_str(app.bundle_id)) || within(app.path, "/System") {
+        return "System application"
+    }
+    ""
+}
+
+priv fn storage_boundary(item: AppStorage, complete: bool) -> str {
+    if item.category == "Group Containers" || item.key.starts_with("group.") { return "Shared container" }
+    if app_system_id(item.key) { return "System-managed data" }
+    if !complete || !item.complete { return "Partial scan" }
+    ""
+}
+
+priv fn storage_exclusion(item: AppStorage, exact: bool) -> str {
+    if item.owners.len() > 1 { return "Shared by multiple installations" }
+    if !exact { return "Ownership unverified" }
+    if item.category != "Caches" { return "May contain unique or shared data" }
+    ""
+}
+
+priv fn add_app_owner(mut index: Map<str, Vec<u64>>, key: str, i: u64) {
+    let owners = index.remove(key) ?? []
+    owners.push(i)
+    index.insert(key.clone(), owners)
+}
+
+// Keep one storage row per location. A name collision, even with a
+// different app's bundle ID, must never silently choose a single owner.
+priv fn associate_apps(mut report: AppsReport, now: i64) needs { BundleInfo } {
+    report.complete = report.skipped.is_empty()
+    report.apps.sort_by { a, b =>
+        if a.logical_bytes > b.logical_bytes { .Less }
+        else if a.logical_bytes < b.logical_bytes { .Greater }
+        else { std.text.cmp(a.path, b.path) }
+    }
+    report.storage.sort_by { a, b =>
+        if a.logical_bytes > b.logical_bytes { .Less }
+        else if a.logical_bytes < b.logical_bytes { .Greater }
+        else { std.text.cmp(a.path, b.path) }
+    }
+    let by_id: Map<str, Vec<u64>> = Map.new()
+    let by_name: Map<str, Vec<u64>> = Map.new()
+    for i in 0..report.apps.len() {
+        let app = report.apps[i]
+        add_app_owner(mut by_id, std.text.ascii_lower_str(app.bundle_id), i)
+        add_app_owner(mut by_name, std.text.ascii_lower_str(app.name), i)
+    }
+    for app in mut report.apps {
+        let id = std.text.ascii_lower_str(app.bundle_id)
+        if by_id.get_view(id) is .Some(copies) { app.copies = copies.len() }
+        app.exclusion = app_plan_exclusion(app, report.complete)
+        if app.exclusion.is_empty() { app.uninstall_plan.push(app.path.clone()) }
+    }
+    let remaining: u64 = 512
+    for item in mut report.storage {
+        let owners = by_id.lookup(item.key) ?? []
+        let exact = owners.len()
+        for i in by_name.lookup(item.key) ?? [] {
+            if !owners.contains(i) { owners.push(i) }
+        }
+        for i in owners {
+            item.owners.push(report.apps[i].path.clone())
+            report.apps[i].associated_logical_bytes += item.logical_bytes
+        }
+        item.evidence = if exact > 0 && exact < owners.len() { "Conflicting bundle ID and name matches" }
+                        else if exact > 0 { "Bundle ID match" } else if !owners.is_empty() { "Name match only" }
+                        else { "No matching app in scanned locations" }
+        item.exclusion = storage_boundary(item, report.complete)
+        if !item.exclusion.is_empty() { continue }
+        item.exclusion = storage_exclusion(item, exact > 0)
+        if item.exclusion.is_empty() && owners.len() == 1 {
+            let i = owners[0]
+            item.exclusion = report.apps[i].exclusion.clone()
+            if item.exclusion.is_empty() { report.apps[i].uninstall_plan.push(item.path.clone()) }
+        }
+        if owners.is_empty() &&
+           item.modified_ns > 0 && item.modified_ns < now - 90 * DAY &&
+           remaining > 0 && item.key.split(".").len() >= 3 {
+            remaining -= 1
+            let registered = BundleInfo.registered(item.key)
+            if registered == 1 { item.evidence = "Registered with macOS" }
+            if registered == 0 {
+                item.possible_leftover = true
+                item.evidence = "No scanned or registered app · unchanged over 90 days · installation elsewhere possible"
+            }
+        }
+    }
+}

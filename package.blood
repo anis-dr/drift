@@ -5,7 +5,7 @@ Package {
     deps: [Dep { name: "terminal", source: .Blood, caps: [.Env, .Tty], allow_ffi: true }]
     test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {
-        symbols: ["drift_search", "renameatx_np", "drift_usage", "drift_name", "drift_executable", "drift_clone_info", "drift_volume", "drift_bundle_id", "drift_registered_app", "drift_catalog_policy", "drift_catalog_zip", "drift_catalog_root"]
+        symbols: ["drift_search", "renameatx_np", "drift_usage", "drift_name", "drift_executable", "drift_clone_info", "drift_volume", "drift_bundle_id", "drift_app_metadata", "drift_registered_app", "drift_catalog_policy", "drift_catalog_zip", "drift_catalog_root"]
         macos: Link { c_sources: ["src/platform/search.c", "src/monitoring/macos.c", "src/platform/clone.c", "src/platform/volume.c", "src/platform/bundle.c", "src/platform/catalog.c"], frameworks: ["CoreFoundation", "CoreServices"] }
     }
 }

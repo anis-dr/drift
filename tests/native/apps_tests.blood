@@ -1,0 +1,48 @@
+namespace drift
+
+test "app data has one row even for copies and conflicting name matches across roots" {
+    provide { BundleInfo } {
+        let report = AppsReport {
+            roots: ["/one", "/two"]
+            apps: [
+                InstalledApp { path: "/one/Paint.app", name: "Paint", bundle_id: "org.demo.Paint", version: "1", logical_bytes: 30, complete: true },
+                InstalledApp { path: "/two/Paint.app", name: "Paint", bundle_id: "org.demo.paint", version: "2", logical_bytes: 10, complete: true },
+                InstalledApp { path: "/two/org.demo.paint.app", name: "org.demo.paint", bundle_id: "org.demo.other", version: "1", logical_bytes: 20, complete: true }
+            ]
+            storage: [AppStorage { category: "Caches", path: "/one/Library/Caches/org.demo.paint", key: "org.demo.paint", logical_bytes: 15, modified_ns: 1, complete: true }]
+        }
+        associate_apps(mut report, 0)
+        assert report.apps[0].copies == 2
+        assert report.apps[1].copies == 1
+        assert report.apps[2].copies == 2
+        assert report.storage.len() == 1
+        assert report.storage[0].owners.len() == 3
+        assert !report.storage[0].exclusion.is_empty()
+        for app in report.apps {
+            assert app.uninstall_plan.len() == 1 && app.uninstall_plan[0] == app.path
+            assert app.associated_logical_bytes == 15
+        }
+    }
+}
+
+test "system apps and incomplete scans never offer review paths" {
+    let app = InstalledApp { path: "/Applications/System.app", name: "System", bundle_id: "COM.APPLE.system", version: "", logical_bytes: 30, complete: true }
+    assert !app_plan_exclusion(app, true).is_empty()
+    app.bundle_id = "org.demo.app"
+    assert !app_plan_exclusion(app, false).is_empty()
+    app.complete = false
+    assert !app_plan_exclusion(app, true).is_empty()
+}
+
+test "app scope does not rediscover helpers, cloud placeholders or sandbox stores" {
+    assert app_scope(.Root, "Applications") is .Applications
+    assert app_scope(.Applications, "Nested.app") is .Bundle
+    assert app_scope(.Contents, "Nested.app") is .Measure
+    assert app_scope(.Measure, "Library") is .Measure
+    assert app_scope(.Root, "Downloads") is .Ignore
+    assert placeholder_flags(0x40000001u32) && !placeholder_flags(1u32)
+    assert cloud_path("Mobile Documents") && cloud_path("CloudStorage") && cloud_path(".x.icloud")
+    assert app_storage_key("Saved Application State", "org.demo.App.savedState") == "org.demo.app"
+    assert app_storage_key("Preferences", "org.demo.App.plist") == "org.demo.app"
+    assert app_storage_key("Caches", "org.demo.App.plist") == "org.demo.app.plist"
+}

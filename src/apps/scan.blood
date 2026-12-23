@@ -1,0 +1,197 @@
+namespace drift
+
+priv shareable extern service AppMetadata {
+    fn read(fd: i32, inode: u64, mut out: [u8]) -> i32 = "drift_app_metadata"
+}
+
+priv struct AppScan {
+    report: AppsReport
+    state: str
+    exclude: Option<std.sys.FileId>
+    account: Accounting = Accounting { links: Set.new() }
+}
+
+priv struct AppExtent {
+    bytes: i64 = 0
+    newest: i64 = 0
+    bundle_id: str = ""
+    version: str = ""
+}
+
+@derive(Copy)
+priv enum AppScope { Root, Applications, Library, Store, Bundle, Contents, Measure, Ignore }
+
+priv fn app_store_name(name: str) -> bool {
+    name == "Caches" || name == "Application Support" || name == "Containers" ||
+    name == "Group Containers" || name == "Logs" || name == "Preferences" ||
+    name == "Saved Application State" || name == "HTTPStorages" || name == "WebKit"
+}
+
+priv fn app_leaf(path: str) -> str {
+    if (try path.rsplit_once("/")) is .Ok(pair) { pair.after.clone() } else { path.clone() }
+}
+
+priv fn app_scope(parent: AppScope, name: str) -> AppScope {
+    if parent is .Root | .Applications {
+        if name.len() > 4 && std.text.ascii_lower_str(name).ends_with(".app") { return .Bundle }
+        if name == "Applications" || parent is .Applications { return .Applications }
+        if name == "Library" { return .Library }
+        return .Ignore
+    }
+    if parent is .Library { return if app_store_name(name) { .Store } else { .Ignore } }
+    if parent is .Bundle && name == "Contents" { return .Contents }
+    .Measure
+}
+
+priv fn app_root_scope(path: str) -> AppScope {
+    let name = app_leaf(path)
+    if app_store_name(name) && (std.path.parent(path) ?? "").ends_with("/Library") { return .Store }
+    let scope = app_scope(.Root, name)
+    if scope is .Ignore { .Root } else { scope }
+}
+
+priv fn app_storage_key(category: str, name: str) -> str {
+    let key = std.text.ascii_lower_str(name)
+    let suffix = if category == "Preferences" { ".plist" }
+                 else if category == "Saved Application State" { ".savedstate" }
+                 else if category == "Logs" { ".log" } else { "" }
+    if !suffix.is_empty() && key.ends_with(suffix) { return key[0..key.len() - suffix.len()].clone() }
+    key
+}
+
+priv fn app_identity(mut result: AppExtent, fd: i32, inode: u64) needs { AppMetadata } {
+    let buf: [u8; 512] = [0; 512]
+    let n = AppMetadata.read(fd, inode, mut buf)
+    if n <= 0 { return }
+    let id = std.text.from_utf8_slice(buf[0..n.to_u64() % 256]) ?? ""
+    if id.is_empty() || id.starts_with(".") || id.ends_with(".") || id.contains("..") { return }
+    for c in id.chars() {
+        if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') &&
+           c != '-' && c != '.' && c != '_' { return }
+    }
+    result.bundle_id = id
+    result.version = std.text.from_utf8_slice(buf[256..256 + n.to_u64() / 256]) ?? ""
+}
+
+// Inspect only installation locations and known Library stores. Once inside
+// a bundle or data location, count descendants without discovering nested
+// helpers or treating a sandbox's Library as a second source of ownership.
+priv fn app_folder(mut scan: AppScan, dir: std.os.DirFd, path: str, meta: std.sys.Stat,
+                   scope: AppScope) -> AppExtent
+    needs { AppMetadata, std.os.Libc } fails { std.sys.IoError } {
+    let first = scan.report.skipped.len()
+    let result = AppExtent { newest: meta.modified.ns }
+    let entries = dir.list_dir() catch { e => {
+        scan.report.skipped.push("$path (${std.text.show(std.sys.io_of(e.code, path).kind)})")
+        []
+    } }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for entry in entries {
+        let name = entry.name
+        let next = app_scope(scope, name)
+        if next is .Ignore || name == ".Trash" || name == ".Trashes" { continue }
+        if scope is .Store && (name.starts_with(".") || (path.ends_with("/Preferences") && !name.ends_with(".plist"))) { continue }
+        let child_path = std.path.join(path, name)
+        let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => {
+            scan.report.skipped.push("$child_path (${std.text.show(std.sys.io_of(e.code, child_path).kind)})")
+            continue
+        } }
+        let st = std.sys.stat_meta(raw)
+        if st.kind is .Symlink | .Other { continue }
+        if child_path == scan.state || (scan.exclude.is_some() && scan.exclude == st.file_id()) {
+            if scope is .Measure | .Bundle | .Contents { scan.report.skipped.push("$child_path (Drift state)") }
+            continue
+        }
+        if st.dev != meta.dev || cloud_path(name) || placeholder_flags(std.sys.stat_flags(raw)) {
+            scan.report.skipped.push("$child_path (cloud, dataless or mount boundary)")
+            continue
+        }
+        let before = scan.report.skipped.len()
+        let part = AppExtent { newest: st.modified.ns }
+        if st.kind is .File {
+            if scope is .Root | .Library | .Applications { continue }
+            part.bytes = charge(mut scan.account, raw, st, child_path)?.logical
+            if scope is .Contents && name == "Info.plist" { app_identity(mut result, dir.raw_fd(), st.inode) }
+        } else {
+            let child = dir.open_dir_at_nofollow(name) catch { e => {
+                scan.report.skipped.push("$child_path (${std.text.show(std.sys.io_of(e.code, child_path).kind)})")
+                continue
+            } }
+            defer std.os.DirFd.close_quiet(move child)
+            let pinned = child.borrow().fstat() catch { std.os.Errno { .. } => {
+                scan.report.skipped.push("$child_path (cannot verify directory)")
+                continue
+            } }
+            if std.sys.stat_meta(pinned).file_id() != st.file_id() || placeholder_flags(std.sys.stat_flags(pinned)) {
+                scan.report.skipped.push("$child_path (changed directory)")
+                continue
+            }
+            part = app_folder(mut scan, child, child_path, st, next)?
+            if next is .Contents {
+                result.bundle_id = part.bundle_id.clone()
+                result.version = part.version.clone()
+            }
+        }
+        if scope is .Store {
+            let category = app_leaf(path)
+            let key = app_storage_key(category, name)
+            scan.report.storage.push(AppStorage {
+                path: child_path, category, key, logical_bytes: part.bytes, modified_ns: part.newest
+                complete: before == scan.report.skipped.len()
+            })
+        }
+        result.bytes += part.bytes
+        result.newest = std.num.max(result.newest, part.newest)
+    }
+    if scope is .Bundle {
+        if result.bundle_id.is_empty() {
+            scan.report.skipped.push("$path (missing or invalid bundle metadata)")
+        } else {
+            let file = app_leaf(path)
+            scan.report.apps.push(InstalledApp {
+                name: file[0..file.len() - 4].clone(), path: path.clone()
+                bundle_id: result.bundle_id.clone(), version: result.version.clone()
+                logical_bytes: result.bytes, complete: first == scan.report.skipped.len()
+            })
+        }
+    }
+    result
+}
+
+priv fn inspect_apps(roots: Vec<str>, state: str) -> AppsReport
+    needs { CatalogInfo, AppMetadata, BundleInfo, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let prior = CatalogInfo.policy(1)
+    if prior < 0 { fail std.sys.io(.Invalid, "Cannot prevent cloud materialization") }
+    defer { let _ = CatalogInfo.policy(prior) }
+    let exclude: Option<std.sys.FileId> = if std.sys.Fs.exists(state)? { std.sys.Fs.stat(state)?.file_id() } else { .None }
+    let scan = AppScan { report: AppsReport { roots: roots.clone() }, state: state.clone(), exclude }
+    for root in roots {
+        if within(root, state) || (exclude.is_some() && contains_state(state, root)?) { fail std.sys.io(.Invalid, root) }
+        let blocked = false
+        for component in root.split("/") {
+            if cloud_path(component) || component == ".Trash" || component == ".Trashes" { blocked = true }
+        }
+        if blocked { fail std.sys.io(.Invalid, root) }
+        let raw = std.os.lstat(root) catch { e => fail std.sys.io_of(e.code, root) }
+        let meta = std.sys.stat_meta(raw)
+        if !(meta.kind is .Dir) || placeholder_flags(std.sys.stat_flags(raw)) { fail std.sys.io(.Invalid, root) }
+        let dir = std.os.DirFd.open_dir_nofollow(root) catch { e => fail std.sys.io_of(e.code, root) }
+        defer std.os.DirFd.close_quiet(move dir)
+        let pinned = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }
+        if std.sys.stat_meta(pinned).file_id() != meta.file_id() || placeholder_flags(std.sys.stat_flags(pinned)) {
+            fail std.sys.io(.Invalid, root)
+        }
+        let _ = app_folder(mut scan, dir, root, meta, app_root_scope(root))?
+    }
+    associate_apps(mut scan.report, std.sys.Clock.wall().ns)
+    scan.report
+}
+
+priv fn app_locations(roots: Vec<str>, standard: bool) -> Vec<str> {
+    let selected = roots.clone()
+    if standard {
+        selected.push("/Applications")
+        selected.push("/System/Applications")
+    }
+    selected
+}

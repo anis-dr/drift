@@ -1,0 +1,202 @@
+namespace drift
+
+priv fn app_title(app: InstalledApp) -> str {
+    let version = if app.version.is_empty() { "" } else { "  ${visible(app.version)}" }
+    let copies = if app.copies > 1 { "  ·  ${app.copies} copies" } else { "" }
+    "${visible(app.name)}$version$copies"
+}
+
+priv fn storage_detail(item: AppStorage) -> Vec<str> {
+    let label = if item.possible_leftover { "Possible leftover · " } else { "" }
+    let lines: Vec<str> = ["$label${item.category}  ·  ${readable(item.logical_bytes, false)} logical", visible(item.path), item.evidence.clone()]
+    for owner in item.owners { lines.push("Match  ${visible(owner)}") }
+    if !item.exclusion.is_empty() { lines.push("Excluded · ${item.exclusion}") }
+    else { lines.push("Review only · verify cache ownership in the app") }
+    lines
+}
+
+priv fn application_detail(report: AppsReport, app: InstalledApp) -> Vec<str> {
+    let lines: Vec<str> = [app_title(app), "${visible(app.bundle_id)}  ·  ${readable(app.logical_bytes, false)} logical", visible(app.path)]
+    lines.push("${readable(app.associated_logical_bytes, false)} associated · may be shared")
+    if app.copies > 1 {
+        let key = std.text.ascii_lower_str(app.bundle_id)
+        for other in report.apps {
+            if other.path != app.path && std.text.ascii_lower_str(other.bundle_id) == key {
+                lines.push("Other copy  ${visible(other.version)}  ${visible(other.path)}")
+            }
+        }
+    }
+    lines.push("Uninstall plan · review only")
+    if !app.exclusion.is_empty() { lines.push("Excluded · ${app.exclusion}") }
+    for path in app.uninstall_plan { lines.push("Review  ${visible(path)}") }
+    let count: u64 = 0
+    for item in report.storage {
+        if !item.owners.contains(app.path) { continue }
+        if count == 0 { lines.push("Associated storage") }
+        count += 1
+        lines.push("${readable(item.logical_bytes, false)}  ${visible(item.path)}")
+        let reason = if item.exclusion.is_empty() { "Review cache" } else { "Excluded · ${item.exclusion}" }
+        lines.push("  ${item.evidence}  ·  $reason")
+    }
+    if count == 0 { lines.push("No associated storage found") }
+    lines
+}
+
+priv fn apps_text(report: AppsReport) -> str {
+    let text = "drift apps  ·  review only  ·  recoverable space unknown\n"
+    for root in report.roots { text.push("Root  ${visible(root)}\n") }
+    text.push("${report.apps.len()} installed apps  ·  ${report.storage.len()} storage locations  ·  hard links counted once\n")
+    if !report.complete { text.push("Partial scan · plans and leftover hints withheld\n") }
+    for app in report.apps { text.push("\n${std.text.join(application_detail(report, app), "\n")}\n") }
+    for item in report.storage {
+        if item.owners.is_empty() { text.push("\n${std.text.join(storage_detail(item), "\n")}\n") }
+    }
+    for path in report.skipped { text.push("Skipped  ${visible(path)}\n") }
+    text
+}
+
+priv struct AppView {
+    tab: u64 = 0
+    cursor: u64 = 0
+    scroll: u64 = 0
+    detail: Vec<str> = []
+    query: str = ""
+    typing: bool = false
+}
+
+priv fn app_matches(report: AppsReport, view: AppView) -> Vec<u64> needs { SearchText } {
+    let rows: Vec<u64> = []
+    if view.tab == 0 {
+        for i in 0..report.apps.len() {
+            let app = report.apps[i]
+            if search_match(app.path, view.query) || search_match(app.bundle_id, view.query) || search_match(app.version, view.query) { rows.push(i) }
+        }
+    } else if view.tab == 3 {
+        for i in 0..report.skipped.len() { if search_match(report.skipped[i], view.query) { rows.push(i) } }
+    } else {
+        for i in 0..report.storage.len() {
+            let item = report.storage[i]
+            if (view.tab == 1 || item.possible_leftover) && search_match(item.path, view.query) { rows.push(i) }
+        }
+    }
+    rows
+}
+
+priv fn apps_page(mut out: Page, report: AppsReport, view: AppView, rows: Vec<u64>) -> u64 {
+    begin_page(mut out)
+    let width = std.num.min(150, out.screen.cols.to_u64())
+    let height = out.screen.rows.to_u64()
+    if width < 36 || height < 10 { put(mut out, "Enlarge terminal · q quit"); return 0 }
+    let tabs = ["Apps", "Storage", "Possible leftovers", "Skipped"]
+    tint(mut out, .Mint, "≋ drift  ")
+    tint(mut out, .Bold, tabs[view.tab])
+    tint(mut out, .Dim, "  ${rows.len()}")
+    if !report.complete { tint(mut out, .Warning, "  Partial") }
+    divider(mut out, width)
+    let cap = height - 7
+    let limit: u64 = 0
+    if !view.detail.is_empty() {
+        let lines: Vec<str> = []
+        for line in view.detail { wrapped(mut lines, line, width) }
+        if lines.len() > cap { limit = lines.len() - cap }
+        let start = std.num.min(view.scroll, limit)
+        for i in start..std.num.min(start + cap, lines.len()) {
+            let line = lines[i]
+            tint(mut out, if line.starts_with("Uninstall plan") || line == "Associated storage" { .Mint }
+                          else if line.contains("Excluded ·") { .Warning } else { .Plain }, line)
+            newline(mut out)
+        }
+    } else {
+        let title = if view.typing || !view.query.is_empty() { "/${visible(view.query)}" }
+                    else if view.tab == 0 { "  APPLICATION / VERSION" } else if view.tab == 3 { "  PATH / REASON" } else { "  LOCATION" }
+        let sizes = if view.tab == 0 && width >= 60 { "     RELATED      BUNDLE" }
+                    else if view.tab == 0 { "    BUNDLE" } else if view.tab == 3 { "" } else { "   LOGICAL" }
+        tint(mut out, .Dim, fit(title, width - sizes.len()))
+        tint(mut out, .Dim, sizes)
+        newline(mut out)
+        let start = if view.cursor >= cap { view.cursor + 1 - cap } else { 0 }
+        for i in start..std.num.min(start + cap, rows.len()) {
+            let index = rows[i]
+            let chosen = view.cursor == i
+            tint(mut out, .Mint, if chosen { "› " } else { "  " })
+            if view.tab == 3 {
+                tint(mut out, .Warning, fit(visible(report.skipped[index]), width - 2))
+            } else {
+                let label = if view.tab == 0 { app_title(report.apps[index]) } else {
+                    let item = report.storage[index]
+                    "${item.category}/${visible(app_leaf(item.path))}"
+                }
+                let size = readable(if view.tab == 0 { report.apps[index].logical_bytes } else { report.storage[index].logical_bytes }, false)
+                let both = view.tab == 0 && width >= 60
+                tint(mut out, if chosen { .Bold } else { .Plain }, fit(label, width - (if both { 26 } else { 14 })))
+                if both {
+                    let related = readable(report.apps[index].associated_logical_bytes, false)
+                    tint(mut out, .Dim, "${std.text.repeat(" ", 12 - related.len())}$related")
+                }
+                tint(mut out, if chosen { .Mint } else { .Blue }, "${std.text.repeat(" ", 12 - size.len())}$size")
+            }
+            newline(mut out)
+        }
+        if rows.is_empty() { put(mut out, "  No matches"); newline(mut out) }
+    }
+    divider(mut out, width)
+    if !report.complete { tint(mut out, .Warning, "Partial · s skipped · plans withheld") }
+    else { tint(mut out, .Dim, if width >= 75 { "Review only  ·  related data may be shared  ·  recoverable space unknown" } else if width >= 50 { "Review only  ·  recoverable space unknown" } else { "Review only" }) }
+    newline(mut out)
+    let hint = if view.typing { "Type to filter  Enter done  Esc clear" }
+               else if !view.detail.is_empty() { "↑↓ scroll  Enter back  q quit" }
+               else if width >= 65 { "↑↓ move  Enter details  Tab switch  / find  l leftovers  q quit" }
+               else { "Enter view  Tab next  / find  q quit" }
+    tint(mut out, .Dim, hint)
+    limit
+}
+
+priv fn apps_loop(mut host: terminal.Host, mut out: Page, report: AppsReport)
+    needs { SearchText, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
+    let view = AppView {}
+    loop {
+        let rows = app_matches(report, view)
+        let limit = apps_page(mut out, report, view, rows)
+        present(mut host, mut out)?
+        let .Some(key) = next_key(mut host, mut out, view.typing) else { continue }
+        if key == CANCEL_KEY { return }
+        if view.typing {
+            if key == '\r' || key == 27 { view.typing = false; if key == 27 { view.query = "" } }
+            else { edit_search(mut view.query, key) }
+            view.cursor = 0
+            continue
+        }
+        if key == 'q' { return }
+        if !view.detail.is_empty() {
+            if key == 'j' && view.scroll < limit { view.scroll += 1 }
+            if key == 'k' && view.scroll > 0 { view.scroll -= 1 }
+            if key == '\r' || key == 27 || key == 127 { view.detail = []; view.scroll = 0 }
+            continue
+        }
+        if key == 'j' && view.cursor + 1 < rows.len() { view.cursor += 1 }
+        if key == 'k' && view.cursor > 0 { view.cursor -= 1 }
+        if key == '/' { view.typing = true }
+        if key == '\t' { view = AppView { tab: (view.tab + 1) % (if report.complete { 3 } else { 4 }) } }
+        if key == 'l' { view = AppView { tab: 2 } }
+        if key == 's' && !report.complete { view = AppView { tab: 3 } }
+        if key == 27 || key == 127 { view = AppView {} }
+        if key == '\r' && !rows.is_empty() {
+            let i = rows[view.cursor]
+            view.detail = if view.tab == 0 { application_detail(report, report.apps[i]) }
+                          else if view.tab == 3 { [visible(report.skipped[i])] }
+                          else { storage_detail(report.storage[i]) }
+        }
+    }
+}
+
+priv fn applications(roots: Vec<str>, state: str, json: bool) -> u8
+    needs { CatalogInfo, SearchText, BundleInfo, AppMetadata, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    fails { std.sys.IoError } {
+    if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Inspecting app bundles and storage · Ctrl-C cancels") }
+    let report = inspect_apps(roots, state)?
+    if json { std.sys.Stdio.write_out("${std.json.encode(report)}\n")? }
+    else if interactive() {
+        with_terminal() { mut host, mut out => apps_loop(mut host, mut out, report)? }?
+    } else { std.sys.Stdio.write_out(apps_text(report))? }
+    if report.complete { 0 } else { 2 }
+}
