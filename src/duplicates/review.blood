@@ -1,0 +1,60 @@
+namespace drift
+
+@derive(std.Json)
+priv struct DuplicateCopy {
+    path: str
+    links: u64
+    clone_shared: Option<bool>
+    sharing_uncertain: bool
+    review: bool = false
+}
+
+@derive(std.Json)
+priv struct DuplicateGroup {
+    logical_bytes: i64
+    copies: Vec<DuplicateCopy> = []
+    keeper: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct DuplicateReport {
+    roots: Vec<str> = []
+    review_only: bool = true
+    recoverable_bytes: Option<i64> = .None
+    complete: bool = true
+    skipped: Vec<str> = []
+    files: u64 = 0
+    hard_link_aliases: u64 = 0
+    sampled: u64 = 0
+    hashed: u64 = 0
+    compared: u64 = 0
+    groups: Vec<DuplicateGroup> = []
+}
+
+// Only complete byte-equal groups of distinct inodes reach this point.
+// A clone, alias or uncertain allocation cannot stand in for a keeper.
+priv fn independent_copy(copy: DuplicateCopy) -> bool {
+    copy.links == 1 && copy.clone_shared == .Some(false) && !copy.sharing_uncertain
+}
+
+priv fn review_copy(copy: DuplicateCopy, keeper: Option<str>) -> bool
+    ensures { ok => !ok || (keeper is .Some(path) && path != copy.path && copy.links == 1 &&
+                            copy.clone_shared is .Some(false) && !copy.sharing_uncertain) } {
+    independent_copy(copy) && keeper is .Some(path) && path != copy.path
+}
+
+priv fn plan_duplicates(mut group: DuplicateGroup) {
+    group.keeper = .None
+    for copy in mut group.copies {
+        if group.keeper.is_none() && independent_copy(copy) { group.keeper = .Some(copy.path.clone()) }
+        copy.review = review_copy(copy, group.keeper)
+    }
+}
+
+// Every expected member needs both byte comparison and final identity
+// evidence. A short verification discards the entire bucket.
+priv fn finish_duplicates(mut report: DuplicateReport, move group: DuplicateGroup, expected: u64) {
+    if expected < 2 || group.copies.len() != expected { return }
+    plan_duplicates(mut group)
+    report.groups.push(move group)
+}

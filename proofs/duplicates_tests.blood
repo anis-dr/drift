@@ -1,0 +1,104 @@
+namespace drift
+
+// Three distinct inode slots. Each has 12 combinations of link count,
+// sharing evidence and uncertainty, or no verified observation at all.
+// Only digit zero denotes a verified independent copy.
+priv const DUPLICATE_CASES: u64 = 2197
+
+@derive(Copy)
+priv struct DuplicateModel {}
+
+@derive(Copy, std.Eq, std.Hash)
+priv struct DuplicatePoint {
+    input: u64 = 0
+    shown: bool = false
+    keeper: u64 = 0
+    review: u64 = 0
+}
+
+impl verify.Model<DuplicatePoint, u64> for DuplicateModel {
+    fn init(_m: Self, mut out: Vec<DuplicatePoint>) { out.push(DuplicatePoint {}) }
+    fn actions(_m: Self, s: DuplicatePoint, mut out: Vec<u64>) {
+        if s.input == 0 { for i in 0..DUPLICATE_CASES { out.push(i) } }
+    }
+    fn step(_m: Self, s: DuplicatePoint, i: u64) -> Option<DuplicatePoint> {
+        if s.input != 0 || i >= DUPLICATE_CASES { return .None }
+        let a = i % 13
+        let b = i / 13 % 13
+        let c = i / 169
+        if a == 12 || b == 12 || c == 12 { return .Some(DuplicatePoint { input: i + 1 }) }
+        let keep: u64 = if a == 0 { 1 } else if b == 0 { 2 } else if c == 0 { 4 } else { 0 }
+        let eligible: u64 = (if a == 0 { 1 } else { 0 }) + (if b == 0 { 2 } else { 0 }) + (if c == 0 { 4 } else { 0 })
+        .Some(DuplicatePoint { input: i + 1, shown: true, keeper: keep, review: eligible - keep })
+    }
+}
+
+impl verify.Named<u64> for DuplicateModel {
+    fn action_name(_m: Self, i: u64) -> str { "review $i" }
+}
+
+@derive(Copy)
+priv struct DuplicateAdapter {
+    point: DuplicatePoint = DuplicatePoint {}
+    mutant: bool = false
+}
+
+impl verify.Sut<DuplicatePoint, u64> for DuplicateAdapter {
+    fn reset(mut sut: Self) { sut.point = DuplicatePoint {} }
+    fn observe(sut: Self) -> DuplicatePoint { sut.point }
+    fn apply(mut sut: Self, i: u64) fails { verify.Refused } {
+        if sut.point.input != 0 { fail verify.Refused {} }
+        let group = DuplicateGroup { logical_bytes: 1024 }
+        let slots: Vec<u64> = [1, 2, 4]
+        let digits = i
+        for slot in slots {
+            let d = digits % 13
+            digits /= 13
+            if d == 12 { continue }
+            let shared: Option<bool> = match d / 2 % 3 {
+                0 => .Some(false),
+                1 => .Some(true),
+                _ => .None,
+            }
+            group.copies.push(DuplicateCopy { path: "$slot", links: 1 + d % 2,
+                                              clone_shared: shared, sharing_uncertain: d >= 6 })
+        }
+        let report = DuplicateReport {}
+        finish_duplicates(mut report, move group, 3)
+        sut.point = DuplicatePoint { input: i + 1, shown: !report.groups.is_empty() }
+        for result in report.groups {
+            for copy in result.copies {
+                let slot = std.num.parse_u64(copy.path) ?? 0
+                let kept = result.keeper == .Some(copy.path.clone())
+                if kept { sut.point.keeper = slot }
+                if copy.review || (kept && sut.mutant) { sut.point.review += slot }
+            }
+        }
+    }
+}
+
+test "exhaustive duplicate review preserves a verified independent copy" {
+    let sp = verify.spec<DuplicateModel, DuplicatePoint, u64>(DuplicateModel {})
+    let graph = sp.try_explore(.{ name: "duplicate review" })
+    graph.verdict.assert_proved()
+    let sut = DuplicateAdapter {}
+    let proof = sp.try_conform(graph.space, mut sut, .{ name: "duplicate review" })
+    proof.assert_proved()
+    assert graph.space.states_len() == 2198 && graph.space.generated_edges() == 2197
+    for i in 0..graph.space.states_len() {
+        let .Some(s) = graph.space.get_cloned(i) else { continue }
+        assert s.review == 0 || (s.shown && s.keeper != 0 && (s.review & s.keeper) == 0)
+    }
+}
+
+test "duplicate review rejects a lost keeper" {
+    let sp = verify.spec<DuplicateModel, DuplicatePoint, u64>(DuplicateModel {})
+    let graph = sp.try_explore(.{ name: "duplicate review" })
+    graph.verdict.assert_proved()
+    let broken = DuplicateAdapter { mutant: true }
+    let rejected = sp.try_conform(graph.space, mut broken, .{ name: "review keeper too" })
+    assert match rejected {
+        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 1 && steps[0] == 0,
+        _ => false,
+    }
+}

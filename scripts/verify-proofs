@@ -10,6 +10,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "drift.exhaustive duplicate review preserves a verified independent copy",
+    "drift.duplicate review rejects a lost keeper",
     "drift.exhaustive quiet group selection and cloud refusals",
     "drift.exhaustive detector conflicts restrict and never authorize cleanup",
     "drift.exhaustive locations preserve mounts and collapse aliases and children",

@@ -1,7 +1,7 @@
 namespace drift
 
 priv fn run(options: Invocation) -> u8
-    needs { AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
+    needs { DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
     fails { std.sys.IoError } {
     let command = options.action
     match command {
@@ -40,6 +40,9 @@ priv fn run(options: Invocation) -> u8
         return overview(root_arg, state, output.json, default_root)?
     }
     if command is .Usage { logical, output, cache, .. } { return usage(root_arg, logical, output.json, cache, state, false)? }
+    if command is .Duplicates { output } {
+        return duplicates(active_roots(root_arg, default_root)?, state, output.json)?
+    }
     if command is .Apps { output } {
         let roots = active_roots(root_arg, default_root)?
         return applications(app_locations(roots, default_root && preferences()?.locations.is_empty()), state, output.json)?
@@ -126,7 +129,7 @@ priv fn run(options: Invocation) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, MacTrash, Darwin } {
+    provide { DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, MacTrash, Darwin } {
         let invocation = read_command() catch { usage => {
             // Exit 2 is reserved for a partial scan.
             return if cli.report(move usage) == 0 { 0 } else { 1 }

@@ -66,13 +66,14 @@ priv fn choose_root(roots: Vec<str>) -> Option<str>
 }
 
 priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
-    needs { AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash }
+    needs { DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash }
     fails { std.sys.IoError } {
     let sections: Vec<Choice> = [
         option("Scan", "Measure a location and save a baseline"),
         option("Explore", "Browse folders by size"),
         option("Clean Up", "Review projects before moving anything"),
         option("Applications", "Versions, shared storage and possible leftovers"),
+        option("Duplicates", "Opt in to compare local file contents"),
         option("Large & Old Files", "100 MiB or 90 days since modification"),
         option("Downloads", "Identify archives and downloaded files"),
         option("Installers", "Inspect packages, images and local ZIPs"),
@@ -116,6 +117,13 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         if section == "Settings" { configure()?; continue }
         if section == "Undo" { undo_menu(state)?; continue }
         if roots.is_empty() { read_panel(section, ["No saved location is available. Review Settings."])?; continue }
+        if section == "Duplicates" {
+            if choose("Compare local file contents?", "${roots.len()} available locations · read only · cloud folders skipped",
+                      [option("Cancel", ""), option("Compare files", "Read data forks and verify matches")], 0, .None)? == .Some(1) {
+                let _ = duplicates(roots, state, false)?
+            }
+            continue
+        }
         if section == "Applications" {
             let _ = applications(app_locations(roots, defaults && preferences()?.locations.is_empty()), state, false)?
             continue

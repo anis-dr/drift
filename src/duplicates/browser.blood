@@ -1,0 +1,211 @@
+namespace drift
+
+priv fn copy_role(copy: DuplicateCopy, keeper: Option<str>) -> str {
+    if copy.review { return "Review" }
+    if keeper is .Some(path) && path == copy.path { return "Keep" }
+    if copy.links > 1 { return "Hard link" }
+    if copy.clone_shared == .Some(true) { return "Clone" }
+    "Uncertain"
+}
+
+priv fn duplicate_summary(report: DuplicateReport) -> str {
+    let groups = if report.groups.len() == 1 { "1 group" } else { "${report.groups.len()} groups" }
+    let files = if report.files == 1 { "1 file" } else { "${report.files} files" }
+    "$groups · $files"
+}
+
+priv fn duplicate_text(report: DuplicateReport) -> str {
+    let out = "drift duplicates  ·  Review only  ·  recoverable space unknown\n"
+    out.push("${duplicate_summary(report)} · ${report.hard_link_aliases} hard-link aliases skipped\n")
+    out.push("Compared file contents only. Metadata and resource forks may differ.\n")
+    for group in report.groups {
+        out.push("\n${readable(group.logical_bytes, false)} each · ${group.copies.len()} copies\n")
+        for copy in group.copies {
+            out.push("  ${fit(copy_role(copy, group.keeper), 11)}${visible(copy.path)}\n")
+        }
+    }
+    if report.groups.is_empty() { out.push("No verified duplicates\n") }
+    for path in report.skipped { out.push("Skipped · ${visible(path)}\n") }
+    out
+}
+
+priv fn duplicate_progress(mut out: Page, visited: u64) {
+    begin_page(mut out)
+    tint(mut out, .Mint, "≋ drift  ·  Finding duplicates")
+    divider(mut out, out.screen.cols.to_u64())
+    put(mut out, "$visited entries inspected")
+    newline(mut out)
+    tint(mut out, .Dim, "q cancel  ·  read only")
+}
+
+priv fn interactive_duplicates(roots: Vec<str>, state: str, excluded: Option<std.sys.FileId>,
+                               mut host: terminal.Host, mut out: Page) -> Option<DuplicateReport>
+    needs { CatalogInfo, DuplicateIO, CloneInfo, std.tasks.Tasks, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    fails { std.sys.IoError } {
+    let progress = WalkProgress { enabled: true }
+    duplicate_progress(mut out, 0)
+    present(mut host, mut out)?
+    scope {
+        let worker = fork {
+            defer { progress.done.store(true, .Release) }
+            scan_duplicates(roots, state, excluded, progress)?
+        }
+        let error: Option<std.sys.IoError> = .None
+        while !progress.done.load(.Acquire) {
+            let input = input_codes(mut host, mut out, host.now() + 60000000)
+            if input.contains(CANCEL_KEY) || input.contains('q') || input.contains(27) {
+                progress.cancelled.store(true, .Relaxed)
+                break
+            }
+            for key in input { out.pending.push(key) }
+            duplicate_progress(mut out, progress.visited.load(.Relaxed))
+            present(mut host, mut out) catch { e => {
+                error = .Some(e)
+                progress.cancelled.store(true, .Relaxed)
+                break
+            } }
+        }
+        let result = std.tasks.Task.join(move worker)
+        if error is .Some(e) { fail e.clone() }
+        if progress.cancelled.load(.Relaxed) { .None }
+        else {
+            match move result {
+                .Ok(report) => .Some(report),
+                .Err(e) => fail e,
+            }
+        }
+    }
+}
+
+// Use root-relative names in the list, retaining absolute paths below it.
+priv fn duplicate_label(report: DuplicateReport, path: str) -> str {
+    if report.roots.len() == 1 && path.starts_with("${report.roots[0]}/") {
+        return visible(path[report.roots[0].len() + 1..path.len()])
+    }
+    visible(path)
+}
+
+priv fn duplicate_frame(mut out: Page, report: DuplicateReport, view: View, gaps_open: bool, count: u64, offset: u64) -> u64 {
+    begin_page(mut out)
+    let width = out.screen.cols.to_u64()
+    let height = out.screen.rows.to_u64()
+    if width < 40 || height < 12 {
+        put(mut out, "Enlarge terminal · q quit")
+        return 0
+    }
+    tint(mut out, .Mint, "≋ drift  ")
+    tint(mut out, .Bold, "Duplicates  ")
+    tint(mut out, .Dim, "Review only")
+    divider(mut out, width)
+    let gaps = report.skipped.len()
+    let nested = view.parent.is_some()
+    if view.parent is .Some(index) {
+        let group = report.groups[index]
+        tint(mut out, .Bold, "${group.copies.len()} copies · ${readable(group.logical_bytes, false)} each")
+    } else if gaps_open {
+        tint(mut out, .Warning, "$gaps skipped · partial scan")
+    } else {
+        tint(mut out, .Bold, duplicate_summary(report))
+    }
+    if gaps > 0 && !gaps_open { tint(mut out, .Warning, " · $gaps skipped") }
+    newline(mut out)
+    newline(mut out)
+    let capacity = height - 10
+    let start = if view.cursor >= capacity { view.cursor + 1 - capacity } else { 0 }
+    let detail = ""
+    if count == 0 { put(mut out, "No verified duplicates") }
+    for i in start..std.num.min(count, start + capacity) {
+        let selected = view.cursor == i
+        let ink = if selected { Ink.Bold } else { Ink.Plain }
+        tint(mut out, .Mint, if selected { "› " } else { "  " })
+        if view.parent is .Some(index) {
+            let group = report.groups[index]
+            let copy = group.copies[i]
+            let role = copy_role(copy, group.keeper)
+            tint(mut out, if copy.review { .Warning } else if role == "Keep" { .Mint } else { .Dim }, fit(role, 11))
+            tint(mut out, ink, fit(duplicate_label(report, copy.path), width - 13))
+            if selected { detail = visible(copy.path) }
+        } else if gaps_open {
+            tint(mut out, ink, fit(duplicate_label(report, report.skipped[i]), width - 2))
+            if selected { detail = visible(report.skipped[i]) }
+        } else {
+            let group = report.groups[i]
+            let path = group.copies[0].path
+            tint(mut out, .Blue, fit(readable(group.logical_bytes, false), 12))
+            tint(mut out, .Dim, fit("${group.copies.len()} copies", 12))
+            tint(mut out, ink, fit(visible(std.path.file_name(path) ?? path.clone()), width - 26))
+            if selected { detail = visible(path) }
+        }
+        newline(mut out)
+    }
+    out.y = height - 6
+    divider(mut out, width)
+    let lines: Vec<str> = []
+    wrapped(mut lines, detail, width)
+    let limit = if lines.len() > 2 { lines.len() - 2 } else { 0 }
+    let first = std.num.min(offset, limit)
+    for i in first..std.num.min(lines.len(), first + 2) {
+        tint(mut out, .Dim, lines[i])
+        newline(mut out)
+    }
+    out.y = height - 2
+    let hint = if limit > 0 { "h/l path · ${first + 1}/${limit + 1}" } else { "Contents only · recoverable space unknown" }
+    tint(mut out, .Dim, fit(hint, width))
+    newline(mut out)
+    let action = if nested { "back" } else if gaps_open { "groups" } else { "copies" }
+    let tab = if gaps > 0 && !gaps_open { "  Tab gaps" } else { "" }
+    tint(mut out, .Dim, "↑↓  Enter $action$tab  q quit")
+    limit
+}
+
+priv fn duplicate_loop(report: DuplicateReport, mut host: terminal.Host, mut out: Page)
+    needs { terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
+    let view = View {}
+    let gaps_open = false
+    let offset: u64 = 0
+    loop {
+        let count = if gaps_open { report.skipped.len() }
+                    else if view.parent is .Some(i) { report.groups[i].copies.len() }
+                    else { report.groups.len() }
+        let limit = duplicate_frame(mut out, report, view, gaps_open, count, offset)
+        offset = std.num.min(limit, offset)
+        present(mut host, mut out)?
+        let .Some(key) = next_key(mut host, mut out, false) else { continue }
+        if key == 'q' || key == CANCEL_KEY { return }
+        if key == 'l' || key == 'h' {
+            if key == 'l' && offset < limit { offset += 1 }
+            if key == 'h' && offset > 0 { offset -= 1 }
+            continue
+        }
+        if key == '\t' {
+            if report.skipped.is_empty() { continue }
+            gaps_open = !gaps_open
+            view = View {}
+        } else if gaps_open && (key == '\r' || key == '\n' || key == 127 || key == 27) {
+            gaps_open = false
+            view = View {}
+        } else { navigate(mut view, if key == 27 { 127 } else { key }, count) }
+        offset = 0
+    }
+}
+
+priv fn duplicates(roots: Vec<str>, state: str, json: bool) -> u8
+    needs { CatalogInfo, DuplicateIO, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    fails { std.sys.IoError } {
+    let excluded: Option<std.sys.FileId> = if std.sys.Fs.exists(state)? { std.sys.Fs.stat(state)?.file_id() } else { .None }
+    let canonical = std.sys.pal_watch_darwin_canonical(state) ?? state.clone()
+    if !json && interactive() {
+        let status: u8 = 130
+        with_terminal() { mut host, mut out =>
+            let measured = interactive_duplicates(roots, canonical, excluded, mut host, mut out)?
+            if measured is .Some(report) {
+                status = if report.complete { 0 } else { 2 }
+                duplicate_loop(report, mut host, mut out)?
+            }
+        }?
+        return status
+    }
+    let report = scan_duplicates(roots, canonical, excluded, WalkProgress {})?
+    std.sys.Stdio.write_out(if json { "${std.json.encode(report)}\n" } else { duplicate_text(report) })?
+    if report.complete { 0 } else { 2 }
+}

@@ -1,0 +1,154 @@
+namespace drift
+
+priv const DUPLICATE_CHUNK: u64 = 262144
+priv const SAMPLE_CHUNK: u64 = 4096
+
+@derive(Copy, Eq, Hash)
+priv struct Fingerprint { a: u64, b: u64, c: u64, d: u64 }
+
+priv fn current_copy(fd: std.os.Fd, file: DuplicateFile) -> bool needs { std.os.Libc } {
+    let raw = fd.fstat() catch { std.os.Errno { .. } => return false }
+    duplicate_stamp(raw) == file.stamp && !dataless(raw)
+}
+
+priv fn open_copy(file: DuplicateFile) -> std.os.Fd needs { DuplicateIO, std.os.Libc } fails { std.os.Errno } {
+    let empty = std.bytes.Bytes.new()
+    let fd = std.os.from_raw(DuplicateIO.open(file.path, mut empty.slice_mut(0, 0))?)
+    errdefer std.os.close_quiet(move fd)
+    if !current_copy(fd, file) { fail std.os.Errno { code: std.os.EINVAL } }
+    move fd
+}
+
+priv fn fingerprint(file: DuplicateFile, sample: bool, mut buf: std.bytes.Bytes, progress: WalkProgress)
+    -> Option<Fingerprint> needs { DuplicateIO, std.os.Libc } {
+    let fd = open_copy(file) catch { std.os.Errno { .. } => return .None }
+    defer std.os.close_quiet(move fd)
+    let size = file.stamp.size
+    let sparse_sample = sample && size > 3 * SAMPLE_CHUNK
+    let context: [u64; 16] = [0; 16]
+    let offset: u64 = 0
+    while offset < size {
+        if progress.cancelled.load(.Relaxed) { return .None }
+        let n = if sparse_sample { SAMPLE_CHUNK } else { std.num.min(size - offset, DUPLICATE_CHUNK) }
+        let bytes = buf.slice_mut(0, n)
+        if (fd.pread(mut bytes, offset) ?? 0) != n { return .None }
+        if DuplicateIO.hash(mut context, bytes, if offset == 0 { 1 } else { 0 },
+                            if offset + n == size { 1 } else { 0 }) != 0 { return .None }
+        offset = if !sparse_sample || offset + n == size { offset + n }
+                 else if offset == 0 { (size - n) / 2 }
+                 else { size - n }
+    }
+    if !current_copy(fd, file) { return .None }
+    .Some(Fingerprint { a: context[0], b: context[1], c: context[2], d: context[3] })
+}
+
+priv fn equal_copies(left: DuplicateFile, right: DuplicateFile, mut a: std.bytes.Bytes, mut b: std.bytes.Bytes,
+                     progress: WalkProgress) -> bool needs { DuplicateIO, std.os.Libc } {
+    if left.stamp.id == right.stamp.id || left.stamp.size != right.stamp.size { return false }
+    let first = open_copy(left) catch { std.os.Errno { .. } => return false }
+    defer std.os.close_quiet(move first)
+    let second = open_copy(right) catch { std.os.Errno { .. } => return false }
+    defer std.os.close_quiet(move second)
+    let offset: u64 = 0
+    while offset < left.stamp.size {
+        if progress.cancelled.load(.Relaxed) { return false }
+        let n = std.num.min(DUPLICATE_CHUNK, left.stamp.size - offset)
+        let x = a.slice_mut(0, n)
+        let y = b.slice_mut(0, n)
+        if (first.pread(mut x, offset) ?? 0) != n || (second.pread(mut y, offset) ?? 0) != n ||
+           !std.bytes.eq(x, y) { return false }
+        offset += n
+    }
+    current_copy(first, left) && current_copy(second, right)
+}
+
+// Reopen the parent without following links for the final APFS stream lookup.
+// Validate the path again after the last comparison, including the reference.
+priv fn inspect_copy(file: DuplicateFile) -> Option<DuplicateCopy> needs { DuplicateIO, std.os.Libc, CloneInfo } {
+    let parent = std.path.parent(file.path) ?? ""
+    let name = std.path.file_name(file.path) ?? ""
+    let buf: [u8; 1024] = [0; 1024]
+    let raw = DuplicateIO.open(parent, mut buf) catch { std.os.Errno { .. } => return .None }
+    let dir = std.os.DirFd.from_raw(raw)
+    defer std.os.DirFd.close_quiet(move dir)
+    let stamp = file.stamp
+    let info = Sharing {}
+    if stamp.blocks > 0 && stamp.blocks <= std.i64.MAX / 512 {
+        info = file_sharing(raw, name, stamp.id.inode, Charge { logical: stamp.size.to_i64(), allocated: stamp.blocks * 512 })
+    }
+    let fd = open_copy(file) catch { std.os.Errno { .. } => return .None }
+    defer std.os.close_quiet(move fd)
+    .Some(DuplicateCopy { path: file.path.clone(), links: stamp.links, clone_shared: info.shared, sharing_uncertain: info.uncertain })
+}
+
+priv fn verify_group(files: Vec<DuplicateFile>, indices: Vec<u64>, mut report: DuplicateReport,
+                     mut a: std.bytes.Bytes, mut b: std.bytes.Bytes, progress: WalkProgress)
+    needs { DuplicateIO, std.os.Libc, CloneInfo } requires indices.len() > 1 {
+    let base = files[indices[0]]
+    let group = DuplicateGroup { logical_bytes: base.stamp.size.to_i64() }
+    for i in 1..indices.len() {
+        let other = files[indices[i]]
+        report.compared += 1
+        if !equal_copies(base, other, mut a, mut b, progress) {
+            duplicate_gap(mut report, other.path, "could not verify group against ${base.path}")
+            return
+        }
+    }
+    for i in indices {
+        if progress.cancelled.load(.Relaxed) { return }
+        let .Some(copy) = inspect_copy(files[i]) else {
+            duplicate_gap(mut report, files[i].path, "group changed during verification")
+            break
+        }
+        group.copies.push(move copy)
+    }
+    finish_duplicates(mut report, move group, indices.len())
+}
+
+// Partition by size, then by the head/middle/tail sample and finally SHA-256.
+// Small samples cover the whole file so their digest is already complete.
+priv fn match_files(files: Vec<DuplicateFile>, mut report: DuplicateReport, progress: WalkProgress)
+    needs { DuplicateIO, std.os.Libc, CloneInfo } {
+    let a = std.bytes.Bytes.zeroed(DUPLICATE_CHUNK)
+    let b = std.bytes.Bytes.zeroed(DUPLICATE_CHUNK)
+    let start: u64 = 0
+    while start < files.len() {
+        if progress.cancelled.load(.Relaxed) { return }
+        let size = files[start].stamp.size
+        let end = start + 1
+        while end < files.len() && files[end].stamp.size == size { end += 1 }
+        if end - start > 1 {
+            let runs: Vec<Vec<u64>> = [[]]
+            for i in start..end { runs[0].push(i) }
+            for sample in [true, false] {
+                if !sample && size <= 3 * SAMPLE_CHUNK { break }
+                let next: Vec<Vec<u64>> = []
+                for run in runs {
+                    if run.len() < 2 { continue }
+                    let positions: Map<Fingerprint, u64> = Map.new()
+                    for i in run {
+                        if progress.cancelled.load(.Relaxed) { return }
+                        let .Some(key) = fingerprint(files[i], sample, mut a, progress) else {
+                            duplicate_gap(mut report, files[i].path, "unreadable or changed")
+                            continue
+                        }
+                        if sample { report.sampled += 1 }
+                        if !sample || size <= 3 * SAMPLE_CHUNK { report.hashed += 1 }
+                        let index = positions.lookup(key) ?? next.len()
+                        if index == next.len() {
+                            positions.insert(key, index)
+                            next.push([])
+                        }
+                        next[index].push(i)
+                    }
+                }
+                runs = move next
+            }
+            for run in runs {
+                if progress.cancelled.load(.Relaxed) { return }
+                if run.len() > 1 { verify_group(files, run, mut report, mut a, mut b, progress) }
+            }
+        }
+        start = end
+    }
+}

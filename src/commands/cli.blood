@@ -45,6 +45,8 @@ priv enum Action {
     Junk { output: Output },
     @cli.Command(help: "Inspect applications, associated storage and review-only uninstall plans")
     Apps { output: Output },
+    @cli.Command(help: "Read file contents to verify duplicates. Local data forks only. No moves")
+    Duplicates { output: Output },
     @cli.Command(help: "Large or old files. Filters replace the default of 100 MiB or 90 days since modification")
     Files { filters: FileFilters, output: Output },
     @cli.Command(help: "Save inventory and flag growth, app data and old installers (defaults to home)")

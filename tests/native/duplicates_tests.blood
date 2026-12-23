@@ -1,0 +1,37 @@
+namespace drift
+
+test "duplicate verification rejects digest collisions and stale snapshots" {
+    provide { std.sys.Host, std.os.Libc, DuplicateIO, CloneInfo } {
+        let tmp = std.test.TempDir.with_prefix("drift-duplicates")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let path = std.sys.pal_watch_darwin_canonical(tmp.path()) ?? ""
+        assert !path.is_empty()
+        std.sys.write_text("$path/a", "first")?
+        std.sys.write_text("$path/b", "other")?
+        let progress = WalkProgress {}
+        let walk = DuplicateWalk { state: "$path/state", excluded: .None }
+        duplicate_root(path, mut walk, progress)?
+        assert walk.files.len() == 2
+        let a = std.bytes.Bytes.zeroed(DUPLICATE_CHUNK)
+        let b = std.bytes.Bytes.zeroed(DUPLICATE_CHUNK)
+        // Simulate a full digest collision without relying on the hash stage.
+        verify_group(walk.files, [0, 1], mut walk.report, mut a, mut b, progress)
+        assert !walk.report.complete && walk.report.groups.is_empty()
+        // Even an equal replacement must fail against the captured stamp.
+        std.sys.write_text("$path/b", "first")?
+        assert inspect_copy(walk.files[1]).is_none()
+        assert !equal_copies(walk.files[0], walk.files[1], mut a, mut b, progress)
+        assert !equal_copies(walk.files[0], walk.files[0], mut a, mut b, progress)
+    }
+}
+
+test "duplicate review never marks the only independent copy" {
+    let group = DuplicateGroup { logical_bytes: 10, copies: [
+        DuplicateCopy { path: "a", links: 2, clone_shared: .Some(false), sharing_uncertain: false },
+        DuplicateCopy { path: "b", links: 1, clone_shared: .Some(false), sharing_uncertain: false },
+        DuplicateCopy { path: "c", links: 1, clone_shared: .None, sharing_uncertain: false }
+    ] }
+    plan_duplicates(mut group)
+    assert group.keeper == .Some("b")
+    for copy in group.copies { assert !copy.review }
+}

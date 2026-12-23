@@ -1,0 +1,142 @@
+namespace drift
+
+priv shareable extern service DuplicateIO {
+    fn readable(fd: i32, name: [u8]) -> i32 = "drift_duplicate_readable"
+    fn open(path: [u8], mut directory: [u8]) -> i32 fails { std.os.Errno } = "drift_duplicate_open"
+    fn hash(mut context: [u64], bytes: [u8], first: i32, last: i32) -> i32 = "drift_duplicate_hash"
+}
+
+@derive(Copy, Eq)
+priv struct DuplicateStamp {
+    id: FileKey
+    size: u64
+    links: u64
+    modified: i64
+    changed: i64
+    blocks: i64
+}
+
+priv fn duplicate_stamp(raw: std.sys.CStat) -> DuplicateStamp {
+    let st = std.sys.stat_meta(raw)
+    DuplicateStamp { id: observed_key(st), size: st.len, links: std.sys.stat_nlink(raw),
+                     modified: st.modified.ns, changed: st.changed.ns, blocks: std.sys.stat_blocks(raw) }
+}
+
+priv struct DuplicateFile {
+    path: str
+    stamp: DuplicateStamp
+}
+
+priv struct DuplicateWalk {
+    state: str
+    excluded: Option<std.sys.FileId>
+    seen: Set<FileKey> = Set.new()
+    files: Vec<DuplicateFile> = []
+    report: DuplicateReport = DuplicateReport {}
+}
+
+priv fn partial_download(name: str) -> bool {
+    name.ends_with(".download") || name.ends_with(".crdownload") || name.ends_with(".part")
+}
+
+priv fn duplicate_gap(mut report: DuplicateReport, path: str, reason: str) {
+    report.complete = false
+    report.skipped.push("$path ($reason)")
+}
+
+priv fn duplicate_dir(dir: std.os.DirFd, path: str, device: u64, mut walk: DuplicateWalk, progress: WalkProgress)
+    needs { DuplicateIO, std.os.Libc } {
+    let entries = dir.list_dir() catch { std.os.Errno { .. } => {
+        duplicate_gap(mut walk.report, path, "cannot list directory")
+        return
+    } }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for entry in entries {
+        if progress.cancelled.load(.Relaxed) { return }
+        let _ = progress.visited.fetch_add(1, .Relaxed)
+        let child = std.path.join(path, entry.name)
+        if child == walk.state { continue }
+        let raw = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => {
+            duplicate_gap(mut walk.report, child, "cannot inspect")
+            continue
+        } }
+        let st = std.sys.stat_meta(raw)
+        if !(st.kind is .File | .Dir) { continue }
+        if walk.excluded.is_some() && st.file_id() == walk.excluded { continue }
+        let name = std.text.ascii_lower_str(entry.name)
+        if st.dev != device {
+            duplicate_gap(mut walk.report, child, "mount boundary")
+        } else if dataless(raw) || cloud_path(name) {
+            duplicate_gap(mut walk.report, child, "cloud or dataless")
+        } else if partial_download(name) {
+            duplicate_gap(mut walk.report, child, "unfinished download")
+        } else if st.kind is .Dir {
+            let sub = dir.open_dir_at_nofollow(entry.name) catch { std.os.Errno { .. } => {
+                duplicate_gap(mut walk.report, child, "cannot open directory")
+                continue
+            } }
+            defer std.os.DirFd.close_quiet(move sub)
+            let opened = sub.borrow().fstat() catch { std.os.Errno { .. } => {
+                duplicate_gap(mut walk.report, child, "cannot inspect directory")
+                continue
+            } }
+            if observed_key(std.sys.stat_meta(opened)) != observed_key(st) || dataless(opened) {
+                duplicate_gap(mut walk.report, child, "directory changed")
+                continue
+            }
+            duplicate_dir(sub, child, device, mut walk, progress)
+        } else if st.len > 0 {
+            if DuplicateIO.readable(dir.raw_fd(), entry.name) == 0 {
+                duplicate_gap(mut walk.report, child, "cannot read")
+            } else if walk.seen.insert(observed_key(st)) {
+                walk.files.push(DuplicateFile { path: child.clone(), stamp: duplicate_stamp(raw) })
+            } else { walk.report.hard_link_aliases += 1 }
+        }
+    }
+}
+
+priv fn duplicate_root(root: str, mut walk: DuplicateWalk, progress: WalkProgress)
+    needs { DuplicateIO, std.os.Libc } fails { std.sys.IoError } {
+    let buf: [u8; 1024] = [0; 1024]
+    let raw = DuplicateIO.open(root, mut buf) catch { e => fail std.sys.io_of(e.code, root) }
+    let dir = std.os.DirFd.from_raw(raw)
+    defer std.os.DirFd.close_quiet(move dir)
+    let n: u64 = 0
+    while n < 1024 && buf[n] != 0 { n += 1 }
+    let path = std.text.from_utf8_slice(buf[0..n]) catch { _ => fail std.sys.io(.Invalid, root) }
+    let meta = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }
+    let st = std.sys.stat_meta(meta)
+    walk.report.roots.push(path.clone())
+    if within(path, walk.state) ||
+       (walk.excluded.is_some() && st.file_id() == walk.excluded) {
+        duplicate_gap(mut walk.report, path, "Drift state")
+        return
+    }
+    for part in path.split("/") {
+        let name = std.text.ascii_lower_str(part)
+        if cloud_path(name) || partial_download(name) {
+            duplicate_gap(mut walk.report, path, "cloud location or unfinished download")
+            return
+        }
+    }
+    duplicate_dir(dir, path, st.dev, mut walk, progress)
+}
+
+priv fn scan_duplicates(roots: Vec<str>, state: str, excluded: Option<std.sys.FileId>, progress: WalkProgress)
+    -> DuplicateReport needs { CatalogInfo, DuplicateIO, std.os.Libc, CloneInfo } fails { std.sys.IoError } {
+    let previous = CatalogInfo.policy(1)
+    if previous < 0 { fail std.sys.io(.Invalid, "Cannot disable cloud downloads") }
+    defer { let _ = CatalogInfo.policy(previous) }
+    let walk = DuplicateWalk { state: state.clone(), excluded }
+    for root in roots { duplicate_root(root, mut walk, progress)? }
+    walk.report.files = walk.files.len()
+    if !progress.cancelled.load(.Relaxed) {
+        walk.files.sort_by { a, b =>
+            if a.stamp.size > b.stamp.size { .Less }
+            else if a.stamp.size < b.stamp.size { .Greater }
+            else { std.text.cmp(a.path, b.path) }
+        }
+        match_files(walk.files, mut walk.report, progress)
+    }
+    move walk.report
+}
