@@ -19,12 +19,16 @@ priv fn protected_store(p: str, name: str) -> Option<Rule> {
     .None
 }
 
+priv fn docker_disk(lower: str) -> bool {
+    lower == "docker.raw" || lower == "docker.qcow2"
+}
+
 priv fn file_rule(name: str) -> Rule {
     let lower = std.text.ascii_lower_str(name)
     if lower.ends_with(".db") || lower.ends_with(".sqlite") || lower.ends_with(".sqlite3") || lower.ends_with(".sql") {
         return keep("Database", name)
     }
-    if lower == "docker.raw" || lower == "docker.qcow2" { return keep("Docker disk", name) }
+    if docker_disk(lower) { return keep("Docker disk", name) }
     if lower.ends_with(".bak") || lower.ends_with(".backup") { return keep("Backup", name) }
     if lower.ends_with(".mov") || lower.ends_with(".mp4") || lower.ends_with(".mkv") { return keep("Video", name) }
     if catalog_kind(std.path.extension(lower) ?? "") == "installer" {

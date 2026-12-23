@@ -77,38 +77,6 @@ class Review(unittest.TestCase):
         self.assertTrue(all(x["plan"]["eligible"] for x in plans), plans)
         return Terminal(self, self.env, BINARY, "purge")
 
-    def test_select_retained_batch_behind_missing_latest(self):
-        for name in ("one", "two"):
-            self.make(name + "/.pytest_cache/CACHEDIR.TAG").write_text("tag")
-            self.make(name + "/.gitignore").write_text(".pytest_cache/\n")
-            subprocess.run(["/usr/bin/git", "init", "-q", self.root / name], check=True, env=self.env)
-        self.inventory()
-        for name in ("one", "two"):
-            self.target = name + "/.pytest_cache"
-            self.assertEqual(self.confirm(), 0)
-        old, new = json.loads(self.cli("clean", "history", "--json"))
-        batch = old["batch_id"]
-        self.assertEqual(batch, str(old["batch"]))
-        self.assertNotEqual(batch, new["batch_id"])
-        Path(new["trash"]).rename(self.home / "missing")
-        latest, = json.loads(self.cli("undo", "--json"))
-        self.assertEqual(latest["batch_id"], new["batch_id"])
-        self.assertFalse(latest["available"])
-        self.cli("undo", "--batch", "0" + batch, "--json", status=1)
-        args = ["undo", "--batch", batch]
-        row, = json.loads(self.cli(*args, "--json"))
-        self.assertTrue(row["available"])
-        self.assertEqual(row["original"], old["original"])
-        self.cli(*args, "--apply", status=1)
-        view = Terminal(self, self.env, BINARY, *args, "--apply")
-        self.assertIn("RESTORE " + batch, view(until="to confirm"))
-        subprocess.run([*view.tmux, "send-keys", "RESTORE " + batch, "Enter"], check=True)
-        view(b"q")
-        self.assertTrue(Path(old["original"]).is_dir())
-        self.assertFalse(Path(new["original"]).exists())
-        self.assertEqual(json.loads(self.cli(*args, "--json")), [])
-        self.assertIn("Missing from Trash", self.cli("undo"))
-
     def test_status_one_jump_is_not_sustained(self):
         now = json.loads(self.cli("status", "--record", "--json"))["current"]
         file, = self.state.glob("volume-*.json")
@@ -167,14 +135,14 @@ class Review(unittest.TestCase):
         view(b"j jj ", until="2 selected")
         view(b"\x7f", until="3/4 eligible")
         prompt = view(b"v", until="to confirm")
-        self.assertIn("2 directories", prompt)
+        self.assertIn("2 selected", prompt)
         self.assertNotIn("app2/", prompt)
         self.assertNotIn("app/pkg/dist", prompt)
         self.cli("protect", self.root / "linked")
-        phrase = re.search(r"Type (TRASH \d+)", prompt).group(1)
+        phrase = re.search(r"Type (DELETE \d+)", prompt).group(1)
         subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
         view(b"q")
-        self.assertEqual(len(list(self.trash.iterdir())), 1)
+        self.assertEqual(len(list(self.trash.iterdir())), 0)
         self.assertTrue((self.root / "linked/.pytest_cache").is_dir())
         self.assertTrue((repo / ".pytest_cache").is_dir())
         self.assertFalse((repo / "pkg/.pytest_cache").exists())
@@ -187,55 +155,11 @@ class Review(unittest.TestCase):
         view(b" j ", until="2 selected")
         review = view(b"\r", until="to confirm")
         self.cli("protect", self.root / "two")
-        phrase = re.search(r"Type (TRASH \d+)", review).group(1)
+        phrase = re.search(r"Type (DELETE \d+)", review).group(1)
         subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
         view(b"q")
         self.assertFalse((self.root / "one/.pytest_cache").exists())
         self.assertTrue((self.root / "two/.pytest_cache").exists())
-
-    def test_whole_batch_and_partial_restore(self):
-        view = self.prepare_batch()
-        view()
-        view(b" j ", until="2 selected")
-        review = view(b"\r", until="to confirm")
-        for name in ("one", "two"):
-            self.assertIn(str(self.root / name / ".pytest_cache"), review)
-        phrase = re.search(r"Type (TRASH \d+)", review).group(1)
-        subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
-        view(b"q")
-        plans = json.loads(self.cli("undo", "--json"))
-        self.assertEqual(len(plans), 2)
-        self.assertEqual(len({row["batch"] for row in plans}), 1)
-        self.assertTrue(all(row["available"] for row in plans))
-        view = Terminal(self, self.env, BINARY, "undo", "--apply")
-        prompt = view(until="to confirm")
-        conflict = Path(plans[0]["original"])
-        conflict.mkdir()
-        (conflict / "keep").write_text("preserve")
-        phrase = re.search(r"Type (RESTORE \d+)", prompt).group(1)
-        subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
-        view(b"q")
-        remaining, = json.loads(self.cli("undo", "--json"))
-        self.assertEqual(remaining["original"], str(conflict))
-        self.assertFalse(remaining["available"])
-        self.assertEqual((conflict / "keep").read_text(), "preserve")
-        self.assertTrue((Path(plans[1]["original"]) / "CACHEDIR.TAG").is_file())
-
-    def test_home_undo_requires_typed_confirmation(self):
-        file = self.project()
-        self.assertEqual(self.confirm(), 0)
-        row, = json.loads(self.cli("undo", "--json"))
-        view = Terminal(self, self.env, BINARY)
-        view()
-        view(b"Gkk\r", until="Select a batch")
-        view(b"\r", until="Restore preview")
-        view(b"\r", until="Restore available items?")
-        view(b"j\r", until="Type RESTORE")
-        self.assertFalse(file.exists())
-        view(("RESTORE " + row["batch_id"] + "\r").encode(), until="Restored")
-        self.assertTrue(file.exists())
-        view(b"q", until="Explore")
-        view(b"q")
 
     def test_media_inside_an_ignored_cache_blocks_the_whole_target(self):
         self.target = "web/.next/cache"
@@ -254,7 +178,7 @@ class Review(unittest.TestCase):
         self.assertFalse(self.preview()["eligible"])
         self.assertFalse(list(self.trash.iterdir()))
 
-    def test_follow_up_after_gap_recreation_and_restore(self):
+    def test_follow_up_after_gap_recreation_and_deletion(self):
         file = self.project()
         self.assertEqual(self.confirm(), 0)
         unreadable = self.root / "unreadable"
@@ -277,82 +201,10 @@ class Review(unittest.TestCase):
         self.assertIsNone(effect["recoverable_bytes"])
         self.assertIn("Recreated", self.cli("alerts", "--json"))
         self.assertEqual(self.confirm(), 0)
-        view = Terminal(self, self.env, BINARY, "undo", "--apply")
-        phrase = re.search(r"Type (RESTORE \d+)", view(until="to confirm")).group(1)
-        subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
-        view(b"q")
-        self.assertTrue(file.exists())
         row, = self.inventory()["cleanup"]
-        self.assertEqual(row["observation"], "restored")
+        self.assertEqual(row["observation"], "absent")
         self.assertEqual(row["confirmed_moves"], 2)
         self.assertNotIn("Recreated", self.cli("alerts", "--json"))
-
-    def test_restore_pending_after_interrupted_move_and_repeat(self):
-        self.project()
-        self.assertEqual(self.confirm(), 0)
-        journal = self.state / "moves.json"
-        row, = json.loads(journal.read_text())
-        row["state"] = "pending"
-        journal.write_text(json.dumps([row]))
-        plan, = json.loads(self.cli("undo", "--json"))
-        self.assertTrue(plan["available"])
-        row["state"] = "restoring"
-        journal.write_text(json.dumps([row]))
-        self.assertTrue(json.loads(self.cli("undo", "--json"))[0]["available"])
-        self.cli("undo", "--apply", status=1)
-        view = Terminal(self, self.env, BINARY, "undo", "--apply")
-        screen = view(until="to confirm")
-        phrase = re.search(r"Type (RESTORE \d+)", screen).group(1)
-        subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
-        view(b"q")
-        self.assertTrue(Path(row["original"]).is_dir())
-        # Simulate interruption after the restore rename but before the journal update.
-        journal.write_text(json.dumps([row]))
-        self.assertIn("occupied", self.cli("undo"))
-        self.cli("undo", "--apply", status=1)
-        self.assertTrue(Path(row["original"]).is_dir())
-
-    def test_replacing_trash_during_confirmation_blocks_move(self):
-        file = self.project()
-
-        def replace_trash():
-            self.trash.rename(self.home / "previous-trash")
-            self.trash.mkdir()
-
-        self.assertEqual(self.confirm(during=replace_trash), 1)
-        self.assertTrue(file.exists())
-        self.assertFalse(list(self.trash.iterdir()))
-
-    def test_undo_rechecks_identity_conflicts_and_protection(self):
-        file = self.project()
-        self.assertEqual(self.confirm(), 0)
-        row, = json.loads(self.cli("clean", "history", "--json"))
-        self.assertTrue(row["available"])
-        original = Path(row["original"])
-        original.mkdir()
-        self.assertIn("occupied", self.cli("undo"))
-        original.rmdir()
-        self.cli("protect", original.parent)
-        self.assertIn("Protected", self.cli("undo"))
-        self.cli("protect", "--remove", original.parent)
-        self.cli("undo", "--apply", status=1)
-        view = Terminal(self, self.env, BINARY, "undo", "--apply")
-        screen = view(until="to confirm")
-        phrase = re.search(r"Type (RESTORE \d+)", screen).group(1)
-        subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
-        view(b"q")
-        self.assertTrue(file.exists())
-        self.assertFalse(Path(row["trash"]).exists())
-        self.assertEqual(json.loads(self.cli("clean", "history", "--json"))[0]["state"], "restored")
-
-    def test_undo_refuses_changed_or_missing_trash(self):
-        self.project()
-        self.assertEqual(self.confirm(), 0)
-        trash = Path(json.loads(self.cli("undo", "--json"))[0]["trash"])
-        (trash / "extra").touch()
-        self.assertIn("changed", self.cli("undo"))
-        trash.rename(self.trash / "different")
-        self.assertIn("Missing", self.cli("undo"))
 
     def test_volume_status_matches_macos_and_coalesces_hourly(self):
         raw = json.loads(self.cli("status", "--json"))

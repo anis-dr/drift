@@ -1,21 +1,20 @@
 namespace drift
 
 priv fn expect_effects(i: u64) -> i64 {
-    // A stable restore is a journal fact. Filesystem claims need both
+    // Filesystem claims need both
     // complete coverage and exactly one consistent kind of evidence.
     let event = i % 5
     let facts = i / 5
     if facts % 2 == 0 { return 0 }
-    if event == 1 { return 3 }
     if event != 0 { return 0 }
     match facts { 7 => 1, 11 => 2, _ => 0 }
 }
 
 priv fn observe_effects(i: u64) -> i64 {
-    let stages = ["trashed", "restored", "pending", "restoring", "failed"]
+    let stages = ["deleted", "partial", "unknown", "skipped", "failed"]
     let flags = i / 5
     let status = effect_status(stages[i % 5], bit(flags, 1), bit(flags, 2), bit(flags, 4), bit(flags, 8))
-    match status { "unobserved" => 0, "absent" => 1, "recreated" => 2, "restored" => 3, _ => -1 }
+    match status { "unobserved" => 0, "absent" => 1, "recreated" => 2, _ => -1 }
 }
 test "exhaustive cleanup observations require confirmed moves and complete evidence" {
     assert prove_cases(.Effects, 80) == 81

@@ -1,7 +1,7 @@
 namespace drift
 
 priv fn run(options: Invocation) -> u8
-    needs { DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
+    needs { DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, Darwin }
     fails { std.sys.IoError } {
     let command = options.action
     match command {
@@ -65,17 +65,17 @@ priv fn run(options: Invocation) -> u8
         return usage(root_arg, false, output.json, live, state, true)?
     }
     if command is .Status { record, output } { return capacity_status(root_arg, state, record, output.json)? }
-    if command is .Undo { batch, apply, output } { return undo(state, false, batch, apply, output.json)? }
     if command is .Clean { request } && request.target == .Some("history") {
-        if request.apply { return 1 }
-        return undo(state, true, .None, false, request.output.json)?
+        if request.apply || request.keep.is_some() || request.kind.is_some() { return 1 }
+        return activity(state, request.output.json)?
     }
     if command is .Clean { request } && request.target.is_none() {
-        if request.output.json || !interactive() { return cleanup_guide(root_arg, state, false, request.output.json, [])? }
+        if request.apply || request.keep.is_some() || request.kind.is_some() { return 1 }
+        if request.output.json || !interactive() { return cleanup_guide(root_arg, state, false, request.output.json, [], [])? }
         let locations = home_locations(root_arg, default_root)?
         if locations.available.is_empty() { fail std.sys.io(.Invalid, "No available locations · review Settings") }
         let .Some(selected) = choose_root(locations.available)? else { return 0 }
-        return cleanup_guide(selected, state, default_root && preferences()?.locations.is_empty(), false, locations.unavailable)?
+        return cleanup_guide(selected, state, default_root && preferences()?.locations.is_empty(), false, locations.unavailable, locations.available)?
     }
     if command is .Daemon { operation } {
         if operation is .Start {
@@ -143,7 +143,7 @@ priv fn run(options: Invocation) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, MacTrash, Darwin } {
+    provide { DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, Darwin } {
         let invocation = read_command() catch { usage => {
             // Exit 2 is reserved for a partial scan.
             return if cli.report(move usage) == 0 { 0 } else { 1 }

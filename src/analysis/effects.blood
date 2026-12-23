@@ -15,16 +15,17 @@ priv struct CleanupEffect {
 }
 
 priv struct FollowUp {
-    rows: Vec<Transfer> = []
+    rows: Vec<ActivityRecord> = []
     parents: Set<FileKey> = Set.new()
     missing: Set<str> = Set.new()
+    files: Map<str, i64> = Map.new()
     root: str = ""
 }
 
-priv fn follow_up(root: str, rows: Vec<Transfer>) -> FollowUp {
+priv fn follow_up(root: str, rows: Vec<ActivityRecord>) -> FollowUp {
     let follow = FollowUp { root: root.clone() }
     for row in rows {
-        if !within(row.original, root) || row.original == root || row.state == "failed" { continue }
+        if !within(row.original, root) || row.original == root || (row.state == "not attempted" || row.state == "failed" || row.state == "skipped" || row.action != "delete") { continue }
         follow.rows.push(row.clone())
         let _ = follow.parents.insert(FileKey { device: row.device, inode: row.parent })
     }
@@ -41,7 +42,13 @@ priv fn observe_parent(mut follow: FollowUp, key: FileKey, path: str, dir: std.o
         if row.parent != key.inode || row.device != key.device { continue }
         let .Ok(pair) = try row.original.rsplit_once("/") else { continue }
         if pair.before != parent || !safe_relative(pair.after) { continue }
-        if (try dir.fstatat(pair.after, std.os.AT_SYMLINK_NOFOLLOW)) is .Err(e) && e.code == std.os.ENOENT {
+        let observation = try dir.fstatat(pair.after, std.os.AT_SYMLINK_NOFOLLOW)
+        if observation is .Ok(raw) {
+            let st = std.sys.stat_meta(raw)
+            if st.kind is .File && st.dev == row.device && st.inode != row.inode && !dataless(raw) {
+                follow.files.insert(row.original.clone(), st.len.to_i64())
+            }
+        } else if observation is .Err(e) && e.code == std.os.ENOENT {
             let _ = follow.missing.insert(row.original.clone())
         }
     }
@@ -50,12 +57,11 @@ priv fn observe_parent(mut follow: FollowUp, key: FileKey, path: str, dir: std.o
 priv fn effect_status(state: str, stable: bool, complete: bool, missing: bool, different: bool) -> str
     ensures { label => label != "absent" || (stable && complete && missing && !different) } {
     if !stable { return "unobserved" }
-    if state == "restored" { return "restored" }
-    if state != "trashed" || !complete || missing == different { return "unobserved" }
+    if state != "deleted" || !complete || missing == different { return "unobserved" }
     if different { "recreated" } else { "absent" }
 }
 
-priv fn cleanup_effects(inv: Inventory, follow: FollowUp, current: Vec<Transfer>, at: i64) -> Vec<CleanupEffect> {
+priv fn cleanup_effects(inv: Inventory, follow: FollowUp, current: Vec<ActivityRecord>, at: i64) -> Vec<CleanupEffect> {
     let effects: Vec<CleanupEffect> = []
     if follow.rows.is_empty() { return effects }
     let counts: Map<str, u64> = Map.new()
@@ -64,11 +70,11 @@ priv fn cleanup_effects(inv: Inventory, follow: FollowUp, current: Vec<Transfer>
     let found: Map<str, u64> = Map.new()
     for i in 0..follow.rows.len() {
         let row = follow.rows[i]
-        if row.state == "trashed" || row.state == "restored" { count_one(mut counts, row.original) }
+        if row.state == "deleted" { count_one(mut counts, row.original) }
         latest.insert(row.original.clone(), i)
     }
     for i in 0..current.len() {
-        if current[i].state != "failed" { live.insert(current[i].original.clone(), i) }
+        if current[i].state != "not attempted" && current[i].state != "failed" && current[i].state != "skipped" && current[i].action == "delete" { live.insert(current[i].original.clone(), i) }
     }
     for i in 0..inv.findings.len() {
         let path = std.path.join(inv.root, inv.findings[i].path)
@@ -77,11 +83,15 @@ priv fn cleanup_effects(inv: Inventory, follow: FollowUp, current: Vec<Transfer>
     for i in 0..follow.rows.len() {
         let row = follow.rows[i]
         if latest.lookup(row.original) != .Some(i) { continue }
-        let stable = row.batch < at && live.lookup(row.original) is .Some(slot) && same_transfer(row, current[slot])
+        let stable = row.batch < at && live.lookup(row.original) is .Some(slot) && same_activity(row, current[slot])
         let effect = CleanupEffect { path: row.original.clone(), batch_id: "${row.batch}", observed_at: inv.timestamp.clone(),
             confirmed_moves: counts.lookup(row.original) ?? 0 }
-        if row.state == "trashed" || row.state == "restored" { effect.moved_logical_bytes = .Some(row.logical_bytes) }
+        if row.state == "deleted" { effect.moved_logical_bytes = .Some(row.logical_bytes) }
         let different = false
+        if stable && follow.files.lookup(row.original) is .Some(bytes) {
+            different = true
+            effect.current_logical_bytes = .Some(bytes)
+        }
         if found.lookup(row.original) is .Some(idx) {
             let item = inv.findings[idx]
             if stable && item.complete && item.device == row.device && item.inode != 0 {
@@ -99,8 +109,8 @@ priv fn effect_lines(inv: Inventory) -> Vec<str> {
     let lines: Vec<str> = []
     for row in inv.cleanup {
         let size = if row.current_logical_bytes is .Some(n) { "${readable(n, false)} logical" } else { "current size unknown" }
-        lines.push("${row.observation} · $size · ${row.confirmed_moves} confirmed moves · ${visible(row.path)}")
+        lines.push("${row.observation} · $size · ${row.confirmed_moves} confirmed deletions · ${visible(row.path)}")
     }
-    if !lines.is_empty() { lines.push("As of ${inv.timestamp} · recovered space unknown. Trash still occupies space.") }
+    if !lines.is_empty() { lines.push("As of ${inv.timestamp} · recovered space unknown.") }
     lines
 }

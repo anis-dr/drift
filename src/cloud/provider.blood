@@ -1,0 +1,48 @@
+namespace drift
+
+priv extern service CloudIO {
+    // Zero approval is observation only. A nonzero approval requires the
+    // native side to reproduce the identical evidence before eviction.
+    fn review(path: [u8], device: u64, inode: u64, changed: u64, approval: u64) -> u64 = "drift_provider"
+}
+
+@derive(Copy, Eq)
+priv enum ProviderAction { Refuse, Preview, Evict }
+
+// Ten affirmative observations in provider.m. Reject unknown bits too.
+priv const PROVIDER_READY: u64 = 1023
+priv const PROVIDER_DECLINED: u64 = 1024
+priv const PROVIDER_EVICTED: u64 = 2048
+
+priv fn provider_action(evidence: u64, perform: bool) -> ProviderAction
+    ensures { action => action != .Evict || (perform && evidence == PROVIDER_READY) } {
+    if evidence != PROVIDER_READY { return .Refuse }
+    if perform { .Evict } else { .Preview }
+}
+
+priv fn provider_refusal(evidence: u64) -> str {
+    let reason = if evidence == PROVIDER_DECLINED { "iCloud declined the eviction." }
+        else if (evidence & 1) == 0 { "Drift cannot verify support for this iCloud Drive file." }
+        else if (evidence & 2) == 0 { "File changed or is not a single owned regular file." }
+        else if (evidence & 4) == 0 { "This file appears to be a placeholder." }
+        else if (evidence & 8) == 0 { "Cannot verify the iCloud Drive provider." }
+        else if (evidence & 16) == 0 { "Check your network connection and iCloud sign-in." }
+        else if (evidence & 32) == 0 { "Cannot verify that sync is enabled." }
+        else if (evidence & 64) == 0 { "Cannot confirm upload to iCloud." }
+        else if (evidence & 128) == 0 { "iCloud transfer is active, failed or unknown." }
+        else if (evidence & 256) == 0 { "Check for unresolved iCloud conflicts." }
+        else { "Cannot verify a current local download." }
+    "$reason In Finder, check iCloud Drive sync, then Control-click the file and choose Remove Download if available."
+}
+
+priv fn provider_review(path: str, device: u64, inode: u64, changed: u64, perform: bool) -> str needs { CloudIO } {
+    let evidence = CloudIO.review(path, device, inode, changed, 0)
+    match provider_action(evidence, perform) {
+        .Refuse => provider_refusal(evidence),
+        .Preview => "",
+        .Evict => {
+            let result = CloudIO.review(path, device, inode, changed, evidence)
+            if result == PROVIDER_EVICTED { "" } else { provider_refusal(result) }
+        },
+    }
+}

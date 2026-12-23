@@ -56,5 +56,5 @@ class Investigation(unittest.TestCase):
         self.assertFalse(report("clean", relative)["eligible"])
         self.assertFalse(any(p["plan"]["eligible"] for p in report("purge")))
         self.assertEqual(json.loads(self.cli("clean", "history", "--json")), [])
-        self.assertEqual(json.loads(self.cli("undo", "--json")), [])
+        self.cli("undo", "--json", status=1)
         self.assertEqual(before, snapshot())

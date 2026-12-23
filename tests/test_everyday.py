@@ -71,20 +71,20 @@ class Everyday(unittest.TestCase):
         path = self.root / "gift.dmg"
         path.write_bytes(b"hello")
         steps = json.loads(self.cli("clean", "--json"))
-        self.assertEqual([s["label"] for s in steps if not s["review_only"]], ["Project Artifacts"])
-        self.assertIn("Old Downloads", self.cli("clean"))
+        self.assertEqual([s["label"] for s in steps if not s["review_only"]], [])
+        self.assertIn("Downloads", self.cli("clean"))
         self.assertFalse(self.state.exists())
         for args in [(), ("clean",)]:
             view = Terminal(self, self.env, BINARY, *args)
             view()
             if not args:
-                view(b"jj\r", until="Old Downloads")
+                view(b"jj\r", until="Downloads")
             view(b"\r", until="Review only")
             view(b"\r", until="gift.dmg")
             view(b"\r", until="Finder")
             view(b"q", until="gift.dmg")
             view(b"q", until="offline copies")
-            view(b"q", until="Old Downloads")
+            view(b"q", until="Downloads")
             if not args:
                 view(b"q", until="Explore")
             view(b"q")

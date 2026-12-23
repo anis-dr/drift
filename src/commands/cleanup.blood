@@ -1,58 +1,65 @@
 namespace drift
 
-priv fn plan_lines(plan: Preview) -> Vec<str> needs { std.sys.Env } {
-    let lines: Vec<str> = ["${short_root(plan.target)} · ${readable(plan.logical_bytes, false)} logical", plan.reason.clone()]
-    if !plan.consequence.is_empty() { lines.push(plan.consequence.clone()) }
-    if plan.eligible {
-        lines.push("Move to ${short_root(plan.destination)}")
-        lines.push("Recoverable space unknown. Trash still occupies disk space.")
-    } else { lines.push("Blocked · nothing will move") }
+priv fn plan_lines(plan: Preview) -> Vec<str> {
+    let lines: Vec<str> = ["${visible(plan.target)} · ${readable(plan.logical_bytes, false)} logical", visible(plan.reason)]
+    if !plan.consequence.is_empty() { lines.push(visible(plan.consequence)) }
+    if !plan.eligible { lines.push("Blocked · no action") }
+    else if plan.category != "cloud" { lines.push("Permanent deletion · no undo. Recovered space unknown.") }
     lines
 }
 
-priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
-    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash } fails { std.sys.IoError } {
-    for item in inv.findings {
-        if options.target != .Some(item.path.clone()) { continue }
-        let plan = preview(inv.root, item, state, inv.detectors)
-        if options.output.json { std.sys.Stdio.write_out("${std.json.encode(plan)}\n")? }
-        else { std.sys.Stdio.write_out("Cleanup preview\n${std.text.join(plan_lines(plan), "\n")}\n")? }
-        if !options.apply { return 0 }
-        let batch = plan_moves(inv, state, [ReviewedMove { item: item.clone(), plan }])
-        let result = review_batch(move batch)?
-        if !result.accepted { return 1 }
-        if result.done == 0 {
-            std.sys.Stdio.eprintln("Target or eligibility changed. Run discovery again.")
-            return 1
-        }
-        std.sys.Stdio.write_out("Moved to Trash. Run drift scan to refresh the inventory.\n")?
-        return 0
+priv fn activity_lines(rows: Vec<ActivityRecord>) -> Vec<str> {
+    let lines: Vec<str> = []
+    for row in rows {
+        let date = std.time.format_rfc3339(std.time.Timestamp { ns: row.batch })
+        lines.push("$date · ${visible(row.batch_id)} · ${visible(row.action)} · ${visible(row.state)} · ${row.completed_entries}/${row.reviewed_entries} entries")
+        lines.push("${visible(row.original)} · ${row.logical_bytes} logical bytes selected")
+        if !row.reason.is_empty() { lines.push(visible(row.reason)) }
+        if row.before_available_bytes is .Some(a) && row.after_available_bytes is .Some(b) {
+            lines.push("Volume ${row.device} available  $a → $b B · includes other activity")
+        } else { lines.push("Volume space change unknown") }
     }
-    std.sys.Stdio.eprintln("Use an exact relative path from the latest inventory")
-    1
+    if rows.is_empty() { lines.push("No cleanup operations recorded.") }
+    lines
 }
 
-priv fn undo(state: str, history: bool, requested: Option<str>, apply: bool, json: bool)
-    -> u8 needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash } fails { std.sys.IoError } {
-    let rows = transfers(state)?
-    let .Some(batch) = select_batch(rows, requested) else {
-        std.sys.Stdio.eprintln("Unknown batch ID. See drift clean history.")
+priv fn activity(state: str, json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let rows = activity_records(state)?
+    let body = if json { std.json.encode(rows) } else { std.text.join(activity_lines(rows), "\n") }
+    std.sys.Stdio.write_out("$body\n")?
+    0
+}
+
+priv fn selected_item(inv: Inventory, path: str, kind: str) -> Option<Finding> {
+    if !safe_relative(path) { return .None }
+    if kind == "project" {
+        for item in inv.findings { if item.path == path { return .Some(item.clone()) } }
+        return .None
+    }
+    .Some(Finding { path: path.clone(), rule: rule(kind, .File, REVIEW, "", ""), logical_bytes: 0, modified_ns: 0 })
+}
+
+priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
+    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+    let kind = options.kind ?? "project"
+    let .Some(item) = selected_item(inv, options.target ?? "", kind) else {
+        std.sys.Stdio.eprintln("Use an exact relative path from the latest inventory or specify --kind")
         return 1
     }
-    let selected = recovery_plan(rows, batch, history)
-    if json { std.sys.Stdio.write_out("${std.json.encode(selected)}\n")?; return 0 }
-    for item in selected {
-        let date = std.time.format_rfc3339(std.time.Timestamp { ns: item.batch })
-        let label = if item.available { "Ready to restore" } else { visible(item.reason) }
-        std.sys.Stdio.write_out("Batch ${item.batch_id} · $date · $label · ${readable(item.logical_bytes, false)} logical\n${visible(item.trash)} → ${visible(item.original)}\n")?
+    let keeper = ""
+    if options.keep is .Some(copy) {
+        if !safe_relative(copy) || kind != "duplicate" { return 1 }
+        keeper = std.path.join(inv.root, copy)
     }
-    if selected.is_empty() { std.sys.Stdio.write_out("No matching cleanup operations.\n")? }
-    if !apply { return 0 }
-    let total = selected.len()
-    let plan = BatchPlan { state: state.clone(), restore: .Some(batch), rows: selected, review: std.sys.Clock.wall().ns }
-    let result = review_batch(move plan)?
-    if !result.accepted { return 1 }
-    let restored = result.done
-    std.sys.Stdio.write_out("Restored $restored of $total directories. Run discovery to refresh.\n")?
-    if restored == total { 0 } else { 2 }
+    let plan = review_selection(inv.root, state, inv.detectors, item, kind, keeper, [std.path.join(inv.root, item.path)])
+    if options.output.json { std.sys.Stdio.write_out("${std.json.encode(plan)}\n")?; return 0 }
+    if !options.apply || !plan.eligible {
+        std.sys.Stdio.write_out("Cleanup preview\n${std.text.join(plan_lines(plan), "\n")}\n")?
+        return if options.apply { 1 } else { 0 }
+    }
+    let batch = plan_items(inv, state, [ReviewedItem { item: item.clone(), plan }])
+    let result = review_batch(move batch)?
+    if !result.accepted { std.sys.Stdio.eprintln("Cancelled or stale review"); return 1 }
+    std.sys.Stdio.write_out("${std.text.join(activity_lines(result.outcomes), "\n")}\n")?
+    if result.done == 1 { 0 } else if result.outcomes[0].state == "partial" { 2 } else { 1 }
 }

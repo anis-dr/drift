@@ -133,7 +133,7 @@ priv fn analyze(journal: Journal, since: u64, muted: Vec<Guard>) -> Inventory {
         let copies = matches.lookup(resemblance(item)) ?? 0
         explain(mut item, writes, result.history, copies)
         if !recreated.is_empty() && recreated.contains(std.path.join(result.root, item.path)) {
-            item.alerts.push("Recreated since the last confirmed Trash move · check which tool rebuilds it")
+            item.alerts.push("Recreated since the last confirmed deletion · check which tool rebuilds it")
         }
         // Only the alerts derived from size history are subject to a mute.
         // Independent review evidence is added afterwards.

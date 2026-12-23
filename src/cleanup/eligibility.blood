@@ -3,14 +3,17 @@ namespace drift
 @derive(std.Json)
 priv struct Preview {
     target: str
-    destination: str = ""
+    members: Vec<Member> = []
+    category: str = "project"
+    keeper: str = ""
+    keeper_id: Vec<Member> = []
+    owner: Vec<Member> = []
     logical_bytes: i64 = 0
     eligible: bool = false
     reason: str
     consequence: str = ""
     stamp: u64 = 0
     parent_inode: u64 = 0
-    trash_inode: u64 = 0
     content_stamp: u64 = 0
     newest_ns: i64 = 0
 }
@@ -61,7 +64,7 @@ priv struct Audit {
     uid: u32
 }
 
-// Use the change timestamp and identity of every entry, including links.
+// Use the change timestamp and identity of every entry, rejecting links.
 // Compare two live walks around confirmation. Never follow a link or read file contents.
 priv fn audit_contents(dir: std.os.DirFd, mut audit: Audit, rules: Vec<Guard>, path: str) -> bool
     needs { std.os.Libc } fails { std.os.Errno } {
@@ -75,7 +78,7 @@ priv fn audit_contents(dir: std.os.DirFd, mut audit: Audit, rules: Vec<Guard>, p
         if !inspectable(dataless(raw), cloud_path(name), restricted_child(audit.detectors, relative, st.kind is .Dir)) || st.dev != audit.device || std.sys.stat_uid(raw) != audit.uid { return false }
         audit.newest = std.num.max(audit.newest, std.num.max(st.changed.ns, st.modified.ns))
         let lower = std.text.ascii_lower_str(name)
-        if personal_member(if st.kind is .Dir { std.text.ascii_lower_str(relative) } else { lower.clone() }, st.kind is .Dir) { return false }
+        if forbidden_name(relative) || lower.ends_with(".app") || lower.ends_with(".bundle") || personal_member(if st.kind is .Dir { std.text.ascii_lower_str(relative) } else { lower.clone() }, st.kind is .Dir) { return false }
         if lower == ".git" || lower == ".env" || lower.starts_with(".env.") || lower == ".ssh" ||
            lower.ends_with(".db") || lower.ends_with(".sqlite") || lower.ends_with(".sqlite3") ||
            lower.ends_with(".pem") || lower.ends_with(".key") || lower.ends_with(".bak") ||
@@ -91,13 +94,13 @@ priv fn audit_contents(dir: std.os.DirFd, mut audit: Audit, rules: Vec<Guard>, p
         } else if st.kind is .File {
             if std.sys.stat_nlink(raw) > 1 || st.len.to_i64() > std.i64.MAX - audit.bytes { return false }
             audit.bytes += st.len.to_i64()
-        } else if !(st.kind is .Symlink) { return false }
+        } else { return false }
     }
     true
 }
 
 // Independent allowlist. A rule, including a custom detector, can never
-// authorize a move. The live check additionally requires project evidence.
+// authorize deletion. The live check additionally requires project evidence.
 priv fn supported(item: Finding) -> bool {
     let p = "/${item.path}"
     if item.rule.risk == PROTECT || !item.complete || item.rule.extension || !safe_relative(item.path) { return false }
@@ -142,8 +145,6 @@ priv fn check_target(root: str, item: Finding, state: str, detectors: Vec<Detect
         return plan
     }
     if !supported(item) || protected_path(target) { return plan }
-    let .Some(home) = std.sys.home_dir() else { return plan }
-    let trash = std.path.join(std.sys.Fs.resolve(home)?, ".Trash")
     let uid = std.os.current_euid() ?? 0
     if uid == 0 || std.sys.Fs.resolve(target)? != target || contains_state(target, state)? { return plan }
     let pair = target.rsplit_once("/") catch { NotFound { .. } => return plan }
@@ -200,21 +201,8 @@ priv fn check_target(root: str, item: Finding, state: str, detectors: Vec<Detect
         plan.reason = reason
         return plan
     }
-    let bin = std.os.DirFd.open_dir_nofollow(trash)?
-    defer std.os.DirFd.close_quiet(move bin)
-    let dest = bin.borrow().fstat()?
-    if std.sys.stat_uid(dest) != uid || std.sys.stat_dev(dest) != st.dev { return plan }
-    let parent_id = std.sys.stat_meta(base.borrow().fstat()?).inode
-    let trash_id = std.sys.stat_meta(dest).inode
-    plan.parent_inode = parent_id
-    plan.trash_inode = trash_id
-    plan.stamp = std.hash.fnv1a_from(audit.digest, "$parent_id/$trash_id")
-    plan.destination = std.path.join(trash, "drift-${st.inode}-$name")
-    if guarded(plan.destination, prefs.protected)? { return plan }
-    if std.sys.Fs.exists(plan.destination)? {
-        plan.reason = "Existing Trash destination. No overwrite."
-        return plan
-    }
+    plan.parent_inode = std.sys.stat_meta(base.borrow().fstat()?).inode
+    plan.stamp = audit.digest
     plan.eligible = true
     plan.reason = "Git ignored · no tracked files or visible open handles"
     if name == "node_modules" { plan.reason.push(" · npm v3 records match, no newer edits observed") }
@@ -229,7 +217,7 @@ priv fn preview(root: str, item: Finding, state: str, detectors: Vec<Detector>) 
     check_target(root, item, state, detectors) catch {
         std.sys.IoError { .. } | std.os.Errno { .. } => Preview {
             target: std.path.join(root, item.path), logical_bytes: item.logical_bytes
-            reason: "Cannot verify Git, open files, ownership or Trash access. No action."
+            reason: "Cannot verify Git, open files, or ownership. No action."
         }
     }
 }

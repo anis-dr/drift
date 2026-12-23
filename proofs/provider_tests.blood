@@ -1,0 +1,74 @@
+namespace drift
+
+// Every combination of ten missing guarantees, in preview and execution.
+// The spec counts hazards, independently of the provider's positive bit mask.
+@derive(Copy)
+priv struct ProviderModel {}
+
+@derive(Copy, std.Eq, std.Hash)
+priv struct ProviderPoint {
+    index: u64 = 0
+    accepted: bool = false
+    requested_eviction: bool = false
+}
+
+impl verify.Model<ProviderPoint, u64> for ProviderModel {
+    fn init(_m: Self, mut out: Vec<ProviderPoint>) { out.push(ProviderPoint {}) }
+    fn actions(_m: Self, s: ProviderPoint, mut out: Vec<u64>) {
+        if s.index == 0 { for i in 0..2048 { out.push(i) } }
+    }
+    fn step(_m: Self, s: ProviderPoint, i: u64) -> Option<ProviderPoint> {
+        if s.index != 0 || i >= 2048 { return .None }
+        .Some(ProviderPoint { index: i + 1, accepted: i < 2, requested_eviction: i == 1 })
+    }
+}
+
+impl verify.Named<u64> for ProviderModel {
+    fn action_name(_m: Self, i: u64) -> str { "provider input $i" }
+}
+
+@derive(Copy)
+priv struct ProviderAdapter {
+    point: ProviderPoint = ProviderPoint {}
+    assume_uploaded: bool = false
+}
+
+impl verify.Sut<ProviderPoint, u64> for ProviderAdapter {
+    fn reset(mut sut: Self) { sut.point = ProviderPoint {} }
+    fn observe(sut: Self) -> ProviderPoint { sut.point }
+    fn apply(mut sut: Self, i: u64) fails { verify.Refused } {
+        if sut.point.index != 0 { fail verify.Refused {} }
+        let perform = bit(i, 1)
+        let evidence: u64 = 0
+        let facts: Vec<u64> = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512]
+        for fact in facts {
+            if !bit(i, fact * 2) { evidence += fact }
+        }
+        if sut.assume_uploaded && perform { evidence = evidence | 64 }
+        let action = provider_action(evidence, perform)
+        sut.point = ProviderPoint { index: i + 1, accepted: action != .Refuse,
+                                   requested_eviction: action == .Evict }
+    }
+}
+
+test "exhaustive provider review requires all evidence before eviction" {
+    let sp = verify.spec<ProviderModel, ProviderPoint, u64>(ProviderModel {})
+    let graph = sp.try_explore(.{ name: "provider review" })
+    graph.verdict.assert_proved()
+    let sut = ProviderAdapter {}
+    let proof = sp.try_conform(graph.space, mut sut, .{ name: "provider review" })
+    proof.assert_proved()
+    assert graph.space.states_len() == 2049 && graph.space.generated_edges() == 2048
+}
+
+test "provider review rejects an assumed upload" {
+    let sp = verify.spec<ProviderModel, ProviderPoint, u64>(ProviderModel {})
+    let graph = sp.try_explore(.{ name: "provider review" })
+    graph.verdict.assert_proved()
+    let broken = ProviderAdapter { assume_uploaded: true }
+    let rejected = sp.try_conform(graph.space, mut broken, .{ name: "ignore upload status" })
+    assert match rejected {
+        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 1 && steps[0] == 129,
+        _ => false,
+    }
+}

@@ -1,0 +1,111 @@
+namespace drift
+
+// Reject shared write access, special permissions, immutable/restricted
+// entries and placeholders. Every allowed file has just one directory link.
+priv fn removal_local(raw: std.sys.CStat, uid: u32, device: u64) -> bool {
+    std.sys.stat_uid(raw) == uid && std.sys.stat_dev(raw) == device && !dataless(raw) &&
+    (std.sys.stat_mode(raw) & 0o7022u16) == 0 && (std.sys.stat_flags(raw) & 0x000e0006u32) == 0
+}
+
+priv fn removal_directory(path: str, uid: u32, device: u64) -> bool
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let raw = std.os.lstat(path)?
+    std.sys.stat_meta(raw).kind is .Dir && removal_local(raw, uid, device) &&
+    !cloud_path(path) && std.sys.Fs.resolve(path)? == path &&
+    std.sys.pal_watch_darwin_canonical(path) == .Some(path.clone())
+}
+
+priv fn removal_file(dir: std.os.DirFd, name: str, raw: std.sys.CStat, app: InstalledApp, binary: bool) -> bool
+    needs { AppRemovalInfo, std.os.Libc } fails { std.os.Errno } {
+    let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK
+    let fd = dir.open_at_bytes(name, flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let opened = fd.fstat()?
+    let st = std.sys.stat_meta(opened)
+    let expected = std.sys.stat_meta(raw)
+    if !(st.kind is .File) || dataless(opened) || st.file_id() != expected.file_id() ||
+       st.changed.ns != expected.changed.ns || st.len == 0 { return false }
+    if binary { return AppRemovalInfo.binary(fd.borrow().raw_fd()) == 1 }
+    if st.len > (if name == "Info.plist" { 1048576u64 } else { 4096u64 }) { return false }
+    let data = std.bytes.Bytes.zeroed(st.len)
+    let bytes = data.slice_mut(0, st.len)
+    if fd.read(mut bytes)? != st.len || std.sys.stat_meta(fd.fstat()?).changed.ns != st.changed.ns { return false }
+    if name == "Info.plist" { return AppRemovalInfo.metadata(data.view_of(), app.bundle_id, app.name) == 1 }
+    let tag = data.to_str() ?? ""
+    let signature = "Signature: 8a477f597d28d172789f06886806bc55"
+    tag == signature || tag.starts_with("$signature\n") || tag.starts_with("$signature\r\n")
+}
+
+priv fn removal_cache_member(name: str) -> bool {
+    let parts = name.split(".")
+    parts.len() == 2 && !parts[0].is_empty() && (parts[1] == "cache" || parts[1] == "tmp")
+}
+
+@derive(Copy)
+priv enum RemovalFolder { Cache, Bundle, Contents, MacOS, Resources, Signature }
+
+priv fn removal_child(scope: RemovalFolder, name: str) -> Option<RemovalFolder> {
+    if scope is .Bundle && name == "Contents" { return .Some(.Contents) }
+    if scope is .Contents {
+        if name == "MacOS" { return .Some(.MacOS) }
+        if name == "Resources" { return .Some(.Resources) }
+        if name == "_CodeSignature" { return .Some(.Signature) }
+    }
+    .None
+}
+
+// A closed layout excludes nested applications, services, helpers, receipt
+// folders, arbitrary documents and links. Only read the tag, plist and
+// executable headers. Never inspect or execute cache payloads.
+priv fn removal_folder(dir: std.os.DirFd, scope: RemovalFolder, app: InstalledApp, uid: u32, device: u64) -> bool
+    needs { AppRemovalInfo, std.os.Libc } fails { std.os.Errno } {
+    let required = false
+    let macos = false
+    for entry in dir.list_dir()? {
+        let name = entry.name
+        let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        let st = std.sys.stat_meta(raw)
+        if !safe_relative(name) || cloud_path(name) || !removal_local(raw, uid, device) { return false }
+        if st.kind is .Dir {
+            let .Some(next) = removal_child(scope, name) else { return false }
+            let child = dir.open_dir_at_nofollow(name)?
+            defer std.os.DirFd.close_quiet(move child)
+            if std.sys.stat_meta(child.borrow().fstat()?).file_id() != st.file_id() ||
+               !removal_folder(child, next, app, uid, device)? { return false }
+            if next is .Contents { required = true }
+            if next is .MacOS { macos = true }
+            continue
+        }
+        if !(st.kind is .File) || std.sys.stat_nlink(raw) != 1 { return false }
+        if scope is .MacOS {
+            if name != app.name || !removal_file(dir, name, raw, app, true)? { return false }
+            required = true
+            continue
+        }
+        if (std.sys.stat_mode(raw) & 0o111u16) != 0 { return false }
+        if (scope is .Contents && name == "Info.plist") || (scope is .Cache && name == "CACHEDIR.TAG") {
+            if !removal_file(dir, name, raw, app, false)? { return false }
+            required = true
+        } else if scope is .Signature && name == "CodeResources" { required = true }
+        else if scope is .Resources && (name.ends_with(".icns") || name == "Assets.car") { continue }
+        else if scope is .Contents && name == "PkgInfo" && st.len == 8 { continue }
+        else if scope is .Cache && removal_cache_member(name) { continue }
+        else { return false }
+    }
+    if scope is .Resources { return true }
+    required && (!(scope is .Contents) || macos)
+}
+
+priv fn removal_contents(path: str, app: InstalledApp, uid: u32, device: u64) -> bool
+    needs { CatalogInfo, AppRemovalInfo, std.os.Libc } fails { std.os.Errno } {
+    let fd = provide { std.mem.Arena } {
+        let arg = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return false }
+        CatalogInfo.root(arg)?
+    }
+    let dir = std.os.DirFd.from_raw(fd)
+    defer std.os.DirFd.close_quiet(move dir)
+    let raw = dir.borrow().fstat()?
+    if !removal_local(raw, uid, device) { return false }
+    let scope = if path == app.path { RemovalFolder.Bundle } else { RemovalFolder.Cache }
+    removal_folder(dir, scope, app, uid, device)?
+}

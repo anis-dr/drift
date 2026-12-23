@@ -17,9 +17,14 @@ priv fn refresh(root: str, state: str, file: str, options: Discovery, mut totals
 }
 
 priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u8
-    needs { CatalogInfo, SearchText, BundleInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, MacTrash }
+    needs { CatalogInfo, SearchText, BundleInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, CloneInfo }
     fails { std.sys.IoError } {
     let file = std.path.join(state, "storage-${std.hash.fnv1a(root)}.json")
+    if command is .Clean { request } {
+        let saved = inventory_read(file, root)?
+        let inv = if saved is .Some(j) { j.latest.clone() } else { Inventory { root: root.clone(), timestamp: "" } }
+        return clean(inv, request, state)?
+    }
     // An explicit monitor request never depends on the manual journal.
     // When both exist, preserve the original manual JSON and scan offsets.
     let periods: Vec<GrowthPeriod> = []
@@ -27,7 +32,7 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
         let .Some(journal) = inventory_read(file, root)? else { fail std.sys.io(.Invalid, "Run drift scan first") }
         let lines = effect_lines(journal.latest)
         let body = if output.json { std.json.encode(journal.latest.cleanup) }
-                   else if lines.is_empty() { "No cleanup observed. Scan again after a Trash move." }
+                   else if lines.is_empty() { "No cleanup observed. Scan again after a deletion." }
                    else { std.text.join(lines, "\n") }
         std.sys.Stdio.write_out("$body\n")?
         return 0
@@ -68,10 +73,8 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
     let (since, json) = match command {
         .Purge { output } => {
             let inv = review_inventory(journal, 0)?
-            return purge(inv, state, output.json, false)?
-        },
-        .Clean { request } => {
-            return clean(journal.latest, request, state)?
+            let basket: Vec<ReviewedItem> = []
+            return purge(inv, state, output.json, false, mut basket)?
         },
         .Discover { output, .. } => (0u64, output.json),
         .Storage { comparison, output } | .Alerts { comparison, output, .. } | .History { comparison, output, .. } =>

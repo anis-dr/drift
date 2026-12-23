@@ -49,7 +49,7 @@ priv fn npm_matches(dir: std.os.DirFd, device: u64, uid: u32, manifest: std.json
         if wanted != (values[0].get(section) ?? .Null) { return false }
         if wanted.is_object() && wanted.len() > 0 { declared = true }
     }
-    // Limit assisted moves to flat registry installs. Reject unknown top-level
+    // Limit assisted deletion to flat registry installs. Reject unknown top-level
     // files, linked workspaces, bins, nested installs and missing packages.
     let listing = dir.open_dir_at_nofollow(".")?
     defer std.os.DirFd.close_quiet(move listing)

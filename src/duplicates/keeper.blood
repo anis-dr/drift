@@ -1,0 +1,98 @@
+namespace drift
+
+priv shareable extern service KeeperInfo {
+    fn open(path: [u8]) -> i32 fails { std.os.Errno } = "drift_keeper_open"
+    fn metadata(item: i32, keeper: i32, path: [u8], other: [u8]) -> i32 = "drift_keeper_metadata"
+}
+
+priv fn keeper_path(path: str) -> bool {
+    if !path.starts_with("/") || cloud_path(path) { return false }
+    for part in path.split("/") {
+        if part == "." || part == ".." || partial_download(std.text.ascii_lower_str(part)) { return false }
+    }
+    true
+}
+
+// The caller may include the candidate itself once. No other selected
+// root may overlap it, the survivor, or another selected root.
+priv fn keeper_layout(path: str, keeper: str, selected: Vec<str>) -> bool {
+    if !keeper_path(path) || !keeper_path(keeper) || overlaps(path, keeper) { return false }
+    for i in 0..selected.len() {
+        let other = selected[i]
+        if !keeper_path(other) || overlaps(other, keeper) || (other != path && overlaps(other, path)) { return false }
+        for j in 0..i { if overlaps(other, selected[j]) { return false } }
+    }
+    true
+}
+
+// Check the identities too. KeeperInfo.open rejects noncanonical spellings,
+// links anywhere in the path, and unobservable or nonlocal selections.
+priv fn keeper_separate(item: DuplicateFile, keep: DuplicateFile, selected: Vec<str>) -> bool
+    needs { KeeperInfo, std.os.Libc } {
+    let seen: Set<FileKey> = Set.new()
+    if !seen.insert(item.stamp.id) || !seen.insert(keep.stamp.id) { return false }
+    for path in selected {
+        if path == item.path { continue }
+        let raw = KeeperInfo.open(path) catch { std.os.Errno { .. } => return false }
+        let fd = std.os.from_raw(raw)
+        defer std.os.close_quiet(move fd)
+        let st = fd.fstat() catch { std.os.Errno { .. } => return false }
+        if !seen.insert(observed_key(std.sys.stat_meta(st))) { return false }
+    }
+    true
+}
+
+priv fn keeper_block(item: DuplicateCopy, keep: DuplicateCopy, size: u64, other_size: u64,
+                     separate: bool, metadata: bool) -> str {
+    if !separate { return "Keeper or selection aliases another path or cannot be verified" }
+    if size == 0 || size != other_size { return "Files are empty or differ in size" }
+    if !independent_copy(item) || !independent_copy(keep) {
+        return "Both copies need one link and verified independent storage"
+    }
+    if !metadata { return "Metadata or resource forks differ or cannot be verified" }
+    ""
+}
+
+priv fn keeper_result(block: str, equal: bool, stable: bool) -> str
+    ensures { reason => !reason.is_empty() || (block.is_empty() && equal && stable) } {
+    if !block.is_empty() { return block.clone() }
+    if !equal { return "File contents differ or cannot be verified" }
+    if !stable { return "Duplicate or keeper changed during comparison" }
+    ""
+}
+
+priv fn keeper_inspect(item: DuplicateFile, keep: DuplicateFile, selected: Vec<str>,
+                       left: std.os.Fd, right: std.os.Fd) -> str
+    needs { KeeperInfo, DuplicateIO, CloneInfo, std.os.Libc } {
+    let .Some(a) = inspect_copy(item) else { return "Cannot verify duplicate" }
+    let .Some(b) = inspect_copy(keep) else { return "Cannot verify keeper" }
+    keeper_block(a, b, item.stamp.size, keep.stamp.size, keeper_separate(item, keep, selected),
+                 KeeperInfo.metadata(left.borrow().raw_fd(), right.borrow().raw_fd(), item.path, keep.path) == 1)
+}
+
+// Hold both original identities across the full comparison. Recheck the
+// names, APFS sharing and selection after reading, then the pinned stamps.
+priv fn keeper_check(path: str, keeper: str, selected: Vec<str>) -> str
+    needs { KeeperInfo, DuplicateIO, CloneInfo, CatalogInfo, std.os.Libc } {
+    if !keeper_layout(path, keeper, selected) { return "Need separate local paths and an unselected keeper" }
+    let previous = CatalogInfo.policy(1)
+    if previous < 0 { return "Cannot disable cloud downloads" }
+    defer { let _ = CatalogInfo.policy(previous) }
+    let l = KeeperInfo.open(path) catch { std.os.Errno { .. } => return "Cannot open local duplicate" }
+    let left = std.os.from_raw(l)
+    defer std.os.close_quiet(move left)
+    let r = KeeperInfo.open(keeper) catch { std.os.Errno { .. } => return "Cannot open local keeper" }
+    let right = std.os.from_raw(r)
+    defer std.os.close_quiet(move right)
+    let a = left.fstat() catch { std.os.Errno { .. } => return "Cannot inspect duplicate" }
+    let b = right.fstat() catch { std.os.Errno { .. } => return "Cannot inspect keeper" }
+    let item = DuplicateFile { path: path.clone(), stamp: duplicate_stamp(a) }
+    let keep = DuplicateFile { path: keeper.clone(), stamp: duplicate_stamp(b) }
+    let reason = keeper_inspect(item, keep, selected, left, right)
+    if !reason.is_empty() { return reason }
+    let x = std.bytes.Bytes.zeroed(DUPLICATE_CHUNK)
+    let y = std.bytes.Bytes.zeroed(DUPLICATE_CHUNK)
+    let equal = equal_copies(item, keep, mut x, mut y, WalkProgress {})
+    let final_block = keeper_inspect(item, keep, selected, left, right)
+    keeper_result(final_block, equal, current_copy(left, item) && current_copy(right, keep))
+}

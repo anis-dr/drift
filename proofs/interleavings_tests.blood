@@ -76,12 +76,12 @@ impl verify.Sut<Race, u64> for RaceAdapter {
         let event = a % 5
         if event == 0 { slot = if fresh.eligible && s.journal < 2 { 1 } else { 0 } }
         else if event == 1 {
-            if slot % 2 == 1 && consent(true, 9, 9, "TRASH 9", "TRASH 9\n") { slot += 1 }
+            if slot % 2 == 1 && consent(true, 9, 9, "DELETE 9", "DELETE 9\n") { slot += 1 }
         } else {
             let plan = BatchPlan { state: "/state", review: 1, scanned: "initial" }
             let live = Inventory { root: "/root", timestamp: if slot > 2 { "changed" } else { "initial" } }
             let current = sut.ignore_rescan || current_review(plan, live)
-            let allowed = current && move_allowed(slot == 2 || slot == 4, fresh.eligible, same_preview(prior, fresh))
+            let allowed = current && action_allowed(slot == 2 || slot == 4, fresh.eligible, same_preview(prior, fresh))
             if event == 2 {
                 slot = 0
                 if allowed { sut.state.journal = 3 }

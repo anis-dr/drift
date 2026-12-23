@@ -1,0 +1,84 @@
+namespace drift
+
+// 6 selections x 8 installation records x all 32 combinations of registry,
+// layout, management, activity and cache evidence. One initial state plus
+// 1,536 distinct outcomes. Filesystem observations are inputs to this model.
+priv const REMOVAL_CASES: u64 = 1536
+
+@derive(Copy)
+priv struct RemovalModel {}
+
+impl verify.Model<CasePoint, u64> for RemovalModel {
+    fn init(_m: Self, mut out: Vec<CasePoint>) { out.push(CasePoint {}) }
+    fn actions(_m: Self, s: CasePoint, mut out: Vec<u64>) {
+        if s.index == 0 { for i in 0..REMOVAL_CASES { out.push(i) } }
+    }
+    fn step(_m: Self, s: CasePoint, i: u64) -> Option<CasePoint> {
+        if s.index != 0 || i >= REMOVAL_CASES { return .None }
+        // Only a clean single-owner bundle (with or without a tagged
+        // cache) and its independently selected, tagged cache may pass.
+        let allowed = i == 0 || i == 768 || i == 1
+        .Some(CasePoint { index: i + 1, value: flag(allowed) })
+    }
+}
+
+impl verify.Named<u64> for RemovalModel {
+    fn action_name(_m: Self, i: u64) -> str { "app ownership $i" }
+}
+
+@derive(Copy)
+priv struct RemovalAdapter {
+    point: CasePoint = CasePoint {}
+    ignore_collision: bool = false
+}
+
+impl verify.Sut<CasePoint, u64> for RemovalAdapter {
+    fn reset(mut sut: Self) { sut.point = CasePoint {} }
+    fn observe(sut: Self) -> CasePoint { sut.point }
+    fn apply(mut sut: Self, i: u64) fails { verify.Refused } {
+        if sut.point.index != 0 || i >= REMOVAL_CASES { fail verify.Refused {} }
+        let installation = i / 6 % 8
+        let missing = i / 48
+        let id = if installation == 6 { "COM.APPLE.Paint" } else { "org.example.Paint" }
+        let app = InstalledApp {
+            name: "Paint", bundle_id: id.clone(), version: "1", logical_bytes: 12, complete: installation != 5
+            path: if installation == 7 { "/other/Paint.app" } else { "/u/Applications/Paint.app" }
+        }
+        let paths = [app.path.clone(), "/u/Library/Caches/$id", "/u/Library/Caches/org.example.paint",
+                     "/u/Library/Caches/Paint", "/u/Library/Application Support/$id", "/u/Library/Group Containers/$id"]
+        let path = paths[i % 6]
+        let report = AppsReport { roots: ["/u/Applications"], complete: installation != 4 }
+        if installation != 1 { report.apps.push(app.clone()) }
+        if installation == 2 || (installation == 3 && !sut.ignore_collision) {
+            let other = app.clone()
+            other.name = if installation == 2 { "Other" } else { "org.example.paint" }
+            other.bundle_id = if installation == 2 { "org.example.paint" } else { "org.example.Other" }
+            other.path = "/u/Applications/${other.name}.app"
+            report.apps.push(other)
+        }
+        sut.point = CasePoint { index: i + 1 }
+        if removal_owner(report, "/u", path) is .Some(owner) {
+            let facts = RemovalEvidence {
+                exclusive: !bit(missing, 1), simple: !bit(missing, 2), unmanaged: !bit(missing, 4),
+                idle: !bit(missing, 8), disposable: !bit(missing, 16)
+            }
+            sut.point.value = flag(removal_reason(report.apps[owner], path, facts).is_empty())
+        }
+    }
+}
+
+test "exhaustive app removal requires exclusive disposable ownership" {
+    let sp = verify.spec<RemovalModel, CasePoint, u64>(RemovalModel {})
+    let graph = sp.try_explore(.{ name: "app removal" })
+    graph.verdict.assert_proved()
+    assert graph.space.states_len() == 1537 && graph.space.generated_edges() == 1536
+    let sut = RemovalAdapter {}
+    let proof = sp.try_conform(graph.space, mut sut, .{ name: "app removal" })
+    proof.assert_proved()
+    let broken = RemovalAdapter { ignore_collision: true }
+    let rejected = sp.try_conform(graph.space, mut broken, .{ name: "ignore competing app name" })
+    assert match rejected {
+        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 1 && steps[0] == 18,
+        _ => false,
+    }
+}

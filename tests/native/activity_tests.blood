@@ -1,0 +1,16 @@
+namespace drift
+
+test "journal makes room by evicting only entire earlier batches" {
+    let rows: Vec<ActivityRecord> = []
+    for i in 0..ACTIVITY_LIMIT {
+        rows.push(ActivityRecord {
+            batch: if i < 5 { 1 } else { 2 }, original: "/project/$i"
+            device: 1, inode: i, parent: 1, logical_bytes: 1, digest: 1
+        })
+    }
+    assert reserve_batch(mut rows, 3, ACTIVITY_LIMIT)
+    assert rows.len() == ACTIVITY_LIMIT - 5 && rows[0].batch == 2
+    for _ in 0..5 { rows.push(rows[0].clone()) }
+    assert !reserve_batch(mut rows, 2, ACTIVITY_LIMIT)
+    assert rows.len() == ACTIVITY_LIMIT
+}

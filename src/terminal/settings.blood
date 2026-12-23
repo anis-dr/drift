@@ -82,35 +82,3 @@ priv fn configure()
         } catch { e => { read_panel("Setting unchanged", [visible(e.path), std.text.show(e.kind)])?; false } }
     }
 }
-
-priv fn undo_menu(state: str)
-    needs { CatalogInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, MacTrash, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
-    fails { std.sys.IoError } {
-    let rows = transfers(state)?
-    let choices: Vec<Choice> = []
-    let batches: Vec<i64> = []
-    for i in 0..rows.len() {
-        let row = rows[rows.len() - 1 - i]
-        if !batches.contains(row.batch) {
-            batches.push(row.batch)
-            choices.push(option(stamp(std.time.format_rfc3339(std.time.Timestamp { ns: row.batch }), "%Y-%m-%d %H:%M"), "Batch ${row.batch}"))
-        }
-    }
-    let .Some(index) = choose("Undo", "Select a batch to check each original path", choices, 0, .None)? else { return }
-    let id = batches[index]
-    let selected = recovery_plan(rows, id, false)
-    let lines: Vec<str> = []
-    let ready = false
-    for item in selected {
-        if item.available { ready = true }
-        let reason = if item.available { "Ready" } else { item.reason.clone() }
-        lines.push("$reason · ${item.original}")
-    }
-    if lines.is_empty() { lines.push("Already restored") }
-    read_panel("Restore preview · $id", lines)?
-    if !ready { return }
-    if choose("Restore available items?", "No overwrite · typed confirmation required", [option("Cancel", ""), option("Continue", "Review and type RESTORE $id")], 0, .None)? == .Some(1) {
-        let code = undo(state, false, .Some("$id"), true, false)?
-        read_panel("Restore", [if code == 0 { "Restored" } else if code == 2 { "Partial restore · review conflicts" } else { "No restore confirmed" }])?
-    }
-}

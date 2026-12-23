@@ -23,13 +23,13 @@ priv fn quiet_artifact(eligible: bool, newest: i64, now: i64, changed: bool) -> 
 }
 
 priv fn artifacts(inv: Inventory, state: str) -> Vec<Artifact>
-    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock } {
+    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
     let rows: Vec<Artifact> = []
     let now = std.sys.Clock.wall().ns
     for item in inv.findings {
         if item.rule.risk == PROTECT || item.rule.extension { continue }
         if !(item.rule.kind is .Build | .Dependencies) && !supported(item) { continue }
-        let plan = preview(inv.root, item, state, inv.detectors)
+        let plan = review_selection(inv.root, state, inv.detectors, item, "project", "", [])
         let parent = std.path.parent(item.path) ?? "."
         if item.path.ends_with("/cache") { parent = std.path.parent(parent) ?? "." }
         if parent.is_empty() { parent = "." }
@@ -70,7 +70,7 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
         begin_page(mut out)
         tint(mut out, .Mint, "≋ drift  ·  Project artifacts  ·  ${group_title(level)}  ${visible(inside)}")
         divider(mut out, width)
-        let mode = if selected.len() > MOVE_LIMIT { "Limit $MOVE_LIMIT" } else if only { "Eligible" } else { "All" }
+        let mode = if selected.len() > ACTIVITY_LIMIT { "Limit $ACTIVITY_LIMIT" } else if only { "Eligible" } else { "All" }
         put(mut out, "$mode  /${visible(query)}   ·   ${selected.len()} selected   ${readable(total, false)} logical")
         newline(mut out)
         let cap = if height > 10 { (height - 7) / 3 } else { 1 }
@@ -146,8 +146,8 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
     }
 }
 
-priv fn purge(inv: Inventory, state: str, json: bool, guided: bool) -> u8
-    needs { CatalogInfo, SearchText, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash, terminal.HostSys, std.os.ExitCleanup }
+priv fn purge(inv: Inventory, state: str, json: bool, guided: bool, mut basket: Vec<ReviewedItem>) -> u8
+    needs { CatalogInfo, SearchText, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, terminal.HostSys, std.os.ExitCleanup }
     fails { std.sys.IoError } {
     let rows = artifacts(inv, state)
     if json { std.sys.Stdio.write_out("${std.json.encode(rows)}\n")?; return 0 }
@@ -160,40 +160,41 @@ priv fn purge(inv: Inventory, state: str, json: bool, guided: bool) -> u8
     let selected: Vec<u64> = []
     with_terminal() { mut host, mut out => selected = select_artifacts(rows, mut host, mut out)? }?
     if selected.is_empty() { return 0 }
-    if selected.len() > MOVE_LIMIT {
-        if guided { read_panel("Selection too large", ["Select at most $MOVE_LIMIT directories to preserve undo."])? }
-        std.sys.Stdio.eprintln("Select at most $MOVE_LIMIT directories so the whole batch fits the undo journal.")
+    if selected.len() > ACTIVITY_LIMIT {
+        if guided { read_panel("Selection too large", ["Select at most $ACTIVITY_LIMIT directories per review."])? }
+        std.sys.Stdio.eprintln("Select at most $ACTIVITY_LIMIT directories so the whole batch fits the activity journal.")
         return 1
     }
-    let total: i64 = 0
-    let moves: Vec<ReviewedMove> = []
+    let items: Vec<ReviewedItem> = []
     for i in selected {
-        let plan = rows[i].plan
-        total += plan.logical_bytes
         for item in inv.findings {
             if item.path == rows[i].path {
-                moves.push(ReviewedMove { item: item.clone(), plan: plan.clone() })
+                let plan = review_selection(inv.root, state, inv.detectors, item, "project", "", [])
+                if !same_preview(rows[i].plan, plan) {
+                    std.sys.Stdio.eprintln("Changed or blocked · review again")
+                    return 1
+                }
+                items.push(ReviewedItem { item: item.clone(), plan })
                 break
             }
         }
-        std.sys.Stdio.write_out("${visible(plan.target)} → ${visible(plan.destination)}\n${plan.consequence}\n")?
     }
-    if moves.len() != selected.len() { return 1 }
-    std.sys.Stdio.write_out("${selected.len()} directories · ${readable(total, false)} logical · Trash still occupies disk space.\n")?
-    let batch = plan_moves(inv, state, move moves)
+    if items.len() != selected.len() { return 1 }
+    if guided {
+        for m in items {
+            if !add_selection(mut basket, inv, m) {
+                read_panel("Excluded", [m.plan.target.clone(), "Overlapping selection, keeper conflict or limit reached."])?
+            }
+        }
+        return 0
+    }
+    let batch = plan_items(inv, state, move items)
     let result = review_batch(move batch)?
     if !result.accepted {
-        if guided { read_panel("No moves", ["Confirmation cancelled or the scan changed. Review again."])? }
         return 1
     }
-    let outcomes: Vec<str> = []
-    for j in 0..selected.len() {
-        let label = if result.outcomes[j] { "Moved to Trash" } else { "Skipped · changed or blocked" }
-        outcomes.push("$label  ${rows[selected[j]].path}")
-        std.sys.Stdio.write_out("$label  ${visible(rows[selected[j]].path)}\n")?
-    }
-    let moved = result.done
-    if guided { read_panel("Moved $moved of ${selected.len()} · Undo in History", outcomes)? }
-    std.sys.Stdio.write_out("Moved $moved of ${selected.len()} directories\n")?
-    if moved == selected.len() { 0 } else { 2 }
+    let outcomes = activity_lines(result.outcomes)
+    let summary = "Deleted ${result.done} of ${selected.len()} directories"
+    std.sys.Stdio.write_out("${std.text.join(outcomes, "\n")}\n$summary\n")?
+    if result.done == selected.len() { 0 } else { 2 }
 }

@@ -10,6 +10,13 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "drift.exhaustive group consent isolates volumes operations and all keepers",
+    "drift.exhaustive permanent scope partial outcomes and independent volume observations",
+    "drift.exhaustive duplicate pair requires independent live copies and an unselected keeper",
+    "drift.duplicate pair rejects an adapter that ignores the selected keeper",
+    "drift.exhaustive provider review requires all evidence before eviction",
+    "drift.provider review rejects an assumed upload",
+    "drift.exhaustive app removal requires exclusive disposable ownership",
     "drift.exhaustive recognized personal collections and uncertain cloud contents stay restricted",
     "drift.exhaustive application hints require complete scans and absence evidence",
     "drift.exhaustive competing reviews serialize through crashes and rule changes",

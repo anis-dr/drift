@@ -1,30 +1,33 @@
 namespace drift
 
 @derive(std.Json)
-priv struct Transfer {
+priv struct ActivityRecord {
     batch: i64
     batch_id: str = ""
     original: str
-    trash: str
+    action: str = "delete"
+    category: str = "project"
+    before_available_bytes: Option<i64> = .None
+    after_available_bytes: Option<i64> = .None
+    completed_entries: u64 = 0
+    reviewed_entries: u64 = 0
     device: u64
     inode: u64
     parent: u64
-    bin: u64
     logical_bytes: i64
     digest: u64
-    state: str = "pending"
+    state: str = "unknown"
     reason: str = ""
-    available: bool = false
 }
 
-priv const MOVE_LIMIT: u64 = 256
+priv const ACTIVITY_LIMIT: u64 = 256
 
 // Keep each journal batch contiguous across concurrent CLI invocations.
-// Lock the batch before the per-move guard so rule changes can still take
-// effect between moves. Never hold either lock while waiting for input.
-priv fn batch_lock(state: str) -> str { "$state/moves.lock" }
+// Lock the batch before the per-item guard so rule changes can still take
+// effect between actions. Never hold either lock while waiting for input.
+priv fn batch_lock(state: str) -> str { "$state/activity.lock" }
 
-priv fn reserve_batch(mut rows: Vec<Transfer>, batch: i64, limit: u64) -> bool
+priv fn reserve_batch(mut rows: Vec<ActivityRecord>, batch: i64, limit: u64) -> bool
     requires limit > 0 && rows.len() <= limit
     ensures { ok => !ok || rows.len() < limit } {
     if rows.len() < limit { return true }
@@ -36,60 +39,108 @@ priv fn reserve_batch(mut rows: Vec<Transfer>, batch: i64, limit: u64) -> bool
     true
 }
 
-priv fn transfers(state: str) -> Vec<Transfer> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let file = "$state/moves.json"
+priv fn activity_records(state: str) -> Vec<ActivityRecord> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = "$state/activity.json"
     if !std.sys.Fs.exists(file)? { return [] }
     let data = std.sys.Fs.read_regular_bounded_nofollow(file, 8388608)?
-    let rows = std.json.decode<Vec<Transfer>>(data.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
-    if rows.len() > MOVE_LIMIT { fail std.sys.io(.Invalid, file) }
+    let rows = std.json.decode<Vec<ActivityRecord>>(data.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
+    if rows.len() > ACTIVITY_LIMIT { fail std.sys.io(.Invalid, file) }
     rows
 }
 
-priv fn persist_moves(state: str, rows: Vec<Transfer>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_durable("$state/moves.json", std.json.encode(rows), .Stable)?
+priv fn persist_activity(state: str, rows: Vec<ActivityRecord>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_durable("$state/activity.json", std.json.encode(rows), .Stable)?
 }
 
-priv fn journal_move(state: str, item: Finding, plan: Preview, batch: i64) -> bool
-    needs { std.sys.Fs, std.os.Libc, MacTrash } fails { std.sys.IoError } {
-    let rows = transfers(state)?
-    if !reserve_batch(mut rows, batch, MOVE_LIMIT) { return false }
-    rows.push(Transfer {
-        batch, original: plan.target.clone(), trash: plan.destination.clone()
-        device: item.device, inode: item.inode, parent: plan.parent_inode, bin: plan.trash_inode
-        logical_bytes: plan.logical_bytes, digest: plan.content_stamp
-    })
-    // Commit intent first so an interrupted move remains discoverable.
-    persist_moves(state, rows)?
-    let ok = try { move_to_trash(item, plan)?; true } catch { std.os.Errno { .. } | std.Malformed { .. } | NotFound { .. } => false }
-    let last = rows.len() - 1
-    rows[last].state = if ok { "trashed" } else { "failed" }
-    persist_moves(state, rows)?
-    ok
+priv fn same_activity(prior: ActivityRecord, current: ActivityRecord) -> bool {
+    std.json.encode(prior) == std.json.encode(current)
 }
 
-priv extern service MacTrash {
-    fn relocate(src: i32, name: std.ffi.CStr, dst: i32, target: std.ffi.CStr, flags: u32)
-        -> i32 fails { std.os.Errno } = "renameatx_np"
+priv fn outcome(authorized: bool, durable: bool, cloud: bool, done: u64, count: u64) -> str
+    ensures { value => value != "deleted" || (authorized && durable && !cloud && done == count && count > 0) } {
+    if !authorized { return "skipped" }
+    if !durable { return "unknown" }
+    if count == 0 || done == 0 { return "failed" }
+    if done != count { return "partial" }
+    if cloud { "download removed" } else { "deleted" }
 }
 
-// Darwin RENAME_EXCL makes a destination collision fail atomically.
-priv fn move_to_trash(item: Finding, plan: Preview) needs { std.os.Libc, MacTrash }
-    fails { std.os.Errno, std.Malformed, NotFound } {
-    let src = plan.target.rsplit_once("/")?
-    let dst = plan.destination.rsplit_once("/")?
-    let parent = std.os.DirFd.open_dir_nofollow(src.before)?
-    defer std.os.DirFd.close_quiet(move parent)
-    let bin = std.os.DirFd.open_dir_nofollow(dst.before)?
-    defer std.os.DirFd.close_quiet(move bin)
-    let last = std.sys.stat_meta(parent.fstatat(src.after, std.os.AT_SYMLINK_NOFOLLOW)?)
-    let base = std.sys.stat_meta(parent.borrow().fstat()?)
-    let trash = std.sys.stat_meta(bin.borrow().fstat()?)
-    if !transfer_identity(item.device, plan.parent_inode, plan.trash_inode, item.inode,
-                          observed_key(base), observed_key(trash), observed_key(last), last.kind is .Dir) {
-        fail std.os.Errno { code: std.os.EINVAL }
+priv fn observed_space(same: bool, measured: bool, bytes: u64) -> Option<i64>
+    ensures { result => result.is_none() || (same && measured) } {
+    if !same || !measured || bytes > std.i64.MAX.to_u64() { return .None }
+    .Some(bytes.to_i64())
+}
+
+priv fn free_space(root: str, volume: u64) -> Option<i64> needs { std.sys.Fs, VolumeInfo } {
+    let .Ok(st) = try std.sys.Fs.stat(root) else { return .None }
+    let values: [u64; 5] = [0; 5]
+    let ok = VolumeInfo.read(root, mut values) != 0
+    observed_space(st.dev == volume, ok, values[2])
+}
+
+// A durable intent records the known prefix before the next system call.
+// A process loss can leave that one operation in doubt.
+priv fn recorded_prefix(completed: u64, reviewed: u64) -> u64
+    ensures { count => count <= reviewed } {
+    std.num.min(completed, reviewed)
+}
+
+priv fn pending_item(id: i64, plan: Preview) -> ActivityRecord {
+    let last = plan.members[plan.members.len() - 1]
+    ActivityRecord {
+        batch: id, batch_id: "$id", original: plan.target.clone(),
+        action: if plan.category == "cloud" { "remove download" } else { "delete" },
+        category: plan.category.clone(), device: last.device, inode: last.inode, parent: last.parent,
+        logical_bytes: plan.logical_bytes, digest: std.hash.fnv1a(std.json.encode(plan)), reviewed_entries: plan.members.len(),
+        state: "not attempted"
     }
-    provide { std.mem.Arena } {
-        let _ = MacTrash.relocate(parent.raw_fd(), std.ffi.CStr.from_str(src.after)?,
-                                  bin.raw_fd(), std.ffi.CStr.from_str(dst.after)?, 4)?
+}
+
+priv fn journal_item(batch: BatchPlan, request: ReviewedItem, index: u64, mut rows: Vec<ActivityRecord>, confirmed: bool, selected: Vec<str>) -> ActivityRecord
+    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let plan = request.plan
+    let last = plan.members[plan.members.len() - 1]
+    let cloud = plan.category == "cloud"
+    let row = rows[index].clone()
+    row.before_available_bytes = free_space(batch.root, last.device)
+    row.state = "unknown"
+    row.reason = "Interrupted or incomplete. Inspect this path manually. Never resumed."
+    rows[index] = row.clone()
+    persist_activity(batch.state, rows)?
+    let fresh = review_selection(batch.root, batch.state, batch.detectors, request.item, plan.category, plan.keeper, selected)
+    let authorized = action_allowed(confirmed, fresh.eligible, same_preview(plan, fresh))
+    row.reason = "Target or eligibility changed. Review again."
+    if authorized {
+        row.reason = ""
+        if cloud {
+            row.reason = provider_review(last.path, last.device, last.inode, last.changed, true)
+            if row.reason.is_empty() { row.completed_entries = 1 }
+        } else {
+            for member in plan.members {
+                let temporary = "Drift-review-${RemovalIO.nonce()}"
+                let parent = std.path.parent(member.path) ?? ""
+                row.reason = "Interrupted · check ${member.path} and $parent/$temporary. Completed count is a lower bound. Never resumed."
+                row.completed_entries = recorded_prefix(row.completed_entries, row.reviewed_entries)
+                rows[index] = row.clone()
+                persist_activity(batch.state, rows)?
+                if member.path != last.path {
+                    let .Some(top) = local_member(last.path) else { row.reason = "Selected directory disappeared"; break }
+                    if top.inode != last.inode || top.parent != last.parent || top.device != last.device {
+                        row.reason = "Selected directory changed"
+                        break
+                    }
+                }
+                let status = remove_member(member, temporary, plan)
+                if status == -1 { return row }
+                if status != 1 { row.reason = "Stopped at ${member.path}"; break }
+                row.reason = ""
+                row.completed_entries += 1
+            }
+        }
     }
+    row.state = outcome(authorized, true, cloud, row.completed_entries, row.reviewed_entries)
+    row.after_available_bytes = free_space(batch.root, last.device)
+    rows[index] = row.clone()
+    persist_activity(batch.state, rows)?
+    row
 }

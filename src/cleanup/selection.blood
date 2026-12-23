@@ -1,0 +1,181 @@
+namespace drift
+
+priv fn idle_target(path: str, directory: bool) -> bool needs { CatalogInfo, std.sys.Process } fails { std.sys.IoError } {
+    let prior = CatalogInfo.child_policy(1)
+    if prior < 0 { return false }
+    defer { let _ = CatalogInfo.child_policy(prior) }
+    let args: Vec<str> = ["-nP", "-Fp"]
+    if directory { args.push("+D") }
+    args.push(path.clone())
+    let result = tool_output("/usr/sbin/lsof", args, ["PATH=/usr/bin:/bin"], "/")?
+    result.status == .Code(1) && result.stdout.is_empty() && result.stderr.is_empty()
+}
+
+priv fn personal_location(path: str, large: bool) -> bool {
+    let lower = std.text.ascii_lower_str(path)
+    for part in (std.path.parent(lower) ?? "").split("/") {
+        if part.starts_with(".") || part == "library" || part == "applications" || part == "node_modules" ||
+           part.ends_with(".app") || part.ends_with(".bundle") || part.ends_with(".pkg") ||
+           part.ends_with(".musiclibrary") || part.ends_with(".fcpbundle") { return false }
+    }
+    lower.contains("/downloads/") || (large && (lower.contains("/documents/") ||
+        lower.contains("/movies/") || lower.contains("/pictures/") || lower.contains("/desktop/")))
+}
+
+priv fn file_reason(path: str, entry: Member, kind: str, home: str) -> str
+    needs { RemovalIO, CatalogInfo, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.os.Errno, std.sys.IoError } {
+    if entry.directory || (kind != "junk" && protected_path(path)) { return "" }
+    let .Ok(pair) = try path.rsplit_once("/") else { return "" }
+    let lower = std.text.ascii_lower_str(pair.after)
+    let ext = std.path.extension(lower) ?? ""
+    let type_name = catalog_kind(ext)
+    if lower.starts_with(".") { return "" }
+    let installer = kind == "installer" && personal_location(path, true) &&
+        (path.contains("/Downloads/") || path.contains("/Desktop/"))
+    if installer && ext == "pkg" && RemovalIO.installer(path, entry.device, entry.inode, entry.bytes, 0, "") == 1 {
+        return "Flat macOS package with installer metadata. Keep a copy for offline installation."
+    }
+    if installer && ext == "dmg" {
+        let mounts = tool_output("/usr/bin/hdiutil", ["info", "-plist"], ["PATH=/usr/bin:/bin"], "/")?
+        if mounts.status == .Code(0) && RemovalIO.installer(path, entry.device, entry.inode, entry.bytes, 1, mounts.stdout) == 1 {
+            return "Unattached UDIF disk image. It may also contain personal files. Check its contents before deletion."
+        }
+    }
+    if installer && ext == "zip" {
+        let parent = std.os.DirFd.open_dir_nofollow(pair.before)?
+        defer std.os.DirFd.close_quiet(move parent)
+        let meta = std.sys.stat_meta(parent.fstatat(pair.after, std.os.AT_SYMLINK_NOFOLLOW)?)
+        if meta.kind is .File && meta.inode == entry.inode && meta.dev == entry.device &&
+           catalog_zip(parent.raw_fd(), pair.after, meta, "local") == 1 {
+            return "Installer found inside a local ZIP. The entire archive will be lost, including any other files. Keep an offline copy if needed."
+        }
+    }
+    if (kind == "personal" || kind == "duplicate") && personal_location(path, kind == "duplicate" || entry.bytes >= LARGE.to_u64()) &&
+       media_kind(type_name) {
+        return "Individual local file. This may be your only copy. Check your backup before deleting."
+    }
+    if kind != "junk" || entry.modified == 0 || entry.modified > std.sys.Clock.wall().ns.to_u64() { return "" }
+    let age = std.sys.Clock.wall().ns - entry.modified.to_i64()
+    let cost = ""
+    let app = "VLC"
+    if pair.before == "$home/Library/Caches/org.videolan.vlc" && lower.ends_with(".cache") {
+        cost = "VLC cache. Regeneration may require a network connection."
+    }
+    if pair.before == "$home/Library/Logs/VLC" && ext == "log" && age >= 30 * DAY {
+        cost = "VLC log over 30 days old. Diagnostic history will be lost."
+    }
+    if pair.before == "$home/Library/Caches/org.videolan.vlc/tmp" && ext == "tmp" && age >= 7 * DAY {
+        cost = "VLC temporary file over 7 days old. Offline content may need downloading again."
+    }
+    if pair.before == "$home/Library/Caches/Google/Chrome/Default/Cache/Cache_Data" && lower.starts_with("f_") && ext.is_empty() {
+        app = "Google Chrome"
+        cost = "Chrome network cache. Offline pages may need downloading again."
+    }
+    if cost.is_empty() || lower.starts_with(".") { return "" }
+    let active = tool_output("/usr/bin/pgrep", ["-x", app], ["PATH=/usr/bin:/bin"], "/")?
+    if active.status != .Code(1) || !active.stderr.is_empty() { return "" }
+    cost
+}
+
+priv fn review_selection(root: str, state: str, detectors: Vec<Detector>, item: Finding, kind: str, keeper: str, selected: Vec<str>) -> Preview
+    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let plan = Preview { target: std.path.join(root, item.path), category: kind.clone(), keeper: keeper.clone(),
+                         reason: "Review only · cannot establish a safe local action" }
+    let prior = CatalogInfo.policy(1)
+    if prior < 0 { return plan }
+    defer { let _ = CatalogInfo.policy(prior) }
+    try {
+        qualify(root, state, detectors, item, selected, mut plan)?
+    } catch { std.os.Errno { .. } | std.sys.IoError { .. } => { plan.eligible = false; plan.reason = "Could not verify ownership, activity or contents" } }
+    plan
+}
+
+priv fn qualify(root: str, state: str, detectors: Vec<Detector>, item: Finding, selected: Vec<str>, mut plan: Preview)
+    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let path = plan.target.clone()
+    let kind = plan.category.clone()
+    if !safe_relative(item.path) || !within(path, root) || visible(path) != path || forbidden_name(path) ||
+       (kind == "duplicate") != !plan.keeper.is_empty() { return }
+    let prefs = preferences()?
+    if guarded(path, prefs.protected)? { plan.reason = "Protected by your Drift rules"; return }
+    if contains_state(path, state)? || overlaps(path, state) || overlaps(path, settings_dir()?) { return }
+    let volume = std.sys.Fs.stat(root)?.dev
+    let meta = std.sys.Fs.lstat(path)?
+    if meta.dev != volume || !(meta.kind is .File | .Dir) { return }
+    let ancestor = item.path.clone()
+    loop {
+        if restricted_child(detectors, ancestor, ancestor != item.path || meta.kind is .Dir) { return }
+        let .Ok(pair) = try ancestor.rsplit_once("/") else { break }
+        ancestor = pair.before.clone()
+    }
+    if kind == "cloud" {
+        if !(meta.kind is .File) || !cloud_path(path) { return }
+        let .Ok(pair) = try path.rsplit_once("/") else { return }
+        let base = std.os.DirFd.open_dir_nofollow(pair.before)?
+        defer std.os.DirFd.close_quiet(move base)
+        let st = std.sys.stat_meta(base.borrow().fstat()?)
+        if st.dev != volume { return }
+        plan.reason = provider_review(path, volume, meta.inode, meta.changed.ns.to_u64(), false)
+        if !plan.reason.is_empty() { return }
+        plan.members.push(Member { path, device: volume, inode: meta.inode, parent: st.inode, bytes: meta.len,
+            changed: meta.changed.ns.to_u64(), modified: meta.modified.ns.to_u64(), directory: false })
+        plan.parent_inode = st.inode
+        plan.logical_bytes = meta.len.to_i64()
+        plan.reason = "Remove Local Download · retain the iCloud original"
+        plan.consequence = "Requires a network connection to download again. No deletion fallback."
+        plan.eligible = true
+        return
+    }
+    if cloud_path(path) { return }
+    if kind == "project" {
+        plan = preview(root, item, state, detectors)
+        if !plan.eligible { return }
+        plan.eligible = false
+    }
+    let .Some(entry) = local_member(path) else { plan.reason = "Linked, shared, offline or unverifiable local item"; return }
+    if entry.device != volume || entry.inode != meta.inode || RemovalIO.local(path) != 1 { return }
+    if kind == "project" {
+        if entry.inode != item.inode || entry.parent != plan.parent_inode || !entry.directory { return }
+    } else if kind == "app" || kind == "app-data" {
+        if !entry.directory || (kind == "app") != path.ends_with(".app") { return }
+        let refusal = app_removal(root, state, path)
+        if !refusal.is_empty() { plan.reason = refusal; return }
+        if kind == "app-data" {
+            let report = inspect_apps(["$root/Applications"], state, [])?
+            let .Some(index) = removal_owner(report, root, path) else { return }
+            let app = report.apps[index]
+            let .Some(owner) = local_member(app.path) else { return }
+            let snapshot = RemovalScope { target: app.path.clone(), volume, protected: prefs.protected.clone(), detectors: detectors.clone() }
+            if !collect_members(mut snapshot, app.path, "Applications/${app.name}.app", owner.parent, 0)? { return }
+            plan.owner = snapshot.entries
+        }
+        plan.reason = if kind == "app" { "Self-contained application. Reinstall to use it again." } else { "Exclusive app cache. Offline data may need downloading again." }
+    } else {
+        let .Some(home) = std.sys.home_dir() else { return }
+        let reason = file_reason(path, entry, kind, std.sys.Fs.resolve(home)?)?
+        if reason.is_empty() {
+            if kind == "installer" { plan.reason = "Review only · need a verified Downloads or Desktop installer and no attached disk images for DMG." }
+            return
+        }
+        plan.reason = reason
+        if kind == "duplicate" {
+            if !within(plan.keeper, root) || forbidden_name(plan.keeper) || cloud_path(plan.keeper) || !personal_location(plan.keeper, true) { return }
+            let .Some(copy) = local_member(plan.keeper) else { return }
+            if RemovalIO.local(plan.keeper) != 1 { return }
+            let error = keeper_check(path, plan.keeper, selected)
+            if !error.is_empty() { plan.reason = error; return }
+            plan.keeper_id.push(copy)
+            plan.reason = "Full bytes match. Keep ${plan.keeper}"
+        }
+    }
+    let scope = RemovalScope { target: path.clone(), volume, protected: prefs.protected.clone(), detectors: detectors.clone() }
+    if !collect_members(mut scope, path, item.path, entry.parent, 0)? ||
+       (kind == "project" && scope.total != plan.logical_bytes) || (kind != "project" && kind != "app" && kind != "app-data" && !idle_target(path, entry.directory)?) {
+        plan.reason = "Open, changed, shared, protected or unverified member"
+        return
+    }
+    plan.parent_inode = entry.parent
+    plan.logical_bytes = scope.total
+    plan.members = scope.entries
+    plan.eligible = true
+}

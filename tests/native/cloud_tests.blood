@@ -1,0 +1,22 @@
+namespace drift
+
+test "provider preview cannot request eviction and missing evidence refuses" {
+    assert provider_action(1023, false) == .Preview
+    assert provider_action(1023, true) == .Evict
+    let missing: Vec<u64> = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512]
+    for bit_missing in missing {
+        let evidence = 1023 - bit_missing
+        assert provider_action(evidence, false) == .Refuse
+        assert provider_action(evidence, true) == .Refuse
+        assert provider_refusal(evidence).contains("Remove Download")
+    }
+    assert provider_action(2047, true) == .Refuse
+    assert provider_refusal(1024).contains("declined")
+}
+
+test "provider refuses malformed paths before accessing any provider" {
+    provide { CloudIO } {
+        assert provider_review("", 1, 2, 0, false).contains("Finder")
+        assert provider_review("", 1, 2, 0, true).contains("Finder")
+    }
+}

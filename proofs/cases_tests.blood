@@ -3,7 +3,7 @@ namespace drift
 // Each action selects one complete input or trace. Keep its index in the
 // observation so equivalent outcomes never collapse different test inputs.
 @derive(Copy)
-priv enum Domain { Cleanup, Protection, Accounting, Recovery, Retention, Forecast, Locations, Isolation, Review, Authority, Effects, Leftovers, Personal, Notices }
+priv enum Domain { Cleanup, Protection, Accounting, Recovery, GroupConsent, Retention, Forecast, Locations, Isolation, Review, Authority, Effects, Leftovers, Personal, Notices }
 
 @derive(Copy)
 priv struct Cases {
@@ -33,6 +33,7 @@ impl verify.Model<CasePoint, u64> for Cases {
             .Protection => expect_protection(i),
             .Accounting => expect_accounting(i),
             .Recovery => expect_recovery(i),
+            .GroupConsent => expect_group_consent(i),
             .Retention => expect_retention(i),
             .Forecast => expect_forecast(i),
             .Locations => expect_locations(i),
@@ -68,6 +69,7 @@ impl verify.Sut<CasePoint, u64> for CaseAdapter {
             .Protection => observe_protection(i),
             .Accounting => observe_accounting(i),
             .Recovery => observe_recovery(i),
+            .GroupConsent => observe_group_consent(i),
             .Retention => observe_retention(i),
             .Forecast => observe_forecast(i),
             .Locations => observe_locations(i),

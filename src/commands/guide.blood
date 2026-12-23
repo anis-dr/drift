@@ -15,7 +15,7 @@ priv fn cleanup_steps() -> Vec<ReviewStep> {
         ReviewStep { label: "Installers", reason: "Packages, images and local installer ZIPs",
             consequence: "You may need the installer again. Opening this review reads local ZIP directories.",
             next: "Check the version in Applications and keep offline copies you need.", command: "drift installers" },
-        ReviewStep { label: "Old Downloads", reason: "Last modified at least 90 days ago",
+        ReviewStep { label: "Downloads", reason: "Review individual local files",
             consequence: "An old download can be the only copy. Modification time cannot establish last use.",
             next: "Check the original source or a backup before organizing in Finder.", command: "drift downloads" },
         ReviewStep { label: "Caches & Logs", reason: "Browser, app, diagnostic and temporary files",
@@ -27,18 +27,21 @@ priv fn cleanup_steps() -> Vec<ReviewStep> {
         ReviewStep { label: "Applications", reason: "Versions, shared storage and possible leftovers",
             consequence: "Unclaimed folders may contain documents or settings for an offline app. Reads bundle metadata.",
             next: "Check shared owners and consult the app’s uninstall instructions.", command: "drift apps" },
-        ReviewStep { label: "Trash", reason: "Review items still taking space",
-            consequence: "Emptying Trash prevents undo. Drift never empties it.",
-            next: "Check Finder’s Trash and use Undo for Drift batches.", command: "drift clean history" },
+        ReviewStep { label: "Duplicates", reason: "Compare local files and choose one copy to keep",
+            consequence: "Reads file contents. Shared storage and ambiguous metadata block deletion.",
+            next: "Pick a keeper and a separate copy to review.", command: "drift duplicates" },
+        ReviewStep { label: "Remove Local Download", reason: "Keep the iCloud original",
+            consequence: "Only for verified current uploads. Reopening requires an internet connection.",
+            next: "Check sync in Finder and choose Remove Download if available.", command: "drift files" },
         ReviewStep { label: "Project Artifacts", reason: "Review ignored project caches and dependencies",
             consequence: "Rebuilding may need a network. Checks local install records, Git and open files.",
-            next: "Scan first. Review individual items before typed confirmation to move to Trash.",
-            command: "drift purge", review_only: false },
+            next: "Scan first. Review individual items before typed confirmation for permanent deletion.",
+            command: "drift purge" },
     ]
 }
 
-priv fn cleanup_guide(root: str, state: str, standard: bool, json: bool, unavailable: Vec<str>) -> u8
-    needs { AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash }
+priv fn cleanup_guide(root: str, state: str, standard: bool, json: bool, unavailable: Vec<str>, locations: Vec<str>) -> u8
+    needs { AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
     fails { std.sys.IoError } {
     let steps = cleanup_steps()
     if json { std.sys.Stdio.write_out("${std.json.encode(steps)}\n")?; return 0 }
@@ -50,41 +53,60 @@ priv fn cleanup_guide(root: str, state: str, standard: bool, json: bool, unavail
         return 0
     }
     for step in steps { choices.push(option(step.label, step.reason)) }
-    let trash = if root.ends_with("/.Trash") { root.clone() } else { std.path.join(root, ".Trash") }
+    let location = std.sys.Fs.resolve(root)?
+    let basket: Vec<ReviewedItem> = []
+    choices.push(option("Review selection", "Remove items or confirm by action and volume"))
+    if locations.len() > 1 { choices.push(option("Switch location", "Keep your current selection")) }
     let cursor: u64 = 0
     loop {
-        let .Some(i) = choose("Clean Up", "Review first · space recovered is unknown", choices, cursor, .None)? else { return 0 }
+        let .Some(i) = choose("Clean Up · ${basket.len()} selected", "${short_root(location)} · q discards selection", choices, cursor, .None)? else { return 0 }
+        if i == steps.len() {
+            review_selection_list(mut basket, state)?
+            continue
+        }
+        if i > steps.len() {
+            if choose_root(locations)? is .Some(next) { location = std.sys.Fs.resolve(next)? }
+            continue
+        }
         cursor = i
         let step = steps[i]
-        let label = if step.review_only { "Review only" } else { "Review projects" }
-        if choose(step.label, step.consequence, [option(label, step.reason), option("Back", "")], 0, .None)? != .Some(0) { continue }
+        if step.label != "Project Artifacts" {
+            let .Some(choice) = choose(step.label, step.consequence,
+                [option("Review only", step.reason), option("Choose an item", "Check eligibility before selecting"), option("Back", "")], 0, .None)? else { continue }
+            if choice == 2 { continue }
+            if choice == 1 {
+                let _ = choose_cleanup(location, state, step.label, unavailable, mut basket) catch { e => {
+                    read_panel("Could not complete review", [visible(e.path), "Check Activity for interrupted actions."])?; 1u8
+                } }
+                continue
+            }
+        }
         let status: u8 = try {
             match step.label {
-                "Installers" => review_files([root.clone()], state, "installers", all_files(), false)?,
-                "Old Downloads" => {
-                    let dir = if standard { std.path.join(root, "Downloads") } else { root.clone() }
-                    let filter = all_files()
-                    filter.older = .Some(90)
-                    review_files([dir], state, "downloads", filter, false)?
+                "Installers" => review_files([location.clone()], state, "installers", all_files(), false)?,
+                "Downloads" => {
+                    let dir = if standard { std.path.join(location, "Downloads") } else { location.clone() }
+                    review_files([dir], state, "downloads", all_files(), false)?
                 },
-                "Caches & Logs" => review_files([root.clone()], state, "junk", all_files(), false)?,
-                "Large & Old Files" => review_files([root.clone()], state, "files", all_files(), false)?,
-                "Applications" => applications(app_locations([root.clone()], standard), state, false, unavailable)?,
-                "Trash" => {
-                    let dir = trash
-                    if !(std.sys.Fs.lstat(dir)?.kind is .Dir) { fail std.sys.io(.NotDir, dir) }
-                    usage(dir, false, false, CacheOptions { cached: false, refresh: false, invalidate: false }, state, false)?
+                "Caches & Logs" => review_files([location.clone()], state, "junk", all_files(), false)?,
+                "Large & Old Files" => review_files([location.clone()], state, "files", all_files(), false)?,
+                "Applications" => applications(app_locations([location.clone()], standard), state, false, unavailable)?,
+                "Duplicates" => duplicates([location.clone()], state, false)?,
+                "Remove Local Download" => {
+                    let drive = "$location/Library/Mobile Documents/com~apple~CloudDocs"
+                    let folder = if cloud_path(location) { location.clone() } else { drive.clone() }
+                    review_files([folder], state, "downloads", all_files(), false)?
                 },
                 "Project Artifacts" => {
-                    let .Some(saved) = inventory_read("$state/storage-${std.hash.fnv1a(root)}.json", root)? else {
+                    let .Some(saved) = inventory_read("$state/storage-${std.hash.fnv1a(location)}.json", location)? else {
                         fail std.sys.io(.Invalid, "Scan this location first.")
                     }
-                    purge(review_inventory(saved, 0)?, state, false, true)?
+                    purge(review_inventory(saved, 0)?, state, false, true, mut basket)?
                 },
                 _ => fail std.sys.io(.Invalid, step.label),
             }
         } catch { e => { read_panel("Could not review ${step.label}", [visible(e.path), step.next.clone()])?; continue } }
-        if !step.review_only || status == 130 { continue }
+        if step.label == "Project Artifacts" || status == 130 { continue }
         let result = if status == 2 { "Partial review · check skipped items" } else if status == 1 { "Cancelled or blocked" } else { step.label.clone() }
         read_panel(result, [step.consequence.clone(), step.next.clone(), step.command.clone()])?
     }

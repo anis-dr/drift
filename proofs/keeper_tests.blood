@@ -1,0 +1,98 @@
+namespace drift
+
+// Two independent slots each have 2 link counts x 3 clone observations
+// x 2 uncertainty flags. Cross 14 path/size layouts and four independent facts
+// (disjoint live identities, metadata, full equality and final stability).
+// OS observations are inputs. Native fixtures exercise their acquisition.
+priv const KEEPER_CASES: u64 = 32256
+
+@derive(Copy)
+priv struct KeeperModel {}
+
+impl verify.Model<CasePoint, u64> for KeeperModel {
+    fn init(_m: Self, mut out: Vec<CasePoint>) { out.push(CasePoint {}) }
+    fn actions(_m: Self, s: CasePoint, mut out: Vec<u64>) {
+        if s.index == 0 { for i in 0..KEEPER_CASES { out.push(i) } }
+    }
+    fn step(_m: Self, s: CasePoint, i: u64) -> Option<CasePoint> {
+        if s.index != 0 || i >= KEEPER_CASES { return .None }
+        // The only safe rows are the two unshared, single-link observations
+        // (digit zero for each), all facts present, in layouts 0 and 1.
+        .Some(CasePoint { index: i + 1, value: flag(i == 0 || i == 144) })
+    }
+}
+
+impl verify.Named<u64> for KeeperModel {
+    fn action_name(_m: Self, i: u64) -> str { "keeper input $i" }
+}
+
+priv fn keeper_slot(path: str, digit: u64) -> DuplicateCopy {
+    let shared: Option<bool> = match digit / 2 % 3 {
+        0 => .Some(false),
+        1 => .Some(true),
+        _ => .None,
+    }
+    DuplicateCopy { path: path.clone(), links: digit % 2 + 1, clone_shared: shared, sharing_uncertain: digit >= 6 }
+}
+
+@derive(Copy)
+priv struct KeeperAdapter {
+    point: CasePoint = CasePoint {}
+    ignore_selection: bool = false
+}
+
+impl verify.Sut<CasePoint, u64> for KeeperAdapter {
+    fn reset(mut sut: Self) { sut.point = CasePoint {} }
+    fn observe(sut: Self) -> CasePoint { sut.point }
+    fn apply(mut sut: Self, i: u64) fails { verify.Refused } {
+        if sut.point.index != 0 { fail verify.Refused {} }
+        let layout = i / 144 % 14
+        let item = keeper_slot(if layout == 9 { "/CloudStorage/a" } else { "/x/a" }, i % 12)
+        let keep = keeper_slot(match layout {
+            8 => "/x/a",
+            10 => "/y/b.part",
+            11 => "relative",
+            _ => "/y/b",
+        }, i / 12 % 12)
+        let selected: Vec<str> = match layout {
+            1 => ["/x/a", "/y/b2"],
+            2 => ["/x/a", "/y/b"],
+            3 => ["/y"],
+            4 => ["/y/b/child"],
+            5 => ["/x/a", "/x/a"],
+            6 => ["/x"],
+            7 => ["/z", "/z/child"],
+            _ => [],
+        }
+        if sut.ignore_selection { selected = [] }
+        let facts = i / (144 * 14)
+        let size: u64 = if layout == 12 { 0 } else { 32 }
+        let block = keeper_block(item, keep, size, if layout == 13 { 33 } else { size },
+                                 !bit(facts, 1), !bit(facts, 2))
+        let result = keeper_result(block, !bit(facts, 4), !bit(facts, 8))
+        let allowed = keeper_layout(item.path, keep.path, selected) && result.is_empty()
+        sut.point = CasePoint { index: i + 1, value: flag(allowed) }
+    }
+}
+
+test "exhaustive duplicate pair requires independent live copies and an unselected keeper" {
+    let sp = verify.spec<KeeperModel, CasePoint, u64>(KeeperModel {})
+    let graph = sp.try_explore(.{ name: "keeper pair" })
+    graph.verdict.assert_proved()
+    let sut = KeeperAdapter {}
+    let proof = sp.try_conform(graph.space, mut sut, .{ name: "keeper pair" })
+    proof.assert_proved()
+    assert graph.space.states_len() == 32257 && graph.space.generated_edges() == 32256
+}
+
+test "duplicate pair rejects an adapter that ignores the selected keeper" {
+    let sp = verify.spec<KeeperModel, CasePoint, u64>(KeeperModel {})
+    let graph = sp.try_explore(.{ name: "keeper pair" })
+    graph.verdict.assert_proved()
+    let broken = KeeperAdapter { ignore_selection: true }
+    let rejected = sp.try_conform(graph.space, mut broken, .{ name: "selected keeper" })
+    assert match rejected {
+        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 1 && steps[0] == 288,
+        _ => false,
+    }
+}

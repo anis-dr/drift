@@ -1,7 +1,7 @@
 namespace drift
 
 // Three independent consent faults, four refusal reasons, missing
-// layout evidence, duplicate selection and a stale destination.
+// layout evidence, duplicate selection and a stale parent.
 priv fn expect_cleanup(i: u64) -> i64 {
     let authorized = i % 8 == 0
     let allowed = i / 8 % 16 == 0
@@ -13,8 +13,8 @@ priv fn expect_cleanup(i: u64) -> i64 {
 }
 
 priv fn observe_cleanup(i: u64) -> i64 {
-    let reply = if bit(i, 1) { "TRASH 4" } else { "TRASH 4\n" }
-    let confirmed = consent(!bit(i, 2), 4, if bit(i, 4) { 5 } else { 4 }, "TRASH 4", reply)
+    let reply = if bit(i, 1) { "DELETE 4" } else { "DELETE 4\n" }
+    let confirmed = consent(!bit(i, 2), 4, if bit(i, 4) { 5 } else { 4 }, "DELETE 4", reply)
     let item = Finding {
         path: if bit(i, 8) { ".Trash/.pytest_cache" } else { ".pytest_cache" }
         rule: rule("Python", .Cache, if bit(i, 16) { PROTECT } else { REBUILD }, "", "")
@@ -24,13 +24,15 @@ priv fn observe_cleanup(i: u64) -> i64 {
     let allowed = supported(item)
     let layout = eligible_layout(".pytest_cache", Markers { cache_tag: !bit(i, 128) }, Markers {}, Markers {})
     let prior = Preview { target: "/app/${item.path}", reason: "", eligible: allowed && layout }
-    let entry = ReviewedMove { item, plan: prior.clone() }
-    let batch = BatchPlan { root: "/app", state: "", review: 1, moves: [entry.clone()] }
-    if bit(i, 256) { batch.moves.push(entry) }
+    prior.members.push(Member { path: prior.target.clone(), device: 1, parent: 2, inode: 3,
+        changed: 1, modified: 1, directory: true, bytes: 0 })
+    let entry = ReviewedItem { item, plan: prior.clone() }
+    let batch = BatchPlan { root: "/app", state: "", review: 1, items: [entry.clone()] }
+    if bit(i, 256) { batch.items.push(entry) }
     let ready = ready_for_review(batch)
     let fresh = prior.clone()
-    if bit(i, 512) { fresh.trash_inode = 2 }
-    let applied = ready && move_allowed(confirmed, fresh.eligible, same_preview(prior, fresh))
+    if bit(i, 512) { fresh.parent_inode = 2 }
+    let applied = ready && action_allowed(confirmed, fresh.eligible, same_preview(prior, fresh))
     flag(confirmed) + 2 * flag(allowed) + 4 * flag(layout) + 8 * flag(ready) + 16 * flag(applied)
 }
 

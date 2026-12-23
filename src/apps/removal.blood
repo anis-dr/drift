@@ -1,0 +1,144 @@
+namespace drift
+
+priv shareable extern service AppRemovalInfo {
+    fn registered(id: [u8], path: [u8]) -> i32 = "drift_removal_registered"
+    fn metadata(data: [u8], id: [u8], name: [u8]) -> i32 = "drift_removal_metadata"
+    fn binary(fd: i32) -> i32 = "drift_removal_binary"
+}
+
+priv const VENDOR_REMOVAL: str = "Managed, incomplete or complex installation. Use the vendor’s uninstaller or contact your administrator."
+
+// Only direct, canonical selections. An inventory suggestion or an app name
+// is never authority to act on a cache. A competing name can veto ownership.
+priv fn removal_owner(report: AppsReport, root: str, path: str) -> Option<u64> {
+    if !report.complete || !report.skipped.is_empty() { return .None }
+    let owner: Option<u64> = .None
+    for i in 0..report.apps.len() {
+        let app = report.apps[i]
+        let id = app.bundle_id
+        let lower = std.text.ascii_lower_str(id)
+        if path != app.path && path != "$root/Library/Caches/$id" { continue }
+        if owner.is_some() || !app.complete || !app.exclusion.is_empty() || app.copies != 1 ||
+           app.version.trim().is_empty() || app_system_id(lower) || lower.starts_with("group.") ||
+           id.split(".").len() < 3 || id.contains("_") || app.name.starts_with(".") ||
+           app.path != "$root/Applications/${app.name}.app" { return .None }
+        for j in 0..report.apps.len() {
+            if i != j && (std.text.ascii_lower_str(report.apps[j].name) == lower ||
+                           std.text.ascii_lower_str(report.apps[j].bundle_id) == lower) { return .None }
+        }
+        owner = .Some(i)
+    }
+    owner
+}
+
+@derive(Copy)
+priv struct RemovalEvidence {
+    exclusive: bool
+    simple: bool
+    unmanaged: bool
+    idle: bool
+    disposable: bool
+}
+
+priv fn removal_reason(app: InstalledApp, path: str, facts: RemovalEvidence) -> str {
+    if !facts.exclusive { return "Another installation or uncertain application registration" }
+    if !facts.simple { return VENDOR_REMOVAL }
+    if path != app.path && !facts.disposable { return "Missing cache tag or potentially sensitive app data" }
+    if !facts.unmanaged { return VENDOR_REMOVAL }
+    if !facts.idle { return "Quit the app first. Running app, open files or uncertain activity." }
+    ""
+}
+
+priv fn removal_absent(path: str) -> bool needs { std.os.Libc } {
+    let _ = std.os.lstat(path) catch { e => return e.code == std.os.ENOENT }
+    false
+}
+
+// Query specific management and launch records only. Unexpected output
+// from pkgutil, including any receipt, makes this an unsupported install.
+priv fn removal_unmanaged(root: str, app: InstalledApp) -> bool
+    needs { std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
+    let id = app.bundle_id
+    for base in [root.clone(), ""] {
+        for category in ["Managed Preferences", "LaunchAgents", "LaunchDaemons"] {
+            if !removal_absent("$base/Library/$category/$id.plist") { return false }
+        }
+    }
+    if !removal_absent("/Library/Managed Preferences/${app_leaf(root)}/$id.plist") ||
+       !removal_absent("/Library/PrivilegedHelperTools/$id") { return false }
+    let receipt = tool_output("/usr/sbin/pkgutil", ["--file-info", app.path.clone()], ["PATH=/usr/bin:/bin"], "/")?
+    receipt.status == .Code(0) && (std.text.from_utf8_slice(receipt.stdout) ?? "") == "volume: /\npath: ${app.path}\n"
+}
+
+priv fn removal_idle(path: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let open = tool_output("/usr/sbin/lsof", ["-nP", "-Fp", "+D", path.clone()], ["PATH=/usr/bin:/bin"], "/")?
+    open.status == .Code(1) && open.stdout.is_empty()
+}
+
+priv fn check_app_removal(root: str, state: str, path: str) -> str
+    needs { AppMetadata, AppRemovalInfo, BundleInfo, CatalogInfo, std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError, std.os.Errno } {
+    let .Some(home) = std.sys.home_dir() else { return "Missing home directory" }
+    let uid = std.os.current_euid() ?? 0
+    let name = app_leaf(path)
+    let bundle = path == "$root/Applications/$name" && name.ends_with(".app")
+    if uid == 0 || !root.starts_with("/") || root == "/" || within(root, "/System") ||
+       !state.starts_with("/") || !safe_relative(name) || protected_path(root) ||
+       (!bundle && path != "$root/Library/Caches/$name") || std.sys.Fs.resolve(home)? != root {
+        return "Select a local user application or its exact cache directory"
+    }
+    let prefs = preferences()?
+    let device = std.sys.Fs.stat(root)?.dev
+    let installs = "$root/Applications"
+    if !removal_directory(root, uid, device)? || !removal_directory(installs, uid, device)? {
+        return VENDOR_REMOVAL
+    }
+    if !bundle && (!removal_directory("$root/Library", uid, device)? ||
+                   !removal_directory("$root/Library/Caches", uid, device)?) { return VENDOR_REMOVAL }
+    if !removal_directory(path, uid, device)? { return VENDOR_REMOVAL }
+    if guarded(path, prefs.protected)? || within(path, state) || contains_state(path, state)? ||
+       contains_state(installs, state)? {
+        return "Protected path or Drift state"
+    }
+    // Scan only user installations. The selected cache is audited separately,
+    // never inferred from an uninstall plan or a scan of all Library stores.
+    // The reporting walker silently skips links and non-directory bundles.
+    // Require a flat installation directory so skipped aliases cannot hide
+    // another owner in an unexamined branch.
+    let entries = std.sys.Fs.list_lossless(installs)?
+    if !entries.invalid.is_empty() { return VENDOR_REMOVAL }
+    for entry in entries.entries {
+        let package = std.text.ascii_lower_str(entry.name).ends_with(".app")
+        if entry.kind is .Symlink | .Other || (entry.kind is .Dir) != package { return VENDOR_REMOVAL }
+    }
+    let report = inspect_apps([installs.clone()], state, [])?
+    let .Some(index) = removal_owner(report, root, path) else {
+        return "System, shared, incomplete or unverified application. Check the vendor’s removal instructions."
+    }
+    let app = report.apps[index]
+    if guarded(app.path, prefs.protected)? || contains_state(app.path, state)? ||
+       !removal_directory(app.path, uid, device)? { return "Protected or changed application" }
+    let exclusive = match BundleInfo.registered(app.bundle_id) {
+        0 => true,
+        1 => AppRemovalInfo.registered(app.bundle_id, app.path) == 1,
+        _ => false,
+    }
+    let simple = exclusive && removal_contents(app.path, app, uid, device)?
+    let disposable = !bundle && simple && removal_contents(path, app, uid, device)?
+    let prior = CatalogInfo.child_policy(1)
+    if prior < 0 { return "Cannot guard child process reads" }
+    defer { let _ = CatalogInfo.child_policy(prior) }
+    let unmanaged = simple && (bundle || disposable) && removal_unmanaged(root, app)?
+    let idle = unmanaged && removal_idle(app.path)? && (bundle || removal_idle(path)?)
+    removal_reason(app, path, RemovalEvidence { exclusive, simple, unmanaged, idle, disposable })
+}
+
+priv fn app_removal(root: str, state: str, path: str) -> str
+    needs { AppMetadata, AppRemovalInfo, BundleInfo, CatalogInfo, std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Env } {
+    let prior = CatalogInfo.policy(1)
+    if prior < 0 { return "Cannot prevent cloud downloads" }
+    defer { let _ = CatalogInfo.policy(prior) }
+    check_app_removal(root, state, path) catch {
+        std.sys.IoError { .. } | std.os.Errno { .. } => VENDOR_REMOVAL
+    }
+}

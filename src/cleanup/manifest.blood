@@ -1,0 +1,95 @@
+namespace drift
+
+priv extern service RemovalIO {
+    fn inspect(path: [u8], mut values: [u64]) -> i32 = "drift_inspect_entry"
+    fn installer(path: [u8], dev: u64, ino: u64, bytes: u64, image: i32, mounts: [u8]) -> i32 = "drift_installer"
+    fn local(path: [u8]) -> i32 = "drift_local"
+    fn nonce() -> u64 = "drift_nonce"
+    fn remove(path: [u8], expected: [u64], temporary: [u8], keeper: [u8], saved: [u64]) -> i32 = "drift_remove_entry"
+}
+
+@derive(std.Json)
+priv struct Member {
+    path: str
+    device: u64
+    parent: u64
+    inode: u64
+    changed: u64
+    modified: u64
+    bytes: u64
+    directory: bool
+}
+
+priv fn local_member(path: str) -> Option<Member> needs { RemovalIO } {
+    let facts: [u64; 7] = [0; 7]
+    if RemovalIO.inspect(path, mut facts) == 0 { return .None }
+    .Some(Member { path: path.clone(), device: facts[0], parent: facts[1], inode: facts[2],
+                   changed: facts[3], modified: facts[4], bytes: facts[5], directory: facts[6] != 0 })
+}
+
+priv fn in_scope(target: str, path: str, same_volume: bool, protected: bool, linked: bool) -> bool
+    ensures { ok => !ok || (same_volume && !protected && !linked) } {
+    same_volume && !protected && !linked && within(path, target) && visible(path) == path
+}
+
+priv fn forbidden_name(path: str) -> bool {
+    let lower = std.text.ascii_lower_str(path)
+    if protected_store(path, app_leaf(path)).is_some() || managed_collection("$lower/").is_some() || within(lower, "/system") || within(lower, "/library") ||
+       within(lower, "/applications") || within(lower, "/usr") { return true }
+    for part in lower.split("/") {
+        if docker_disk(part) || part.starts_with("drift-review-") || part == ".trash" || part == ".trashes" || part == ".git" || part == ".ssh" ||
+           part == ".env" || part.starts_with(".env.") || part == "backups" ||
+           part.ends_with(".keychain-db") || part.ends_with(".pem") || part.ends_with(".key") ||
+           part.ends_with(".db") || part.ends_with(".sqlite") || part.ends_with(".sqlite3") ||
+           part.ends_with(".p12") || part.ends_with(".bak") || part.ends_with(".backup") ||
+           part.ends_with(".sql") || part.ends_with(".sparseimage") { return true }
+    }
+    false
+}
+
+priv struct RemovalScope {
+    target: str
+    volume: u64
+    protected: Vec<Guard>
+    detectors: Vec<Detector>
+    total: i64 = 0
+    entries: Vec<Member> = []
+}
+
+// Postorder is fixed at review time. A directory is removable only after
+// every listed child succeeds. New arrivals can never enter this list.
+priv fn collect_members(mut scope: RemovalScope, path: str, relative: str, parent: u64, depth: u64) -> bool
+    needs { RemovalIO, std.os.Libc } fails { std.os.Errno } {
+    if depth > 128 || scope.entries.len() >= 250000 || forbidden_name(path) || cloud_path(path) || !safe_relative(relative) { return false }
+    let .Some(entry) = local_member(path) else { return false }
+    if depth > 0 && RemovalIO.local(path) != 1 { return false }
+    let blocked = restricted_child(scope.detectors, relative, entry.directory)
+    for rule in scope.protected { if guarded_identity(rule, entry.device, entry.inode) { blocked = true } }
+    if !in_scope(scope.target, path, entry.device == scope.volume, blocked, entry.parent != parent) { return false }
+    if entry.directory {
+        let dir = std.os.DirFd.open_dir_nofollow(path)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let st = std.sys.stat_meta(dir.borrow().fstat()?)
+        if st.dev != entry.device || st.inode != entry.inode { return false }
+        let children = dir.list_dir()?
+        children.sort_by { a, b => std.text.cmp(a.name, b.name) }
+        for child in children {
+            if !collect_members(mut scope, std.path.join(path, child.name), std.path.join(relative, child.name), entry.inode, depth + 1)? { return false }
+        }
+    }
+    if entry.bytes > (std.i64.MAX - scope.total).to_u64() { return false }
+    scope.total += entry.bytes.to_i64()
+    scope.entries.push(entry)
+    true
+}
+
+priv fn remove_member(entry: Member, temporary: str, plan: Preview) -> i32 needs { RemovalIO } {
+    let facts: [u64; 7] = [entry.device, entry.parent, entry.inode, entry.changed, entry.modified, entry.bytes, if entry.directory { 1 } else { 0 }]
+    let survivor: [u64; 7] = [0; 7]
+    if plan.category == "duplicate" {
+        if plan.keeper_id.len() != 1 { return 0 }
+        let k = plan.keeper_id[0]
+        survivor = [k.device, k.parent, k.inode, k.changed, k.modified, k.bytes, 0]
+    }
+    RemovalIO.remove(entry.path, facts, temporary, plan.keeper, survivor)
+}

@@ -15,7 +15,7 @@ priv struct Preferences {
 }
 
 // Independent of scan roots and DRIFT_STATE_DIR. Switching history cannot
-// bypass a protection. All rule updates and final moves take the same lock.
+// bypass a protection. All rule updates and final actions take the same lock.
 priv fn settings_dir() -> str needs { std.sys.Env } fails { std.sys.IoError } {
     let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
     std.path.join(home, ".config/drift")

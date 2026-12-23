@@ -1,0 +1,110 @@
+namespace drift
+
+test "keeper requires complete equal data and live separate paths" {
+    provide { std.sys.Host, std.os.Libc, DuplicateIO, CloneInfo, CatalogInfo, KeeperInfo } {
+        let tmp = std.test.TempDir.with_prefix("drift-keeper")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.pal_watch_darwin_canonical(tmp.path()) ?? ""
+        assert !root.is_empty()
+        let a = "$root/copy"
+        let b = "$root/Keep/file"
+        std.sys.Fs.make_dir_all("$root/Keep")?
+        let chunk = std.text.repeat("x", DUPLICATE_CHUNK)
+        std.sys.write_text(a, "${chunk}A$chunk")?
+        std.sys.write_text(b, "${chunk}B$chunk")?
+        assert !keeper_check(a, b, [a.clone()]).is_empty()
+        std.sys.write_text(b, "${chunk}A$chunk")?
+        assert keeper_check(a, b, [a.clone()]).is_empty()
+        std.sys.write_text("$root/copy2", "more")?
+        assert keeper_check(a, b, [a.clone(), "$root/copy2"]).is_empty()
+        assert !keeper_check(a, a, []).is_empty()
+        assert !keeper_check(a, b, [a.clone(), a.clone()]).is_empty()
+        for alias in [b.clone(), "$root/Keep", "$root/KEEP", "$root/Keep/FILE", "$root/Keep/../Keep",
+                      "$root/Keep/file/child", "$root/missing", root.clone(), "relative"] {
+            assert !keeper_check(a, b, [a.clone(), alias.clone()]).is_empty()
+        }
+        std.sys.Fs.symlink("$root/Keep", "$root/link")?
+        std.sys.Fs.symlink(b, "$root/alias")?
+        assert !keeper_check(a, "$root/link/file", []).is_empty()
+        assert !keeper_check(a, "$root/alias", []).is_empty()
+        assert !keeper_check(a, b, ["$root/link"]).is_empty()
+        assert !keeper_check(a, "$root/Keep", []).is_empty()
+        assert !keeper_check("copy", b, []).is_empty()
+        std.os.link(b, "$root/linked")?
+        assert !keeper_check(a, b, []).is_empty()
+        assert !keeper_check(b, a, []).is_empty()
+    }
+}
+
+test "keeper refuses ambiguous metadata resource forks and APFS clones" {
+    provide { std.sys.Host, std.os.Libc, DuplicateIO, CloneInfo, CatalogInfo, KeeperInfo } {
+        let tmp = std.test.TempDir.with_prefix("drift-keeper-metadata")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.pal_watch_darwin_canonical(tmp.path()) ?? ""
+        assert !root.is_empty()
+        let a = "$root/copy"
+        let data = std.text.repeat("hello", 4096)
+        std.sys.write_text(a, data)?
+        let env: Vec<str> = ["HOME=$root", "DRIFT_STATE_DIR=$root/state", "PATH=/usr/bin:/bin"]
+        for attr in ["com.apple.ResourceFork", "user.note", "permissions", "acl"] {
+            let b = "$root/$attr"
+            std.sys.write_text(b, data)?
+            assert keeper_check(a, b, []).is_empty()
+            let changed = if attr == "permissions" { tool_output("/bin/chmod", ["u+x", b.clone()], env, root)? }
+                          else if attr == "acl" { tool_output("/bin/chmod", ["+a", "everyone allow read", b.clone()], env, root)? }
+                          else { tool_output("/usr/bin/xattr", ["-w", attr.clone(), "extra", b.clone()], env, root)? }
+            assert changed.status == .Code(0)
+            assert !keeper_check(a, b, []).is_empty()
+            assert !keeper_check(b, a, []).is_empty()
+        }
+        let clone = tool_output("/bin/cp", ["-c", a.clone(), "$root/clone"], env, root)?
+        assert clone.status == .Code(0)
+        std.sys.write_text("$root/separate", data)?
+        assert !keeper_check(a, "$root/clone", []).is_empty()
+        assert !keeper_check("$root/separate", "$root/clone", []).is_empty()
+        assert !keeper_check(a, "$root/separate", []).is_empty()
+    }
+}
+
+test "keeper refuses cloud partial and empty copies" {
+    provide { std.sys.Host, std.os.Libc, DuplicateIO, CloneInfo, CatalogInfo, KeeperInfo } {
+        let tmp = std.test.TempDir.with_prefix("drift-keeper-local")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.pal_watch_darwin_canonical(tmp.path()) ?? ""
+        assert !root.is_empty()
+        std.sys.write_text("$root/a", "")?
+        std.sys.write_text("$root/b", "")?
+        assert !keeper_check("$root/a", "$root/b", []).is_empty()
+        std.sys.write_text("$root/a", "local")?
+        for name in ["CloudStorage", "OneDrive", "pending.DOWNLOAD", "pending.part"] {
+            std.sys.Fs.make_dir_all("$root/$name")?
+            std.sys.write_text("$root/$name/b", "local")?
+            assert !keeper_check("$root/a", "$root/$name/b", []).is_empty()
+            assert !keeper_check("$root/$name/b", "$root/a", []).is_empty()
+        }
+    }
+}
+
+test "keeper rechecks pinned names even when only an ancestor moved" {
+    provide { std.sys.Host, std.os.Libc, DuplicateIO, CloneInfo, KeeperInfo } {
+        let tmp = std.test.TempDir.with_prefix("drift-keeper-rename")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.pal_watch_darwin_canonical(tmp.path()) ?? ""
+        assert !root.is_empty()
+        let a = "$root/item"
+        let b = "$root/Keep/b"
+        std.sys.Fs.make_dir_all("$root/Keep")?
+        std.sys.write_text(a, "same")?
+        std.sys.write_text(b, "same")?
+        let left = std.os.from_raw(KeeperInfo.open(a)?)
+        defer std.os.close_quiet(move left)
+        let right = std.os.from_raw(KeeperInfo.open(b)?)
+        defer std.os.close_quiet(move right)
+        let item = DuplicateFile { path: a.clone(), stamp: duplicate_stamp(left.fstat()?) }
+        let keep = DuplicateFile { path: b.clone(), stamp: duplicate_stamp(right.fstat()?) }
+        assert keeper_inspect(item, keep, [], left, right).is_empty()
+        std.os.rename("$root/Keep", "$root/keep")?
+        assert current_copy(right, keep)
+        assert !keeper_inspect(item, keep, [], left, right).is_empty()
+    }
+}

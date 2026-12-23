@@ -1,9 +1,12 @@
 namespace drift
 
 @derive(std.Json)
-priv struct ReviewedMove {
+priv struct ReviewedItem {
     item: Finding
     plan: Preview
+    origin: str = ""
+    scanned: str = ""
+    detectors: Vec<Detector> = []
 }
 
 // Ephemeral. Neither this plan nor a reply is loaded from the journal.
@@ -14,52 +17,77 @@ priv struct BatchPlan {
     root: str = ""
     detectors: Vec<Detector> = []
     scanned: str = ""
-    moves: Vec<ReviewedMove> = []
-    restore: Option<i64> = .None
-    rows: Vec<Transfer> = []
+    items: Vec<ReviewedItem> = []
 }
 
 priv struct BatchResult {
     accepted: bool = false
     done: u64 = 0
-    outcomes: Vec<bool> = []
+    outcomes: Vec<ActivityRecord> = []
 }
 
-priv fn plan_moves(inv: Inventory, state: str, move moves: Vec<ReviewedMove>) -> BatchPlan needs { std.sys.Clock } {
-    BatchPlan { state: state.clone(), root: inv.root.clone(), detectors: inv.detectors.clone(), scanned: inv.timestamp.clone(), moves, review: std.sys.Clock.wall().ns }
+priv fn plan_items(inv: Inventory, state: str, move items: Vec<ReviewedItem>) -> BatchPlan needs { std.sys.Clock } {
+    BatchPlan { state: state.clone(), root: inv.root.clone(), detectors: inv.detectors.clone(), scanned: inv.timestamp.clone(), items, review: std.sys.Clock.wall().ns }
 }
 
 priv fn ready_for_review(plan: BatchPlan) -> bool {
-    if plan.restore is .Some(batch) {
-        if !plan.moves.is_empty() || plan.rows.len() > MOVE_LIMIT { return false }
-        let ready = false
-        for row in plan.rows {
-            if row.batch != batch { return false }
-            if row.available && recoverable_state(row.state) { ready = true }
+    if plan.items.is_empty() || plan.items.len() > ACTIVITY_LIMIT { return false }
+    let first = plan.items[0].plan
+    let total: i64 = 0
+    let seen: Vec<str> = []
+    for m in plan.items {
+        let p = m.plan
+        let target = if m.origin.is_empty() { std.path.join(plan.root, m.item.path) } else { std.path.join(m.origin, m.item.path) }
+        if !p.eligible || p.members.is_empty() || !safe_relative(m.item.path) ||
+           p.target != target || (p.category == "cloud") != (first.category == "cloud") ||
+           p.logical_bytes < 0 || p.logical_bytes > std.i64.MAX - total { return false }
+        total += p.logical_bytes
+        for path in seen { if overlaps(path, p.target) { return false } }
+        seen.push(p.target.clone())
+        for entry in p.members {
+            if !in_scope(p.target, entry.path, entry.device == first.members[0].device, false, false) { return false }
         }
-        return ready
+        if p.members[p.members.len()-1].path != p.target { return false }
+        if p.category == "cloud" && p.members.len() != 1 { return false }
     }
-    if !plan.rows.is_empty() || plan.moves.is_empty() || plan.moves.len() > MOVE_LIMIT { return false }
-    let seen: Set<str> = Set.new()
-    for m in plan.moves {
-        if !m.plan.eligible || !seen.insert(m.item.path.clone()) ||
-           m.plan.target != std.path.join(plan.root, m.item.path) { return false }
+    for m in plan.items {
+        if !m.plan.keeper.is_empty() {
+            for path in seen { if overlaps(path, m.plan.keeper) { return false } }
+        }
     }
     true
 }
 
 priv fn challenge(plan: BatchPlan, stamp: u64) -> str {
-    if plan.restore is .Some(id) { "RESTORE $id" } else { "TRASH ${stamp % 1000000}" }
+    if plan.items[0].plan.category == "cloud" { "REMOVE DOWNLOAD $stamp" } else { "DELETE $stamp" }
 }
 
 priv fn review_batch(move plan: BatchPlan) -> BatchResult
-    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash }
+    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
     fails { std.sys.IoError } {
     if !interactive() || !ready_for_review(plan) {
         std.sys.Stdio.eprintln("Requires an eligible item and interactive confirmation")
         return BatchResult {}
     }
     let stamp = std.hash.fnv1a(std.json.encode(plan))
+    let screen = ""
+    std.text.push_char(mut screen, std.text.Char(27))
+    screen.push("[2J")
+    std.text.push_char(mut screen, std.text.Char(27))
+    screen.push("[H")
+    std.sys.Stdio.write_out(screen)?
+    let total: i64 = 0
+    for m in plan.items {
+        total += m.plan.logical_bytes
+        std.sys.Stdio.write_out("${std.text.join(plan_lines(m.plan), "\n")}\n")?
+        for entry in m.plan.members {
+            if entry.path != m.plan.target { std.sys.Stdio.write_out("  ${entry.path} · ${entry.bytes} B\n")? }
+        }
+    }
+    let first = plan.items[0].plan
+    std.sys.Stdio.write_out("Volume ${first.members[0].device} · ${plan.items.len()} selected · $total logical bytes. All unlisted paths excluded. Free space change unknown.\n")?
+    let warning = if first.category == "cloud" { "Remove Local Download only · cloud original retained" } else { "PERMANENT DELETE · irreversible. No Trash or undo." }
+    std.sys.Stdio.write_out("$warning\n")?
     let phrase = challenge(plan, stamp)
     std.sys.Stdio.write_out("Type $phrase to confirm, or press Return to cancel\n")?
     let answer = std.bytes.Bytes.new()
@@ -70,20 +98,13 @@ priv fn review_batch(move plan: BatchPlan) -> BatchResult
 
 // Consume the reviewed plan. No user input is read under either lock.
 priv fn apply_batch(move plan: BatchPlan, reviewed: u64, reply: str) -> BatchResult
-    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash }
+    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
     fails { std.sys.IoError } {
     let stamp = std.hash.fnv1a(std.json.encode(plan))
     let confirmed = consent(interactive(), reviewed, stamp, challenge(plan, stamp), reply)
     if !confirmed || !ready_for_review(plan) { return BatchResult {} }
-    if plan.restore.is_some() { return commit_batch(plan, confirmed)? }
-    let file = "${plan.state}/storage-${std.hash.fnv1a(plan.root)}.json"
-    std.sys.Fs.with_lock("$file.lock", .Exclusive) {
-        let .Some(saved) = inventory_read(file, plan.root)? else { return BatchResult {} }
-        if !current_review(plan, saved.latest) {
-            return BatchResult {}
-        }
-        commit_batch(plan, confirmed)?
-    }?
+    std.sys.Fs.make_dir_all(plan.state)?
+    commit_batch(plan, confirmed)?
 }
 
 priv fn current_review(plan: BatchPlan, latest: Inventory) -> bool {
@@ -91,28 +112,49 @@ priv fn current_review(plan: BatchPlan, latest: Inventory) -> bool {
 }
 
 priv fn commit_batch(plan: BatchPlan, confirmed: bool) -> BatchResult
-    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash }
+    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
     fails { std.sys.IoError } {
     let state = plan.state
     std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
         let result = BatchResult { accepted: true }
-        let batch = plan.restore ?? std.sys.Clock.wall().ns
-        if plan.restore.is_none() {
-            for prior in transfers(state)? {
-                if prior.batch == batch { fail std.sys.io(.Invalid, "Batch ID collision") }
-            }
+        let batch = std.sys.Clock.wall().ns
+        let rows = activity_records(state)?
+        for prior in rows {
+            if prior.batch == batch { fail std.sys.io(.Invalid, "Batch ID collision") }
         }
-        let count = plan.moves.len() + plan.rows.len()
-        for i in 0..count {
-            let ok = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
-                if plan.restore.is_some() { return restore_one(state, batch, plan.rows[i], confirmed)? }
-                let m = plan.moves[i]
-                let fresh = preview(plan.root, m.item, state, plan.detectors)
-                if !move_allowed(confirmed, fresh.eligible, same_preview(m.plan, fresh)) { return false }
-                journal_move(state, m.item, fresh, batch)?
+        let paths: Vec<str> = []
+        for m in plan.items {
+            if !reserve_batch(mut rows, batch, ACTIVITY_LIMIT) { fail std.sys.io(.Invalid, "Activity journal full") }
+            rows.push(pending_item(batch, m.plan))
+            paths.push(m.plan.target.clone())
+        }
+        persist_activity(state, rows)?
+        let start = rows.len() - plan.items.len()
+        for i in 0..plan.items.len() {
+            let m = plan.items[i]
+            let context = BatchPlan { state: state.clone(), review: plan.review, root: plan.root.clone(),
+                scanned: plan.scanned.clone(), detectors: plan.detectors.clone() }
+            if !m.origin.is_empty() {
+                context.root = m.origin.clone()
+                context.scanned = m.scanned.clone()
+                context.detectors = m.detectors.clone()
+            }
+            let file = "$state/storage-${std.hash.fnv1a(context.root)}.json"
+            let record = std.sys.Fs.with_lock("$file.lock", .Exclusive) {
+                let current = if inventory_read(file, context.root)? is .Some(saved) {
+                    current_review(context, saved.latest)
+                } else { context.scanned.is_empty() }
+                std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+                    journal_item(context, m, start + i, mut rows, confirmed && current, paths.slice(i, paths.len()))?
+                }?
             }?
-            result.outcomes.push(ok)
-            if ok { result.done += 1 }
+            if record.state == "deleted" || record.state == "download removed" { result.done += 1 }
+            let uncertain = record.state == "unknown"
+            result.outcomes.push(record)
+            if uncertain {
+                for j in (i + 1)..plan.items.len() { result.outcomes.push(rows[start + j].clone()) }
+                break
+            }
         }
         result
     }?

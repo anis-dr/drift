@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(cli.Command)
-@cli.Command(name: "drift", version: "drift 2.6.0",
+@cli.Command(name: "drift", version: "drift 3.0.0",
     about: "Start with your home directory or saved locations. Run drift for a guided overview.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nScan uses saved locations or home. Snapshot and diff compare worktrees.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
@@ -69,7 +69,7 @@ priv enum Action {
     Alerts { comparison: Comparison, source: BackgroundSource, output: Output },
     @cli.Command(help: "Review scan history or background growth windows")
     History {
-        @cli.Command(conflicts: "daemon", help: "Show results of retained Trash moves as of the latest scan")
+        @cli.Command(conflicts: "daemon", help: "Show results of confirmed deletions as of the latest scan")
         cleanup: bool,
         comparison: Comparison, source: BackgroundSource, output: Output,
     },
@@ -81,15 +81,7 @@ priv enum Action {
     Mute { rule: RuleRequest },
     @cli.Command(help: "Review artifacts by project, worktree or repository. Tab changes grouping. Piped and JSON output only preview.")
     Purge { output: Output },
-    @cli.Command(help: "Preview the latest outstanding Trash batch or choose an exact batch")
-    Undo {
-        @cli.Command(value_name: "ID", help: "Choose the exact batch ID shown by clean history")
-        batch: Option<str>,
-        @cli.Command(conflicts: "json", help: "Restore after typed confirmation without overwriting")
-        apply: bool,
-        output: Output,
-    },
-    @cli.Command(help: "Review installers, downloads, caches, apps, Trash and projects. Choose an exact artifact or history. Applying requires typed confirmation.")
+    @cli.Command(help: "Clean Up · review by location, preview an exact path or view history. Permanent deletion has no undo.")
     Clean { request: Cleanup },
 }
 
@@ -137,9 +129,13 @@ priv struct RuleRequest {
 
 @derive(cli.Command)
 priv struct Cleanup {
-    @cli.Command(positional: true, value_name: "PATH", help: "Exact relative path from the latest discovery", complete: "none")
+    @cli.Command(positional: true, value_name: "PATH", help: "Exact relative path, or history", complete: "none")
     target: Option<str>,
-    @cli.Command(conflicts: "json", help: "Recheck and move an eligible directory to Trash")
+    @cli.Command(help: "project (default), installer, junk, personal, duplicate, app, app-data or cloud (Remove Local Download)")
+    kind: Option<str>,
+    @cli.Command(help: "Exact relative path of the independent duplicate to keep")
+    keep: Option<str>,
+    @cli.Command(conflicts: "json", help: "Ask for typed confirmation on a terminal. Local deletion is irreversible")
     apply: bool,
     output: Output,
 }
@@ -212,7 +208,7 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
     } }
     let cmd = cli.chosen(m, cli.ROOT_CMD)
     // Blood accepts repeated boolean switches. Drift requires each once,
-    // including the flag that requests a move.
+    // including the flag that requests confirmation.
     let seen: Set<cli.ArgId> = Set.new()
     for hit in m.hits {
         if !seen.insert(hit.arg) {

@@ -32,7 +32,7 @@ class DriftCLI(unittest.TestCase):
     def cli(self, *args, status=0, state=None):
         result = subprocess.run(
             [BINARY, *args],
-            env={**os.environ, "DRIFT_ROOT": str(self.root),
+            env={**os.environ, "HOME": str(self.base), "DRIFT_ROOT": str(self.root),
                  "DRIFT_STATE_DIR": str(state or self.state)},
             capture_output=True, text=True, timeout=10,
         )
@@ -66,7 +66,7 @@ class DriftCLI(unittest.TestCase):
             self.assertIn(hint, watch)
         self.assertIn("[default: 3]", watch)
         self.assertIn("[default: 2]", watch)
-        self.assertEqual(self.cli("--version").strip(), "drift 2.6.0")
+        self.assertEqual(self.cli("--version").strip(), "drift 3.0.0")
         for shell in ("bash", "zsh", "fish"):
             script = self.cli("--completions", shell)
             for word in ("drift", "discover", "detectors", "clean", "apply", "watch", "worktrees", "usage", "logical", "daemon", "notify"):
@@ -180,7 +180,7 @@ class DriftCLI(unittest.TestCase):
         mode = termios.tcgetattr(slave)
         proc = subprocess.Popen(
             [BINARY, "worktrees"], stdin=slave, stdout=slave, stderr=slave,
-            env={**os.environ, "DRIFT_ROOT": str(self.root), "TERM": "xterm",
+            env={**os.environ, "HOME": str(self.base), "DRIFT_ROOT": str(self.root), "TERM": "xterm",
                  "NO_COLOR": "1", "DRIFT_STATE_DIR": str(self.state)},
         )
         self.addCleanup(proc.wait, 3)

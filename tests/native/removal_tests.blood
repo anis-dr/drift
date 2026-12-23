@@ -1,0 +1,91 @@
+namespace drift
+
+priv fn removal_fixture(root: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let contents = "$root/Applications/Paint.app/Contents"
+    std.sys.Fs.make_dir_all("$contents/MacOS")?
+    std.sys.write_text("$contents/Info.plist", "<plist version=\"1.0\"><dict>
+        <key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleIdentifier</key><string>org.driftfixture.Paint</string>
+        <key>CFBundleExecutable</key><string>Paint</string>
+        <key>CFBundleVersion</key><string>1</string>
+        </dict></plist>")?
+    let binary = "$contents/MacOS/Paint"
+    std.sys.Fs.write(binary, std.sys.Fs.read("/bin/sleep")?)?
+    let file = std.sys.Fs.open(binary, .ReadNonBlockNoFollow)?
+    defer std.os.close_quiet(move file)
+    std.os.fchmod(file.borrow().raw_fd(), 0o755)?
+}
+
+test "app removal checks the local bundle and separately tagged disposable cache" {
+    provide { std.sys.Host, std.os.Libc, AppMetadata, BundleInfo, CatalogInfo, AppRemovalInfo } {
+        let temp = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move temp) ?? () }
+        let root = std.sys.Fs.resolve(temp.path())?
+        let state = "$root/state"
+        let app = "$root/Applications/Paint.app"
+        let cache = "$root/Library/Caches/org.driftfixture.Paint"
+        removal_fixture(root)?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", root)
+            std.sys.Env.Test.set("DRIFT_STATE_DIR", state)
+            assert app_removal(root, state, app) == ""
+            let held = std.sys.Fs.open("$app/Contents/MacOS/Paint", .ReadNonBlockNoFollow)?
+            let active = app_removal(root, state, app)
+            std.os.close_quiet(move held)
+            assert active.starts_with("Quit the app")
+            assert !app_removal(root, state, "Applications/Paint.app").is_empty()
+            assert !app_removal(root, state, "$app/Contents").is_empty()
+            assert !app_removal(root, "$app/Contents/state", app).is_empty()
+            std.sys.Fs.make_dir_all(cache)?
+            std.sys.write_text("$cache/blob.cache", "temporary data")?
+            assert !app_removal(root, state, cache).is_empty()
+            std.sys.write_text("$cache/CACHEDIR.TAG", "Signature: incomplete")?
+            assert !app_removal(root, state, cache).is_empty()
+            std.sys.write_text("$cache/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n")?
+            assert app_removal(root, state, cache) == ""
+            assert !app_removal(root, state, "$root/Library/Caches/org.driftfixture.paint").is_empty()
+            std.sys.Fs.symlink(app, "$root/Applications/Alias.app")?
+            assert !app_removal(root, state, cache).is_empty()
+            std.sys.Fs.remove("$root/Applications/Alias.app")?
+            std.os.link("$cache/blob.cache", "$root/shared")?
+            assert !app_removal(root, state, cache).is_empty()
+            std.sys.Fs.remove("$root/shared")?
+            std.sys.write_text("$cache/notes.txt", "keep")?
+            assert !app_removal(root, state, cache).is_empty()
+            assert app_removal(root, state, app) == ""
+            std.sys.Fs.make_dir_all("$root/Library/Managed Preferences")?
+            std.sys.write_text("$root/Library/Managed Preferences/org.driftfixture.Paint.plist", "managed")?
+            assert app_removal(root, state, app) == VENDOR_REMOVAL
+        }
+    }
+}
+
+test "app removal refuses nested components, links, personal data and incomplete apps" {
+    provide { std.sys.Host, std.os.Libc, AppMetadata, BundleInfo, CatalogInfo, AppRemovalInfo } {
+        let temp = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move temp) ?? () }
+        let root = std.sys.Fs.resolve(temp.path())?
+        let state = "$root/state"
+        let app = "$root/Applications/Paint.app"
+        let contents = "$app/Contents"
+        removal_fixture(root)?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", root)
+            std.sys.Env.Test.set("DRIFT_STATE_DIR", state)
+            for folder in ["Library", "Frameworks", "PlugIns", "XPCServices", "_MASReceipt", "Documents"] {
+                std.sys.Fs.make_dir_all("$contents/$folder")?
+                assert app_removal(root, state, app) == VENDOR_REMOVAL
+                std.os.rmdir("$contents/$folder")?
+            }
+            std.sys.Fs.make_dir_all("$contents/Resources")?
+            std.sys.write_text("$contents/Resources/notes.md", "keep")?
+            assert app_removal(root, state, app) == VENDOR_REMOVAL
+            std.sys.Fs.remove("$contents/Resources/notes.md")?
+            std.sys.Fs.symlink("$contents/Info.plist", "$contents/Resources/icon.icns")?
+            assert app_removal(root, state, app) == VENDOR_REMOVAL
+            std.sys.Fs.remove("$contents/Resources/icon.icns")?
+            std.sys.Fs.remove("$contents/MacOS/Paint")?
+            assert app_removal(root, state, app) == VENDOR_REMOVAL
+        }
+    }
+}
