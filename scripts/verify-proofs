@@ -10,6 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "drift.exhaustive worker joins reject repeated directories",
     "drift.exhaustive progressive ownership agrees at every completion prefix",
     "drift.exhaustive storage allocation separates logical history missing blocks and shared identities",
     "drift.exhaustive folder attribution requires metadata and conserves charged bytes",

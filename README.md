@@ -750,7 +750,7 @@ python3 -m unittest discover -s tests -v
 python3 tests/benchmark.py
 ```
 
-The proof gate runs 30 named checks against independent finite models.
+The proof gate runs 31 named checks against independent finite models.
 Runtime contracts also check caller obligations and guarantees. Extend
 the specification and its production adapter when a
 modeled decision changes. The [proof check](VERIFICATION.md#required-proof-check)

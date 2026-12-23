@@ -107,3 +107,27 @@ priv fn observe_delivery(i: u64) -> i64 {
 test "exhaustive progressive ownership agrees at every completion prefix" {
     assert prove_cases(.Delivery, 96) == 97
 }
+
+// Two identities can appear in any subset of three worker results.
+// A repeated directory invalidates the scan, even across delivery frames.
+priv fn expect_directories(i: u64) -> i64 {
+    let first = flag(bit(i, 1)) + flag(bit(i, 4)) + flag(bit(i, 16))
+    let second = flag(bit(i, 2)) + flag(bit(i, 8)) + flag(bit(i, 32))
+    if first > 1 || second > 1 { -1 } else { first + second }
+}
+
+priv fn observe_directories(i: u64) -> i64 {
+    let seen: Set<FileKey> = Set.new()
+    for weight in [1u64, 4, 16] {
+        let branch: Set<FileKey> = Set.new()
+        for id in 1u64..3 {
+            if bit(i, weight * id) { let _ = branch.insert(FileKey { device: 1, inode: id }) }
+        }
+        if !merge_directories(mut seen, move branch) { return -1 }
+    }
+    seen.len().to_i64()
+}
+
+test "exhaustive worker joins reject repeated directories" {
+    assert prove_cases(.DirectoryJoin, 64) == 65
+}

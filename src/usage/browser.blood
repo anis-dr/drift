@@ -12,6 +12,31 @@ priv fn scanning(mut out: Page, root: str, visited: u64) {
     tint(mut out, .Dim, "q cancel  ·  read only")
 }
 
+// During a blocking transition the page may already contain navigation
+// followed by a quit key. Keep q literal inside filter edits, including
+// commands delivered together in one terminal read.
+priv fn pending_cancel(page: Page) -> bool {
+    let typing = false
+    for i in page.next..page.pending.len() {
+        let key = page.pending[i]
+        if key == CANCEL_KEY { return true }
+        if typing {
+            if key == '\r' || key == 27 { typing = false }
+        } else if key == '/' { typing = true }
+        else if key == 'q' { return true }
+    }
+    false
+}
+
+priv fn buffer_keys(mut host: terminal.Host, mut out: Page, deadline: u64) -> bool
+    needs { terminal.HostSys, std.os.ExitCleanup, std.os.Libc } {
+    if pending_cancel(out) { return false }
+    let input = input_codes(mut host, mut out, deadline)
+    if out.pending.len() + input.len() > 8192 { return false }
+    out.pending.append_move(input)
+    !pending_cancel(out)
+}
+
 priv fn background_usage(root: str, save: bool, workers: u64, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
     needs { CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } {
     defer { progress.done.store(true, .Release) }
@@ -252,10 +277,7 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
             if out.pending.is_empty() { continue }
         }
         if waiting {
-            if out.pending.contains(CANCEL_KEY) || out.pending[out.next] == 'q' || out.pending[out.next] == 27 { return false }
-            let input = input_codes(mut host, mut out, update)
-            if input.contains(CANCEL_KEY) || input.contains(27) { return false }
-            if out.pending.len() < 4096 { out.pending.append_move(input) }
+            if out.pending[out.next] == 27 || !buffer_keys(mut host, mut out, update) { return false }
             continue
         }
         let .Some(key) = next_key(mut host, mut out, ui.typing) else { continue }
@@ -304,9 +326,10 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
             if !ui.query.is_empty() { ui.query = ""; loc.cursor = 0; continue }
             if !trail.is_empty() {
                 let parent = trail[trail.len() - 1].folder
-                if !open_page(mut host, mut out, mut tree, mut pages, parent, mut ui)? { return false }
+                if !open_page(mut host, mut out, mut tree, mut pages, parent, mut ui, progress)? { return false }
                 if !ui.detail.is_empty() {
                     loc = Location { folder: 0, logical: loc.logical }
+                    rank_usage(mut tree.folders[0], loc.logical)
                     trail = []
                     continue
                 }
@@ -333,7 +356,7 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
             if key == 'g' { ui.detail = relevant_history(state, tree.root, path)? }
             if key == '\r' && entry.directory {
                 let .Some(child) = indices.lookup(path) else { continue }
-                if !open_page(mut host, mut out, mut tree, mut pages, child, mut ui)? { return false }
+                if !open_page(mut host, mut out, mut tree, mut pages, child, mut ui, progress)? { return false }
                 if !ui.detail.is_empty() { continue }
                 loc.cursor = matches[loc.cursor]
                 ui.query = ""

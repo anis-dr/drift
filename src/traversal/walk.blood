@@ -27,6 +27,9 @@ priv struct WalkProgress {
     visited: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     done: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    // A single foreground page read can borrow one background lane.
+    page_requested: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    resume_scan: std.sync.Semaphore = std.sync.Semaphore.new(0)
 }
 
 // Only multiply linked files need an entry in the identity set. All scans
@@ -97,6 +100,11 @@ priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Fol
     needs { FileVisitor, std.os.Libc } fails { std.sys.IoError, E } {
     if progress.enabled {
         if progress.cancelled.load(.Relaxed) { return }
+        if walk.output.lazy && progress.page_requested.load(.Acquire) {
+            let (_, yielded) = progress.page_requested.compare_exchange(true, false, .AcqRel, .Relaxed)
+            if yielded { progress.resume_scan.acquire(1) }
+            if progress.cancelled.load(.Relaxed) { return }
+        }
         let _ = progress.visited.fetch_add(1, .Relaxed)
     }
     let raw = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => {
@@ -130,7 +138,10 @@ priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Fol
             unavailable(walk.output, mut result, path, entry.name)
             return
         }
-        if !walk.visited.insert(observed_key(st)) { return }
+        if !walk.visited.insert(observed_key(st)) {
+            if walk.output.mode is .Usage { fail std.sys.io(.Invalid, "Directory moved or repeated during scan") }
+            return
+        }
         let child = dir.open_dir_at_nofollow(entry.name) catch { e => {
             gap(mut walk, next, e)?
             unavailable(walk.output, mut result, path, entry.name)

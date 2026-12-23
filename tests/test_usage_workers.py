@@ -26,6 +26,8 @@ static int probe(int fd, const char *name, struct stat *s, int flags) {
     if (rc || strncmp(name, "fixture-", 8)) return rc;
     if (getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) != 1 ||
         !(flags & AT_SYMLINK_NOFOLLOW)) abort();
+    if (!strcmp(name, "fixture-move") && getenv("MOVE_FIXTURE") &&
+        renameat(fd, "a", fd, "fixture-move/a")) abort();
     if (!strcmp(name, "fixture-mount")) ++s->st_dev;
     if (!strcmp(name, "fixture-cloud")) s->st_flags |= SF_DATALESS;
     if (!strncmp(name, "fixture-wait", 12)) {
@@ -193,3 +195,135 @@ class UsageWorkers(unittest.TestCase):
         cached(until="Cached")
         self.assertIn("Cached", cached(b"\r", until="before"))
         cached(b"q")
+
+    def test_directory_moved_between_branches_refuses_refresh(self):
+        # Make the move after the first branch is accounted but before the
+        # second branch is enumerated. Never replace an earlier good cache.
+        first = self.root / "a"
+        first.mkdir()
+        (first / "file").write_bytes(b"x")
+        (self.root / "fixture-move").mkdir()
+        test_usage.Usage.cli(self, "usage", "--refresh", "--json")
+        previous, = self.state.glob("usage-*.json")
+        before = previous.read_bytes()
+        self.env.update(DRIFT_USAGE_WORKERS="1", MOVE_FIXTURE="1")
+        out = test_usage.Usage.cli(self, "usage", "--refresh", "--json", status=1)
+        self.assertIn("moved or repeated", out)
+        self.assertEqual(previous.read_bytes(), before)
+
+    def test_navigation_before_first_row_cannot_mask_cancel(self):
+        import fcntl
+        import pty
+        import select
+        import struct
+        import termios
+
+        (self.root / "old").touch()
+        test_usage.Usage.cli(self, "usage", "--refresh", "--json")
+        previous, = self.state.glob("usage-*.json")
+        before = previous.read_bytes()
+        (self.root / "old").unlink()
+        self.slow_tree(150)
+        (self.root / "quick").rename(self.home / "outside")
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+        mode = termios.tcgetattr(slave)
+        env = dict(self.env, DRIFT_USAGE_WORKERS="2", REPORT_WORKERS="1")
+        with subprocess.Popen([BINARY, "usage", "--refresh"], env=env, cwd=self.root, stdin=slave,
+                              stdout=slave, stderr=subprocess.PIPE, text=True) as proc:
+            try:
+                data = b""
+                while b"q cancel" not in data:
+                    self.assertTrue(select.select([master], [], [], 3)[0])
+                    data += os.read(master, 8192)
+                os.write(master, b"jq")
+                self.assertEqual(proc.wait(timeout=1), 130)
+                self.assertIn("active=0", proc.stderr.read())
+                # Darwin clears PENDIN on the first canonical read.
+                os.write(master, b"input\n")
+                self.assertTrue(select.select([slave], [], [], 2)[0])
+                self.assertEqual(os.read(slave, 64), b"input\n")
+                self.assertEqual(mode, termios.tcgetattr(slave))
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        self.assertEqual(previous.read_bytes(), before)
+
+    def test_open_component_relative_path_beyond_path_max(self):
+        fd = os.open(self.root, os.O_DIRECTORY)
+        try:
+            for i in range(6):
+                name = f"level-{i}-" + "x" * 184
+                os.mkdir(name, dir_fd=fd)
+                child = os.open(name, os.O_DIRECTORY, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            os.close(os.open("leaf", os.O_CREAT | os.O_WRONLY, dir_fd=fd))
+        finally:
+            os.close(fd)
+        view = self.browser("usage")
+        view(until="level-0")
+        view(b"\r" * 6, until="› leaf")
+        view(b"q")
+
+    def test_wide_listing_and_depth_limit(self):
+        for i in range(1200):
+            (self.root / f"wide-{i}").touch()
+        path = self.root / ("d/" * 97)
+        path.mkdir(parents=True)
+        (path / "too-deep").write_bytes(b"excluded")
+        result = json.loads(test_usage.Usage.cli(self, "usage", "--json", status=2))
+        self.assertEqual(len(result["entries"]), 1201)
+        self.assertIn("depth limit", result["skipped"][0])
+        self.assertEqual(result["logical_bytes"], 0)
+        view = self.browser("usage")
+        view(until="Partial")
+        screen = view(b"/wide-1199\r", until="› wide-1199")
+        self.assertNotIn("wide-1198", screen)
+        view(b"q")
+
+    def test_one_lane_foreground_read_and_burst_cancel(self):
+        import fcntl
+        import pty
+        import select
+        import struct
+        import termios
+        import time
+        from benchmark_usage import Screen
+
+        self.slow_tree(125)
+        (self.root / "quick/fixture-wait").touch()
+        env = dict(self.env, REPORT_WORKERS="1", DRIFT_USAGE_WORKERS="1")
+        for burst in (True, False):
+            master, slave = pty.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 140, 0, 0))
+            screen = Screen()
+
+            def wait_for(row):
+                end = time.monotonic() + 4
+                while time.monotonic() < end:
+                    self.assertTrue(select.select([master], [], [], 3)[0])
+                    for frame in screen.frames(os.read(master, 8192), "drift"):
+                        if row in frame and "Scanning" in frame:
+                            return
+                self.fail(f"missing {row} before completion")
+
+            with subprocess.Popen([BINARY, "usage"], cwd=self.root, env=env, stdin=slave, stdout=slave,
+                                  stderr=subprocess.PIPE, text=True) as proc:
+                try:
+                    wait_for("› quick/")
+                    if burst:
+                        os.write(master, b"\rq")
+                    else:
+                        os.write(master, b"/quick\r\r")
+                        wait_for("› ready")
+                        os.write(master, b"q")
+                    self.assertEqual(proc.wait(timeout=1), 130)
+                    self.assertIn("peak=1 active=0", proc.stderr.read())
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()

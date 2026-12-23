@@ -21,15 +21,38 @@ priv fn same_folder(dir: std.os.DirFd, stamp: FolderStamp) -> bool needs { std.o
     !dataless(raw) && observed_key(meta) == stamp.key && meta.changed.ns == stamp.changed
 }
 
+// Reopen one component at a time, including paths longer than PATH_MAX.
+// The parent stays pinned until the next descriptor is open.
+priv fn reopen_page(root: str, path: str, identity: FileKey) -> std.os.DirFd
+    needs { CatalogInfo, std.os.Libc } fails { std.sys.IoError } {
+    let dir = usage_root(root)?
+    let expected = identity
+    for name in path.split("/") {
+        let next = {
+            let parent = move dir
+            defer std.os.DirFd.close_quiet(move parent)
+            let raw = parent.borrow().fstat() catch { e => fail std.sys.io_of(e.code, path) }
+            if dataless(raw) || observed_key(std.sys.stat_meta(raw)) != expected { fail std.sys.io(.Invalid, path) }
+            let child = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => fail std.sys.io_of(e.code, path) }
+            let meta = std.sys.stat_meta(child)
+            if dataless(child) || !(meta.kind is .Dir) || meta.dev != identity.device { fail std.sys.io(.Invalid, path) }
+            expected = observed_key(meta)
+            parent.open_dir_at_nofollow(name) catch { e => fail std.sys.io_of(e.code, path) }
+        }
+        dir = move next
+    }
+    move dir
+}
+
 // Never descend during navigation. Folder rows and stream ownership come
 // from the scan. Only immediate file metadata is read back on a cache miss.
-priv fn page_files(root: str, path: str, stamp: FolderStamp, progress: WalkProgress) -> Vec<UsageEntry>
+priv fn page_files(root: str, path: str, identity: FileKey, stamp: FolderStamp, progress: WalkProgress) -> Vec<UsageEntry>
     needs { CatalogInfo, CloneInfo, std.os.Libc } fails { std.sys.IoError } {
     defer { progress.done.store(true, .Release) }
     let prior = CatalogInfo.policy(1)
     if prior < 0 { fail std.sys.io(.Invalid, "Cannot prevent cloud materialization") }
     defer { let _ = CatalogInfo.policy(prior) }
-    let dir = usage_root(std.path.join(root, path))?
+    let dir = reopen_page(root, path, identity)?
     defer std.os.DirFd.close_quiet(move dir)
     if !same_folder(dir, stamp) { fail std.sys.io(.Invalid, path) }
     if stamp.files == 0 { return [] }
@@ -49,7 +72,7 @@ priv fn page_files(root: str, path: str, stamp: FolderStamp, progress: WalkProgr
 }
 
 priv fn open_page(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, mut pages: LivePages,
-                  index: u64, mut ui: Explorer) -> bool
+                  index: u64, mut ui: Explorer, scan: WalkProgress) -> bool
     needs { CatalogInfo, CloneInfo, std.tasks.Tasks, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     if index == 0 || pages.stamps.is_empty() { return true }
@@ -60,17 +83,29 @@ priv fn open_page(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, m
     }
     let stamp = pages.stamps[index - 1]
     let root = tree.root.clone()
+    let identity = FileKey { device: tree.device, inode: tree.inode }
     let path = tree.folders[index].path.clone()
+    // Wait for one scanner to yield between entries, or for the scan to
+    // finish. Withdraw an unclaimed request on every exit, including q.
+    let borrow = !scan.done.load(.Acquire)
+    if borrow { scan.page_requested.store(true, .Release) }
+    defer {
+        if borrow {
+            let (_, withdrawn) = scan.page_requested.compare_exchange(true, false, .AcqRel, .Relaxed)
+            if !withdrawn { scan.resume_scan.release(1) }
+        }
+    }
+    while scan.page_requested.load(.Acquire) && !scan.done.load(.Acquire) {
+        if !buffer_keys(mut host, mut out, host.now() + 1000000) { return false }
+    }
     let progress = WalkProgress {}
     let loaded = scope {
-        let task = fork { page_files(root, path, stamp, progress)? }
+        let task = fork { page_files(root, path, identity, stamp, progress)? }
         while !progress.done.load(.Acquire) {
-            let input = input_codes(mut host, mut out, host.now() + 1000000)
-            if input.contains(CANCEL_KEY) || (out.next == out.pending.len() && !input.is_empty() && input[0] == 'q') {
+            if !buffer_keys(mut host, mut out, host.now() + 1000000) {
                 progress.cancelled.store(true, .Relaxed)
                 break
             }
-            if out.pending.len() < 4096 { out.pending.append_move(input) }
         }
         std.tasks.Task.join(move task)
     }

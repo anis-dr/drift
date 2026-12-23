@@ -77,7 +77,7 @@ modeled every relevant hazard. Review the model and adapter together.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 30 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 31 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
@@ -92,6 +92,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Provider evidence](proofs/provider_tests.blood) | 2,049 | 2,048 | Proved | Proved |
 | [Exclusive app ownership](proofs/app_removal_tests.blood) | 1,537 | 1,536 | Proved | Proved |
 | [Protection](proofs/protection_tests.blood) | 49 | 48 | Proved | Proved |
+| [Directory joins](proofs/accounting_tests.blood) | 65 | 64 | Proved | Proved |
 | [Progressive allocation](proofs/accounting_tests.blood) | 97 | 96 | Proved | Proved |
 | [Accounting](proofs/accounting_tests.blood) | 385 | 384 | Proved | Proved |
 | [Selection](proofs/selection_tests.blood) | 6 | 24 | Proved | Proved |
@@ -245,6 +246,11 @@ around 100 MiB and four timestamps covering clock reversal, just before,
 at and just after one hour. It checks both the decision and saved timestamp.
 
 ### Accounting, selection and history
+
+The directory join proof covers all 64 placements of two identities across
+three branches. A single repeated identity must invalidate the result. A
+fixture moves a completed folder beneath a later sibling during refresh
+and checks that the previous offline cache survives.
 
 The progressive allocation proof checks each prefix of all 24 completion
 orders for four folders. Two share an inode, a third shares their data fork
