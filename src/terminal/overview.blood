@@ -144,7 +144,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         let _ = try {
             match section {
                 "Scan" => {
-                    if scan_overview(root, state)? is .Some(journal) { browse_storage(journal, 0, false, state, [])? }
+                    if scan_overview(root, state)? is .Some(journal) { browse_storage(journal, 0, false, false, state, [])? }
                 },
                 "Explore" => { let _ = usage(root, false, false, live, state, false)? },
                 "Clean Up" => { let _ = cleanup_guide(root, state, defaults && preferences()?.locations.is_empty(), false, locations.unavailable, roots)? },

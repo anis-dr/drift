@@ -8,7 +8,7 @@ priv struct FileKey {
 
 priv struct Accounting {
     links: Set<FileKey>
-    linked_sizes: Map<FileKey, i64> = Map.new()
+    linked_sizes: Map<FileKey, Charge> = Map.new()
     track_set: bool = false
     remaining: i64 = std.i64.MAX
     track_blocks: bool = false
@@ -38,15 +38,16 @@ priv fn charge(mut account: Accounting, raw: std.sys.CStat, st: std.sys.Stat, pa
         let id = FileKey { device: st.dev, inode: st.inode }
         if !account.links.insert(id) { return Charge { linked } }
     }
-    // Separate roots can reach the same single-link file through a firmlink.
-    if account.track_set { account.linked_sizes.insert(observed_key(st), st.len.to_i64()) }
     let n = st.len.to_i64()
     if n > account.remaining { fail std.sys.io(.Invalid, path) }
     let blocks = if account.track_blocks { std.sys.stat_blocks(raw) } else { 0 }
     if blocks < 0 || blocks > account.remaining_blocks_bytes / 512 { fail std.sys.io(.Invalid, path) }
     account.remaining -= n
     account.remaining_blocks_bytes -= blocks * 512
-    Charge { linked, logical: n, allocated: blocks * 512 }
+    let size = Charge { linked, logical: n, allocated: blocks * 512 }
+    // Separate roots can reach the same single-link file through a firmlink.
+    if account.track_set { account.linked_sizes.insert(observed_key(st), size) }
+    size
 }
 
 priv struct Walk {

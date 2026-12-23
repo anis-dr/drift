@@ -62,6 +62,9 @@ priv fn analyze(journal: Journal, since: u64, muted: Vec<Guard>) -> Inventory {
     let comparable = n > 0 && scans[base].summary.skipped == 0 && result.skipped.is_empty()
     if n > 0 { result.previous = scans[base].summary.timestamp.clone() }
     if comparable { result.net_logical_bytes = .Some(result.logical_bytes - scans[base].summary.logical_bytes) }
+    if comparable && result.allocated_bytes is .Some(now_bytes) && scans[base].summary.allocated_bytes is .Some(old_bytes) {
+        result.net_allocated_bytes = .Some(now_bytes - old_bytes)
+    }
     let matches: Map<str, u64> = Map.new()
     let fresh: Map<str, u64> = Map.new()
     let counts: Map<str, u64> = Map.new()
@@ -113,9 +116,13 @@ priv fn analyze(journal: Journal, since: u64, muted: Vec<Guard>) -> Inventory {
         if n > 0 && item.observations[base] is .Some(before) {
             let delta = item.logical_bytes - before
             item.delta_bytes = .Some(delta)
+            if comparable && item.allocated_bytes is .Some(current) && indices[base].slots.lookup(item.path) is .Some(slot) &&
+               scans[base].points[slot].allocated_bytes is .Some(earlier) {
+                item.allocated_delta_bytes = .Some(current - earlier)
+            }
             if delta >= LARGE || (kind is .Log && delta >= LOG_LIMIT) {
                 let period = if n - base == 1 { "since last scan" } else { "over ${n - base} intervals" }
-                item.alerts.push("Large growth · ${readable(delta, true)} $period")
+                item.alerts.push("Large growth · ${readable(delta, true)} logical $period")
             }
         } else if comparable && !indices[base].slots.contains(item.path) {
             let added = fresh.lookup(label) ?? 0

@@ -77,7 +77,7 @@ modeled every relevant hazard. Review the model and adapter together.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 28 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 29 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
@@ -100,6 +100,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Daemon lifecycle](proofs/daemon_tests.blood) | 7 | 63 | Proved | Proved |
 | [Forecasts](proofs/forecast_tests.blood) | 897 | 896 | Proved | Proved |
 | [Saved locations](proofs/locations_tests.blood) | 33 | 32 | Proved | Proved |
+| [Storage estimates, legacy measurements and shared identities](proofs/allocation_tests.blood) | 65 | 64 | Proved | Proved |
 | [Folder attribution and Git evidence](proofs/attribution_tests.blood) | 129 | 128 | Proved | Proved |
 | [Detector isolation and content restrictions](proofs/isolation_tests.blood) | 129 | 128 | Proved | Proved |
 | [Personal data and locality](proofs/personal_tests.blood) | 65 | 64 | Proved | Proved |
@@ -128,6 +129,14 @@ No claim extends to arbitrary filesystems, input sizes or OS behavior.
   paths and supplied identities. The CLI checks live directories and
   excludes missing or changed ones. Combined measurements also check
   single-link file identities for firmlink overlap.
+- The Storage model varies missing baseline allocation, gaps at either
+  endpoint, sparse versus populated files, a shared identity between
+  roots and the selected metric. It checks ranking, displayed sizes,
+  matching units for deltas and both combined totals. It assumes correct
+  stat data and file identities. [Storage fixtures](tests/test_allocation.py)
+  cover a sparse virtual disk, partial scans, nested findings, hard links,
+  preview selection and old journals. Unlike Explore, Storage has no clone
+  stream evidence. Shared physical extents can appear multiple times.
 - Folder attribution crosses verified Git metadata, the linked flag, a
   misleading path, classification, a custom file rule, a grouped ancestor
   and a previously charged link. It checks the production rule and folder

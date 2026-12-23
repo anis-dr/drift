@@ -3,7 +3,8 @@ namespace drift
 priv fn describe(item: Finding) -> Vec<str> {
     let lines: Vec<str> = []
     if !item.complete { lines.push("Partial measurement · some entries could not be read") }
-    if item.delta_bytes is .Some(delta) { lines.push("${readable(delta, true)} since the selected baseline") }
+    if item.allocated_delta_bytes is .Some(n) { lines.push("${readable(n, true)} allocated since baseline") }
+    if item.delta_bytes is .Some(delta) { lines.push("${readable(delta, true)} logical since baseline") }
     for alert in item.alerts { lines.push(visible(alert)) }
     if !item.context.is_empty() { lines.push(visible(item.context)) }
     lines.push(visible(item.rule.evidence))
@@ -14,7 +15,7 @@ priv fn describe(item: Finding) -> Vec<str> {
             if v is .Some(bytes) { series.push(readable(bytes, false)) }
             else { series.push("?") }
         }
-        lines.push("History · ${std.text.join(series, " → ")}")
+        lines.push("Logical history · ${std.text.join(series, " → ")}")
         lines.push("Possible cause · ${item.diagnosis.explanation}")
         lines.push("Alternative · ${item.diagnosis.alternative}")
         lines.push("Prevention · ${item.diagnosis.prevention}")
@@ -40,13 +41,15 @@ priv fn print_inventory(inv: Inventory, json: bool, alerts_only: bool)
         return
     }
     let out = "drift  ${visible(inv.root)}  ${visible(inv.timestamp)}\n"
-    out.push("${readable(inv.logical_bytes, false)} logical · recoverable space unknown\n")
+    out.push("${inventory_size(inv)} ${inv.metric} · ${inv.allocation_note}\n")
+    if inv.net_allocated_bytes is .Some(n) { out.push("Net allocated change · ${readable(n, true)}\n") }
+    if inv.net_logical_bytes is .Some(n) { out.push("Net logical change · ${readable(n, true)}\n") }
     if !alerts_only { for line in effect_lines(inv) { out.push("$line\n") } }
     let count: u64 = 0
     for item in inv.findings {
         if alerts_only && item.alerts.is_empty() { continue }
         count += 1
-        out.push("\n${readable(item.logical_bytes, false)}  ${visible(item.rule.owner)}  [${visible(item.rule.risk)}]\n")
+        out.push("\n${measured_text(finding_size(item, inv.metric == "logical"))} ${inv.metric}  ${visible(item.rule.owner)}  [${visible(item.rule.risk)}]\n")
         out.push("  ${visible(item.path)}\n")
         for line in describe(item) { out.push("  $line\n") }
     }
@@ -71,7 +74,7 @@ priv fn history_lines(inv: Inventory) -> Vec<str> {
         let label = if ago == 0 { "now" } else { "-$ago" }
         let coverage = if sample.skipped == 0 { "complete" } else { "${sample.skipped} skipped" }
         let mark = if ago > 0 && ago == inv.baseline_scans_ago { "› " } else { "  " }
-        lines.push("${mark}${fit(label, 5)}${fit(visible(sample.timestamp), 31)}${fit(readable(sample.logical_bytes, false), 12)}$coverage")
+        lines.push("${mark}${fit(label, 5)}${fit(visible(sample.timestamp), 31)}${fit(readable(sample.logical_bytes, false), 12)}logical · $coverage")
     }
     if inv.net_logical_bytes is .Some(net) {
         lines.push("Net logical change · ${readable(net, true)} since ${visible(inv.previous)}")

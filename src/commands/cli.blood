@@ -54,7 +54,12 @@ priv enum Action {
     @cli.Command(help: "Save inventory and flag growth, app data and old installers (defaults to home)")
     Discover { discovery: Discovery, output: Output },
     @cli.Command(help: "Browse findings and compare earlier scans")
-    Storage { comparison: Comparison, output: Output },
+    Storage {
+        @cli.Command(help: "Rank by logical file length instead of estimated allocated blocks")
+        logical: bool,
+        comparison: Comparison,
+        output: Output,
+    },
     @cli.Command(help: "Show volume capacity and seven-day trend")
     Status {
         @cli.Command(help: "Save an hourly reading for this volume")
@@ -148,6 +153,8 @@ priv struct Output {
 
 @derive(cli.Command)
 priv struct Discovery {
+    @cli.Command(help: "Rank by logical file length instead of estimated allocated blocks")
+    logical: bool
     @cli.Command(help: "Include separate Docker Desktop usage")
     docker: bool
     @cli.Command(value_name: "FILE", complete: "files", help: "Replace saved detectors with JSON rules (use [] to clear)")

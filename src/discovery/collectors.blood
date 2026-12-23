@@ -101,7 +101,7 @@ priv fn emit_item(mut output: Collector, path: str, meta: std.sys.Stat, rule: Ru
         "${std.hash.fnv1a(std.json.encode(content.signatures))}"
     }
     output.findings.push(Finding {
-        path: path.clone(), rule: rule.clone(), logical_bytes: content.bytes
+        path: path.clone(), rule: rule.clone(), logical_bytes: content.bytes, allocated_bytes: .Some(content.allocated)
         device: meta.dev, inode: meta.inode, modified_ns: content.newest, fingerprint, complete
         context: if scope.mcp { "MCP context detected · creator unverified" } else { "" }
     })
@@ -140,11 +140,12 @@ priv layer InventoryFiles: FileVisitor needs { BundleInfo } {
                 let info = review ?? file_rule(name)
                 if custom.is_some() { info = resolve_rule(if info.kind is .File { .None } else { .Some(info.clone()) }, custom) ?? info }
                 emit_item(mut output, std.path.join(path, name), meta, info,
-                          Aggregate { bytes, newest: meta.modified.ns }, true, folder.scope)
+                          Aggregate { bytes, allocated: size.allocated, newest: meta.modified.ns }, true, folder.scope)
                 return
             }
         }
         sum.bytes += bytes
+        sum.allocated += size.allocated
     }
 }
 
@@ -172,7 +173,7 @@ priv fn leave(mut output: Collector, folder: Folder, path: str, name: str, meta:
     }
     for sig in folder.signatures { sum.signatures.push(sig.clone()) }
     if folder.detected is .Some(info) {
-        if sum.bytes > 0 || !complete || info.kind is .Environment || info.kind is .Dependencies {
+        if sum.bytes > 0 || sum.allocated > 0 || !complete || info.kind is .Environment || info.kind is .Dependencies {
             emit_item(mut output, if path.is_empty() { "." } else { path.clone() }, meta, restrict_group(info, sum.restricted), sum, complete, folder.scope)
         }
         return Aggregate { newest: sum.newest, restricted: sum.restricted }

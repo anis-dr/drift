@@ -1,0 +1,50 @@
+namespace drift
+
+// The same logical length can have zero, one or many allocated blocks.
+// The old scan can lack allocation, and either endpoint can have gaps.
+priv fn expect_allocation(i: u64) -> i64 {
+    let known = !bit(i, 1) && !bit(i, 2) && !bit(i, 4)
+    let blocks: i64 = if bit(i, 8) { 0 } else { 8192 }
+    let delta: i64 = if known { blocks - 4096 } else { -9999 }
+    let copies: i64 = if bit(i, 16) { 1 } else { 2 }
+    let visual: i64 = if bit(i, 32) { 10000 } else { blocks }
+    let change: i64 = if bit(i, 32) { 5000 } else { delta }
+    let first = bit(i, 32) || !bit(i, 8)
+    delta + change * 100000 + visual * 10000000000 + copies * (10000 + blocks) + flag(first)
+}
+
+priv fn observe_allocation(i: u64) -> i64 {
+    let old: Option<i64> = if bit(i, 1) { .None } else { .Some(4096) }
+    let blocks: i64 = if bit(i, 8) { 0 } else { 8192 }
+    let timestamp = "2026-01-01T00:00:00Z"
+    let prior = Observation {
+        summary: Summary { timestamp: timestamp.clone(), logical_bytes: 5000, allocated_bytes: old,
+                           count: 1, skipped: if bit(i, 2) { 1 } else { 0 } }
+        points: [Point { path: "video", kind: .Data, bytes: 5000, allocated_bytes: old, modified_ns: 1 }]
+    }
+    let item = Finding { path: "video", rule: keep("Video", "test"), logical_bytes: 10000,
+                         allocated_bytes: .Some(blocks), modified_ns: 1 }
+    let latest = Inventory { root: "/", timestamp, findings: [item], logical_bytes: 10000,
+                             allocated_bytes: .Some(blocks), skipped: if bit(i, 4) { ["gap"] } else { [] } }
+    let inv = analyze(Journal { latest, past: [prior] }, 1, [])
+    let logical = bit(i, 32)
+    let value = finding_size(inv.findings[0], logical) ?? -1
+    let delta = finding_delta(inv.findings[0], logical) ?? -9999
+    inv.findings.push(Finding { path: "smaller", rule: keep("Data", "test"), logical_bytes: 3000,
+                                allocated_bytes: .Some(4096), modified_ns: 1 })
+    rank_inventory(mut inv, logical)
+    let totals = RootTotals { combine: true }
+    for j in 0..2 {
+        let account = Accounting { links: Set.new(), remaining: std.i64.MAX - 10000,
+                                   remaining_blocks_bytes: std.i64.MAX - blocks }
+        let key = FileKey { device: 1, inode: if bit(i, 16) { 1 } else { j + 1 } }
+        account.linked_sizes.insert(key, Charge { logical: 10000, allocated: blocks })
+        combine_root(mut totals, account) catch { std.sys.IoError { .. } => return -1 }
+    }
+    (inv.net_allocated_bytes ?? -9999) + delta * 100000 + value * 10000000000 +
+        totals.bytes + totals.allocated + flag(inv.findings[0].path == "video")
+}
+
+test "exhaustive storage allocation separates logical history missing blocks and shared identities" {
+    assert prove_cases(.Allocation, 64) == 65
+}

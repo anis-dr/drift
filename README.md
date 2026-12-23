@@ -15,7 +15,8 @@ Esc or **q** returns from a section. Piping the overview or requesting
 2. Open **Explore** for a live folder ranking. Press **t** for the treemap,
    **Enter** to drill down and **Backspace** to go up. Tiles compare up to
    16 ranked entries per page. **a** switches between allocated blocks and
-   logical lengths. Scan history uses logical lengths.
+   logical lengths. **Storage** also starts with allocated space. Press **a**
+   there to switch units while keeping the same finding selected.
 3. Choose **Clean Up** to assemble a selection across locations. Review
    each volume separately. Local deletion is permanent. Remove Local
    Download keeps the iCloud original. No report promises recoverable space.
@@ -39,8 +40,9 @@ names the affected path. Override saved locations with `--root DIR` or
 `DRIFT_ROOT`. With multiple locations, choose one explicitly for storage
 and single-path project review. Guided Clean Up can switch among available
 locations while retaining its selection. Manual history defaults to the first saved location.
-Multi-root scan JSON includes independent inventories plus a combined
-logical total that counts a shared file identity once across locations.
+Multi-root scan JSON includes independent inventories plus combined
+logical and allocated totals. Both totals count a shared file identity
+once across locations.
 
 ## What to review
 
@@ -176,6 +178,26 @@ directory identity. `drift usage --invalidate` forgets that root's cache.
 Live usage remains the default. Cache format 3 records hard-link membership
 even when the entire data fork is shared. Drift leaves outdated caches
 untouched and asks you to run `drift usage --refresh` for that root.
+
+## Read Storage sizes
+
+`drift scan` saves an inventory. `drift storage` reopens it. Both start with
+estimated allocated space. A virtual disk can have a large logical length
+and occupy far fewer blocks. A fully sparse file can legitimately show
+**0 B allocated**. Press **a** in Storage or pass `--logical` to `scan`,
+`discover` or `storage` for file lengths. Sorting, bars, sizes and changes
+follow the selected metric. **Enter** shows both measures.
+
+Storage sums the blocks macOS reports for regular files (`st_blocks × 512`).
+A nested finding takes its bytes out of the parent. This estimate can count
+shared APFS extents more than once. Explore additionally accounts for
+verified full clones. Neither view can predict the space a deletion frees.
+A partial scan shows only measured entries. Check **Skipped** for gaps.
+
+Earlier inventories keep their logical history. If allocation is unknown,
+run `drift scan` again for the same location to measure it. An allocated
+change needs two complete scans with block counts. History, Alerts, cleanup
+previews and the thresholds for listing large files use logical lengths.
 
 ## Track changes over time
 
@@ -407,6 +429,12 @@ Blood generates help and completions from the same command definitions. Try
 Watch writes one object per interval. History JSON is an array of summaries.
 Use `storage --since N --json` or `alerts --since N --json` for per-path
 changes against N scans ago. The default is the immediately preceding scan.
+`metric` identifies the current ranking. Use `allocated_bytes` for the
+estimate, `allocated_delta_bytes` for a finding and `net_allocated_bytes` for
+the inventory change. Null means unknown. For logical values use
+`logical_bytes`, the finding's `delta_bytes` and `net_logical_bytes`.
+`delta_bytes_metric` identifies the logical series, including observations
+and alerts, even when the display ranks by allocation.
 
 ```bash
 drift history
@@ -678,6 +706,11 @@ mkdir -p ~/.local/bin
 cp -n ./drift ~/.local/bin/drift
 drift --version
 ```
+
+## Benchmark Explore
+
+See the [Drift and Mole benchmark](BENCHMARK.md) for the generated tree,
+disk reserve, alternating trials and checks for a usable terminal listing.
 
 ## Check a change
 

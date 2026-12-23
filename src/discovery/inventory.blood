@@ -8,11 +8,13 @@ priv struct Finding {
     path: str
     rule: Rule
     logical_bytes: i64
+    allocated_bytes: Option<i64> = .None
     device: u64 = 0
     inode: u64 = 0
     modified_ns: i64
     fingerprint: str = ""
     delta_bytes: Option<i64> = .None
+    allocated_delta_bytes: Option<i64> = .None
     alerts: Vec<str> = []
     complete: bool = true
     context: str = ""
@@ -27,6 +29,11 @@ priv struct Inventory {
     previous: str = ""
     baseline_scans_ago: u64 = 0
     history: Vec<Summary> = []
+    metric: str = "allocated"
+    delta_bytes_metric: str = "logical"
+    allocation_note: str = ""
+    allocated_bytes: Option<i64> = .None
+    net_allocated_bytes: Option<i64> = .None
     net_logical_bytes: Option<i64> = .None
     unlisted: Vec<str> = []
     cleanup: Vec<CleanupEffect> = []
@@ -46,18 +53,15 @@ priv fn discover(root: str, directory: str, state: Option<std.sys.FileId>, detec
     let rows = activity_records(directory)?
     let walk = Walk { follow: follow_up(root, rows), strict: false, one_volume: true, exclude: state, output: Collector { mode: .Inventory, detectors: detectors.clone() } }
     walk.account.track_set = totals.combine
+    walk.account.track_blocks = true
     provide { InventoryFiles } { measured_walk(root, mut walk, progress)? }
     if totals.combine { combine_root(mut totals, walk.account)? }
     let partial = !walk.skipped.is_empty()
     let apps = walk.output.apps.clone()
     review_evidence(mut walk.output.findings, apps, at.ns, partial)
-    walk.output.findings.sort_by { a, b =>
-        if a.logical_bytes > b.logical_bytes { .Less }
-        else if a.logical_bytes < b.logical_bytes { .Greater }
-        else { std.text.cmp(a.path, b.path) }
-    }
     let result = Inventory {
         detectors: detectors.clone(), verified_checkouts: true, ruleset: std.hash.fnv1a("drift-2/${std.json.encode(detectors)}"), root: root.clone(), timestamp: std.time.format_rfc3339(at)
+        allocated_bytes: .Some(std.i64.MAX - walk.account.remaining_blocks_bytes)
         logical_bytes: std.i64.MAX - walk.account.remaining, skipped: walk.skipped
         boundaries: walk.output.boundaries, findings: walk.output.findings
     }

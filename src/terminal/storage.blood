@@ -7,11 +7,13 @@ priv fn severity(risk: str) -> Ink {
     Ink.Dim
 }
 
-priv fn inventory_row(mut out: Page, item: Finding, selected: bool, width: u64, alerts: bool, peak: i64) {
+priv fn inventory_row(mut out: Page, item: Finding, selected: bool, width: u64, alerts: bool, logical: bool, peak: i64) {
     let risk = visible(item.rule.risk)
     let style = severity(risk)
     let owner = visible(item.rule.owner)
-    let size = readable(item.logical_bytes, false)
+    let value = finding_size(item, logical)
+    let size = measured_text(value)
+    let delta_value = finding_delta(item, logical)
     tint(mut out, .Mint, if selected { "› " } else { "  " })
     let note = if alerts && !item.alerts.is_empty() { visible(item.alerts[0]) } else { visible(item.path) }
     let prefix = if !item.complete { "? " } else if !item.alerts.is_empty() { "! " } else { "  " }
@@ -22,16 +24,16 @@ priv fn inventory_row(mut out: Page, item: Finding, selected: bool, width: u64, 
         let extra: u64 = if width >= 105 { 22 } else if width >= 88 { 12 } else { 0 }
         tint(mut out, .Dim, fit(note, width - 55 - extra))
         if width >= 105 {
-            let blocks: u64 = if item.logical_bytes == 0 { 0 } else {
-                std.num.max(1, (item.logical_bytes.to_f64() / peak.to_f64() * 8.0).to_u64())
+            let blocks: u64 = if (value ?? 0) == 0 { 0 } else {
+                std.num.max(1, ((value ?? 0).to_f64() / peak.to_f64() * 8.0).to_u64())
             }
             put(mut out, "  ")
             tint(mut out, Ink.Blue, std.text.repeat("▮", std.num.min(8, blocks)))
             tint(mut out, .Dim, std.text.repeat("·", 8 - std.num.min(8, blocks)))
         }
         if width >= 88 {
-            let delta = if item.delta_bytes is .Some(d) { readable(d, true) } else { "—" }
-            let ink = if (item.delta_bytes ?? 0) > 0 { Ink.Mint } else if (item.delta_bytes ?? 0) < 0 { Ink.Warning } else { Ink.Dim }
+            let delta = if delta_value is .Some(d) { readable(d, true) } else { "—" }
+            let ink = if (delta_value ?? 0) > 0 { Ink.Mint } else if (delta_value ?? 0) < 0 { Ink.Warning } else { Ink.Dim }
             put(mut out, std.text.repeat(" ", 12 - std.text.str_width(delta)))
             tint(mut out, ink, delta)
         }
@@ -73,14 +75,18 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec
     }
     let title = tabs[panel.tab]
     let count = if panel.tab == 0 { inv.findings.len() } else { indices.len() }
-    let size = readable(inv.logical_bytes, false)
-    let status = if inv.skipped.is_empty() { "logical" } else { "partial" }
-    let right = "$size $status"
+    let size = inventory_size(inv)
+    let partial = !inv.skipped.is_empty()
+    let status = if partial { " · partial" } else { "" }
+    let right = "$size ${inv.metric}$status"
+    let used = 10 + std.text.str_width(right)
     tint(mut out, Ink.Mint, "≋ ")
-    tint(mut out, Ink.Bold, "drift  ")
-    tint(mut out, .Dim, fit(short_root(inv.root), width - 10 - right.len()))
-    put(mut out, " ")
-    tint(mut out, if status == "partial" { Ink.Warning } else { Ink.Mint }, right)
+    if width >= used {
+        tint(mut out, Ink.Bold, "drift  ")
+        if width > used { tint(mut out, .Dim, fit(short_root(inv.root), width - used)) }
+        put(mut out, " ")
+    }
+    tint(mut out, if partial { Ink.Warning } else { Ink.Mint }, right)
     divider(mut out, width)
     if width < 48 {
         tint(mut out, Ink.Mint, "[${title}]  ${panel.tab + 1}/${tabs.len()}")
@@ -106,13 +112,14 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec
         } else if panel.detail {
             let index = if panel.tab == 0 { panel.cursor } else { indices[panel.cursor] }
             let item = inv.findings[index]
-            wrapped(mut lines, "${visible(item.rule.owner)} · ${readable(item.logical_bytes, false)} · ${visible(item.rule.risk)}", width)
+            wrapped(mut lines, "${visible(item.rule.owner)} · ${visible(item.rule.risk)}", width)
+            wrapped(mut lines, "${measured_text(item.allocated_bytes)} allocated · ${readable(item.logical_bytes, false)} logical", width)
             wrapped(mut lines, visible(item.path), width)
             lines.push("")
             for line in describe(item) { wrapped(mut lines, line, width) }
         } else {
             if title == "History" {
-                lines.push("Scan history · UTC")
+                lines.push("Scan history · logical · UTC")
                 lines.push("")
                 for line in history_lines(inv) { wrapped(mut lines, line, width) }
             } else if title == "Background" {
@@ -155,14 +162,17 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec
         position = "${panel.cursor + 1}/$count"
         for i in start..std.num.min(count, start + cap) {
             let index = if panel.tab == 0 { i } else { indices[i] }
-            inventory_row(mut out, inv.findings[index], panel.cursor == i, width, panel.tab == 1, std.num.max(1, inv.findings[0].logical_bytes))
+            inventory_row(mut out, inv.findings[index], panel.cursor == i, width, panel.tab == 1, inv.metric == "logical", std.num.max(1, finding_size(inv.findings[0], inv.metric == "logical") ?? 0))
             newline(mut out)
         }
     }
     divider(mut out, width)
     let period = if inv.baseline_scans_ago == 1 { "since last scan" } else { "over ${inv.baseline_scans_ago} scans" }
-    let net = if inv.net_logical_bytes is .Some(n) { "${readable(n, true)} $period  ·  " } else { "" }
-    let footer = if width >= 82 { "${net}${indices.len()} flagged  ·  Recoverable space unknown" } else { "Recoverable space unknown" }
+    let delta = if inv.metric == "logical" { inv.net_logical_bytes } else { inv.net_allocated_bytes }
+    let net = if delta is .Some(n) { "${readable(n, true)} ${inv.metric} $period  ·  " } else { "" }
+    let footer = if inv.allocated_bytes.is_none() { "Run drift scan · allocation unknown" }
+                 else if width >= 82 { "${net}${indices.len()} flagged  ·  Recoverable space unknown" }
+                 else { "Recoverable space unknown" }
     tint(mut out, .Dim, fit(footer, width - position.len()))
     put(mut out, position)
     newline(mut out)
@@ -173,7 +183,10 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec
                else if width < 56 { "↑↓ Enter  p plan  Tab view  q quit" }
                else if panel.detail { "↑↓ scroll   Enter back   p preview   Tab view   q quit" }
                else { "↑↓ move   Enter inspect   p preview   Tab view   q quit" }
-    tint(mut out, .Dim, keys)
+    let switch = if inv.metric == "logical" { "allocated" } else { "logical" }
+    if panel.tab == 0 && !showing {
+        tint(mut out, .Dim, if width >= 70 { "$keys   a $switch" } else { "a $switch  Enter  p  Tab  q quit" })
+    } else { tint(mut out, .Dim, keys) }
     maximum
 }
 
@@ -185,9 +198,11 @@ priv fn flagged(inv: Inventory) -> Vec<u64> {
     indices
 }
 
-priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, background: Vec<str>, mut host: terminal.Host, mut out: Page)
+priv fn storage_loop(journal: Journal, since: u64, alerts: bool, logical: bool, state: str, background: Vec<str>, mut host: terminal.Host, mut out: Page)
     needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
     let inv = review_inventory(journal, since)?
+    let use_logical = logical
+    rank_inventory(mut inv, alerts || use_logical)
     let indices = flagged(inv)
     let tabs = tabs_for(inv)
     if !background.is_empty() { tabs.push("Background") }
@@ -202,12 +217,26 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, bac
             if key == CANCEL_KEY || key == 'q' { return }
             if key == '\t' {
                 panel = Panel { tab: (panel.tab + 1) % tabs.len() }
+                rank_inventory(mut inv, panel.tab != 0 || use_logical)
+                indices = flagged(inv)
+                continue
+            }
+            if key == 'a' && panel.tab == 0 && panel.preview_lines.is_empty() {
+                let path = if inv.findings.is_empty() { "" } else { inv.findings[panel.cursor].path.clone() }
+                use_logical = !use_logical
+                rank_inventory(mut inv, use_logical)
+                indices = flagged(inv)
+                for i in 0..inv.findings.len() {
+                    if inv.findings[i].path == path { panel.cursor = i; break }
+                }
+                panel.offset = 0
                 continue
             }
             if key == '[' || key == ']' {
                 let ago = inv.baseline_scans_ago
                 if (key == '[' && ago < journal.past.len()) || (key == ']' && ago > 1) {
                     inv = review_inventory(journal, if key == '[' { ago + 1 } else { ago - 1 })?
+                    rank_inventory(mut inv, panel.tab != 0 || use_logical)
                     indices = flagged(inv)
                     panel = Panel { tab: panel.tab }
                 }
@@ -239,8 +268,8 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, bac
     }
 }
 
-priv fn browse_storage(journal: Journal, since: u64, alerts: bool, state: str, periods: Vec<GrowthPeriod>)
+priv fn browse_storage(journal: Journal, since: u64, alerts: bool, logical: bool, state: str, periods: Vec<GrowthPeriod>)
     needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
     let background = if periods.is_empty() { [] } else { growth_lines(periods, true) }
-    with_terminal() { mut host, mut out => storage_loop(journal, since, alerts, state, background, mut host, mut out)? }?
+    with_terminal() { mut host, mut out => storage_loop(journal, since, alerts, logical, state, background, mut host, mut out)? }?
 }

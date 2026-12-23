@@ -363,8 +363,11 @@ class Storage(unittest.TestCase):
         self.inventory()
         plan = self.preview()
         self.assertTrue(plan["eligible"])
-        screen = self.terminal()
+        # This fixture orders sparse dependencies by logical length.
+        screen = Terminal(self, self.env, BINARY, "storage", "--logical")
         self.assertIn("› Node.js dependencies", screen())
+        self.assertIn("› Node.js dependencies", screen(b"a"))
+        self.assertIn("› Node.js dependencies", screen(b"a"))
         self.assertIn(plan["reason"], screen(b"p"))
         self.assertNotIn("Permanent deletion", screen(b"\t"))
         self.assertIn("Scan history", screen(b"\t"))

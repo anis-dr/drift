@@ -6,6 +6,7 @@ priv const WINDOW: u64 = 12
 priv struct Summary {
     timestamp: str
     logical_bytes: i64
+    allocated_bytes: Option<i64> = .None
     skipped: u64
     count: u64
 }
@@ -15,6 +16,7 @@ priv struct Point {
     path: str
     kind: Kind
     bytes: i64
+    allocated_bytes: Option<i64> = .None
     modified_ns: i64
 }
 
@@ -32,7 +34,7 @@ priv struct Journal {
 }
 
 priv fn summarize(inv: Inventory) -> Summary {
-    Summary { timestamp: inv.timestamp.clone(), logical_bytes: inv.logical_bytes,
+    Summary { timestamp: inv.timestamp.clone(), logical_bytes: inv.logical_bytes, allocated_bytes: inv.allocated_bytes,
               skipped: inv.skipped.len(), count: inv.findings.len() }
 }
 
@@ -44,7 +46,7 @@ priv fn append_scan(previous: Option<Journal>, move inv: Inventory) -> Journal {
         let last = Observation { summary: summarize(prior.latest) }
         for f in prior.latest.findings {
             if f.complete {
-                last.points.push(Point { path: f.path.clone(), kind: f.rule.kind, bytes: f.logical_bytes,
+                last.points.push(Point { path: f.path.clone(), kind: f.rule.kind, bytes: f.logical_bytes, allocated_bytes: f.allocated_bytes,
                                          modified_ns: f.modified_ns })
             }
         }
@@ -67,25 +69,35 @@ priv fn inventory_read(file: str, root: str) -> Option<Journal>
     }
     // Only raw scan results belong in the journal. Derived values must be
     // rebuilt against exactly one set of retained observations.
-    if !saved.history.is_empty() || !saved.unlisted.is_empty() || saved.net_logical_bytes.is_some() ||
+    if !saved.history.is_empty() || !saved.unlisted.is_empty() || saved.net_logical_bytes.is_some() || saved.net_allocated_bytes.is_some() ||
        !saved.previous.is_empty() || saved.baseline_scans_ago != 0 ||
        !(try std.time.parse_rfc3339(saved.timestamp)).is_ok() { fail std.sys.io(.Invalid, file) }
     let latest_paths: Set<str> = Set.new()
     let remaining = saved.logical_bytes
+    let allocated = saved.allocated_bytes ?? 0
+    if allocated < 0 { fail std.sys.io(.Invalid, file) }
     for item in saved.findings {
         if item.path.is_empty() || !latest_paths.insert(item.path.clone()) || !item.observations.is_empty() ||
-           !item.alerts.is_empty() || item.delta_bytes.is_some() { fail std.sys.io(.Invalid, file) }
+           !item.alerts.is_empty() || item.delta_bytes.is_some() || item.allocated_delta_bytes.is_some() { fail std.sys.io(.Invalid, file) }
         if item.logical_bytes < 0 || item.logical_bytes > remaining { fail std.sys.io(.Invalid, file) }
+        if saved.allocated_bytes.is_some() != item.allocated_bytes.is_some() ||
+           (item.allocated_bytes ?? 0) < 0 || (item.allocated_bytes ?? 0) > allocated { fail std.sys.io(.Invalid, file) }
+        allocated -= item.allocated_bytes ?? 0
         remaining -= item.logical_bytes
     }
     for scan in journal.past {
         let budget = scan.summary.logical_bytes
+        let blocks = scan.summary.allocated_bytes ?? 0
+        if blocks < 0 { fail std.sys.io(.Invalid, file) }
         let paths: Set<str> = Set.new()
         if budget < 0 || !(try std.time.parse_rfc3339(scan.summary.timestamp)).is_ok() { fail std.sys.io(.Invalid, file) }
         for p in scan.points {
             if p.bytes < 0 || p.bytes > budget || p.path.is_empty() || !paths.insert(p.path.clone()) {
                 fail std.sys.io(.Invalid, file)
             }
+            if scan.summary.allocated_bytes.is_some() != p.allocated_bytes.is_some() ||
+               (p.allocated_bytes ?? 0) < 0 || (p.allocated_bytes ?? 0) > blocks { fail std.sys.io(.Invalid, file) }
+            blocks -= p.allocated_bytes ?? 0
             budget -= p.bytes
         }
     }

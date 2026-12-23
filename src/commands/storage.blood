@@ -77,7 +77,7 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
             return purge(inv, state, output.json, false, mut basket)?
         },
         .Discover { output, .. } => (0u64, output.json),
-        .Storage { comparison, output } | .Alerts { comparison, output, .. } | .History { comparison, output, .. } =>
+        .Storage { comparison, output, .. } | .Alerts { comparison, output, .. } | .History { comparison, output, .. } =>
             (comparison.since ?? 0, output.json),
         _ => fail std.sys.io(.Invalid, root),
     }
@@ -86,8 +86,13 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
         return 1
     }
     let alerts_only = command is .Alerts
+    let logical = match command {
+        .Storage { logical, .. } => logical,
+        .Discover { discovery, .. } => discovery.logical,
+        _ => false,
+    }
     if !(command is .History) && !json && interactive() {
-        browse_storage(journal, since, alerts_only, state, periods)?
+        browse_storage(journal, since, alerts_only, logical, state, periods)?
         return if journal.latest.skipped.is_empty() { 0 } else { 2 }
     }
     let inventory = review_inventory(journal, since)?
@@ -98,6 +103,7 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
         if !periods.is_empty() { print_growth(periods, false, false)? }
         return 0
     }
+    rank_inventory(mut inventory, logical || alerts_only)
     print_inventory(inventory, json, alerts_only)?
     if !periods.is_empty() { print_growth(periods, true, false)? }
     if inventory.skipped.is_empty() { 0 } else { 2 }

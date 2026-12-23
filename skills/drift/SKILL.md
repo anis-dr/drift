@@ -38,11 +38,18 @@ Leave state writes to the user.
 
 ## Follow the available evidence
 
-- **Manual history** has `timestamp`, `logical_bytes` and `skipped` per scan,
+- **Storage** ranks by estimated allocation by default. Read `metric`,
+  `allocated_bytes`, `allocated_delta_bytes` and `net_allocated_bytes`.
+  Distinguish a measured zero from null. For earlier logical-only inventories,
+  explain that a new scan is needed to measure allocation. Never trigger it.
+  Use `drift storage --root "$root" --logical --json` to rank by length.
+  Report skipped paths and incomplete findings. Shared APFS extents can
+  count more than once in Storage. Use Explore for verified clone accounting.
+- **Manual history** has `timestamp`, `logical_bytes`, nullable `allocated_bytes` and `skipped` per scan,
   oldest first. Pick the closest complete baseline to the requested start.
   Use `drift storage --root "$root" --since N --json` where N counts scans
   back from the latest, up to 11. Verify `previous` and `timestamp`. Report
-  the actual interval if it falls short. Rank positive `findings[].delta_bytes`
+  the actual interval if it falls short. For logical growth, rank positive `findings[].delta_bytes`
   and show offsets separately from `net_logical_bytes`. Inspect `rule.evidence`,
   `complete`, `observations` and `unlisted`. A path can cross a threshold or
   be regrouped. A missing path does not prove removal.
