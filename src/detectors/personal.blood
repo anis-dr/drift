@@ -27,7 +27,7 @@ priv fn file_rule(name: str) -> Rule {
     if lower == "docker.raw" || lower == "docker.qcow2" { return keep("Docker disk", name) }
     if lower.ends_with(".bak") || lower.ends_with(".backup") { return keep("Backup", name) }
     if lower.ends_with(".mov") || lower.ends_with(".mp4") || lower.ends_with(".mkv") { return keep("Video", name) }
-    if lower.ends_with(".dmg") || lower.ends_with(".iso") || lower.ends_with(".pkg") {
+    if catalog_kind(std.path.extension(lower) ?? "") == "installer" {
         return rule("Installer or disk image", .Archive, REVIEW, name, "Check where to obtain another copy.")
     }
     if lower.ends_with(".safetensors") || lower.ends_with(".gguf") {

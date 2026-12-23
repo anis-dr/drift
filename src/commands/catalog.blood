@@ -1,0 +1,112 @@
+namespace drift
+
+@derive(cli.Command)
+priv struct FileFilters {
+    @cli.Command(value_name: "TYPE", help: "Match a kind such as video, photo, archive, installer, document or raw")
+    kind: Option<str>
+    @cli.Command(value_name: "MIB", help: "Minimum standalone logical size, in MiB")
+    min_mib: Option<u64>
+    @cli.Command(value_name: "MIB", help: "Maximum standalone logical size, in MiB")
+    max_mib: Option<u64>
+    @cli.Command(value_name: "DAYS", help: "Last modified at least this many days ago. Excludes unknown timestamps")
+    older: Option<u64>
+    @cli.Command(value_name: "DAYS", help: "Last modified within this many days. Excludes unknown timestamps")
+    newer: Option<u64>
+}
+
+priv fn all_files() -> FileFilters {
+    FileFilters { kind: .None, min_mib: .None, max_mib: .None, older: .None, newer: .None }
+}
+
+priv fn file_matches(f: FileFilters, item: CatalogEntry, now: i64, large_or_old: bool) -> bool {
+    let length = item.standalone_logical_bytes.to_u64()
+    let known = item.modified_ns > 0 && item.modified_ns <= now
+    let age = if known { (now - item.modified_ns).to_u64() } else { 0 }
+    if large_or_old { return length >= LARGE.to_u64() || (known && age >= 90 * DAY.to_u64()) }
+    if f.kind is .Some(k) && k != item.kind { return false }
+    if f.min_mib is .Some(low) && length < low * 1048576 { return false }
+    if f.max_mib is .Some(high) && length > high * 1048576 { return false }
+    if f.older is .Some(days) && (!known || age < days * DAY.to_u64()) { return false }
+    if f.newer is .Some(days) && (!known || age > days * DAY.to_u64()) { return false }
+    true
+}
+
+@derive(std.Json)
+priv struct FileReview {
+    category: str
+    review_only: bool = true
+    recoverable_bytes: Option<i64> = .None
+    logical_bytes: i64 = 0
+    entries: Vec<CatalogEntry> = []
+    complete: bool
+    skipped: Vec<str>
+    modified_time: str = "Unix nanoseconds · last modification, not last use · zero unavailable"
+}
+
+priv fn filtered_files(move data: Catalog, f: FileFilters, mode: str, now: i64) -> FileReview {
+    let result = FileReview { category: mode.clone(), complete: data.skipped.is_empty(), skipped: data.skipped }
+    let seen: Set<FileKey> = Set.new()
+    let default_filter = mode == "files" && f.kind.is_none() && f.min_mib.is_none() &&
+                         f.max_mib.is_none() && f.older.is_none() && f.newer.is_none()
+    for item in mut data.entries {
+        if !file_matches(f, item, now, default_filter) { continue }
+        if item.linked {
+            let first = seen.insert(FileKey { device: item.device, inode: item.inode })
+            item.logical_bytes = if first { item.standalone_logical_bytes } else { 0 }
+        }
+        result.logical_bytes += item.logical_bytes
+        result.entries.push(item.clone())
+    }
+    result.entries.sort_by { a, b =>
+        if a.standalone_logical_bytes > b.standalone_logical_bytes { .Less }
+        else if a.standalone_logical_bytes < b.standalone_logical_bytes { .Greater }
+        else { std.text.cmp(a.path, b.path) }
+    }
+    result
+}
+
+priv fn modified_label(ns: i64) -> str {
+    if ns <= 0 { return "unknown" }
+    std.time.format_rfc3339(std.time.Timestamp { ns })
+}
+
+priv fn file_details(item: CatalogEntry) -> Vec<str> {
+    [item.path.clone(), "${item.kind} · ${item.source} · ${item.locality}",
+     "${readable(item.standalone_logical_bytes, false)} logical · ${readable(item.logical_bytes, false)} counted here",
+     "Modified ${modified_label(item.modified_ns)} · last use unknown", item.reason.clone(),
+     "Review only · verify ownership and backups. Recoverable space unknown."]
+}
+
+priv fn review_files(roots: Vec<str>, state: str, mode: str, filters: FileFilters, json: bool) -> u8
+    needs { CatalogInfo, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, terminal.HostSys, std.os.ExitCleanup }
+    fails { std.sys.IoError } {
+    let tty = !json && interactive()
+    let data = if tty { interactive_catalog(roots, state, mode)? } else { catalog(roots, state, mode)? }
+    if data.cancelled { return 130 }
+    let result = filtered_files(move data, filters, mode, std.sys.Clock.wall().ns)
+    let code: u8 = if result.complete { 0 } else { 2 }
+    if json { std.sys.Stdio.write_out("${std.json.encode(result)}\n")?; return code }
+    let context = "${result.entries.len()} files · ${readable(result.logical_bytes, false)} logical · ${result.skipped.len()} skipped"
+    if !tty {
+        std.sys.Stdio.write_out("$mode · review only · $context\n")?
+        for item in result.entries {
+            for line in file_details(item) { std.sys.Stdio.write_out("${visible(line)}\n")? }
+        }
+        for gap in result.skipped { std.sys.Stdio.write_out("Skipped ${visible(gap)}\n")? }
+        return code
+    }
+    let labels: Vec<Choice> = []
+    for row in result.entries {
+        let name = if (try row.path.rsplit_once("/")) is .Ok(pair) { pair.after.clone() } else { row.path.clone() }
+        labels.push(option(name, "${readable(row.standalone_logical_bytes, false)}  ·  ${row.kind}  ·  ${row.locality}"))
+    }
+    if !result.complete { labels.push(option("Coverage gaps", "Review skipped paths")) }
+    let cursor: u64 = 0
+    loop {
+        let .Some(i) = choose("$mode · review only", context, labels, cursor, .None)? else { break }
+        cursor = i
+        if i == result.entries.len() { read_panel("Coverage gaps", result.skipped)? }
+        else { read_panel(visible(labels[i].label), file_details(result.entries[i]))? }
+    }
+    code
+}

@@ -26,7 +26,7 @@ priv fn restore_check(row: Transfer, perform: bool) -> str
     let raw = bin.fstatat(src.after, std.os.AT_SYMLINK_NOFOLLOW)?
     let item = std.sys.stat_meta(raw)
     let uid = std.os.current_euid() ?? 0
-    if uid == 0 || std.sys.stat_uid(raw) != uid || std.sys.stat_uid(trash) != uid ||
+    if dataless(raw) || uid == 0 || std.sys.stat_uid(raw) != uid || std.sys.stat_uid(trash) != uid ||
        !transfer_identity(row.device, row.parent, row.bin, row.inode, observed_key(st),
                           observed_key(std.sys.stat_meta(trash)), observed_key(item), item.kind is .Dir) {
         return "Identity changed"

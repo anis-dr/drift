@@ -1,7 +1,7 @@
 namespace drift
 
 priv fn refresh(root: str, state: str, file: str, options: Discovery, mut totals: RootTotals) -> Journal
-    needs { BundleInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    needs { CatalogInfo, BundleInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let previous = inventory_read(file, root)?
     let result = discover(root, std.sys.Fs.stat(state)?.file_id(), load_detectors(options.detectors ?? "")?, mut totals, WalkProgress {}, std.sys.Clock.wall())?
     if options.docker {
@@ -16,7 +16,7 @@ priv fn refresh(root: str, state: str, file: str, options: Discovery, mut totals
 }
 
 priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u8
-    needs { SearchText, BundleInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, MacTrash }
+    needs { CatalogInfo, SearchText, BundleInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, MacTrash }
     fails { std.sys.IoError } {
     let file = std.path.join(state, "storage-${std.hash.fnv1a(root)}.json")
     // An explicit monitor request never depends on the manual journal.

@@ -49,8 +49,7 @@ priv fn review_file(path: str, name: str) -> Option<Rule> {
     if lower.ends_with(".log") && "/$path/".contains("/Library/Logs/") {
         return .Some(rule("Application log", .Log, REVIEW, "Log under Library/Logs", "Check rotation and diagnostic retention."))
     }
-    if (lower.ends_with(".dmg") || lower.ends_with(".pkg") || lower.ends_with(".iso")) &&
-       "/$path/".contains("/Downloads/") { return .Some(file_rule(name)) }
+    if catalog_kind(std.path.extension(lower) ?? "") == "installer" { return .Some(file_rule(name)) }
     .None
 }
 

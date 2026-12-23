@@ -1,0 +1,144 @@
+namespace drift
+
+// One stored empty member, with independently chosen central and local
+// names so the scanner must verify the local header as well.
+priv fn catalog_archive(local: str, member: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.zeroed(30)
+    b.put_u32_le(0, 0x04034b50)
+    b.put_u16_le(4, 20)
+    b.put_u16_le(26, local.len().to_u16())
+    b.push_str(local)
+    let start = b.len()
+    b.resize(start + 46, 0)
+    b.put_u32_le(start, 0x02014b50)
+    b.put_u16_le(start + 4, 20)
+    b.put_u16_le(start + 6, 20)
+    b.put_u16_le(start + 28, member.len().to_u16())
+    b.push_str(member)
+    let end = b.len()
+    b.resize(end + 22, 0)
+    b.put_u32_le(end, 0x06054b50)
+    b.put_u16_le(end + 8, 1)
+    b.put_u16_le(end + 10, 1)
+    b.put_u32_le(end + 12, (end - start).to_u32())
+    b.put_u32_le(end + 16, start.to_u32())
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "catalog installer ZIPs require local directory evidence and never inspect cloud ZIPs" {
+    provide { std.sys.Host, std.os.Libc, CatalogInfo } {
+        let temp = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move temp) ?? () }
+        let root = temp.path()
+        let state = "$root/state"
+        let bundle = "App.app/Contents/MacOS/App"
+        std.sys.Fs.make_dir_all("$root/Library/CloudStorage/GoogleDrive-fixture")?
+        let commented = catalog_archive(bundle, bundle)
+        commented.put_u16_le(commented.len() - 2, 2)
+        commented.push(65)
+        commented.push(66)
+        std.sys.Fs.write("$root/another.ZIP", commented)?
+        let over_limit = catalog_archive(bundle, bundle)
+        over_limit.put_u16_le(over_limit.len() - 14, 4097)
+        over_limit.put_u16_le(over_limit.len() - 12, 4097)
+        std.sys.Fs.write("$root/over-limit.zip", over_limit)?
+        std.sys.Fs.write("$root/setup.zip", catalog_archive("notes.txt", "notes.txt"))?
+        std.sys.Fs.write("$root/download.zip", catalog_archive("pkg/A.PKG", "pkg/A.PKG"))?
+        std.sys.Fs.write("$root/mismatch.zip", catalog_archive("A.txt", "B.pkg"))?
+        std.sys.Fs.write("$root/unsafe.zip", catalog_archive("../A.pkg", "../A.pkg"))?
+        std.sys.Fs.write("$root/Library/CloudStorage/GoogleDrive-fixture/a.zip", catalog_archive(bundle, bundle))?
+        for ext in ["DMG", "pkg", "MPKG", "ISO", "xip"] { std.sys.write_text("$root/a.$ext", "x")? }
+        let installers = catalog([root.clone()], state, "installers")?
+        assert installers.skipped.len() == 3
+        assert installers.entries.len() == 7
+        for item in installers.entries {
+            assert item.kind == "installer" && item.locality == "local"
+            assert !item.path.ends_with("/setup.zip") && !item.path.ends_with("/unsafe.zip")
+        }
+        let all = catalog([root.clone()], state, "downloads")?
+        assert all.entries.len() == 12 && all.skipped.is_empty()
+        let media = catalog([root.clone()], state, "media")?
+        assert media.entries.len() == 1
+        assert media.entries[0].source == "Google Drive" && media.entries[0].locality == "unknown"
+    }
+}
+
+test "catalog roots and links are isolated and cancellation is explicit" {
+    provide { std.sys.Host, std.os.Libc, CatalogInfo } {
+        let temp = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move temp) ?? () }
+        let root = temp.path()
+        let state = "$root/state"
+        std.sys.Fs.make_dir_all("$state/deeper")?
+        std.sys.Fs.make_dir_all("$root/Desktop/nested")?
+        std.sys.write_text("$state/deeper/secret", "private")?
+        std.sys.write_text("$root/A", "hello")?
+        std.os.link("$root/A", "$root/Desktop/B.dmg")?
+        std.sys.Fs.symlink("$root/Desktop", "$root/link")?
+        std.sys.Fs.symlink("$root/A", "$root/filelink")?
+        let result = catalog([root.clone(), "$root/Desktop", "$root/missing"], state, "files")?
+        assert result.entries.len() == 2 && result.skipped.len() == 1
+        assert result.entries[0].logical_bytes == 5 && result.entries[1].logical_bytes == 0
+        assert result.entries[1].linked && result.entries[1].standalone_logical_bytes == 5
+        assert result.entries[1].source == "Desktop" && result.entries[1].path.starts_with("/")
+        let installers = catalog([root.clone()], state, "installers")?
+        assert installers.entries.len() == 1 && installers.entries[0].logical_bytes == 5
+        assert (try catalog(["$root/link/nested"], state, "files")) is .Err(_)
+        assert (try catalog(["$root/link/"], state, "files")) is .Err(_)
+        assert (try catalog(["$state/deeper"], state, "files")) is .Err(_)
+        let progress = WalkProgress { enabled: true }
+        progress.cancelled.store(true, .Relaxed)
+        let stopped = measured_catalog([root.clone()], state, "files", progress)?
+        assert stopped.cancelled && stopped.entries.is_empty()
+    }
+}
+
+test "catalog metadata distinguishes personal media, cloud uncertainty and cache locations" {
+    let raw = std.sys.zero_stat()
+    assert !dataless(raw)
+    raw.words[14] = 0x4000000000000000
+    assert dataless(raw)
+    assert cloud_path("Dropbox (Personal)/a")
+    assert cloud_path("/home/Library/Mobile Documents/com~apple~CloudDocs/file")
+    assert cloud_path("/home/Library/CloudStorage/custom-provider/file")
+    assert !cloud_path("/home/DropboxNotes/file")
+    assert catalog_locality(true, false) == "dataless" && catalog_locality(false, true) == "unknown"
+    assert catalog_locality(false, false) == "local"
+    assert catalog_kind("cr3") == "raw" && catalog_kind("heic") == "photo"
+    assert catalog_kind("pdf") == "document" && catalog_kind("wav") == "audio"
+    assert catalog_match("media", "/a.photoslibrary/db", "", false) is .Some(a) && a.kind == "photo-library"
+    assert catalog_match("media", "/mobilesync/backup/db", "", false) is .Some(b) && b.kind == "device-backup"
+    assert catalog_match("media", "/backups.backupdb/db", "", false) is .Some(c) && c.kind == "snapshot-backup"
+    assert catalog_match("media", "/exports/v.mov", "mov", false) is .Some(d) && d.reason.contains("export")
+    assert junk_match("/library/caches/com.apple.safari/data", "file", "/library/caches/com.apple.safari/data") is .Some(e) && e.kind == "browser-cache"
+    assert junk_match("/slack/cache/a", "file", "/slack/cache/a") is .Some(f) && f.kind == "communication-cache"
+    assert junk_match("/library/caches/art/part", "file", "/library/caches/art/part") is .Some(g) && g.kind == "app-cache"
+    assert junk_match("/library/logs/log", "file", "/library/logs/log") is .Some(h) && h.kind == "log"
+    assert junk_match("/tmp/a", "file", "/tmp/a") is .Some(i) && i.kind == "temporary"
+    assert junk_match("/diagnosticreports/item", "file", "/diagnosticreports/item") is .Some(j) && j.kind == "crash"
+    assert junk_match("/slack/attachments/family.jpg", "photo", "/slack/attachments/family.jpg").is_none()
+}
+
+test "catalog packages count members once and nested cache roots keep their context" {
+    provide { std.sys.Host, std.os.Libc, CatalogInfo } {
+        let temp = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move temp) ?? () }
+        let root = temp.path()
+        let state = "$root/state"
+        let cache = "$root/Library/Caches/com.apple.Safari"
+        let bundle = "$cache/Install.MPKG"
+        std.sys.Fs.make_dir_all("$bundle/Contents")?
+        std.sys.write_text("$bundle/Contents/a.pkg", "1234")?
+        std.os.link("$bundle/Contents/a.pkg", "$bundle/Contents/b.pkg")?
+        std.sys.write_text("$bundle/c.zip", "567")?
+        std.sys.write_text("$cache/other.iso", "8")?
+        let result = catalog([root.clone()], state, "installers")?
+        assert result.entries.len() == 2 && result.skipped.is_empty()
+        assert result.entries[0].path.ends_with("/Install.MPKG")
+        assert result.entries[0].standalone_logical_bytes == 7 && result.entries[0].logical_bytes == 7
+        assert result.entries[1].logical_bytes == 1
+        let junk = catalog([cache.clone()], state, "junk")?
+        assert junk.entries.len() == 4
+        for item in junk.entries { assert item.kind == "browser-cache" }
+    }
+}

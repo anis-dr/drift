@@ -1,0 +1,31 @@
+namespace drift
+
+priv fn interactive_catalog(roots: Vec<str>, state: str, mode: str) -> Catalog
+    needs { CatalogInfo, std.sys.Fs, std.os.Libc, std.sys.Env, std.tasks.Tasks, terminal.HostSys, std.os.ExitCleanup }
+    fails { std.sys.IoError } {
+    let result = Catalog {}
+    let progress = WalkProgress { enabled: true }
+    with_terminal() { mut host, mut out =>
+        scope {
+            let worker = fork {
+                defer { progress.done.store(true, .Release) }
+                measured_catalog(roots, state, mode, progress)?
+            }
+            let error: Option<std.sys.IoError> = .None
+            while !progress.done.load(.Acquire) {
+                scanning(mut out, mode, progress.visited.load(.Relaxed))
+                present(mut host, mut out) catch { e => { error = .Some(e); progress.cancelled.store(true, .Relaxed); break } }
+                let input = keys(mut host, mut out, host.now() + 60000000)
+                if input.contains('q') || input.contains(27) || input.contains(CANCEL_KEY) {
+                    progress.cancelled.store(true, .Relaxed)
+                    break
+                }
+            }
+            let scanned = std.tasks.Task.join(move worker)
+            if error is .Some(e) { fail e.clone() }
+            result = match move scanned { .Ok(value) => value, .Err(e) => fail e }
+            result.cancelled = progress.cancelled.load(.Relaxed)
+        }
+    }?
+    result
+}

@@ -39,7 +39,7 @@ priv struct Inventory {
 
 
 priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detector>, mut totals: RootTotals, progress: WalkProgress, at: std.time.Timestamp) -> Inventory
-    needs { BundleInfo, std.os.Libc } fails { std.sys.IoError } {
+    needs { CatalogInfo, BundleInfo, std.os.Libc } fails { std.sys.IoError } {
     let walk = Walk { strict: false, one_volume: true, exclude: state, output: Collector { mode: .Inventory, detectors: detectors.clone() } }
     walk.account.track_set = totals.combine
     provide { InventoryFiles } { measured_walk(root, mut walk, progress)? }

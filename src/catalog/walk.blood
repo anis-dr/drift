@@ -1,0 +1,212 @@
+namespace drift
+
+priv shareable extern service CatalogInfo {
+    fn policy(value: i32) -> i32 = "drift_catalog_policy"
+    fn root(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "drift_catalog_root"
+    fn zip(fd: i32, name: std.ffi.CStr, dev: u64, inode: u64, size: u64) -> i32 = "drift_catalog_zip"
+}
+
+@derive(std.Json)
+priv struct CatalogEntry {
+    path: str
+    kind: str
+    source: str
+    reason: str
+    logical_bytes: i64
+    standalone_logical_bytes: i64
+    modified_ns: i64
+    locality: str
+    linked: bool
+    device: u64
+    inode: u64
+}
+
+@derive(std.Json)
+priv struct Catalog {
+    entries: Vec<CatalogEntry> = []
+    skipped: Vec<str> = []
+    cancelled: bool = false
+}
+
+priv struct CatalogWalk {
+    mode: str
+    exclude: Option<std.sys.FileId>
+    directories: Set<FileKey> = Set.new()
+    account: Accounting = Accounting { links: Set.new() }
+    result: Catalog = Catalog {}
+    bundle: Option<u64> = .None
+    members: Accounting = Accounting { links: Set.new() }
+}
+
+priv fn catalog_zip(fd: i32, name: str, meta: std.sys.Stat, locality: str) -> i32
+    needs { CatalogInfo }
+    requires meta.kind is .File
+    ensures { value => value <= 0 || locality == "local" } {
+    if locality != "local" { return -1 }
+    provide { std.mem.Arena } {
+        let member = std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => return -1 }
+        CatalogInfo.zip(fd, member, meta.dev, meta.inode, meta.len)
+    }
+}
+
+// Retain only matching files. Charge the first matching link, even when
+// an unrelated name for that inode appeared earlier outside this view.
+priv fn catalog_file(mut walk: CatalogWalk, dir: std.os.DirFd, path: str, name: str,
+                     raw: std.sys.CStat, meta: std.sys.Stat, root: str)
+    needs { CatalogInfo, std.os.Libc } fails { std.sys.IoError } {
+    if walk.bundle is .Some(index) {
+        let total = charge(mut walk.account, raw, meta, path)?
+        let alone = charge(mut walk.members, raw, meta, path)?
+        walk.result.entries[index].logical_bytes += total.logical
+        walk.result.entries[index].standalone_logical_bytes += alone.logical
+        if dataless(raw) || cloud_path(path) { walk.result.entries[index].locality = "unknown" }
+        return
+    }
+    let ext = std.text.ascii_lower_str(std.path.extension(name) ?? "")
+    if walk.mode == "installers" && ext != "zip" && catalog_kind(ext) != "installer" { return }
+    let lower = std.text.ascii_lower_str(path)
+    let provider = cloud_source(lower)
+    let locality = catalog_locality(dataless(raw), !provider.is_empty())
+    let hit = if walk.mode == "installers" && ext == "zip" {
+        let verdict = catalog_zip(dir.raw_fd(), name, meta, locality)
+        if verdict < 0 {
+            let why = if locality == "local" { "ZIP unreadable or outside inspection limits" }
+                      else { "ZIP locality unconfirmed" }
+            walk.result.skipped.push("$path ($why)")
+        }
+        if verdict != 1 { return }
+        CatalogMatch { kind: "installer", reason: "ZIP directory lists an installer or application bundle" }
+    } else {
+        // An enclosing temporary directory does not make every file in a
+        // selected home or external drive temporary.
+        let match_result = if walk.mode == "junk" {
+            let base = std.path.parent(root) ?? ""
+            let context = lower[base.len()..lower.len()].clone()
+            junk_match(lower, catalog_kind(ext), context)
+        } else { catalog_match(walk.mode, lower, ext, locality != "local") }
+        let .Some(found) = match_result else { return }
+        found
+    }
+    let size = charge(mut walk.account, raw, meta, path)?
+    walk.result.entries.push(CatalogEntry {
+        path: path.clone(), kind: hit.kind, source: catalog_source(path, lower, provider), reason: hit.reason
+        logical_bytes: size.logical, standalone_logical_bytes: meta.len.to_i64(), modified_ns: meta.modified.ns
+        locality, linked: size.linked, device: meta.dev, inode: meta.inode
+    })
+}
+
+priv fn catalog_gap(mut walk: CatalogWalk, path: str, e: std.os.Errno) {
+    walk.result.skipped.push("$path (${std.text.show(std.sys.io_of(e.code, path).kind)})")
+}
+
+priv fn catalog_dir(mut walk: CatalogWalk, dir: std.os.DirFd, root: str, path: str,
+                    expected: std.sys.Stat, progress: WalkProgress)
+    needs { CatalogInfo, std.os.Libc } fails { std.sys.IoError } {
+    let raw_dir = dir.borrow().fstat() catch { e => { catalog_gap(mut walk, path, e); return } }
+    let meta = std.sys.stat_meta(raw_dir)
+    if expected.file_id() != meta.file_id() || dataless(raw_dir) {
+        walk.result.skipped.push("$path (changed or dataless directory)")
+        return
+    }
+    if walk.exclude.is_some() && meta.file_id() == walk.exclude { return }
+    if !walk.directories.insert(FileKey { device: meta.dev, inode: meta.inode }) { return }
+    // Legacy package directories are a single installer. Their internal
+    // archives need no inspection. Other views still expose individual files.
+    let bundle = walk.mode == "installers" && walk.bundle.is_none() &&
+                 package_directory(std.text.ascii_lower_str(path))
+    let before = walk.result.skipped.len()
+    if bundle {
+        let lower = std.text.ascii_lower_str(path)
+        let provider = cloud_source(lower)
+        walk.bundle = .Some(walk.result.entries.len())
+        walk.result.entries.push(CatalogEntry {
+            path: path.clone(), kind: "installer", source: catalog_source(path, lower, provider)
+            reason: "Installer package directory", logical_bytes: 0, standalone_logical_bytes: 0
+            modified_ns: meta.modified.ns, locality: catalog_locality(false, !provider.is_empty())
+            linked: false, device: meta.dev, inode: meta.inode
+        })
+    }
+    defer {
+        if bundle {
+            if walk.bundle is .Some(index) && (walk.result.skipped.len() != before || walk.result.cancelled) {
+                walk.result.entries[index].locality = "unknown"
+            }
+            walk.bundle = .None
+            walk.members = Accounting { links: Set.new() }
+        }
+    }
+    let items = dir.list_dir() catch { e => { catalog_gap(mut walk, path, e); return } }
+    items.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for item in items {
+        if progress.enabled {
+            if progress.cancelled.load(.Relaxed) { walk.result.cancelled = true; return }
+            let _ = progress.visited.fetch_add(1, .Relaxed)
+        }
+        let next = std.path.join(path, item.name)
+        let raw = dir.fstatat(item.name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => {
+            catalog_gap(mut walk, next, e)
+            continue
+        } }
+        let st = std.sys.stat_meta(raw)
+        if st.kind is .File {
+            catalog_file(mut walk, dir, next, item.name, raw, st, root)?
+        } else if st.kind is .Dir {
+            if walk.exclude.is_some() && st.file_id() == walk.exclude { continue }
+            if dataless(raw) || st.dev != meta.dev {
+                let why = if dataless(raw) { "dataless directory" } else { "mount boundary" }
+                walk.result.skipped.push("$next ($why)")
+                continue
+            }
+            let child = dir.open_dir_at_nofollow(item.name) catch { e => {
+                catalog_gap(mut walk, next, e)
+                continue
+            } }
+            defer std.os.DirFd.close_quiet(move child)
+            catalog_dir(mut walk, child, root, next, st, progress)?
+        }
+    }
+}
+
+priv fn catalog_root(mut walk: CatalogWalk, input: str, state: str, progress: WalkProgress)
+    needs { std.sys.Fs, CatalogInfo, std.os.Libc } fails { std.sys.IoError } {
+    // macOS spells temporary roots with these system aliases. Expand only
+    // the fixed prefix, then require the kernel to reject every symlink.
+    let path = if input.starts_with("/tmp/") || input.starts_with("/var/") ||
+                  input.starts_with("/etc/") { "/private$input" } else { input.clone() }
+    let fd = provide { std.mem.Arena } {
+        let arg = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail std.sys.io(.Invalid, input) }
+        CatalogInfo.root(arg) catch { e => fail std.sys.io_of(e.code, input) }
+    }
+    let dir = std.os.DirFd.from_raw(fd)
+    defer std.os.DirFd.close_quiet(move dir)
+    let root = std.sys.Fs.resolve(path)?
+    if walk.exclude.is_some() && contains_state(state, root)? { fail std.sys.io(.Invalid, root) }
+    catalog_dir(mut walk, dir, root, root, std.sys.Fs.lstat(root)?, progress)?
+}
+
+priv fn measured_catalog(roots: Vec<str>, state: str, mode: str, progress: WalkProgress) -> Catalog
+    needs { std.sys.Fs, CatalogInfo, std.os.Libc } fails { std.sys.IoError } {
+    if roots.is_empty() || !(mode == "installers" || mode == "files" || mode == "media" ||
+                             mode == "downloads" || mode == "junk") { fail std.sys.io(.Invalid, mode) }
+    // IOPOL_MATERIALIZE_DATALESS_FILES_OFF. No task switches in this scope.
+    let prior = CatalogInfo.policy(1)
+    if prior < 0 { fail std.sys.io(.Invalid, "Cannot prevent cloud downloads") }
+    defer { let _ = CatalogInfo.policy(prior) }
+    let resolved = std.sys.Fs.resolve(state)?
+    let exclude: Option<std.sys.FileId> = if std.sys.Fs.exists(resolved)? { std.sys.Fs.stat(resolved)?.file_id() } else { .None }
+    let walk = CatalogWalk { mode: mode.clone(), exclude }
+    for input in roots {
+        if progress.enabled && progress.cancelled.load(.Relaxed) { walk.result.cancelled = true; break }
+        catalog_root(mut walk, input, resolved, progress) catch { e => {
+            if roots.len() == 1 { fail e }
+            walk.result.skipped.push("$input (${std.text.show(e.kind)})")
+        } }
+    }
+    if progress.enabled && progress.cancelled.load(.Relaxed) { walk.result.cancelled = true }
+    walk.result
+}
+
+priv fn catalog(roots: Vec<str>, state: str, mode: str) -> Catalog
+    needs { std.sys.Fs, CatalogInfo, std.os.Libc } fails { std.sys.IoError } {
+    measured_catalog(roots, state, mode, WalkProgress {})?
+}

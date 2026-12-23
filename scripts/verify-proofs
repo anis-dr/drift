@@ -10,6 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "drift.exhaustive quiet group selection and cloud refusals",
     "drift.exhaustive detector conflicts restrict and never authorize cleanup",
     "drift.exhaustive locations preserve mounts and collapse aliases and children",
     "drift.exhaustive accounting agrees across orders filters and marks",

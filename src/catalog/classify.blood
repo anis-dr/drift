@@ -1,0 +1,133 @@
+namespace drift
+
+// Darwin SF_DATALESS. Checking the flag is independent of the provider
+// name because a placeholder can be outside any conventional sync root.
+priv fn dataless(raw: std.sys.CStat) -> bool {
+    (std.sys.stat_flags(raw) & 0x40000000u32) != 0
+}
+
+priv fn cloud_source(lower: str) -> str {
+    for component in lower.split("/") {
+        if component == "mobile documents" || component == "icloud drive" ||
+           component == "com~apple~clouddocs" || component == "icloud" ||
+           component.ends_with(".icloud") { return "iCloud" }
+        if component == "dropbox" || component.starts_with("dropbox (") ||
+           component.starts_with("dropbox-") || component.starts_with("dropbox - ") { return "Dropbox" }
+        if component == "google drive" || component == "googledrive" ||
+           component.starts_with("googledrive-") || component.starts_with("google drive - ") || component.starts_with("google drive (") {
+            return "Google Drive"
+        }
+        if component == "onedrive" || component.starts_with("onedrive-") ||
+           component.starts_with("onedrive - ") { return "OneDrive" }
+    }
+    if "/$lower/".contains("/cloudstorage/") { return "Cloud Storage" }
+    ""
+}
+
+priv fn cloud_path(path: str) -> bool {
+    !cloud_source(std.text.ascii_lower_str(path)).is_empty()
+}
+
+priv fn catalog_locality(placeholder: bool, cloud: bool) -> str
+    ensures { value => (value == "local") == (!placeholder && !cloud) } {
+    if placeholder { "dataless" } else if cloud { "unknown" } else { "local" }
+}
+
+priv fn catalog_source(path: str, lower: str, provider: str) -> str {
+    if !provider.is_empty() { return provider.clone() }
+    if lower.contains("/homebrew/") { return "Homebrew cache" }
+    if lower.contains("/mail/") || lower.contains("/mail downloads/") { return "Mail" }
+    if lower.contains("/messages/") { return "Messages" }
+    if lower.contains("whatsapp") { return "WhatsApp" }
+    if lower.contains("telegram") { return "Telegram" }
+    if lower.contains("slack") { return "Slack" }
+    if lower.contains("discord") { return "Discord" }
+    if lower.contains("/downloads/") { return "Downloads" }
+    if lower.contains("/desktop/") { return "Desktop" }
+    if lower.contains("/mobilesync/backup/") { return "MobileSync" }
+    if lower.contains("/backups.backupdb/") || lower.contains("/.timemachine/") { return "Time Machine" }
+    std.path.parent(path) ?? "/"
+}
+
+priv fn catalog_kind(ext: str) -> str {
+    match ext {
+        "dmg" | "pkg" | "mpkg" | "iso" | "xip" => "installer",
+        "zip" | "tar" | "gz" | "xz" | "bz2" | "tgz" | "7z" | "rar" | "zst" => "archive",
+        "jpg" | "jpeg" | "heic" | "heif" | "png" | "gif" | "webp" | "avif" | "tif" | "tiff" | "bmp" => "photo",
+        "raw" | "dng" | "cr2" | "cr3" | "nef" | "arw" | "raf" | "orf" | "rw2" | "pef" | "srw" => "raw",
+        "mov" | "mp4" | "m4v" | "avi" | "mkv" | "webm" | "mpeg" | "mpg" | "mts" | "mxf" => "video",
+        "mp3" | "wav" | "m4a" | "m4b" | "aac" | "flac" | "aiff" | "aif" | "caf" | "ogg" | "opus" => "audio",
+        "pdf" | "doc" | "docx" | "pages" | "key" | "numbers" | "xls" | "xlsx" | "ppt" | "pptx" |
+        "txt" | "rtf" | "md" | "odt" | "csv" | "epub" => "document",
+        "log" => "log",
+        "crash" | "ips" | "hang" | "spin" => "crash",
+        "tmp" | "temp" => "temporary",
+        _ => "file",
+    }
+}
+
+priv struct CatalogMatch {
+    kind: str
+    reason: str
+}
+
+priv fn package_directory(lower: str) -> bool {
+    lower.ends_with(".pkg") || lower.ends_with(".mpkg")
+}
+
+priv fn junk_match(lower: str, kind: str, context: str) -> Option<CatalogMatch> {
+    if kind == "crash" || lower.contains("/diagnosticreports/") || lower.contains("/crashreporter/") {
+        return .Some(CatalogMatch { kind: "crash", reason: "Crash or diagnostic report" })
+    }
+    if kind == "log" || lower.contains("/library/logs/") || lower.contains("/var/log/") {
+        return .Some(CatalogMatch { kind: "log", reason: "Log file or log directory" })
+    }
+    if lower.contains("/caches/") || lower.contains("/cache/") || lower.contains("/.cache/") ||
+       lower.contains("/code cache/") || lower.contains("/gpucache/") || lower.contains("/cache2/") {
+        if lower.contains("safari") || lower.contains("chrome") || lower.contains("firefox") ||
+           lower.contains("chromium") || lower.contains("brave") || lower.contains("microsoft edge") ||
+           lower.contains("edgemac") || lower.contains("company.arc") {
+            return .Some(CatalogMatch { kind: "browser-cache", reason: "Browser cache directory" })
+        }
+        if lower.contains("slack") || lower.contains("discord") || lower.contains("telegram") ||
+           lower.contains("whatsapp") || lower.contains("messages") || lower.contains("msteams") ||
+           lower.contains("zoom.us") || lower.contains("wechat") || lower.contains("apple.mail") {
+            return .Some(CatalogMatch { kind: "communication-cache", reason: "Messaging or mail cache directory" })
+        }
+        return .Some(CatalogMatch { kind: "app-cache", reason: "Application cache directory" })
+    }
+    if kind == "temporary" || context.contains("/tmp/") || context.contains("/temp/") ||
+       lower.contains("/temporaryitems/") {
+        return .Some(CatalogMatch { kind: "temporary", reason: "Temporary filename or folder" })
+    }
+    .None
+}
+
+priv fn catalog_match(mode: str, lower: str, ext: str, cloud: bool) -> Option<CatalogMatch> {
+    let kind = catalog_kind(ext)
+    if mode == "installers" && kind != "installer" { return .None }
+    if mode == "media" || mode == "files" || mode == "downloads" {
+        if lower.contains("/mobilesync/backup/") {
+            return .Some(CatalogMatch { kind: "device-backup", reason: "MobileSync device backup" })
+        }
+        if lower.contains("/backups.backupdb/") || lower.contains("/.timemachine/") ||
+           lower.contains("/.snapshots/") || lower.contains(".backup/") || lower.contains(".sparsebundle/") {
+            return .Some(CatalogMatch { kind: "snapshot-backup", reason: "Visible backup or snapshot tree" })
+        }
+        if lower.contains(".photoslibrary/") || lower.contains(".photolibrary/") || lower.contains(".aplibrary/") {
+            return .Some(CatalogMatch { kind: "photo-library", reason: "Managed photo library member" })
+        }
+    }
+    if mode == "media" && !(kind == "photo" || kind == "raw" || kind == "video" ||
+                            kind == "audio" || kind == "document") {
+        if cloud { return .Some(CatalogMatch { kind: "cloud", reason: "Cloud provider or placeholder metadata" }) }
+        return .None
+    }
+    let reason = if kind == "installer" { "Installer or disk image extension (.$ext)" }
+                 else if kind == "video" && lower.contains("/exports/") { "Video export (.$ext)" }
+                 else if kind == "audio" && (lower.contains("/recordings/") || lower.contains("/voice memos/")) {
+                     "Audio recording (.$ext)"
+                 } else if kind == "file" { "Regular file" }
+                 else { "$kind extension (.$ext)" }
+    .Some(CatalogMatch { kind, reason })
+}

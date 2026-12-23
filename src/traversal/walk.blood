@@ -67,7 +67,7 @@ priv fn gap(mut walk: Walk, path: str, error: std.os.Errno) fails { std.sys.IoEr
 // uniquely charged file lengths and the coverage of each completed subtree.
 priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
                  parent: Scope, mut walk: Walk, progress: WalkProgress) -> Aggregate
-    needs { FileVisitor, std.os.Libc } fails { std.sys.IoError } {
+    needs { CatalogInfo, FileVisitor, std.os.Libc } fails { std.sys.IoError } {
     let prior = walk.skipped.len()
     let entries = dir.list_dir() catch { e => {
         gap(mut walk, path, e)?
@@ -86,6 +86,12 @@ priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
             continue
         } }
         let st = std.sys.stat_meta(raw)
+        if dataless(raw) {
+            if walk.strict { fail std.sys.io(.Invalid, entry.name) }
+            walk.skipped.push("${std.path.join(path, entry.name)} (online only)")
+            unavailable(walk.output, mut result, path, entry.name)
+            continue
+        }
         if walk.one_volume && st.dev != meta.dev {
             walk.skipped.push("${std.path.join(path, entry.name)} (mount boundary)")
             if st.kind is .Dir { unavailable(walk.output, mut result, path, entry.name) }
@@ -112,11 +118,14 @@ priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
     leave(mut walk.output, folder, path, name, meta, move result, prior == walk.skipped.len())
 }
 
-priv fn traverse(root: str, mut walk: Walk) needs { FileVisitor, std.os.Libc } fails { std.sys.IoError } {
+priv fn traverse(root: str, mut walk: Walk) needs { CatalogInfo, FileVisitor, std.os.Libc } fails { std.sys.IoError } {
     measured_walk(root, mut walk, WalkProgress {})?
 }
 
-priv fn measured_walk(root: str, mut walk: Walk, progress: WalkProgress) needs { FileVisitor, std.os.Libc } fails { std.sys.IoError } {
+priv fn measured_walk(root: str, mut walk: Walk, progress: WalkProgress) needs { CatalogInfo, FileVisitor, std.os.Libc } fails { std.sys.IoError } {
+    let prior = CatalogInfo.policy(1)
+    if prior < 0 { fail std.sys.io(.Invalid, "Cannot prevent cloud materialization") }
+    defer { let _ = CatalogInfo.policy(prior) }
     let dir = std.os.DirFd.open_dir_nofollow(root) catch { e => fail std.sys.io_of(e.code, root) }
     defer std.os.DirFd.close_quiet(move dir)
     let meta = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }

@@ -1,7 +1,7 @@
 namespace drift
 
 priv fn run(options: Invocation) -> u8
-    needs { SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
+    needs { CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
     fails { std.sys.IoError } {
     let command = options.action
     match command {
@@ -40,8 +40,18 @@ priv fn run(options: Invocation) -> u8
         return overview(root_arg, state, output.json, default_root)?
     }
     if command is .Usage { logical, output, cache, .. } { return usage(root_arg, logical, output.json, cache, state, false)? }
-    if command is .Downloads { output } {
+    if command is .Installers { output } {
+        return review_files(active_roots(root_arg, default_root)?, state, "installers", all_files(), output.json)?
+    }
+    if command is .Junk { output } {
+        return review_files(active_roots(root_arg, default_root)?, state, "junk", all_files(), output.json)?
+    }
+    if command is .Files { filters, output } {
+        return review_files(active_roots(root_arg, default_root)?, state, "files", filters, output.json)?
+    }
+    if command is .Downloads { output, all } {
         if default_root { root_arg = std.path.join(root_arg, "Downloads") }
+        if all { return review_files([root_arg.clone()], state, "downloads", all_files(), output.json)? }
         return usage(root_arg, false, output.json, live, state, true)?
     }
     if command is .Status { record, output } { return capacity_status(root_arg, state, record, output.json)? }
@@ -112,7 +122,7 @@ priv fn run(options: Invocation) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, MacTrash, Darwin } {
+    provide { CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, MacTrash, Darwin } {
         let invocation = read_command() catch { usage => {
             // Exit 2 is reserved for a partial scan.
             return if cli.report(move usage) == 0 { 0 } else { 1 }

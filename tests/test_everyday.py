@@ -90,3 +90,30 @@ class Everyday(unittest.TestCase):
         view(b"q", until="Explore")
         self.assertTrue(list(self.state.glob("storage-*.json")))
         view(b"q")
+    def test_installer_scope_and_caches(self):
+        import zipfile
+        self.env["DRIFT_ROOT"] = str(self.root)
+        for path in ["Downloads/a.dmg", "Desktop/b.pkg", "Library/Caches/Homebrew/c.iso",
+                     "Library/Mail Downloads/d.mpkg", "Telegram/e.xip", "Library/CloudStorage/Dropbox/f.dmg",
+                     "Library/Caches/Chrome/cache", "Library/Caches/Slack/obj", "Library/Logs/sample.log",
+                     "Library/Logs/DiagnosticReports/new.ips", "temporary.tmp"]:
+            dest = self.root / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"abc")
+        for name, member in [("installer.zip", "Example.app/Contents/Info.plist"), ("ordinary.zip", "note.txt")]:
+            with zipfile.ZipFile(self.root / name, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr(member, b"fixture")
+        data = json.loads(self.cli("installers", "--json"))
+        self.assertTrue(data["review_only"])
+        self.assertEqual(len(data["entries"]), 7)
+        self.assertEqual({e["source"] for e in data["entries"] if not e["path"].endswith("zip")},
+                         {"Downloads", "Desktop", "Homebrew cache", "Mail", "Telegram", "Dropbox"})
+        self.assertEqual(next(e for e in data["entries"] if e["source"] == "Dropbox")["locality"], "unknown")
+        self.assertTrue({"browser-cache", "communication-cache", "log", "crash", "temporary"} <=
+                        {e["kind"] for e in json.loads(self.cli("junk", "--json"))["entries"]})
+        view = Terminal(self, self.env, BINARY, "installers")
+        view(until="installer.zip")
+        view(b"\r", until="Recoverable space unknown")
+        view(b"\r", until="installer.zip")
+        view(b"q")
+        self.assertFalse(self.state.exists())
