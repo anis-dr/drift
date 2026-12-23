@@ -1,4 +1,22 @@
-# Drift 1.8 verification
+# Drift 2.6 verification
+
+## Milestone checklist
+
+| Version | Implemented | Evidence |
+| --- | --- | --- |
+| 1.9 | Separate detectors and policy, saved locations, combined accounting | [Locations](proofs/locations_tests.blood), [conflicts](proofs/isolation_tests.blood) |
+| 2.0 | Guided start, general scans, cleanup guide, Settings, Undo | [Terminal and CLI fixtures](tests/test_everyday.py) |
+| 2.1 | Installer inspection, downloads, caches and activity-aware groups | [File coverage](tests/native/catalog_tests.blood), [review](tests/test_review.py) |
+| 2.2 | App ownership, versions and uninstall plans | [Application fixtures](tests/test_apps.py) |
+| 2.3 | Treemap, file filters and external roots | [Exploration](tests/test_everyday.py), [allocation](tests/test_clones.py) |
+| 2.4 | Opt-in verified duplicate review | [Data forks and sparse sets](tests/test_duplicates.py) |
+| 2.5 | Media, backups, cloud uncertainty and restricted contents | [Personal data](proofs/personal_tests.blood) |
+| 2.6 | Multiple monitors, growth windows and post-cleanup observations | [Monitoring](tests/test_daemon.py), [recreation and undo](tests/test_review.py) |
+
+These are implementation milestones on main. There are no release tags
+for this sequence. The coverage examples are representative. In particular,
+external mount ordering uses modeled devices, and cloud fixtures exercise
+paths and supplied placeholder evidence without contacting a live provider.
 
 ## Required proof check
 
@@ -53,7 +71,7 @@ modeled every relevant hazard. Review the model and adapter together.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-All nine suites require `.Proved` for exact graph exploration and for conformance
+The gate runs 20 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
@@ -71,14 +89,72 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Retention](proofs/retention_tests.blood) | 513 | 512 | Proved | Proved |
 | [Daemon lifecycle](proofs/daemon_tests.blood) | 7 | 63 | Proved | Proved |
 | [Forecasts](proofs/forecast_tests.blood) | 897 | 896 | Proved | Proved |
+| [Saved locations](proofs/locations_tests.blood) | 33 | 32 | Proved | Proved |
+| [Detector isolation and content restrictions](proofs/isolation_tests.blood) | 129 | 128 | Proved | Proved |
+| [Personal data and locality](proofs/personal_tests.blood) | 65 | 64 | Proved | Proved |
+| [Quiet selection and cloud paths](proofs/review_tests.blood) | 97 | 96 | Proved | Proved |
+| [Independent duplicate keeper](proofs/duplicates_tests.blood) | 2,198 | 2,197 | Proved | Proved |
+| [Locked approval inputs](proofs/authority_tests.blood) | 129 | 128 | Proved | Proved |
+| [Competing reviews](proofs/interleavings_tests.blood) | 120 | 1,560 | Proved | Proved |
+| [Cleanup observations](proofs/effects_tests.blood) | 81 | 80 | Proved | Proved |
+| [App absence evidence](proofs/leftovers_tests.blood) | 97 | 96 | Proved | Proved |
+| [Incremental index](proofs/index_tests.blood) | 148 | 2,960 | Proved | Proved |
 
-Recovery and alerts each have two graphs. The crash, mixed mute, selection
-and daemon graphs follow state transitions. The other seven graphs use
+Recovery and alerts each have two graphs. The duplicate suite also runs
+a separately named negative control. Most input tables use
 [a shared harness](proofs/cases_tests.blood) with one initial state and one
 edge per finite input or complete trace. Each terminal state includes the
 input index and observed result. Each domain has separate specification
 and production adapter functions. Graph sizes refer only to these domains.
 No claim extends to arbitrary filesystems, input sizes or OS behavior.
+
+### Scope, evidence and authorization
+
+- Two selected locations vary by order, device, inode and four path
+  relationships. The most recently selected identity replaces a stale
+  identity at the same path. A different device underneath a selected
+  location remains separately measurable. The graph assumes canonical
+  paths and supplied identities. The CLI checks live directories and
+  excludes missing or changed ones. Combined measurements also check
+  single-link file identities for firmlink overlap.
+- Isolation crosses built-in protection, two custom matches, protected
+  ancestors and descendants, placeholder state and cloud context. A
+  detector cannot grant permission. The group review graph crosses
+  activity, live eligibility, six timestamps and four path contexts.
+  The personal-data domain crosses 16 example paths with all four
+  combinations of provider and dataless flags. It checks the content
+  guard, protected ancestors and consistency with catalog locality.
+  The model assumes macOS metadata and directory observations are correct.
+- Each of three equal-content inode slots has twelve combinations of
+  link count, clone evidence and uncertainty, plus a missing observation.
+  All 2,197 inputs reach the actual review planner. The broken adapter
+  loses a keeper on the first input. Byte comparison, concurrent edits,
+  unreadable data and clone lookup depend on the filesystem tests.
+- The approval table crosses seven independent changes to evidence or
+  confirmation. The competing-review graph explores two clients reviewing
+  one artifact. Each can open, confirm or execute, or crash after intent
+  or after rename. Protection changes, replacement scans and restart can
+  intervene. The adapter uses production consent, current-review, preview
+  equality and move gates. A deliberate stale-approval bug fails after
+  four events. Only the last transfer phase is represented. The model
+  assumes the inventory lock serializes replacement scans, the batch
+  lock serializes journal writers and the protection lock serializes
+  rule edits with each move. It assumes atomic, durable journal replacement
+  and exclusive rename. It does not prove those OS primitives or exclude
+  uncooperative writers. The recovery graph below covers retained batches.
+- The observation table crosses five journal states with stable evidence,
+  complete coverage, an observed missing name and a different identity.
+  Only a confirmed move with consistent observations can imply absence
+  or recreation. Both app views call the same ownership decision over
+  32 combinations of coverage, subtree completeness, age, matches and
+  management status, and three registry results. Paths outside the
+  chosen scope and unknown app registrations remain uncertain.
+- The incremental index model compares directory accounting to a fresh
+  sum over twelve snapshots. Two direct sizes combine with an absent,
+  small, large, replaced, shared or unreadable child. Twenty actions cover
+  direct edits, child edits and lost batches followed by reconciliation.
+  A broken refresh that reuses a stale child fails in two events. This
+  models reported loss, not the completeness of real FSEvents delivery.
 
 ### Trash and undo
 
@@ -190,14 +266,26 @@ handle them. Contracts check executed paths and successful returns. They
 cannot validate external observations or establish behavior on unexecuted
 paths. Keep the independent finite models and integration tests.
 
-## Local 1.8 verification
+## Local 2.6 verification
 
-The pinned compiler passed `blood check` and reported zero lint findings.
-All 29 native tests, including the nine suites, passed in development and
-release modes. The macOS integration run passed all 72 tests. Disposable
-fixtures covered replacement of Trash during confirmation, interruption
-on either side of a restore rename, an isolated corrupt root journal and
-the logical size of a marked sparse hard link after cache reload.
+Blood 0.0.19 checked the package with zero lint findings. All 51 native
+tests passed uncached in development and release modes. The macOS suite
+covered 104 tests (102 together and two additional home-screen checks) using disposable directories, real terminals, Git repositories,
+clones, stale confirmations, interrupted moves and isolated LaunchAgents.
+The coverage includes monitoring two roots through an independent restart,
+reading a stale rule after a symlink replacement and tracking a directory
+across a coverage gap, absence, recreation and restoration.
+
+On this Apple silicon Mac, five-run medians over 12,020 files were 0.263 s
+for worktree snapshots, 0.243 s for usage JSON, 0.304 s for general inventory
+and 0.016 s for comparison with the oldest retained scan. A separate
+50,000-file run added 4,096 clones and reached the first terminal view in
+0.187 s. Its ten-second churn run produced 7,900 writes and six batches.
+The duplicate fixture used 128 sparse files of 2 GiB each. Distinct samples
+excluded all 128 before any full hash. A release build compared 2,048
+local 16 KiB files in 32 groups of 64 copies in 0.411 seconds using
+2,016 whole-file comparisons. These measurements are local checks,
+not general performance guarantees.
 
 ## Scale and retention
 

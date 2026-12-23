@@ -1,23 +1,89 @@
 # Drift
 
-Drift 1.8.0 is a native macOS terminal tool for finding what grew, which
-project or tool might account for it, and what to check before removing it.
-The usage browser ranks files and directories by **allocated
-disk blocks** by default. Worktree comparisons and discovery history track
-**logical bytes**. Recoverable disk space stays unknown.
+Drift 2.6.0 is a native macOS terminal storage manager. Start with
+`drift` to check capacity, explore a folder or investigate what grew.
+The overview reads saved summaries without starting a scan, comparing
+file contents or turning on monitoring. Use the arrow keys and Enter.
+Esc or **q** returns from a section. Piping the overview or requesting
+`drift --json` also leaves the filesystem inventory alone.
 
 ## Get started
 
-Run `drift` from any directory after installation. It opens your home
-directory in the disk usage browser. No baseline is required. Pipe the
-output to get the same plain report as `drift usage`.
+1. Open **Settings** to choose locations or leave the default of Home.
+   **Scan** measures a location and saves findings. Choose **History**
+   after a second scan to see what changed.
+2. Open **Explore** for a live folder ranking. Press **t** for the treemap,
+   **Enter** to drill down and **Backspace** to go up. Tiles compare up to
+   16 ranked entries per page. **a** switches between allocated blocks and
+   logical lengths. Scan history uses logical lengths.
+3. Choose **Clean Up** to review installers, old downloads, caches, logs,
+   large files, apps, Trash or project artifacts. Each route explains the
+   consequences and suggests a next step. Only specific project artifacts
+   support moving to Trash. No report promises recoverable space.
 
 ```bash
 drift
-drift usage .          # Current directory
-drift usage Downloads  # Downloads under the current directory
-drift --help
+drift settings --add "$HOME/Downloads"
+drift scan --json
+drift usage .
+drift files --kind video --min-mib 100 --older 90
+drift clean
 ```
+
+The first saved location replaces the Home default. Remove a location with
+`drift settings --remove DIR`. Up to 32 canonical directories can be saved.
+A parent covers nested locations on its device. A mounted volume underneath
+it needs a separate selection. Re-add a replaced directory after checking
+its identity. The overview keeps available locations usable when a drive
+is offline. An all-location CLI scan refuses unavailable selections and
+names the affected path. Override saved locations with `--root DIR` or
+`DRIFT_ROOT`. With multiple locations, choose one explicitly for storage
+and project review. Manual history defaults to the first saved location.
+Multi-root scan JSON includes independent inventories plus a combined
+logical total that counts a shared file identity once across locations.
+
+## What to review
+
+| View | Scope and limits |
+| --- | --- |
+| `drift installers` | DMG, PKG, MPKG, ISO, XIP and ZIPs with installer or app entries. Source hints include Desktop, Downloads, Homebrew, Mail, Messages, Telegram, WhatsApp, Slack, Discord and cloud folders inside selected roots. |
+| `drift downloads --all` | Recursively lists files and archives in Downloads, or the explicit root. Without the flag, lists old direct files. |
+| `drift junk` | Browser and communication caches, other app caches, logs, crashes and temporary files. Review in the owning app. |
+| `drift files` | Files at least 100 MiB or last modified 90 days ago or earlier. Explicit filters replace that default and combine by intersection. |
+| `drift apps` | Bundle versions, storage associations, possible leftovers and review-only uninstall plans. The default includes Home, /Applications and /System/Applications. Custom roots replace these defaults. |
+| `drift duplicates` | Explicit opt-in to reading local file data. The overview requests confirmation before starting this review. |
+| `drift media` | Photos, RAW, photo library members, exports, video, recordings, audio, documents, MobileSync backups and visible backup trees. |
+
+**Filters** use `--kind`, `--min-mib`, `--max-mib`, `--older DAYS` and
+`--newer DAYS`. Size means standalone logical length. Dates mean last
+modification. Unknown and future times cannot satisfy age filters.
+Cloud path recognition includes iCloud, Dropbox, Google Drive, OneDrive
+and CloudStorage. A dataless flag indicates a placeholder. Provider paths
+without that flag have unknown locality. A local label means no recognized
+cloud evidence. Custom sync locations can escape recognition. Drift requests
+macOS suppression of placeholder materialization and skips uncertain content
+reads. It does not enumerate hidden APFS snapshots or check remote copies.
+
+**Installers** reads the central directory and checks a matching local
+header in local ZIPs. It does not extract or run packages. ZIP64, encrypted
+or split archives and directories over 4,096 entries or 1 MiB can leave
+coverage gaps. Names and structure cannot verify authenticity or prove that
+software has been installed.
+
+**Duplicates** groups equal lengths, samples data, hashes survivors and
+compares every byte against a group reference. It rechecks file identities
+and timestamps and omits unstable groups. This compares regular data forks
+only. Permissions, extended attributes and resource forks may differ.
+Hard-link aliases count once. A single-link copy with explicit independent
+allocation evidence is kept before any other independent copy is suggested
+for review. Unknown sharing and clones cannot serve as keepers. There is
+no duplicate deletion action.
+
+**Applications** associates storage by bundle ID and name. Shared owners,
+system locations, incomplete coverage and uncertain matches limit plans.
+Associated totals can overlap. Review excluded folders in the owning app.
+Drift cannot uninstall software, certify that a folder is unused, scan for
+malware or tune the system.
 
 ## Investigate with Codex or T3 Code
 
@@ -45,7 +111,7 @@ cleanup advice to previews. Only you can confirm an action in the terminal.
 immediate children by the allocated sizes of their regular files, including
 small and unrecognized files. Give either PATH or `--root DIR` to override
 `DRIFT_ROOT`. Relative paths start in the current directory. Without an
-override, both `drift` and `drift usage` start at home. Large directories
+override, `drift usage` starts at home. Large directories
 can take time to scan and macOS may ask for access.
 
 - **Enter** opens the selected directory. **Backspace** goes up. **a** changes
@@ -115,33 +181,52 @@ untouched and asks you to run `drift usage --refresh` for that root.
 ## Track changes over time
 
 ```bash
-drift discover
+drift scan
 # After a build or another work session
-drift discover
+drift scan
 drift storage
 ```
 
-Discovery starts at home. To track a smaller directory, use the same
+Scan uses saved locations or Home. `discover` is an alias. To track a smaller directory, use the same
 `--root DIR` or `DRIFT_ROOT` for each command. For T3 worktrees, run
-`drift scan` twice with a work session in between, then open `drift worktrees`.
+`drift snapshot --root ~/.t3/worktrees` twice with a work session in between,
+then open `drift worktrees --root ~/.t3/worktrees`. Use the same root for
+`drift diff`. Store state outside that root. No T3 path is selected automatically.
+
+### Did the folder come back?
+
+After a confirmed move, run another scan and open History or use
+`drift history --cleanup --json`. Each path shows its latest retained
+transfer, the count of confirmed moves and the observation time.
+**Absent** needs complete coverage and a missing name in the original
+parent. **Recreated** needs a different observed identity on the same
+device. **Restored** reflects a recorded undo. **Unobserved** includes
+interrupted moves, changed journal evidence and insufficient coverage.
+A missing measurement stays null. A later scan can recognize recreation
+even after an intervening absence. Check `drift clean history` for more
+recent journal changes after the scan.
 
 ## Investigate overnight growth
 
 Background monitoring is **off by default**. Installing Drift, opening the
 browser and running `watch` leave it off. Check the current state at any time
-with `drift daemon status`.
+with `drift monitor status`.
 
-To enable monitoring for your home directory now and at future logins, run
+To enable monitoring for saved locations or Home now and at future logins, run
 the installed executable from a stable location.
 
 ```bash
-drift daemon start
-drift daemon status
+drift monitor start
+drift monitor status
 ```
 
-To monitor a smaller tree instead, run `drift daemon start --root .` from
-that directory. One user LaunchAgent runs at a time. Stop it before
-switching roots or changing options. The agent runs in your macOS login
+To monitor a smaller tree instead, run `drift monitor start --root .` from
+that directory. Each location gets its own LaunchAgent. Overlapping roots
+on the same device are refused. Status and stop address all jobs unless
+given an explicit `--root`. Status JSON is one object for a single result
+and an array for multiple results. Stop a job before changing its options.
+Editing saved scan locations does not reconfigure running jobs. The Monitor
+menu shows each job and offers opt-in controls. Each agent runs in your macOS login
 session after Terminal closes. It requires no sudo. Logging out ends that
 session. A restart or new login establishes a fresh baseline and records a
 gap. Changes made while disabled cannot be reconstructed.
@@ -149,7 +234,7 @@ gap. Changes made while disabled cannot be reconstructed.
 ```bash
 drift history
 drift alerts
-drift daemon stop
+drift monitor stop
 ```
 
 Stop removes the LaunchAgent from launchd and login startup. Recorded
@@ -179,7 +264,7 @@ across commands if you override `DRIFT_STATE_DIR`.
   A stopped or interrupted worker can lose the last pending batch.
 - Monitoring stays on the starting device, ignores symlinks, Trash and
   Drift state, and excludes multiply linked files. Check
-  `drift daemon status --json` for the current launchd PID, heartbeat,
+  `drift monitor status --json` for the current launchd PID, heartbeat,
   last measurement, skipped and shared counts, rescans and last error.
   macOS privacy restrictions can leave parts of a tree unreadable.
 - Drift keeps up to 1,024 active 15-minute UTC windows and gap markers
@@ -200,11 +285,11 @@ across commands if you override `DRIFT_STATE_DIR`.
   Older windows may have unknown unmuted evidence. Mutes leave duplicate
   and repeated environment warnings visible.
 - For optional macOS notifications, start with
-  `drift daemon start --notify`. Drift requests at most one notification
-  per hour via macOS Script Editor. Drift saves the cooldown before requesting
+  `drift monitor start --notify`. Drift requests at most one notification
+  per root per hour via macOS Script Editor. Drift saves the cooldown before requesting
   delivery, so a failed request also consumes it. The message omits paths. Delivery
   depends on notification permissions and Focus settings.
-- Writer sampling is off by default. `drift daemon start --processes` opts
+- Writer sampling is off by default. `drift monitor start --processes` opts
   in until stopped. On growth, Drift considers up to 128 file events and
   asks macOS `lsof` about at most 16 files in growing folders, at most once
   per 30 seconds. It saves up to four directory, time and process name
@@ -255,23 +340,26 @@ drift watch --root . --interval 3 --samples 5 --processes --json
 
 | Command | Result |
 | --- | --- |
-| `drift` or `drift usage [PATH]` | Browse home or a chosen directory, with no baseline |
-| `drift scan` | Save a complete worktree snapshot, defaulting to `~/.t3/worktrees` |
+| `drift` | Open the overview and choose a section |
+| `drift settings` | Inspect locations, protections and mutes |
+| `drift usage [PATH]` | Browse home or a chosen directory with no baseline |
+| `drift snapshot --root DIR` | Save a complete worktree snapshot |
 | `drift worktrees` | Browse changes between the last two worktree scans, or print them when piped |
 | `drift diff` | Print the same worktree comparison as text or JSON |
-| `drift discover` | Save and show a general inventory with findings, skipped paths and growth |
+| `drift scan` | Save and show a general inventory with findings, skipped paths and growth |
 | `drift storage` | Reopen the latest inventory without scanning |
 | `drift alerts` | Show findings with unusual activity or possible duplication |
 | `drift history` | List up to 12 inventories in UTC and compare their totals |
-| `drift daemon start` | Enable background monitoring now and at login |
-| `drift daemon status` | Check service health and recent activity |
-| `drift daemon stop` | Disable monitoring and keep recorded history |
+| `drift monitor start` | Enable background monitoring now and at login |
+| `drift monitor status` | Check service health and recent activity |
+| `drift monitor stop` | Disable monitoring and keep recorded history |
 | `drift watch` | Observe changes over three two-second intervals in the foreground |
 | `drift status` | Inspect volume usage, available space and the seven-day trend |
 | `drift downloads` | Inspect direct files at least 90 days old |
 | `drift protect PATH` | Prevent cleanup of a directory and overlapping paths |
 | `drift mute PATH` | Suppress expected growth alerts while retaining measurements |
 | `drift purge` | Review project artifacts together |
+| `drift clean` | Start guided review or print the category guide |
 | `drift clean history` | Inspect recent Trash moves and restore status |
 | `drift undo` | Preview the most recent outstanding batch |
 | `drift clean PATH` | Check one exact relative path from the latest discovery and show a preview |
@@ -285,8 +373,8 @@ Blood generates help and completions from the same command definitions. Try
 `drift watch --help` or `drift --completions zsh` (also `bash` and `fish`).
 
 **Scripts** · Piping a report gives plain text. Add `--json` to `diff`,
-`usage`, `downloads`, `discover`, `storage`, `alerts`, `history`, `status`,
-`daemon status`, `watch`, protection and mute lists or a cleanup preview.
+`usage`, `downloads`, `scan`, `files`, `apps`, `media`, `duplicates`, `installers`, `junk`, `storage`, `alerts`, `history`, `status`,
+`monitor status`, `watch`, protection and mute lists or a cleanup preview.
 Watch writes one object per interval. History JSON is an array of summaries.
 Use `storage --since N --json` or `alerts --since N --json` for per-path
 changes against N scans ago. The default is the immediately preceding scan.
@@ -318,13 +406,13 @@ container counts through the local socket. These figures can overlap VM files.
   reversals and 90 days without a recorded modification are clues. Age
   cannot establish abandonment.
 - Three environments with matching Python package metadata, or large files
-  with equal names and lengths, suggest duplication. Drift does not compare
+  with equal names and lengths, suggest duplication. Only the opt-in duplicates view compares
   file contents. An MCP configuration or directory suggests context only.
 - After a drop of at least half, a return to 80% of the peak flags recurrence.
   Improvement requires two further active intervals, at least an hour since
   the peak, and a size still at or below half. Idle or sparse samples cannot
   verify a fix. Inspect alternatives and tradeoffs before changing retention,
-  rotation or environment reuse. Drift never edits configuration.
+  rotation or environment reuse. Drift leaves other tools’ configuration alone.
 
 Watch samples file lengths and modification times. Both `--samples` and
 `--interval` (seconds) accept values from 1 to 3,600.
@@ -362,7 +450,7 @@ expected growth. Measurements remain visible. Mutes apply to manual alerts
 and future background growth, without erasing earlier windows. Rules live
 under `~/.config/drift`, independently of the selected history directory.
 
-After `drift discover`, run `drift purge`. **Tab** cycles through artifacts,
+After `drift scan`, run `drift purge`. **Tab** cycles through artifacts,
 projects, worktrees and repositories. Project boundaries follow the nearest
 recognized manifest or Git root. Linked worktrees use Git's common directory
 when available. Missing evidence falls back to separate path labels. Refresh
@@ -370,7 +458,7 @@ discovery to record boundaries for older inventories.
 
 Use **/** to filter and **e** to show eligible items. Group totals reflect
 the filter. **Enter** opens a group and **Backspace** goes up. **Space**
-toggles eligible members once across views. **v** reviews the selection
+toggles individual eligible artifacts. Group selection skips recent changes and requires seven quiet days of live metadata. Review recent artifacts individually. **v** reviews the selection
 from any view, including marks outside the current filter. **Enter** also
 reviews from an artifact list. Check every path, consequence and the
 logical total before typing the displayed phrase. Each item is rechecked
@@ -397,7 +485,11 @@ Both `clean --apply` and interactive `purge` require an interactive
 terminal and a typed challenge. Return cancels. Drift rechecks the path,
 identity, contents, project markers, Git status, visible open handles,
 ownership and Trash destination after confirmation. It blocks uncertain
-checks, shared hard links and sensitive files it recognizes.
+checks, shared hard links and sensitive files it recognizes. The live
+audit also blocks managed backup and photo trees, recognized media and
+common document formats within a target. Plain text and Markdown can be
+generated by project tools and do not trigger this rule on their own.
+Always check for local work before approving a move.
 
 - Eligible project caches are limited to `.next/cache`, `.turbo/cache` and
   tagged `.pytest_cache` directories ignored by Git.
@@ -411,7 +503,7 @@ checks, shared hard links and sensitive files it recognizes.
 Stop writers first. A live check cannot exclude a concurrent change after
 the final inspection. The move uses the existing same-volume `$HOME/.Trash`
 and refuses to overwrite. It frees no space by itself. Review `drift undo`
-before emptying Trash. Run `discover` again after moving or restoring files.
+before emptying Trash. Run `drift scan` again after moving or restoring files.
 
 ### Undo a move
 
@@ -426,7 +518,7 @@ drift undo --batch ID --json
 drift undo --batch ID --apply
 ```
 
-Replace `ID` with the chosen value. Only `--apply` can restore, after
+Replace `ID` with the chosen value. Use Undo in the overview or `--apply` in the CLI. Both require
 typing `RESTORE ID`. Missing IDs fail and a fully restored batch shows
 no outstanding operations. Neither falls back to another batch.
 Drift rechecks directory identities, nested metadata, protection and conflicts
@@ -443,10 +535,13 @@ Missing or changed entries require manual review. Keep a separate backup.
 
 ## Extend discovery
 
-Pass `--detectors tools.json` to each `discover` with up to 128 rules.
+Run `drift scan --detectors tools.json` to replace up to 128 rules for the
+location. Later CLI and terminal scans reuse them. Supply a JSON file
+containing `[]` to clear them. A protected match inside a grouped artifact
+blocks the group at discovery and again during live review. A rescan
+invalidates an open confirmation if its timestamp or detector list changes.
 Directory suffixes match whole trailing components. File suffixes match the
-filename. Kinds are `cache`, `log`, `archive` and `data`. Built-ins take
-priority. Extensions cannot authorize cleanup or execute code.
+filename. Kinds are `cache`, `log`, `archive` and `data`. Conflicting rules retain the more restrictive classification. Extensions cannot authorize cleanup or execute code.
 
 ```json
 [
@@ -486,7 +581,10 @@ All sources share one Blood package.
 | --- | --- |
 | [commands](src/commands) | CLI routes, previews and presentation |
 | [cleanup](src/cleanup) | Eligibility, protection, reviewed batches, durable journal and recovery |
-| [discovery](src/discovery) | Filesystem walk, metadata collectors, detectors and inventory |
+| [traversal](src/traversal) and [discovery](src/discovery) | Traversal, accounting, visitors and inventory |
+| [detectors](src/detectors) | Evidence and classification, without move authority |
+| [catalog](src/catalog), [apps](src/apps), [duplicates](src/duplicates) | File reviews, ownership associations and content comparisons |
+| [config](src/config), [safety](src/safety), [history](src/history) | Locations, restrictions and saved observations |
 | [usage](src/usage) | Shared accounting, selection, reports and interactive drill-down |
 | [worktrees](src/worktrees) | T3 snapshots and change calculations |
 | [analysis](src/analysis) | History, growth windows, notification cooldown and volume forecasts |
@@ -545,8 +643,7 @@ python3 -m unittest discover -s tests -v
 python3 tests/benchmark.py
 ```
 
-Nine proof suites check production decisions against independent finite
-models. Runtime contracts also check caller obligations and guarantees. Extend the specification and its production adapter when a
+The proof gate runs 20 named checks against independent finite models. Runtime contracts also check caller obligations and guarantees. Extend the specification and its production adapter when a
 modeled decision changes. The [proof check](VERIFICATION.md#required-proof-check)
 runs locally and in GitHub Actions. Follow the setup there to check the
 outgoing commit before pushing to `main`.

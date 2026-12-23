@@ -101,6 +101,26 @@ class Monitor(unittest.TestCase):
         view(b"q")
         self.assertFalse(self.status()["enabled"])
 
+    def test_home_monitor_enable_review_and_disable(self):
+        self.cli("settings", "--add", self.root)
+        view = Terminal(self, self.env, BINARY)
+        view()
+        view(b"Gk\r", until="configure monitoring")
+        view(b"\r", until="Measure growth")
+        view(b"j\r", until="Locations to monitor")
+        view(b"\r", until="Enable monitoring")
+        view(b"j\r", until="details / stop")
+        self.assertFalse(self.ready()["notifications"])
+        view(b"\r", until="Stop monitoring")
+        view(b"\r", until="Heartbeat")
+        view(b"q", until="details / stop")
+        view(b"\r", until="Stop monitoring")
+        view(b"j\r", until="Disable at login?")
+        view(b"j\r", until="configure monitoring")
+        self.assertFalse(self.status()["enabled"])
+        view(b"q", until="Explore")
+        view(b"q")
+
     def test_multiple_settings_roots_growth_restart_and_stop(self):
         other = self.home / "music & <video>"
         other.mkdir()

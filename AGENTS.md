@@ -18,10 +18,14 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - Keep native `requires` for actual caller obligations. Express guarantees
   with `ensures` and keep expected refusals on ordinary control paths.
   Run `python3 tests/contracts.py` when changing contract enforcement.
-- Run `scripts/verify-proofs` before pushing. All nine suites covering
-  cleanup, recovery, protection, accounting, selection, alerts, retention,
-  daemon lifecycle and forecasts must pass uncached exact exploration and conformance with
-  `.Proved`. Preserve the cleanup negative control and its counterexample.
+- Run `scripts/verify-proofs` before pushing. All 20 required checks must
+  run uncached. Demand exact exploration and conformance with `.Proved`
+  for each positive graph. Keep the negative controls for broken consent,
+  stale reviews, lost keepers and missed monitor reconciliation. Extend
+  coverage for new authority, detector, location or observation rules.
+  Exercise scans and login jobs only in disposable roots with isolated
+  HOME and DRIFT_STATE_DIR. Never enable monitoring on a real user tree
+  during verification.
   Never substitute a filtered test run, cached verdict, sampling, a bounded
   search or an unknown result. Update the required names deliberately when
   adding or renaming proofs. See [VERIFICATION.md](VERIFICATION.md).

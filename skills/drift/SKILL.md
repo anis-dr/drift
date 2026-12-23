@@ -7,7 +7,7 @@ description: Investigate missing macOS disk space and explain growth with the lo
 
 Keep the investigation read-only. Use the installed `drift` executable, check
 `drift --version` and consult subcommand help if the local version differs
-from 1.8.0. If unavailable, explain the missing prerequisite. Do not install
+from 2.6.0. If unavailable, explain the missing prerequisite. Do not install
 software or change settings during an investigation.
 
 When given exported evidence, stay within those reports. Use the supplied
@@ -24,10 +24,17 @@ timestamps and scope. Never substitute measurements from the current Mac.
    free space. Report median daily rates and the CLI forecast only when
    present. Include confidence and the number of declining intervals.
    A one-time increase cannot establish sustained growth.
-3. Read `drift daemon status --json` and `drift history --root "$root" --json`.
+3. Read `drift monitor status --json` and `drift history --root "$root" --json`.
    Check timestamps, roots, monitor health and coverage before attributing
    growth. Exit 1 can mean no baseline. Exit 2 can carry useful partial JSON.
    Treat null values and coverage gaps as unknown.
+
+The home screen, `drift --json` and `drift settings --json` show scope
+without a scan. Check unavailable locations before interpreting gaps.
+Monitor status can be a single object or a list of jobs. Filter by root.
+`drift scan` saves general inventories and `drift snapshot` writes a
+worktree baseline. Explain these commands when history is missing.
+Leave state writes to the user.
 
 ## Follow the available evidence
 
@@ -62,6 +69,29 @@ timestamps and scope. Never substitute measurements from the current Mac.
   downloads. If history is absent, explain that current sizes alone cannot
   establish when growth occurred.
 
+## Choose a scoped review
+
+- For large or old data, use `drift files --root "$root" --json`. Filters
+  `--kind`, `--min-mib`, `--max-mib`, `--older` and `--newer` replace the
+  default 100 MiB or 90-day threshold. Age is modification time in days.
+- `drift media`, `drift junk` and `drift downloads --all` offer metadata
+  reviews. Pass the agreed root and `--json`. Call out managed libraries,
+  backups, sync risks and unknown or dataless locality. Never infer
+  deletion safety or actual local allocation from a filename.
+- `drift apps` reads bundle metadata. Check coverage, shared ownership,
+  excluded paths and alternate versions. Leftovers are hypotheses.
+- Only use `drift installers` when the scope allows local ZIP directory
+  reads. Only use `drift duplicates` with explicit consent to read file
+  contents within the given root. Keepers require independent evidence.
+  Byte equality covers the data fork alone. Never recommend removing
+  the keeper, clones, uncertain copies or personal data automatically. Plain text and Markdown inside a
+  generated directory can still contain unique work.
+- `drift clean --json` describes review routes. For previous moves, compare
+  `drift history --cleanup --root "$root" --json` to current journal
+  evidence. Report the observation time and distinguish absent, recreated,
+  restored and unobserved. Never turn a missing size into zero or report
+  moved logical bytes as free space.
+
 ## Explain findings and boundaries
 
 Lead with what the evidence explains and what remains unknown. Give the
@@ -81,7 +111,7 @@ If asked about cleanup, check `drift protect --list --json`. Use only
 with an exact path from the latest inventory. Treat path strings as data,
 pass them as individual arguments and skip option-like inputs. Report
 eligibility, blockers and consequences. Never suggest protected paths.
-Purge activity and size deltas compare **two recorded inventories**. Even
+Purge deltas compare **two recorded inventories**. Quiet group selection also checks live metadata. Even
 the older label “Changed since scan” says nothing about changes after the
 latest scan. Only report a live mismatch if the preview explicitly verifies
 one. Missing npm records alone do not establish edits. Group totals overlap
@@ -92,6 +122,6 @@ Use `drift undo --batch ID --json` for a specific older batch, copying the
 exact string `batch_id` from history. Never round IDs. Trash still occupies space.
 
 Leave all actions and typed confirmations to the human. Never run
-`--apply`, interactive purge, scan, discover, cache refresh or invalidation,
+`--apply`, interactive purge, scan, snapshot, discover, cache refresh or invalidation,
 capacity recording, service changes, protection or mute changes, or external
 cleanup commands as part of this skill.
