@@ -19,7 +19,7 @@ drift clean
 Press **Enter** to open Clean. Use the arrow keys and **Enter**, or press
 a number to open an action immediately.
 
-1. **Clean** checks named caches and logs, printing each result as it
+1. **Clean** checks caches and logs, printing each result as it
    arrives. Nothing is removed until you confirm once.
 2. **Uninstall** searches applications and shows individual cache entries.
    Mark each item explicitly. You can still cancel at final review.
@@ -274,18 +274,41 @@ review-only.
 
 Press **Enter** on **Clean** or run `drift clean`. Output stays in the
 terminal's scrollback. Drift checks 89 named jobs in fixed locations
-under your home folder and never walks the rest of it. Jobs cover app caches
-and logs, browsers, cloud and office apps, developer tools, package
-managers, utilities and virtual machines.
+under your home folder and never walks the rest of it. Named jobs cover app
+caches and logs, browsers, cloud and office apps, developer tools, package
+managers, utilities and virtual machines. Three more jobs look for the caches
+and logs of every other app.
 Personal files, projects, installers and duplicates are never part of Clean.
 Use `drift review` for those.
 
-Drift removes a cache only when it recognizes the app and the exact folder.
-There is no rule for unknown apps, all logs or all temporary folders, so it
-finds less than tools that guess. Clean leaves cookies, website storage,
+Named jobs know the app and its exact folders. The jobs under **Other apps**
+work by location and leave out what could be more than a cache:
+
+| Job | What it takes |
+| --- | --- |
+| Other app caches | Folders and files in `~/Library/Caches` |
+| Other app logs | Folders and files in `~/Library/Logs` |
+| Other app web caches | `Cache`, `Code Cache`, `GPUCache` and similar folders of a web engine in `~/Library/Application Support`, also for each partition. Nothing else there |
+
+The list shows every app that these jobs matched, before Drift asks. Type
+**e** to keep one of them. An app that a named job covers stays with that job,
+so its age limit, running programs and exclusion hold for its other caches too.
+
+Drift keeps the folders of macOS, password managers, licences, security and
+VPN software, mail, notes and messages, offline media, sync and backup tools,
+database clients, AI tools, editors, developer environments and cleanup tools.
+Unless a named job covers it, their cache stays. In any other app's folder one
+file is enough to keep all of it: a cookie, session, account, document,
+download, AI model, program or database. `Cache.db` and similar names count as
+a cache. `customers.db` does not. Drift goes by names here and does not read
+the files. It also keeps an app's folder while a program with a similar name
+is running, or while any of its folders has an open file.
+
+Clean leaves cookies, website storage,
 profiles, documents, app group containers, offline music and temporary Office
-files, also when they sit inside a cache folder that it knows. A sandboxed
-app counts as recognized only when macOS metadata names it. Clean does not
+files, also when they sit inside a cache folder that it knows. Sandboxed apps
+are cleaned only by a named job, and only when macOS metadata names the app.
+Clean never looks at temporary folders. It does not
 guess which apps were removed. `drift apps` lists possible leftovers.
 
 Folders where a tool installs programs and runs them from there are not
@@ -293,7 +316,9 @@ caches. A program can keep its only data beside its code. This covers
 `~/.npm/_npx`, Yarn's and Bun's global package folders, Corepack and the type
 packages that TypeScript installs. No command removes them. Use the tool
 itself, such as `npm cache npx rm`. Drift still offers npm's download cache,
-logs and prebuilt files.
+logs and prebuilt files. Deno's folder stays wherever `DENO_DIR` puts it. A
+relative `DENO_DIR` could be any folder, so then Drift leaves all other apps
+alone.
 
 ```bash
 drift clean --dry-run
@@ -331,10 +356,10 @@ with the same name stay apart. A job covers all of its locations, a location
 covers everything in it. Capitals, accents typed in another form, links and
 renames that macOS treats as the same name make no difference. If Drift cannot
 look up a saved location, it removes nothing and says so. Rules from earlier
-versions keep their meaning, even for jobs that no longer exist.
-Built-in protections always apply. They cover AI models, password managers,
-VPN and security software, input methods, containers, backups, offline media,
-JetBrains caches and Apple data that has no named job.
+versions keep their meaning, even for jobs that no longer exist. Excluding
+`other-app-caches`, `other-app-logs` or `other-app-web-caches` keeps all apps
+that have no named job.
+Built-in protections always apply and cannot be turned off.
 
 Two groups of system files need administrator access: system crash reports
 and rotated system logs that are at least a week old. They are part of the

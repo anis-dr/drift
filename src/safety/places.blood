@@ -40,6 +40,13 @@ priv struct LocationRules {
     // Saved as job:ID or task:ID, and the places of the saved rules.
     named: Vec<str> = []
     excluded: Vec<RulePlace> = []
+    // Folders that a job for other apps may not take: apps that a named job
+    // knows, by whatever name the disk gives them, and a Deno folder that
+    // could not be looked up.
+    reserved: Vec<RulePlace> = []
+    // Where an excluded job for other apps looks. The reserved folders inside
+    // belong to named jobs, which have rules of their own.
+    others: Vec<RulePlace> = []
 }
 
 // The name in a filled buffer. A negative size is no answer.
@@ -133,6 +140,17 @@ priv fn meets(target: Place, rule: RulePlace) -> Known {
     if target.unsure || rule.base.unsure { .Unknown } else { .No }
 }
 
+// Whether this place lies in one of these folders, and nothing of it outside.
+priv fn inside(target: Place, rules: Vec<RulePlace>) -> Known {
+    let unsure = target.unsure
+    for rule in rules {
+        for path in target.names { for base in rule.base.names { if within(path, base) { return .Yes } } }
+        if !rule.base.actual.is_empty() && !rule.base.chain.is_empty() && target.chain.contains(rule.base.chain[0]) { return .Yes }
+        if rule.base.unsure { unsure = true }
+    }
+    if unsure { .Unknown } else { .No }
+}
+
 priv fn covered(target: Place, rules: Vec<RulePlace>) -> Known {
     let answer = Known.No
     for rule in rules {
@@ -157,7 +175,18 @@ priv fn protected_place(target: Place, rules: LocationRules) -> Known {
 // or task:ID, and empty when a command has none.
 priv fn excluded_by_user(target: Place, id: str, rules: LocationRules) -> Known {
     if !id.is_empty() && rules.named.contains(id) { return .Yes }
-    covered(target, rules.excluded)
+    let answer = covered(target, rules.excluded)
+    if answer is .Yes || rules.others.is_empty() { return answer }
+    match both(covered(target, rules.others), opposite(inside(target, rules.reserved))) { .No => answer, value => value }
+}
+
+// The same decision for one item of a job. A job for other apps also respects
+// what the user chose for the named job of the same app.
+priv fn job_excluded(target: Place, jobs: Vec<CleanJob>, relative: str, id: str, rules: LocationRules) -> Known {
+    let answer = excluded_by_user(target, "job:$id", rules)
+    if answer is .Yes || !other_job(jobs, id) { return answer }
+    for i in related_jobs(jobs, relative) { if rules.named.contains("job:${job_id(jobs[i])}") { return .Yes } }
+    answer
 }
 
 // Written exactly as the volume stores it, below a folder that may itself be
@@ -179,10 +208,11 @@ priv fn rule_place(path: str, rest: str) -> RulePlace needs { PathNames, std.sys
 // The same answer as a sentence, for every command except Clean and Optimize.
 priv fn place_refusal(place: Place, rules: LocationRules) -> Refusal {
     match covered(place, rules.guards) { .Yes => return Refusal { reason: "Protected by your Drift rules" }, _ => () }
-    match covered(place, rules.excluded) { .Yes => return Refusal { reason: "Excluded by you" }, _ => () }
+    let excluded = excluded_by_user(place, "", rules)
+    if excluded is .Yes { return Refusal { reason: "Excluded by you" } }
     match covered(place, rules.installed) { .Yes => return Refusal { reason: "Holds installed programs. Remove them with the tool that installed them." }, _ => () }
     match covered(place, rules.own) { .Yes => return Refusal { reason: "Holds Drift's own records or settings" }, _ => () }
-    if both(opposite(protected_place(place, rules)), opposite(covered(place, rules.excluded))) is .Yes { return Refusal {} }
+    if both(opposite(protected_place(place, rules)), opposite(excluded)) is .Yes { return Refusal {} }
     Refusal { reason: "Could not compare this location with your protections and exclusions", unknown: true }
 }
 
@@ -196,10 +226,29 @@ priv fn guard_places(saved: Vec<Guard>) -> Vec<RulePlace> needs { PathNames, std
     places
 }
 
-priv fn location_rules(prefs: Preferences, home: str, jobs: Vec<CleanJob>, own: Vec<str>) -> LocationRules needs { PathNames, std.sys.Fs } {
+// Deno keeps website storage and compiled programs beside its cache, in a
+// folder that DENO_DIR can move anywhere. A relative one depends on where
+// deno was started, so it could be any folder here.
+priv fn deno_place(root: str) -> Option<RulePlace> needs { PathNames, std.sys.Fs } {
+    if root.is_empty() { return .None }
+    .Some(if root.starts_with("/") { rule_place(root, "") } else { RulePlace { base: Place { unsure: true } } })
+}
+
+// The reserved folders are looked up only for a command that can meet a job
+// for other apps, and when one of those jobs is excluded.
+priv fn location_rules(prefs: Preferences, home: str, jobs: Vec<CleanJob>, own: Vec<str>, deno: str = "", whole: bool = false) -> LocationRules needs { PathNames, std.sys.Fs } {
     let rules = LocationRules { guards: guard_places(prefs.protected), named: prefs.excluded.clone() }
     for path in own { rules.own.push(rule_place(path, "")) }
     for (_, path) in installed_places() { rules.installed.push(rule_place("$home/$path", "")) }
+    if deno_place(deno) is .Some(rule) { if rule.base.unsure { rules.reserved.push(rule) } else { rules.installed.push(rule) } }
     for (path, rest) in excluded_places(prefs.excluded, home, jobs) { rules.excluded.push(rule_place(path, rest)) }
+    for (path, rest) in other_places(prefs.excluded, home, jobs) { rules.others.push(rule_place(path, rest)) }
+    if whole || !rules.others.is_empty() {
+        for path in reserved_apps(jobs) {
+            // What is not there cannot be another name of something that is.
+            let missing_ = match (try std.sys.Fs.lstat("$home/$path")) { .Ok(_) => false, .Err(e) => e.kind is .NotFound | .NotDir }
+            if !missing_ { rules.reserved.push(rule_place("$home/$path", "")) }
+        }
+    }
     rules
 }

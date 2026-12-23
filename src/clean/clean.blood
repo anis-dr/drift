@@ -171,6 +171,7 @@ priv fn clean_session(mut ui: Inline, ctx: CacheContext, dry_run: bool) -> Sessi
     }
     let code: u8 = if partial { 2 } else { 0 }
     let items = targets.len()
+    let others = app_rows(targets.filter { row => other_job(ctx.jobs, row.job) }).len()
     let bytes = total_allocated(targets)
     let unseen = "Some locations could not be checked."
     if items == 0 {
@@ -187,6 +188,10 @@ priv fn clean_session(mut ui: Inline, ctx: CacheContext, dry_run: bool) -> Sessi
         return SessionEnd { state: .Done, code }
     }
     let plan = SweepPlan { state: ctx.state.clone(), home: ctx.home.clone(), root: ctx.root.clone(), review: std.sys.Clock.wall().ns, targets }
+    if others > 0 {
+        say(mut ui, "")?
+        say(mut ui, "${hue(ui, .Yellow, "◎")} Other apps: ${plural(others, "location", "locations")} without a rule for the app. Type e to keep any of them.")?
+    }
     // One question covers everything listed above, and only that.
     loop {
         let stamp = sweep_stamp(plan)
@@ -208,7 +213,7 @@ priv fn clean_session(mut ui: Inline, ctx: CacheContext, dry_run: bool) -> Sessi
             let now = ctx.clone()
             use_rules(mut now, preferences()?)
             let unsure: u64 = 0
-            plan = without_excluded(plan, now.rules, mut unsure)
+            plan = without_excluded(plan, now.jobs, now.rules, mut unsure)
             if unsure > 0 { partial = true; say(mut ui, "${plural(unsure, "item", "items")} left out. Your exclusions could not be compared with every location.")? }
             continue
         }
@@ -262,7 +267,7 @@ priv fn apply_session(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, partia
     let stopped = control.cancelled.load(.Relaxed) || TtySession.stopped() != 0
     let lines: Vec<str> = ["Removed: ${size_text(ui, bytes)} · ${plural(n.removed, "item", "items")}${if n.partial > 0 { ", ${n.partial} partly" } else { "" }}"]
     if n.failed > 0 { lines.push("Refused: ${plural(n.failed, "item", "items")} that macOS did not remove") }
-    if n.kept > 0 { lines.push("Kept: ${plural(n.kept, "item", "items")} that changed, are in use or are protected") }
+    if n.kept > 0 { lines.push("Kept: ${plural(n.kept, "item", "items")} (changed, in use or protected)") }
     if n.unknown > 0 { lines.push("Unconfirmed: ${plural(n.unknown, "item", "items")}. The removal could not be confirmed. See drift receipts.") }
     if n.waiting > 0 { lines.push("Not started: ${plural(n.waiting, "item", "items")}") }
     if !result.reason.is_empty() { lines.push(result.reason.clone()) }

@@ -16,6 +16,53 @@ test "a location belongs to the one job that lists it exactly" {
     assert governing_job(jobs, "Library/Caches/../Caches/com.other/x").is_none() && covering_job(jobs, "Documents/com.other/x").is_none()
 }
 
+test "jobs for other apps have three shapes and never a named app" {
+    let jobs = all_jobs(SystemScope {})
+    let others = other_jobs()
+    assert others.len() == 3 && std.text.join(others.map { item => job_id(item) }, " ") == "other-app-caches other-app-logs other-app-web-caches"
+    for item in others {
+        assert item.other && item.days == 0 && item.section == "Other apps" && other_job(jobs, job_id(item)) && !retired_job(job_id(item))
+        assert exclusion_rule(job_id(item)) == .Some("job:${job_id(item)}")
+        for path in item.paths { assert other_pattern(path) }
+    }
+    assert !other_job(jobs, "vlc-cache") && !other_job(jobs, "")
+    for pattern in ["*", "Library/*", "Library/Caches", "Library/Caches/*/*", "Library/Caches/com.example", "Library/Application Support/*", "Library/Application Support/*/*", "Library/Application Support/*/Cache",
+        "Library/Application Support/*/Local Storage/*", "Library/Application Support/*/*/Cache/*", "Library/Application Support/*/Partitions/*", "Library/Application Support/*/Partitions/*/*",
+        "Library/Application Support/*/Partitions/*/Local Storage/*", "Library/Application Support/*/Crashpad/*/*.dmp", "Library/Application Support/*/Crashpad/completed/*",
+        "Library/Containers/*/Data/Library/Caches/*", "Library/Group Containers/*/Library/Caches/*", "Library/Saved Application State/*", ".cache/*", "tmp/*"] {
+        assert !other_pattern(pattern)
+        let hostile = job("Any", "Hostile", "", 0, [pattern.clone()])
+        hostile.other = true
+        assert governing_job([hostile], pattern.replace("*", "x")).is_none()
+    }
+    // A named job alone governs its app, whatever the letter case.
+    for path in ["Library/Caches/LIMA", "Library/Caches/Google", "Library/Logs/vlc", "Library/Application Support/Slack/CachedData/x", "Library/Application Support/slack/Code Cache/js", "Library/Caches/yarn"] {
+        assert governing_job(jobs, path).is_none()
+    }
+    assert governing_job(jobs, "Library/Application Support/Postman/Partitions/one/Code Cache/js") is .Some(i) && job_id(jobs[i]) == "postman-cache"
+    // The older commands that name one file never reach an unknown app.
+    assert governing_job(jobs, "Library/Caches/com.example.New").is_some() && covering_job(jobs, "Library/Caches/com.example.New/a").is_none() && covering_job(jobs, "Library/Caches/com.example.New").is_none()
+    for (path, id) in [("Library/Caches/com.bohemiancoding.sketch3.ShipIt", "sketch-cache"), ("Library/Logs/SLACK/x", "slack-cache"), ("Library/Caches/com.tinyspeck.slackmacgap", "slack-cache")] {
+        let found = related_jobs(jobs, path)
+        assert found.len() == 1 && job_id(jobs[found[0]]) == id
+    }
+    for path in ["Library/Caches/com.bohemiancoding.sketch3x", "Library/Caches/none", "Library/Caches/com.example.New", "Documents/Slack"] { assert related_jobs(jobs, path).is_empty() }
+}
+
+test "an unknown app loses only what its names allow" {
+    for name in ["com.apple.Notes", "JetBrains", "com.1Password.x", "Spotify", "org.mozilla.firefox", "Adobe Photoshop", "com.microsoft.OneDrive", "Mail", "Codex", "CloudKit"] {
+        assert !protected_cache("Library/Caches/$name", true).is_empty()
+    }
+    for name in ["com.example.New", "Lantern", "com.usebruno.app", "Caf\u{e9}", "com.linear", "SentryCrash", "io.sentry", "us.example.desktop"] { assert protected_cache("Library/Caches/$name", true).is_empty() }
+    // The longer list never changes what a named job may take.
+    assert protected_cache("Library/Caches/com.apple.Safari/Cache.db", false).is_empty() && protected_cache("Library/Caches/com.microsoft.Outlook/Cache.db", false).is_empty()
+    for name in ["customers.db", "Records.SQLITE3", "x.sqlite-wal", "x.db-shm", "customers-journal", "a.realm", "000005.ldb", "MANIFEST-000001", "drafts.sqlite", "customercache.db", "db.sqlite"] { assert database_store(std.text.ascii_lower_str(name)) }
+    for name in ["cache.db", "cache.db-wal", "cache.db-shm", "image_cache.sqlite", "thumbnails.db", "http-cache.sqlite3", "blob", "a.log", "a.bin", "manifest-x", "manifest.json", "current"] { assert !database_store(name) }
+    for name in ["sessions", "auth.json", "model.gguf", "pyvenv.cfg", "Downloads", "outbox", "app.keystore"] { assert !held_name(name, !name.contains("."), true).is_empty() && held_name(name, !name.contains("."), false).is_empty() }
+    for name in ["session.js", "index", "a.png", "README.md", "com.example.app", "f_00001a"] { assert held_name(name, false, true).is_empty() }
+    assert !held_name("Tool.app", true, true).is_empty() && !held_name("com.example.app", true, false).is_empty()
+}
+
 test "the catalog lists exact owners and never any app" {
     let ids: Set<str> = Set.new()
     let dead: Vec<str> = []
@@ -31,7 +78,7 @@ test "the catalog lists exact owners and never any app" {
             assert pattern_allowed(path)
             let sample = path.replace("*", "x")
             // A pattern that a rule, another job or an outer folder claims is dead.
-            if !protected_cache(sample).is_empty() || governing_job(jobs, sample) != .Some(i) { dead.push(path.clone()) }
+            if !protected_cache(sample, false).is_empty() || governing_job(jobs, sample) != .Some(i) { dead.push(path.clone()) }
         }
     }
     assert std.text.join(dead, "\n") == ""
@@ -191,10 +238,10 @@ test "system jobs and tasks never share a name" {
         CacheTarget { job: "npm-cache", relative: ".npm/_cacache" }] }
     provide { PathNames, std.sys.Host } {
         let unsure: u64 = 0
-        assert without_excluded(plan, LocationRules {}, mut unsure).targets.len() == 2
-        let rest = without_excluded(plan, location_rules(Preferences { excluded: ["job:system-crash-reports"] }, "/h", all_jobs(place), []), mut unsure)
+        assert without_excluded(plan, all_jobs(place), LocationRules {}, mut unsure).targets.len() == 2
+        let rest = without_excluded(plan, all_jobs(place), location_rules(Preferences { excluded: ["job:system-crash-reports"] }, "/h", all_jobs(place), []), mut unsure)
         assert rest.targets.len() == 1 && rest.targets[0].job == "npm-cache" && sweep_stamp(rest) != sweep_stamp(plan)
-        assert without_excluded(plan, location_rules(Preferences { excluded: ["path:/Library/Logs/DiagnosticReports", "path:.npm"] }, "/h", [], []), mut unsure).targets.is_empty() && unsure == 0
+        assert without_excluded(plan, all_jobs(place), location_rules(Preferences { excluded: ["path:/Library/Logs/DiagnosticReports", "path:.npm"] }, "/h", [], []), mut unsure).targets.is_empty() && unsure == 0
     }
 }
 

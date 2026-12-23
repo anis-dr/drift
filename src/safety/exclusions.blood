@@ -13,7 +13,10 @@ priv fn retired_jobs() -> Vec<(str, Vec<str>)> {
         ("app-support-cache", ["Library/Application Support/*/Cache/*", "Library/Application Support/*/Code Cache/*",
             "Library/Application Support/*/GPUCache/*", "Library/Application Support/*/DawnCache/*",
             "Library/Application Support/*/DawnGraphiteCache/*", "Library/Application Support/*/DawnWebGPUCache/*",
-            "Library/Application Support/*/GrShaderCache/*", "Library/Application Support/*/ShaderCache/*"]),
+            "Library/Application Support/*/GrShaderCache/*", "Library/Application Support/*/ShaderCache/*",
+            // Folders of the same kind that only a later release looks at.
+            "Library/Application Support/*/GraphiteDawnCache/*", "Library/Application Support/*/CachedData/*",
+            "Library/Application Support/*/Partitions/*/*/*", "Library/Application Support/*/Crashpad/completed/*"]),
         ("messages-preview-cache", ["Library/Messages/Caches/Previews/*/*"]),
         ("shared-temporary-files", ["/Library/Caches"]),
     ]
@@ -62,8 +65,18 @@ priv fn excluded_places(saved: Vec<str>, home: str, jobs: Vec<CleanJob>) -> Vec<
         }
         for (old, path) in installed_places() { if old == name { places.push(("$home/$path", "")) } }
         for item in jobs {
-            if job_id(item) == name { for pattern in item.paths { places.push(split_pattern(pattern, home)) } }
+            if !item.other && job_id(item) == name { for pattern in item.paths { places.push(split_pattern(pattern, home)) } }
         }
+    }
+    places
+}
+
+// Where the excluded jobs for other apps look.
+priv fn other_places(saved: Vec<str>, home: str, jobs: Vec<CleanJob>) -> Vec<(str, str)> {
+    let places: Vec<(str, str)> = []
+    for item in jobs {
+        if !item.other || !saved.contains("job:${job_id(item)}") { continue }
+        for pattern in item.paths { places.push(split_pattern(pattern, home)) }
     }
     places
 }

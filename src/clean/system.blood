@@ -11,15 +11,18 @@ priv struct SystemScope {
     prefix: str = ""
     owner: u32 = 0
     available: bool = false
+    // Where the environment moved Deno's folder. Removal workers cannot ask.
+    deno: str = ""
     granted: bool = false
 }
 
 priv fn system_scope(home: str, whole: bool) -> SystemScope needs { ActivityInfo, std.sys.Env, std.os.Libc } {
+    let deno = std.sys.Env.var("DENO_DIR") ?? ""
     if std.sys.Env.var("DRIFT_SYSTEM_ROOT") is .Some(prefix) {
         return SystemScope { prefix: prefix.clone(), owner: std.os.current_euid() ?? 0,
-            available: whole && prefix.starts_with("/") && prefix.len() > 1 && !prefix.ends_with("/") }
+            available: whole && prefix.starts_with("/") && prefix.len() > 1 && !prefix.ends_with("/"), deno }
     }
-    SystemScope { available: whole && ActivityInfo.own_home(home) == 1 }
+    SystemScope { available: whole && ActivityInfo.own_home(home) == 1, deno }
 }
 
 priv fn system_jobs(place: SystemScope) -> Vec<CleanJob> {
@@ -35,6 +38,7 @@ priv fn system_jobs(place: SystemScope) -> Vec<CleanJob> {
 priv fn all_jobs(place: SystemScope) -> Vec<CleanJob> {
     let rows = system_jobs(place)
     for item in clean_jobs() { rows.push(item.clone()) }
+    for item in other_jobs() { rows.push(item.clone()) }
     rows
 }
 

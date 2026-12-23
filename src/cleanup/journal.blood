@@ -150,7 +150,7 @@ priv fn journal_item(batch: BatchPlan, request: ReviewedItem, index: u64, mut ro
     row.reason = "Target or eligibility changed. Review again."
     if authorized {
         row.reason = ""
-        let place = OwnerCheck { path: last.path.clone(), owner: plan_owner(plan, std.sys.Fs.resolve(std.sys.home_dir() ?? "/")?) }
+        let place = OwnerCheck { path: last.path.clone(), who: Writers { programs: plan_owner(plan, std.sys.Fs.resolve(std.sys.home_dir() ?? "/")?) } }
         if cloud {
             row.reason = provider_review(last.path, last.device, last.inode, last.changed, true)
             if row.reason.is_empty() { row.completed_entries = 1 }

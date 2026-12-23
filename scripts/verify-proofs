@@ -53,6 +53,7 @@ REQUIRED = {
     "drift.exhaustive system removals need a finished run that names the missing file",
     "drift.exhaustive commits on real files obey consent access expiry rules and identity",
     "drift.exhaustive catalog changes never open a personal place",
+    "drift.exhaustive other apps stay in their few shapes and behind every named job",
     "drift.exhaustive exit statuses never report a short or uncertain removal as done",
     "drift.exhaustive removal attempts keep what is open unchecked or in doubt",
     "drift.exhaustive saved exclusions reach every place of a job for every command",

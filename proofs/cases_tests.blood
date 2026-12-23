@@ -3,7 +3,7 @@ namespace drift
 // Each action selects one complete input or trace. Keep its index in the
 // observation so equivalent outcomes never collapse different test inputs.
 @derive(Copy)
-priv enum Domain { Approval, Parallel, Cleanup, Protection, Accounting, Delivery, DirectoryJoin, Recovery, GroupConsent, Locations, Isolation, Attribution, Allocation, Review, CleanMark, CleanSize, Summary, DiscoveryIdentity, Authority, Leftovers, Personal, CacheRule, SweepResult, SweepPlan, Maintenance, SystemEnd, CachePlace, ExitStatus, Exclusion, Attempt }
+priv enum Domain { Approval, Parallel, Cleanup, Protection, Accounting, Delivery, DirectoryJoin, Recovery, GroupConsent, Locations, Isolation, Attribution, Allocation, Review, CleanMark, CleanSize, Summary, DiscoveryIdentity, Authority, Leftovers, Personal, CacheRule, SweepResult, SweepPlan, Maintenance, SystemEnd, CachePlace, OtherPlace, ExitStatus, Exclusion, Attempt }
 
 @derive(Copy)
 priv struct Cases {
@@ -56,6 +56,7 @@ impl verify.Model<CasePoint, u64> for Cases {
             .Maintenance => expect_maintenance(i),
             .SystemEnd => expect_system_end(i),
             .CachePlace => expect_cache_place(i),
+            .OtherPlace => expect_other_place(i),
             .ExitStatus => expect_exit_status(i),
             .Exclusion => expect_exclusion(i),
             .Attempt => expect_attempt(i),
@@ -112,6 +113,10 @@ impl verify.Sut<CasePoint, u64> for CaseAdapter {
             .CachePlace => {
                 if sut.made != i / 48 + 1 { sut.changed = changed_catalog(i); sut.made = i / 48 + 1 }
                 observe_cache_place(sut.changed, i, sut.ignore_scope)
+            },
+            .OtherPlace => {
+                if sut.made != i / 384 + 1 { sut.changed = other_catalog(i / 384); sut.made = i / 384 + 1 }
+                observe_other_place(sut.changed, i, sut.ignore_scope)
             },
             .ExitStatus => observe_exit_status(i),
             .Exclusion => observe_exclusion(i, sut.ignore_scope),

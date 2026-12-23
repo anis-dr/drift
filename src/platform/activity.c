@@ -27,7 +27,7 @@
 // times before its answer counts as missing.
 typedef struct { char **items; size_t count, room; } Names;
 typedef struct { uint64_t dev, ino; } Id;
-typedef struct { Names paths, programs; Id *ids; size_t count, room; uint64_t started; int ready, unnamed, unidentified; } View;
+typedef struct { Names paths, programs, scripts; Id *ids; size_t count, room; uint64_t started; int ready, unnamed, unidentified; } View;
 static View view;
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t turn = PTHREAD_MUTEX_INITIALIZER;
@@ -69,6 +69,7 @@ static void empty(Names *names) {
 static void discard(View *old) {
     empty(&old->paths);
     empty(&old->programs);
+    empty(&old->scripts);
     free(old->ids);
     *old = (View){0};
 }
@@ -166,6 +167,21 @@ static int tools(View *out, const char *text) {
     return 1;
 }
 
+// An app without a program of its own shows only in the path of its script.
+static int script(View *out, const char *path) {
+    char part[NAME_MAX + 1];
+    for (const char *at = path; *at;) {
+        size_t n = strcspn(at, "/");
+        if (n && n < sizeof part) {
+            memcpy(part, at, n);
+            part[n] = 0;
+            if (!add(&out->scripts, part)) return 0;
+        }
+        at += n + (at[n] == '/');
+    }
+    return 1;
+}
+
 // The kernel's copy of the command line. program receives the executable when
 // macOS no longer knows its path. The environment follows the arguments and is
 // never looked at. Everything is wiped before the memory is released.
@@ -190,7 +206,7 @@ static int arguments(View *out, pid_t pid, char *program, size_t room) {
             // neighbours later. A shell keeps its script open, and its
             // arguments can be whole commands.
             if (kind) for (int i = 0; i < count && at < end && result > 0; i++, at += strlen(at) + 1)
-                if (!tools(out, at) || (kind == 2 && *at == '/' && strlen(at) < PATH_MAX && !add(&out->paths, at))) result = -1;
+                if (!tools(out, at) || (kind == 2 && *at == '/' && strlen(at) < PATH_MAX && (!add(&out->paths, at) || !script(out, at)))) result = -1;
         }
     }
     memset_s(data, ARGUMENTS + 1, 0, n < ARGUMENTS ? n + 1 : ARGUMENTS + 1);
@@ -298,7 +314,7 @@ static int snapshot(View *whole) {
         whole->room = ids;
         if (!whole->ids) ok = 0;
         for (size_t i = 0; ok && i < count; i++) {
-            ok = parts[i].ready && join(&whole->paths, &parts[i].paths) && join(&whole->programs, &parts[i].programs);
+            ok = parts[i].ready && join(&whole->paths, &parts[i].paths) && join(&whole->programs, &parts[i].programs) && join(&whole->scripts, &parts[i].scripts);
             if (ok && parts[i].count) memcpy(whole->ids + whole->count, parts[i].ids, parts[i].count * sizeof *whole->ids);
             if (ok) whole->count += parts[i].count;
             whole->unnamed |= parts[i].unnamed;
@@ -376,6 +392,69 @@ int drift_activity_program(const unsigned char *name, size_t n) {
         bsearch(&key, view.programs.items, view.programs.count, sizeof(char *), by_case) != NULL;
     // Absence is only known when every process could be named.
     if (!found && (view.unnamed || (view.unidentified && strchr(text, '.')))) found = -1;
+    pthread_mutex_unlock(&gate);
+    return found;
+}
+
+// One spelling for names that macOS treats as the same.
+static int folded(const char *text, char *out, size_t room) {
+    size_t i = 0;
+    for (; text[i] && !(text[i] & 0x80) && i + 1 < room; i++) out[i] = text[i] >= 'A' && text[i] <= 'Z' ? text[i] + 32 : text[i];
+    if (!text[i]) { out[i] = 0; return 1; }
+    CFMutableStringRef copy = CFStringCreateMutable(NULL, 0);
+    int ok = 0;
+    if (copy) {
+        CFStringAppendCString(copy, text, kCFStringEncodingUTF8);
+        CFStringFold(copy, kCFCompareCaseInsensitive, NULL);
+        CFStringNormalize(copy, kCFStringNormalizationFormD);
+        ok = CFStringGetLength(copy) && CFStringGetCString(copy, out, room, kCFStringEncodingUTF8);
+        CFRelease(copy);
+    }
+    return ok;
+}
+
+// The shorter name ends where the longer one starts a new word.
+static int starts(const char *whole, const char *lead) {
+    size_t n = strlen(lead);
+    return n && !strncmp(whole, lead, n) && (!whole[n] || strchr(". -_", whole[n]));
+}
+
+// The part of an identifier that names the app: com.example.Notes. Words that
+// end the identifiers of many apps name none of them.
+static const char *title(const char *name) {
+    static const char *const COMMON[] = {"shipit", "helper", "app", "mac", "macos", "osx", "desktop", "client", "agent", "updater", "launcher"};
+    const char *dot = strrchr(name, '.');
+    if (!dot || !dot[1] || strchr(name, '.') == dot) return name;
+    for (size_t i = 0; i < sizeof COMMON / sizeof *COMMON; i++) if (!strcmp(dot + 1, COMMON[i])) return name;
+    return dot + 1;
+}
+
+// A script's folders have everyday names, so only a whole one counts there.
+static int relates(const char *app, const char *program, int script) {
+    char other[1024];
+    if (!folded(program, other, sizeof other)) return -1;
+    if (script) return starts(app, other) || !strcmp(app, other);
+    return starts(app, other) || starts(other, app) || !strcmp(title(other), app) || !strcmp(title(app), other);
+}
+
+// A folder and the program that fills it rarely have exactly one name:
+// com.example.Notes.ShipIt, Notes, Notes Helper. Anything that could be the
+// same app counts as running. 1 running, 0 not running, -1 unknown.
+int drift_activity_related(const unsigned char *name, size_t n) {
+    char text[512], app[1024];
+    if (!n || n >= sizeof text || memchr(name, 0, n)) return -1;
+    memcpy(text, name, n);
+    text[n] = 0;
+    if (!folded(text, app, sizeof app)) return -1;
+    pthread_mutex_lock(&gate);
+    int found = view.ready ? 0 : -1, unsure = view.unnamed || view.unidentified;
+    const Names *lists[] = {&view.programs, &view.scripts};
+    for (int k = 0; k < 2; k++) for (size_t i = 0; !found && i < lists[k]->count; i++) {
+        int same = relates(app, lists[k]->items[i], k);
+        if (same > 0) found = 1;
+        if (same < 0) unsure = 1;
+    }
+    if (!found && unsure) found = -1;
     pthread_mutex_unlock(&gate);
     return found;
 }

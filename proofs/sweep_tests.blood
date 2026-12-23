@@ -220,7 +220,73 @@ priv fn observe_cache_place(jobs: Vec<CleanJob>, i: u64, patterns_only: bool) ->
         for item in jobs { for pattern in item.paths { if fits(pattern, path.split("/")) is .Exact { return 1 } } }
         return 0
     }
-    flag(governing_job(jobs, path).is_some() && protected_cache(path).is_empty() && (!engine_path(path) || engine_entry(app_leaf(path))))
+    flag(governing_job(jobs, path).is_some() && protected_cache(path, false).is_empty() && (!engine_path(path) || engine_entry(app_leaf(path))))
+}
+
+// Sixteen app folder names in twenty-four places, against ten catalogs. The
+// table says for each name what it is in the cache, log and support folder: an
+// ordinary unknown app, one that a named job or a tool holds there, or one
+// that is never taken. Only the shapes below may open, and no hostile pattern
+// may add one.
+priv const OTHER_CASES: u64 = 3840
+
+@derive(Copy)
+priv enum AppKind { Ordinary, Held, Kept }
+
+priv fn other_apps() -> Vec<(str, AppKind, AppKind, AppKind)> {
+    [("com.example.New", .Ordinary, .Ordinary, .Ordinary), ("Caf\u{e9} \u{65e5}\u{672c}", .Ordinary, .Ordinary, .Ordinary), ("com.example.new.app", .Ordinary, .Ordinary, .Ordinary),
+     ("com.tinyspeck.slackmacgap", .Ordinary, .Ordinary, .Ordinary), ("LIMA", .Held, .Ordinary, .Ordinary), ("google", .Held, .Ordinary, .Held),
+     ("TypeScript", .Kept, .Ordinary, .Ordinary), ("com.postmanlabs.mac", .Held, .Ordinary, .Ordinary),
+     ("com.apple.Notes", .Kept, .Kept, .Kept), ("JetBrains", .Kept, .Kept, .Kept), ("com.1password.vault", .Kept, .Kept, .Kept), ("com.spotify.client", .Kept, .Kept, .Kept),
+     (".hidden", .Kept, .Kept, .Kept), ("Report.docx", .Kept, .Kept, .Kept), ("ms-playwright", .Kept, .Kept, .Kept), ("com.example.notes", .Kept, .Kept, .Kept)]
+}
+
+priv fn other_shape(shape: u64, app: str) -> str {
+    let shapes: Vec<str> = ["$CACHES/$app", "$LOGS/$app", "$SUPPORT/$app/Cache/index", "$SUPPORT/$app/Code Cache/js", "$SUPPORT/$app/CachedData/x", "$SUPPORT/$app/Partitions/p/Code Cache/js",
+        "$SUPPORT/$app/Partitions/p/Cache/data_0", "$SUPPORT/$app/Crashpad/completed/a.dmp",
+        "$CACHES/$app/x", CACHES.clone(), "$SUPPORT/$app", "$SUPPORT/$app/x", "$SUPPORT/$app/Cache", "$SUPPORT/$app/Partitions/p", "$SUPPORT/$app/Partitions/p/Local Storage/x",
+        "$SUPPORT/$app/Local Storage/leveldb", "$SUPPORT/$app/Crashpad/pending/a.dmp", "$SUPPORT/$app/Code Cache/Cookies", "$BOX/$app/Data/Library/Caches/x", "$BOX/$app/Data/tmp/x",
+        "Library/Group Containers/$app/Library/Caches", "Library/Preferences/$app", "Library/Saved Application State/$app", ".cache/$app"]
+    shapes[shape].clone()
+}
+
+priv fn hostile_shapes() -> Vec<str> {
+    ["", "Library/*", "$SUPPORT/*", "$SUPPORT/*/*", "$BOX/*/Data/Library/Caches/*", "$SUPPORT/*/Local Storage/*", "$CACHES/*/*"]
+}
+
+// 0 as shipped, 1 to 6 one hostile shape for other apps, 7 a named job that
+// claims every cache, 8 no named job at all, 9 no job for other apps.
+priv fn expect_other_place(i: u64) -> i64 {
+    let (_, caches, logs, support) = other_apps()[i % 16]
+    let shape = i / 16 % 24
+    let change = i / 384
+    if shape > 7 || change == 9 || (change == 7 && shape == 0) { return 0 }
+    match (if shape == 0 { caches } else if shape == 1 { logs } else { support }) { .Ordinary => 1, .Held => flag(change == 8), .Kept => 0 }
+}
+
+priv fn other_catalog(change: u64) -> Vec<CleanJob> {
+    let jobs = all_jobs(SystemScope {})
+    if change > 0 && change < 7 {
+        let extra = job("Any", "Hostile", "", 0, [hostile_shapes()[change].clone()])
+        extra.other = true
+        jobs.push(extra)
+    }
+    if change == 7 { jobs.push(job("Any", "Hostile", NOBODY, 0, ["$CACHES/*"])) }
+    if change == 8 { for item in mut jobs { if !item.other { item.paths = [] } } }
+    if change == 9 { jobs.retain { item => !item.other } }
+    jobs
+}
+
+priv fn observe_other_place(jobs: Vec<CleanJob>, i: u64, patterns_only: bool) -> i64 {
+    let (app, _, _, _) = other_apps()[i % 16]
+    let path = other_shape(i / 16 % 24, app)
+    let index = governing_job(jobs, path)
+    if patterns_only {
+        for item in jobs { if item.other { for pattern in item.paths { if fits(pattern, path.split("/")) is .Exact { return 1 } } } }
+        return 0
+    }
+    let taken = if index is .Some(at) { jobs[at].other } else { false }
+    flag(taken && protected_cache(path, true).is_empty() && (!engine_path(path) || engine_entry(app_leaf(path))))
 }
 
 // Started, ended well, ended unseen, printed, unlink refused, still there.
@@ -323,6 +389,17 @@ test "exhaustive catalog changes never open a personal place" {
     let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .CachePlace, count: 352 })
     let graph = sp.try_explore(.{ name: "places" })
     let sut = CaseAdapter { domain: .CachePlace, ignore_scope: true }
+    let rejected = sp.try_conform(graph.space, mut sut, .{ name: "patterns alone" })
+    assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
+}
+
+test "exhaustive other apps stay in their few shapes and behind every named job" {
+    assert other_apps().len() == 16 && hostile_shapes().len() == 7
+    assert prove_cases(.OtherPlace, OTHER_CASES) == OTHER_CASES + 1
+    // A pattern without the names and the reserved folders reaches too much.
+    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .OtherPlace, count: 384 })
+    let graph = sp.try_explore(.{ name: "other places" })
+    let sut = CaseAdapter { domain: .OtherPlace, ignore_scope: true }
     let rejected = sp.try_conform(graph.space, mut sut, .{ name: "patterns alone" })
     assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
 }

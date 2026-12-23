@@ -31,7 +31,9 @@ priv struct Expansion {
     skipped: Vec<SkippedCache> = []
 }
 
-// List only folders that a pattern names. No recursion happens here.
+// List only folders that a pattern names. No recursion happens here. A folder
+// in the support folder that no job for other apps may take is not even
+// opened: macOS guards some of them and would ask the user or refuse.
 priv fn expand(home: str, parts: Vec<str>, at: u64, relative: str, mut out: Expansion) needs { std.os.Libc } {
     if at == parts.len() {
         // A fixed name may not exist. That is an answer, not a failure.
@@ -51,6 +53,7 @@ priv fn expand(home: str, parts: Vec<str>, at: u64, relative: str, mut out: Expa
     } catch { std.os.Errno { code } => { absent(code, relative, mut out); return } }
     names.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for entry in names {
+        if relative == SUPPORT && parts[at] == "*" && !(kept_app(entry.name).is_empty() && protected_name(entry.name).is_empty()) { continue }
         if glob(parts[at], entry.name) && entry.name != ".DS_Store" { expand(home, parts, at + 1, "$relative/${entry.name}", mut out) }
     }
 }
@@ -78,7 +81,13 @@ priv fn scan_job(ctx: CacheContext, control: SweepControl, index: u64, feed: std
     let found = Expansion {}
     for pattern in item.paths { expand(ctx.home, pattern.split("/"), 0, "", mut found) }
     let told: Set<str> = Set.new()
-    for row in found.skipped { if told.insert(row.relative.clone()) { report.skipped.push(row.clone()) } }
+    let reserved: Vec<str> = if item.other { reserved_apps(ctx.jobs) } else { [] }
+    for row in found.skipped {
+        // The named job of that app reports it already.
+        let own = std.text.ascii_lower_str(app_place(row.relative))
+        let theirs = for place in reserved { if std.text.ascii_lower_str(place) == own { break true } } else { false }
+        if !theirs && told.insert(row.relative.clone()) { report.skipped.push(row.clone()) }
+    }
     let paths: Vec<str> = []
     let seen: Set<str> = Set.new()
     for path in found.paths {
@@ -91,6 +100,8 @@ priv fn scan_job(ctx: CacheContext, control: SweepControl, index: u64, feed: std
         scan_path(ctx, control, path, deadline, feed)
     }
     for row in move rows {
+        // A folder called Cache without an engine beside it was never listed.
+        if row.reason == UNLISTED { continue }
         if row.eligible { if row.entries > 1 || row.logical_bytes > 0 { report.ready.push(row) } }
         else { report.skipped.push(SkippedCache { relative: row.relative.clone(), reason: row.reason.clone(), unknown: row.unknown }) }
     }

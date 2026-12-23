@@ -20,9 +20,49 @@ priv fn protected_names() -> Vec<(str, Vec<str>)> {
     ]
 }
 
-priv fn protected_name(name: str) -> str {
+// Apps whose folder may hold more than a cache, although it sits in the cache,
+// log or support folder. No named job covers these folders and a job for other
+// apps never takes them. An app that is on neither list is an ordinary one.
+priv fn kept_apps() -> Vec<(str, Vec<str>)> {
+    [
+        ("macOS", ["com.apple.*", "apple", "org.cups*", "cloudkit*", "familycircle*", "homekit*", "homed", "gamekit", "passkit*", "animoji", "*adprivacyd*",
+            "*containermanagerd*", "*coreaudio*", "*idleassets*", "*wallpaper*", "*fontregistry*", "*spotlight*", "*securityd*", "security*", "bluetooth*",
+            "wifi*", "network*", "tcc", "notification*", "accessibility*", "universalaccess*", "hitoolbox*", "textinput*", "keyboard*", "inputsource*",
+            "keylayout*", "loginwindow", "dock", "finder", "safari", "photos", "calendar", "contacts", "reminders", "*systempreferences*", "*systemsettings*",
+            "*controlcenter*", "backgroundtaskmanagement*", "globalpreferences", "temporaryitems", "*icloud*", "addressbook", "callhistory*", "clouddocs", "contextstore*", "differentialprivacy",
+            "facetime", "fileprovider", "icdd", "knowledge", "stickies", "syncservices", "mobilesync", "crashreporter",
+            "gippseudonymousid", "cctclearcutlogger"]),
+        ("Keys and licences", ["*keychain*", "*wallet*", "*ledger*", "*trezor*", "*metamask*", "*authenticator*", "*okta*", "*gnupg*", "*license*",
+            "*licence*", "*paddle*", "*setapp*", "*devmate*", "*ilok*", "com.paceap.*", "*adobe*", "*autodesk*", "*native instruments*", "com.native-instruments.*",
+            "com.fabfilter.*", "*izotope*", "com.avid.*", "com.lasersoft-imaging.*", "com.displaylink.*", "com.citrix.*", "com.mathworks.*", "org.sparkle-project.*"]),
+        ("Mail, notes and writing", ["*mail*", "*thunderbird*", "*postbox*", "com.readdle.*", "*evernote*", "*onenote*", "*notes*", "*notion*", "*obsidian*",
+            "*shinyfrog*", "*bear-writer*", "*ulysses*", "*scrivener*", "com.literatureandlatte.*", "*dayone*", "*logseq*", "*joplin*", "*marginnote*", "*typora*",
+            "com.omnigroup.*", "com.culturedcode.*", "*todoist*", "*ticktick*", "com.microsoft.*", "app.cotypist.*", "*journal*"]),
+        ("Messages", ["*messages*", "*messenger*", "*telegram*", "*whatsapp*", "*wechat*", "com.tencent.*", "*dingtalk*", "com.alibaba.*", "org.whispersystems.*",
+            "signal", "*viber*", "*skype*", "jp.naver.*", "*kakao*", "*feishu*", "*lark*"]),
+        ("Offline media", ["*spotify*", "*tidal*", "*deezer*", "*netflix*", "*audible*", "*podcast*", "*plex*", "*jellyfin*", "*infuse*", "*qqmusic*", "*163music*",
+            "*qobuz*", "*soundcloud*", "*amazonmusic*", "*amazon.music*", "*kindle*", "*downie*", "*primevideo*", "*disney*", "*offline*"]),
+        ("Sync and backup", ["*dropbox*", "*onedrive*", "*googledrive*", "*google.drive*", "*drivefs*", "*box.desktop*", "*backblaze*", "*synology*", "*nextcloud*",
+            "*owncloud*", "*megasync*", "*pcloud*", "*syncthing*", "*resilio*", "*cryptomator*", "com.haystacksoftware.*", "com.bombich.*", "com.shirtpocket.*",
+            "*imazing*", "*backup*"]),
+        ("Database clients", ["*dbeaver*", "*navicat*", "*sequel*", "*pgadmin*", "*redisinsight*", "*dbvis*", "*valentina*", "*studio3t*", "*beekeeper*"]),
+        ("AI tools", ["*codex*", "*claude*", "*openai*", "*chatgpt*", "*gemini*", "*perplexity*", "*chatbox*", "page.jan.*", "jan", "*gpt4all*", "*whisper*",
+            "*diffusion*", "*drawthings*", "*comfyui*", "*modelscope*", "*models*", "mlx*", "*tensorflow*", "*keras*", "nltk*", "spacy*"]),
+        ("Editors", ["*jetbrains*", "com.visualstudio.*", "*sublime*", "*textmate*", "com.panic.*", "*cursor*", "*windsurf*", "org.mozilla.*"]),
+        ("Developer environments", ["*playwright*", "*webdriver*", "*chromedriver*", "*selenium*", "bazel*", "*virtualenv*", "*conda*", "*mamba*", "pixi", "rattler*",
+            "mise", "asdf*", "volta*", "fnm*", "nvm*", "pipx*", "pypoetry*", "hatch*", "rye", "yarn*", "bun", "pnpm*", "corepack*", "npm*", "*jdk*", "julia*",
+            "*flutter*", "pre-commit*", "nix*"]),
+        ("Cleanup tools", ["mole", "com.macpaw.*", "com.nektony.*", "com.freemacsoft.*"]),
+    ]
+}
+
+priv fn kept_app(name: str) -> str { listed_name(kept_apps(), name) }
+
+priv fn protected_name(name: str) -> str { listed_name(protected_names(), name) }
+
+priv fn listed_name(list: Vec<(str, Vec<str>)>, name: str) -> str {
     let lower = std.text.ascii_lower_str(name)
-    for (label, patterns) in protected_names() {
+    for (label, patterns) in list {
         for pattern in patterns { if glob(pattern, lower) { return label.clone() } }
     }
     ""
@@ -35,13 +75,19 @@ priv fn installed_folder(name: str) -> bool {
     lower == "node_modules" || lower == "site-packages"
 }
 
-// The location itself. Its contents are checked entry by entry as well.
-priv fn protected_cache(relative: str) -> str {
+// The location itself. Its contents are checked entry by entry as well. other
+// says that no named job knows the app, so the longer list applies too.
+priv fn protected_cache(relative: str, other: bool) -> str {
     let parts = relative.split("/")
+    if other {
+        let app = if parts.len() > 2 { kept_app(parts[2]) } else { "" }
+        if !app.is_empty() { return app }
+    }
     for i in 0..parts.len() {
         let reason = protected_name(parts[i])
         if !reason.is_empty() { return reason }
-        let private = personal_name(parts[i], i + 1 < parts.len())
+        // Whether the last part is a folder is not known yet. The survey asks.
+        let private = held_name(parts[i], i + 1 < parts.len(), other)
         if !private.is_empty() { return private }
     }
     ""
@@ -116,6 +162,75 @@ priv fn personal_name(name: str, folder: bool) -> str {
     if lower == "com.utmapp.utm" { return "" }
     match ext { "vmdk" | "vdi" | "qcow2" | "vhd" | "vhdx" | "utm" | "pvm" | "hdd" | "vmwarevm" => return "Apps and disks", _ => () }
     ""
+}
+
+// Many identifiers end in .app, as in com.example.app. The program inside a
+// real application is found by its permission to run.
+priv fn app_identifier(name: str) -> bool {
+    let parts = name.split(".")
+    if parts.len() < 3 || parts[parts.len() - 1] != "app" { return false }
+    for part in parts {
+        let plain = all_of(part.replace("-", "").replace("_", "")) { c => digit(c) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) }
+        if !plain { return false }
+    }
+    all_of(parts[0]) { c => c >= 97 && c <= 122 }
+}
+
+// A database in the folder of an unknown app can be the app's only store, and
+// its sidecars hold the newest changes to it. Only names that say cache are one:
+// the reply cache of macOS and a few that apps commonly use.
+priv fn database_store(lower: str) -> bool {
+    // LevelDB keeps its table list in MANIFEST-000001.
+    if lower.starts_with("manifest-") {
+        let table = all_of(lower[9..lower.len()]) { c => digit(c) }
+        if table { return true }
+    }
+    let base = lower.clone()
+    for tail in ["-wal", "-shm", "-journal", ".wal", ".shm", ".journal"] { if base.ends_with(tail) { base = base[0..base.len() - tail.len()].clone(); break } }
+    let ext = std.path.extension(base) ?? ""
+    match ext {
+        "db" | "db3" | "sqlite" | "sqlite2" | "sqlite3" | "sqlitedb" | "s3db" | "sl3" | "fmdb" | "duckdb" | "mdb" | "accdb" | "ldb" | "sst" | "leveldb" | "lmdb" | "fdb" |
+        "realm" | "storedata" | "couch" | "couchdb" | "nedb" | "rdb" | "edb" | "sdf" | "sql" | "dump" => (),
+        _ => return base.len() != lower.len() && !base.is_empty() && ext.is_empty(),
+    }
+    let plain = base[0..base.len() - ext.len() - 1].clone().replace("_", "").clone().replace("-", "").clone()
+    match plain {
+        "cache" | "caches" | "httpcache" | "urlcache" | "webcache" | "diskcache" | "imagecache" | "thumbnailcache" | "thumbnails" | "iconcache" | "fontcache" | "shadercache" => false,
+        _ => true,
+    }
+}
+
+// Nothing is known about how this app uses its folders, so a name that only
+// suggests a session, an account, a download or unsent work is enough.
+priv fn unknown_app_name(lower: str, folder: bool) -> str {
+    if database_store(lower) { return "Application data" }
+    let ext = std.path.extension(lower) ?? ""
+    match ext {
+        "gguf" | "ggml" | "safetensors" | "mlmodel" | "mlmodelc" | "mlpackage" | "onnx" | "pt" | "pth" | "ckpt" | "tflite" => return "AI models",
+        "jks" | "keystore" | "token" | "session" | "license" | "licence" | "lic" => return "Sign-ins and keys",
+        _ => (),
+    }
+    // Source files such as session.js are common in compiled script caches.
+    match ext { "js" | "ts" | "mjs" | "cjs" | "map" | "css" | "py" | "rb" | "go" | "rs" | "h" | "c" | "swift" => return "", _ => () }
+    let base = if folder || ext.is_empty() { lower.clone() } else { lower[0..lower.len() - ext.len() - 1].clone() }
+    match base {
+        "session" | "sessions" | "account" | "accounts" | "token" | "tokens" | "auth" | "oauth" | "secret" | "secrets" | "wallet" | "wallets" => return "Sign-ins and keys",
+        "pyvenv" | "conda-meta" | ".hg" | ".svn" | ".jj" => return "Installed programs",
+        _ => (),
+    }
+    if !folder { return "" }
+    match lower {
+        "models" | "weights" => "AI models",
+        "downloads" | "downloaded" | "offline content" => "Offline media",
+        "documents" | "notes" | "outbox" | "unsent" | "uploads" | "pending uploads" | "recovery" | "recovered" => "Drafts and backups",
+        _ => "",
+    }
+}
+
+priv fn held_name(name: str, folder: bool, other: bool) -> str {
+    if other && app_identifier(name) { return "" }
+    let reason = personal_name(name, folder)
+    if reason.is_empty() && other { unknown_app_name(std.text.ascii_lower_str(name), folder) } else { reason }
 }
 
 // Folders that a browser engine creates for itself.

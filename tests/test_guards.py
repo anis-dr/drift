@@ -86,9 +86,9 @@ class Guards(unittest.TestCase):
             self.mac.file(f"{SUPPORT}/Steam/htmlcache/{name}")
             self.mac.file(f"{SUPPORT}/minecraft/webcache2/Default/{name}")
         for name in ("Postman/Local Storage/leveldb/1.log", "Postman/Cookies", "Code/User/settings.json", "Code/Backups/x", "Google/Chrome/Default/History",
-                     "Google/Chrome/Default/Service Worker/CacheStorage/x", "Spotify/PersistentCache/Storage/song.file", "Unknown App/Cache/data_0"):
+                     "Google/Chrome/Default/Service Worker/CacheStorage/x", "Spotify/PersistentCache/Storage/song.file", "Unknown App/Cache/data_0", "Unknown App/Local Storage/x"):
             self.mac.file(f"{SUPPORT}/{name}")
-        for name in ("Library/Caches/com.example.unknown/data", "Library/Caches/com.spotify.client/Data/song", "Library/Logs/com.example/run.log",
+        for name in ("Library/Caches/com.apple.example/data", "Library/Caches/com.spotify.client/Data/song", "Library/Logs/com.apple.example/run.log",
                      "Library/Saved Application State/com.example.savedState/windows.plist", "Library/HTTPStorages/com.example/httpstorages.sqlite",
                      "Library/Group Containers/group.com.example/Library/Caches/x/data", "Documents/thesis.docx", "Movies/film.mov",
                      "machine/Library/Caches/shared.tmp"):

@@ -45,7 +45,7 @@ class Sweep(unittest.TestCase):
     def test_review_consent_and_honest_summary(self):
         kept = [self.mac.file("Documents/only-copy.txt"), self.mac.file("Downloads/setup.dmg"),
                 self.mac.file("Library/Application Support/Google/Chrome/Default/Cookies"),
-                self.mac.file("Library/Caches/com.example.unlisted/data", days=400), self.mac.file(f"{CACHE}/busy/now", days=0)]
+                self.mac.file("Library/Caches/com.apple.example/data", days=400), self.mac.file(f"{CACHE}/busy/now", days=0)]
         caches = self.caches()
         view = self.open()
         view.expect("Clean Your Mac").expect("Free space:").expect("Protections:")

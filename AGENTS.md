@@ -1,7 +1,8 @@
 This is a Blood package (`package.blood` + `.blood` files).
 Run `blood guide` for syntax and laws, `blood guide std` for typed stdlib
 signatures, and `blood guide list` for all topics. Run `blood check` and
-`blood test` after edits. Both auto-sync disk.
+`blood test --timeout 180` after edits. Both auto-sync disk. One proof works
+on thousands of real files and needs more than the default 30 seconds.
 
 ## Required verification
 
@@ -24,7 +25,7 @@ production adapter and regression cases together when a decision changes.
 | Honest coverage | Depth 96/97, permissions, placeholders, mounts, churn and cancellation |
 | Stable classification | Detection, Git evidence and canonical package fingerprints |
 | Explicit scoped cleanup | Eligibility, exact consent, expiry, locked live checks, intent, identity and keeper |
-| Recognized caches only | Exact catalog places, personal names at any depth, container metadata, owner programs, `--kind junk` parity |
+| Caches and logs only | Named jobs before other apps, reserved folders, kept apps, databases and personal names at any depth, container metadata, owner programs, `--kind junk` parity |
 | No answer is not an answer | Unreadable folders and settings, process and open-file failures, tool errors, exit 2 and `unknown` |
 | Shared policy | Text, JSON, terminal preview, refusal, interruption and final outcomes |
 
@@ -42,10 +43,21 @@ exclusions, `review_current` for expiry, `still_idle` right before a removal
 and `outcome_code` for the exit status. Never add a second check beside them.
 Never compare two paths as text to decide that something may go. Build both
 with `place_of`, and treat an unknown answer as a refusal.
-Add a cache only as an exact place with its owner programs. A folder where a
+Clean takes caches and logs of apps that it does not know by default. The
+user chose this over a list of named apps only. It works by exclusion and has
+three jobs in `other_jobs`, whose shapes `other_pattern` fixes: whole folders
+in `~/Library/Caches` and `~/Library/Logs`, and web engine caches in
+`~/Library/Application Support`. Never widen them to a whole support folder,
+containers, temporary folders or the home folder. A named job always wins and
+reserves the app's folder. Its owners, age and exclusion also hold for the
+app's other caches (`related_jobs`). Do not skip an app because no rule names
+it. When a folder can hold more than a cache, add it to `kept_apps`, or its
+file names to `unknown_app_name`, with a test. The preview must name every
+such app before the question.
+Add a named job only as an exact place with its owner programs, never with a
+pattern for all apps. A folder where a
 tool installs programs and runs them belongs in `installed_places`, not in the
-catalog. Never add a
-pattern for all apps, all containers, all logs or temporary folders. Optimize
+catalog. Optimize
 only reports on databases, window states, routes, periodic scripts and
 download history.
 
@@ -55,7 +67,7 @@ for positive cases, and pass process evidence through the production checks.
 Run `scripts/verify-release` before every branch push. The hook checks each
 distinct outgoing branch tip, skipping deletions. macOS CI runs the same
 gate on pushes and pull requests. It
-includes `scripts/verify-proofs` (46 uncached named checks), a new release
+includes `scripts/verify-proofs` (47 uncached named checks), a new release
 build, the seeded 2,048-tree differential matrix and mandatory end-to-end
 cases. Require exact exploration and conformance with `.Proved` for every
 positive graph. Preserve counterexamples for broken consent, stale rules,

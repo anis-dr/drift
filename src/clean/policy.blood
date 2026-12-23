@@ -9,6 +9,8 @@ priv shareable extern service ActivityInfo {
     fn path(text: [u8]) -> i32 = "drift_activity_path"
     fn file(device: u64, inode: u64) -> i32 = "drift_activity_file"
     fn program(name: [u8]) -> i32 = "drift_activity_program"
+    // Any program that could belong to an app folder with this name.
+    fn related(name: [u8]) -> i32 = "drift_activity_related"
     fn own_home(home: [u8]) -> i32 = "drift_activity_own_home"
     fn container(record: [u8], id: [u8]) -> i32 = "drift_activity_container"
 }
@@ -91,7 +93,7 @@ priv fn missing(fact: Known, no: str, unknown: str) -> Refusal {
 // first fact that does not hold gives the reason.
 priv fn cache_refusal(f: CacheFacts) -> Refusal
     ensures { r => (!r.reason.is_empty() || established(f)) && (!r.unknown || !r.reason.is_empty()) } {
-    if !(f.listed is .Yes) { return missing(f.listed, "not a supported cache location", UNCHECKED) }
+    if !(f.listed is .Yes) { return missing(f.listed, UNLISTED, UNCHECKED) }
     if !(f.unprotected is .Yes) { return missing(f.unprotected, "protected", "could not check protections") }
     if !(f.included is .Yes) { return missing(f.included, OWN_RULE, "could not check exclusions") }
     if !(f.owned is .Yes) { return missing(f.owned, FOREIGN, UNCHECKED) }
@@ -104,6 +106,7 @@ priv fn cache_refusal(f: CacheFacts) -> Refusal
     Refusal {}
 }
 
+priv const UNLISTED: str = "not a supported cache location"
 priv const RECENT: i64 = 300000000000
 priv const DENIED: str = "no permission"
 priv const CHANGED: str = "changed while checking"
@@ -147,9 +150,10 @@ priv struct CacheContext {
 }
 
 // The saved rules and the locations that they cover change together.
-priv fn use_rules(mut ctx: CacheContext, prefs: Preferences) needs { PathNames, std.sys.Fs } {
+// others is false when no target belongs to a job for other apps.
+priv fn use_rules(mut ctx: CacheContext, prefs: Preferences, others: bool = true) needs { PathNames, std.sys.Fs } {
     let own: Vec<str> = [ctx.state.clone(), ctx.settings.clone()]
-    ctx.rules = location_rules(prefs, ctx.home, ctx.jobs, own)
+    ctx.rules = location_rules(prefs, ctx.home, ctx.jobs, own, ctx.place.deno, others)
     ctx.prefs = prefs.clone()
 }
 
@@ -165,6 +169,8 @@ priv struct Survey {
     uid: u32
     guards: Vec<Guard>
     keep: bool
+    // No named job knows this app.
+    other: bool = false
     deadline: u64
     base: str
     entries: u64 = 0
@@ -215,7 +221,9 @@ priv fn survey_entry(mut s: Survey, control: SweepControl, dir: std.os.DirFd, na
     let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
     let st = std.sys.stat_meta(raw)
     let folder = st.kind is .Dir
-    if !personal_name(name, folder).is_empty() || (folder && installed_folder(name)) || (engine && !engine_entry(name)) || locked_file(raw) || st.kind is .Other || dataless(raw) {
+    // An unknown app may keep a program that it runs in its own folder.
+    let program = s.other && st.kind is .File && st.mode & 73 != 0
+    if !held_name(name, folder, s.other).is_empty() || program || (folder && installed_folder(name)) || (engine && !engine_entry(name)) || locked_file(raw) || st.kind is .Other || dataless(raw) {
         s.contained = .No
         return false
     }
@@ -266,6 +274,48 @@ priv fn owner_idle(owner: str) -> Known needs { ActivityInfo } {
     idle
 }
 
+// Who could be using one location. Nobody ever stated that for an unknown app,
+// so its folder name, every named job of the same app and whatever is open in
+// any of its folders all count.
+priv struct Writers {
+    programs: str
+    app: str = ""
+    folders: Vec<str> = []
+}
+
+priv fn writers_of(home: str, jobs: Vec<CleanJob>, index: Option<u64>, relative: str) -> Writers {
+    let .Some(i) = index else { return Writers { programs: "" } }
+    if !jobs[i].other { return Writers { programs: jobs[i].owner.clone() } }
+    let names: Vec<str> = []
+    for at in related_jobs(jobs, relative) { names.push(jobs[at].owner.clone()) }
+    let app = app_leaf(app_place(relative))
+    Writers { programs: if names.is_empty() { NOBODY.clone() } else { std.text.join(names, "|") }, app: app.clone(),
+        folders: ["$home/$SUPPORT/$app", "$home/$CACHES/$app", "$home/$LOGS/$app"] }
+}
+
+priv fn writers_idle(who: Writers) -> Known needs { ActivityInfo } {
+    let idle = owner_idle(who.programs)
+    if !who.app.is_empty() { idle = both(idle, idle_state(ActivityInfo.related(who.app))) }
+    for path in who.folders { idle = both(idle, idle_state(ActivityInfo.path(path))) }
+    idle
+}
+
+// "Cache" and "CachedData" name an engine's folder only beside another one.
+priv fn engine_beside(home: str, relative: str) -> Known needs { std.os.Libc } {
+    let parts = relative.split("/")
+    if parts.len() < 5 || app_place(relative) == relative || parts[1] != "Application Support" { return .Yes }
+    let at = parts.len() - 2
+    if parts[at] != "Cache" && parts[at] != "CachedData" { return .Yes }
+    let answer = Known.No
+    for name in engine_folders() {
+        let st = std.os.lstat("$home/${std.text.join(parts.slice(0, at), "/")}/$name") catch {
+            std.os.Errno { code } => { if code != 2 && code != 20 { answer = .Unknown }; continue }
+        }
+        if std.sys.stat_meta(st).kind is .Dir { return .Yes }
+    }
+    answer
+}
+
 // The folder name of a sandbox container proves nothing. macOS records the
 // application it was made for beside its data.
 priv fn container_identity(home: str, relative: str) -> Known needs { ActivityInfo } {
@@ -287,12 +337,15 @@ priv fn cache_facts(ctx: CacheContext, control: SweepControl, mut row: CacheTarg
     row.job = job_id(item)
     row.section = item.section.clone()
     let path = std.path.join(ctx.home, row.relative)
-    facts.listed = .Yes
+    s.other = item.other
+    facts.listed = if item.other { engine_beside(ctx.home, row.relative) } else { .Yes }
+    if !(facts.listed is .Yes) { return facts }
     facts.unprotected = .No
-    if !within(path, ctx.root) || cloud_path(row.relative) || !protected_cache(row.relative).is_empty() { return facts }
+    if !within(path, ctx.root) || cloud_path(row.relative) || !protected_cache(row.relative, item.other).is_empty() { return facts }
     let place = place_of(path)
     facts.unprotected = opposite(protected_place(place, ctx.rules))
-    facts.included = opposite(excluded_by_user(place, "job:${row.job}", ctx.rules))
+    if item.other { facts.unprotected = both(facts.unprotected, opposite(covered(place, ctx.rules.reserved))) }
+    facts.included = opposite(job_excluded(place, ctx.jobs, row.relative, row.job, ctx.rules))
     if !(facts.unprotected is .Yes) || !(facts.included is .Yes) { return facts }
     facts.owned = .No
     // Every rule about names reads this path, so it must be the stored one.
@@ -316,7 +369,7 @@ priv fn cache_facts(ctx: CacheContext, control: SweepControl, mut row: CacheTarg
     facts.owned = .Yes
     facts.identified = container_identity(ctx.home, row.relative)
     if !(facts.identified is .Yes) { return facts }
-    facts.idle = owner_idle(item.owner)
+    facts.idle = writers_idle(writers_of(ctx.home, ctx.jobs, .Some(index), row.relative))
     if !(facts.idle is .Yes) { return facts }
     facts.closed = idle_state(ActivityInfo.path(path))
     if !(facts.closed is .Yes) { return facts }
@@ -331,7 +384,9 @@ priv fn cache_facts(ctx: CacheContext, control: SweepControl, mut row: CacheTarg
     row.newest_ns = std.num.max(s.newest, if s.entries > 1 { 0 } else { st.modified.ns })
     row.digest = s.digest
     let age = std.sys.Clock.wall().ns - row.newest_ns
-    facts.aged = known(age >= std.num.max(item.days * DAY, RECENT))
+    let days = item.days
+    if item.other { for i in related_jobs(ctx.jobs, row.relative) { days = std.num.max(days, ctx.jobs[i].days) } }
+    facts.aged = known(age >= std.num.max(days * DAY, RECENT))
     members = std.mem.take(mut s.members)
     facts
 }

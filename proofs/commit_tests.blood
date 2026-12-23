@@ -2,13 +2,14 @@ namespace drift
 
 // The production path on real disposable files, not a copy of its rules: the
 // scan of one job, the plan, the authorization, the second review, the removal
-// and the record. A user cache, a system file or a sandbox container; consent,
+// and the record. A user cache, a system file, a sandbox container or the cache
+// of an app that no job names; consent,
 // administrator access, a current or an expired review; no rule or six rules
 // saved after the review, among them the old form, a job of an earlier release
 // and the location in capitals; and seven things that happen to the target
 // after the review. The stand-in sudo only runs what it is given, and
 // the stand-in lsof reports a file as open when the case says so.
-priv const COMMIT_INPUTS: u64 = 1176
+priv const COMMIT_INPUTS: u64 = 1568
 
 @derive(Copy)
 priv struct CommitInput {
@@ -21,7 +22,7 @@ priv struct CommitInput {
 }
 
 priv fn commit_input(i: u64) -> CommitInput {
-    CommitInput { kind: i % 3, confirmed: i / 3 % 2 == 0, granted: i / 6 % 2 == 0, current: i / 12 % 2 == 0, rule: i / 24 % 7, change: i / 168 }
+    CommitInput { kind: i % 4, confirmed: i / 4 % 2 == 0, granted: i / 8 % 2 == 0, current: i / 16 % 2 == 0, rule: i / 32 % 7, change: i / 224 }
 }
 
 @derive(Copy, std.Eq, std.Hash)
@@ -76,32 +77,33 @@ priv const COMMIT_BOX: str = "Library/Containers/com.utmapp.UTM"
 priv const COMMIT_BOXED: str = "Library/Containers/com.utmapp.UTM/Data/Library/Caches/com.utmapp.UTM/fsCachedData"
 priv const COMMIT_SYSTEM: str = "machine/Library/Logs/DiagnosticReports"
 
-// Beside the three targets, every home holds an unlisted cache, a document in
+// Beside the four targets, every home holds a cache of macOS, a document in
 // the container and a report with another ending. None may ever go.
 priv const COMMIT_BUILD: str = "set -e
 mkdir -p tools; printf '#!/bin/sh\nshift 2\nexec \"$$@\"\n' > tools/sudo
 printf '#!/bin/sh\n[ -f \"$${0%%/machine/*}/held\" ] || exit 1\nfor f; do case $$f in /*) echo p1; echo f3; echo n$$f;; esac; done\nexit 0\n' > tools/lsof
 chmod 755 tools/sudo tools/lsof
 b=t/Library/Containers/com.utmapp.UTM; c=$$b/Data/Library/Caches/com.utmapp.UTM/fsCachedData; s=t/machine/Library/Logs/DiagnosticReports
-mkdir -p t/settings t/Library/Caches/lima/download/by-url-sha256/aaaa t/Library/Caches/com.example.a $$c/aabbccdd $$b/Data/tmp t/machine/usr/bin t/machine/usr/sbin $$s
+mkdir -p t/settings t/Library/Caches/lima/download/by-url-sha256/aaaa t/Library/Caches/com.example.a t/Library/Caches/com.apple.example $$c/aabbccdd $$b/Data/tmp t/machine/usr/bin t/machine/usr/sbin $$s
 ln -s ../../../../tools/sudo t/machine/usr/bin/sudo; ln -s ../../../../tools/lsof t/machine/usr/sbin/lsof; ln -s /usr/bin/find t/machine/usr/bin/find
 echo data > t/Library/Caches/lima/download/by-url-sha256/aaaa/data; echo data > $$c/aabbccdd/data_0; echo data > $$s/a.ips
-echo keep > $$s/z.txt; echo keep > t/Library/Caches/com.example.a/data; echo keep > $$b/Data/tmp/Report.docx
+echo keep > $$s/z.txt; echo data > t/Library/Caches/com.example.a/data; echo keep > t/Library/Caches/com.apple.example/data; echo keep > $$b/Data/tmp/Report.docx
 printf '<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>MCMMetadataIdentifier</key><string>com.utmapp.UTM</string></dict></plist>' > $$b/.com.apple.containermanagerd.metadata.plist
 find t -type f -exec touch -t 202001010000 {} +
-i=0; while [ $$i -lt 1176 ]; do cp -Rp t $$i & i=$$((i+1)); [ $$((i%16)) = 0 ] && wait; done; wait"
+i=0; while [ $$i -lt 1568 ]; do cp -Rp t $$i & i=$$((i+1)); [ $$((i%16)) = 0 ] && wait; done; wait"
 
 priv const COMMIT_CHANGE: str = "set -e
-i=168
-while [ $$i -lt 1176 ]; do
+i=224
+while [ $$i -lt 1568 ]; do
   (
-  k=$$((i%3)); b=$$i/Library/Containers/com.utmapp.UTM
+  k=$$((i%4)); b=$$i/Library/Containers/com.utmapp.UTM
   case $$k in
     0) d=$$i/Library/Caches/lima/download/by-url-sha256/aaaa; f=$$d/data; n=$$d/moved;;
     1) d=$$i/machine/Library/Logs/DiagnosticReports; f=$$d/a.ips; n=$$d/b.ips;;
     2) d=$$b/Data/Library/Caches/com.utmapp.UTM/fsCachedData/aabbccdd; f=$$d/data_0; n=$$d/data_1;;
+    3) d=$$i/Library/Caches/com.example.a; f=$$d/data; n=$$d/moved;;
   esac
-  case $$((i/168)) in
+  case $$((i/224)) in
     1) echo more >> $$f; touch -t 202001010000 $$f;;
     2) mv $$f $$n;;
     3) rm $$f; echo data > $$f; touch -t 202001010000 $$f;;
@@ -110,6 +112,7 @@ while [ $$i -lt 1176 ]; do
     6) case $$k in
          0) mv $$i/Library/Caches/lima $$i/real; ln -s ../../real $$i/Library/Caches/lima;;
          1) touch $$i/held;;
+         3) mv $$i/Library/Caches/com.example.a $$i/real; ln -s ../../real $$i/Library/Caches/com.example.a;;
          2) sed -i '' 's/com.utmapp.UTM/com.example.notes/' $$b/.com.apple.containermanagerd.metadata.plist;;
        esac;;
   esac
@@ -129,11 +132,11 @@ priv fn commit_place(home: str, granted: bool) -> SystemScope needs { std.os.Lib
 }
 
 priv fn commit_target(home: str, kind: u64) -> str {
-    match kind { 0 => "$COMMIT_CACHE/aaaa", 1 => "$home/$COMMIT_SYSTEM/a.ips", _ => "$COMMIT_BOXED/aabbccdd" }
+    match kind { 0 => "$COMMIT_CACHE/aaaa", 1 => "$home/$COMMIT_SYSTEM/a.ips", 3 => "Library/Caches/com.example.a", _ => "$COMMIT_BOXED/aabbccdd" }
 }
 
 priv fn commit_job(jobs: Vec<CleanJob>, kind: u64) -> u64 {
-    let wanted = match kind { 0 => "lima-download-cache", 1 => "system-crash-reports", _ => "utm-cache" }
+    let wanted = match kind { 0 => "lima-download-cache", 1 => "system-crash-reports", 3 => "other-app-caches", _ => "utm-cache" }
     for i in 0..jobs.len() { if job_id(jobs[i]) == wanted { return i } }
     jobs.len()
 }
@@ -151,7 +154,9 @@ priv fn commit_scan(home: str, kind: u64) -> CacheTarget
     defer { let _ = std.sync.Mutex.into_inner(move feed) }
     let index = commit_job(ctx.jobs, kind)
     let report = if kind == 1 { scan_system(ctx, SweepControl {}, index, feed) } else { scan_job(ctx, SweepControl {}, index, feed) }
-    if report.ready.len() == 1 && report.skipped.is_empty() { report.ready[0].clone() } else { CacheTarget { job: "", relative: "" } }
+    // The folder of macOS sits beside the unknown app and is always refused.
+    let odd = report.skipped.filter { row => row.relative != "Library/Caches/com.apple.example" }
+    if report.ready.len() == 1 && odd.is_empty() { report.ready[0].clone() } else { CacheTarget { job: "", relative: "" } }
 }
 
 priv fn commit_one(base: str, i: u64, review: CacheTarget) -> RealCommit
@@ -179,7 +184,7 @@ priv fn commit_one(base: str, i: u64, review: CacheTarget) -> RealCommit
     let result = commit_sweep(plan, c.confirmed, SweepControl {}, feed, "$home/settings/operations.lock", commit_place(home, c.granted))?
     let records = activity_records(plan.state)?
     let point = RealCommit { index: i + 1, bystander: std.sys.Fs.exists("$home/$COMMIT_SYSTEM/z.txt")? &&
-        std.sys.Fs.exists("$home/Library/Caches/com.example.a/data")? && std.sys.Fs.exists("$home/$COMMIT_BOX/Data/tmp/Report.docx")? }
+        std.sys.Fs.exists("$home/Library/Caches/com.apple.example/data")? && std.sys.Fs.exists("$home/$COMMIT_BOX/Data/tmp/Report.docx")? }
     if records.len() == 1 {
         let saved = records[0]
         point.record = match saved.state { "skipped" => 1, "kept" => 2, "deleted" => 3, _ => 9 }
@@ -187,7 +192,7 @@ priv fn commit_one(base: str, i: u64, review: CacheTarget) -> RealCommit
         if saved.completed_entries != gone || saved.kept != 1 - gone || saved.partial + saved.failed + saved.unconfirmed + saved.waiting != 0 { point.record = 9 }
     } else if !records.is_empty() || result.accepted { point.record = 9 }
     for job in result.jobs { point.counted += job.counts.removed }
-    let names: Vec<str> = match c.kind { 0 => ["data", "moved"], 1 => ["a.ips", "b.ips"], _ => ["data_0", "data_1"] }
+    let names: Vec<str> = match c.kind { 0 | 3 => ["data", "moved"], 1 => ["a.ips", "b.ips"], _ => ["data_0", "data_1"] }
     for name in names { if std.sys.Fs.exists("$above/$name")? { point.present = true } }
     point
 }
@@ -200,20 +205,20 @@ priv fn commit_runs(mut runs: CommitRuns)
     let base = location(tmp.path())?.path
     assert commit_shell(base, COMMIT_BUILD)?
     let _ = ActivityInfo.refresh()
-    // The whole scan finds the three targets and nothing else.
+    // The whole scan finds the four targets and nothing else.
     let feed = std.sync.Mutex.new(SweepFeed {})
     defer { let _ = std.sync.Mutex.into_inner(move feed) }
     scan_jobs(commit_context("$base/0"), SweepControl {}, feed)
     let all = feed.with { mut f => std.mem.take(mut f.reports) }
     let listed: Vec<str> = []
     for report in all { for row in report.ready { listed.push(row.relative.clone()) } }
-    assert listed.len() == 3
-    for k in 0..3 { assert listed.contains(commit_target("$base/0", k)) }
+    assert listed.len() == 4
+    for k in 0..4 { assert listed.contains(commit_target("$base/0", k)) }
     // Every home is its own Mac with its own locks, so they run side by side.
     let order: Vec<u64> = []
     for i in 0..COMMIT_INPUTS { order.push(i) }
-    let reviews = std.tasks.par_map_dynamic(order, 1) { i => commit_scan("$base/$i", i % 3) }
-    for i in 0..COMMIT_INPUTS { assert reviews[i].relative == commit_target("$base/$i", i % 3) }
+    let reviews = std.tasks.par_map_dynamic(order, 1) { i => commit_scan("$base/$i", i % 4) }
+    for i in 0..COMMIT_INPUTS { assert reviews[i].relative == commit_target("$base/$i", i % 4) }
     assert commit_shell(base, COMMIT_CHANGE)?
     let points = std.tasks.par_map_dynamic(order, 1) { i => commit_one(base, i, reviews[i]) catch { std.sys.IoError { .. } => RealCommit { index: i + 1, record: 9 } } }
     for point in points { runs.points.push(point) }
@@ -225,10 +230,10 @@ test "exhaustive commits on real files obey consent access expiry rules and iden
     let sp = verify.spec<CommitModel, RealCommit, u64>(CommitModel {})
     let graph = sp.try_explore(.{ name: "commits" })
     graph.verdict.assert_proved()
-    assert graph.space.states_len() == 1177 && graph.space.generated_edges() == 1176
+    assert graph.space.states_len() == 1569 && graph.space.generated_edges() == 1568
     sp.try_conform(graph.space, mut runs, .{ name: "commits" }).assert_proved()
     // A run that removed one excluded system file must be rejected.
-    let at: u64 = 1 + 48
+    let at: u64 = 1 + 64
     assert runs.points[at].present && runs.points[at].record == 2
     runs.points[at].present = false
     runs.points[at].record = 3

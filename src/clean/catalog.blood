@@ -2,9 +2,9 @@ namespace drift
 
 // Every location Clean may remove is written here. A pattern is relative to
 // the home directory, * stands for part of one visible name, and the matched
-// path itself is the item. Nothing outside this list can become a target, and
-// there is no pattern for "any app": a cache that is not listed is shown by
-// Analyze and Usage and stays where it is.
+// path itself is the item. Nothing outside this list can become a target.
+// A named job knows its app and the exact folders. other_jobs() take what is
+// left in the standard cache and log folders, never an app that is named here.
 priv struct CleanJob {
     section: str
     label: str
@@ -14,6 +14,8 @@ priv struct CleanJob {
     days: i64 = 0
     // A folder outside the home directory whose files need administrator access.
     admin: bool = false
+    // Matches apps that no named job knows, by location alone.
+    other: bool = false
     paths: Vec<str>
 }
 
@@ -38,6 +40,7 @@ priv fn with_paths(first: Vec<str>, more: Vec<str>) -> Vec<str> {
 
 priv const SUPPORT: str = "Library/Application Support"
 priv const CACHES: str = "Library/Caches"
+priv const LOGS: str = "Library/Logs"
 priv const BOX: str = "Library/Containers"
 
 // What macOS frameworks write into an app's cache folder: saved web replies,
@@ -72,10 +75,12 @@ priv fn chromium(label: str, owner: str, support: str, caches: Vec<str>) -> Clea
     job("Browsers", label, owner, 0, paths)
 }
 
-// The cache folders that every Electron app keeps in its support folder.
+// The cache folders that every Electron app keeps in its support folder, and
+// again for each of its partitions.
 priv fn electron(base: CleanJob, support: str) -> CleanJob {
     let item = base.clone()
-    item.paths = with_paths(each("$SUPPORT/$support", with_paths(["Cache"], engine_folders())), base.paths)
+    let web = with_paths(["Cache"], engine_folders())
+    item.paths = with_paths(with_paths(each("$SUPPORT/$support", web), each("$SUPPORT/$support/Partitions/*", web)), base.paths)
     item.paths.push("$SUPPORT/$support/Crashpad/completed/*.dmp")
     item.paths.push("$SUPPORT/$support/logs/*.log")
     item
@@ -210,6 +215,23 @@ priv fn clean_jobs() -> Vec<CleanJob> {
     ]
 }
 
+// The cache folders of a web engine in the support folder of any app, and of
+// its partitions. "Cache" and "CachedData" are ordinary words, so they also
+// need one of the engine's own folders beside them.
+priv fn web_folders() -> Vec<str> { with_paths(["Cache", "CachedData"], engine_folders()) }
+
+priv fn other_jobs() -> Vec<CleanJob> {
+    let web = with_paths(each("$SUPPORT/*", web_folders()), each("$SUPPORT/*/Partitions/*", web_folders()))
+    web.push("$SUPPORT/*/Crashpad/completed/*.dmp")
+    let rows: Vec<CleanJob> = [
+        job("Other apps", "Other app caches", "", 0, ["$CACHES/*"]),
+        job("Other apps", "Other app logs", "", 0, ["$LOGS/*"]),
+        job("Other apps", "Other app web caches", "", 0, web),
+    ]
+    for item in mut rows { item.other = true }
+    rows
+}
+
 // * never matches a leading dot, a separator or nothing at the end of a path.
 priv fn glob(pattern: str, name: str) -> bool {
     if !pattern.contains("*") { return pattern == name }
@@ -273,40 +295,134 @@ priv fn pattern_allowed(pattern: str) -> bool {
     }
 }
 
-// The one job that lists exactly this location. A path above another job's
-// location, or inside any listed one, belongs to nobody.
-priv fn governing_job(jobs: Vec<CleanJob>, relative: str) -> Option<u64> {
-    if !safe_relative(relative) { return .None }
+// The only shapes a job for other apps may have. Whole folders come from the
+// cache and log folders alone. The support folder holds real data, so there it
+// is only what lies inside a folder that a web engine rebuilds.
+priv fn other_pattern(pattern: str) -> bool {
+    if pattern == "$CACHES/*" || pattern == "$LOGS/*" { return true }
+    if !pattern.starts_with("$SUPPORT/*/") { return false }
+    let inner = pattern[SUPPORT.len() + 3..pattern.len()].clone()
+    let parts = inner.split("/")
+    if parts.len() == 3 && parts[0] == "Crashpad" { return parts[1] == "completed" && parts[2] == "*.dmp" }
+    let at: u64 = if parts.len() == 4 && parts[0] == "Partitions" && parts[1] == "*" { 2 } else { 0 }
+    parts.len() == at + 2 && web_folders().contains(parts[at]) && parts[at + 1] == "*"
+}
+
+// The folder that one app has in a shared cache, log or support folder.
+priv fn app_place(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() < 3 || parts[0] != "Library" || !(parts[1] == "Caches" || parts[1] == "Logs" || parts[1] == "Application Support") { return "" }
+    "${parts[0]}/${parts[1]}/${parts[2]}"
+}
+
+// App folders that a named job reaches into, and folders of installed
+// programs. The rest of such a folder is not a cache of an unknown app: the
+// named job left it out on purpose, or knows better when it is in use.
+priv fn reserved_apps(jobs: Vec<CleanJob>) -> Vec<str> {
+    let places: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for item in jobs {
+        if item.other || item.admin { continue }
+        for pattern in item.paths {
+            let place = app_place(pattern)
+            if !place.is_empty() && seen.insert(place.clone()) { places.push(place) }
+        }
+    }
+    for (_, path) in installed_places() {
+        let place = app_place(path)
+        if !place.is_empty() && seen.insert(place.clone()) { places.push(place) }
+    }
+    places
+}
+
+@derive(Copy)
+priv struct NamedJob {
+    found: Option<u64> = .None
+    // A named job lists something at, above or below this path.
+    near: bool = false
+}
+
+// The one named job that lists exactly this location. A path above another
+// job's location, or inside any listed one, belongs to nobody.
+priv fn named_job(jobs: Vec<CleanJob>, relative: str) -> NamedJob {
+    let closed = NamedJob { near: true }
+    if !safe_relative(relative) { return closed }
     let path = relative.split("/")
     let found: Option<u64> = .None
     let around: Vec<u64> = []
     for i in 0..jobs.len() {
-        if jobs[i].admin { continue }
+        if jobs[i].admin || jobs[i].other { continue }
         for pattern in jobs[i].paths {
             let lead = pattern[0..pattern.find("*") ?? pattern.len()]
             if !relative.starts_with(lead) && !lead.starts_with(relative) { continue }
             match fits(pattern, path) {
                 .Exact => {
-                    if !pattern_allowed(pattern) || (found is .Some(other) && other != i) { return .None }
+                    if !pattern_allowed(pattern) || (found is .Some(other) && other != i) { return closed }
                     found = .Some(i)
                 },
-                .Below => return .None,
+                .Below => return closed,
                 .Above => around.push(i),
                 .Outside => (),
             }
         }
     }
-    for i in around { if found != .Some(i) { return .None } }
+    for i in around { if found != .Some(i) { return closed } }
+    NamedJob { found, near: found.is_some() }
+}
+
+// The one job that decides about this location. A named job always comes
+// first, and an app that one knows is never treated as unknown. Letter case
+// makes no difference. Every other spelling is settled by the reserved places
+// of LocationRules, which compare what is on the disk.
+priv fn governing_job(jobs: Vec<CleanJob>, relative: str) -> Option<u64> {
+    let known_ = named_job(jobs, relative)
+    if known_.found.is_some() || known_.near { return known_.found }
+    let app = std.text.ascii_lower_str(app_place(relative))
+    if app.is_empty() { return .None }
+    for place in reserved_apps(jobs) { if glob(std.text.ascii_lower_str(place), app) { return .None } }
+    let path = relative.split("/")
+    let found: Option<u64> = .None
+    for i in 0..jobs.len() {
+        if !jobs[i].other { continue }
+        for pattern in jobs[i].paths {
+            if !(fits(pattern, path) is .Exact) { continue }
+            if !other_pattern(pattern) || (found is .Some(other) && other != i) { return .None }
+            found = .Some(i)
+        }
+    }
     found
 }
 
-// The job whose location contains this path, for commands that name one file.
+// The named job whose location contains this path, for the older commands
+// that name one file. Those never reach an unknown app.
 priv fn covering_job(jobs: Vec<CleanJob>, relative: str) -> Option<u64> {
     if !safe_relative(relative) { return .None }
     let path = ""
     for part in relative.split("/") {
         path = if path.is_empty() { part.clone() } else { "$path/$part" }
-        if governing_job(jobs, path) is .Some(i) { return .Some(i) }
+        if named_job(jobs, path).found is .Some(i) { return .Some(i) }
     }
     .None
+}
+
+// Named jobs that know the same app by its name or identifier. Their owners,
+// age and exclusions also hold for its other cache folders. An identifier
+// with something added, such as com.example.app.ShipIt, is the same app.
+priv fn related_jobs(jobs: Vec<CleanJob>, relative: str) -> Vec<u64> {
+    let app = std.text.ascii_lower_str(app_leaf(app_place(relative)))
+    let rows: Vec<u64> = []
+    if app.is_empty() { return rows }
+    for i in 0..jobs.len() {
+        if jobs[i].other || jobs[i].admin || jobs[i].owner == NOBODY { continue }
+        for name in jobs[i].owner.split("|") {
+            let own = std.text.ascii_lower_str(name)
+            if app == own || (own.contains(".") && app.starts_with("$own.")) { rows.push(i); break }
+        }
+    }
+    rows
+}
+
+priv fn other_job(jobs: Vec<CleanJob>, id: str) -> bool {
+    for item in jobs { if item.other && job_id(item) == id { return true } }
+    false
 }

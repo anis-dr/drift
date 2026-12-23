@@ -1,10 +1,11 @@
 namespace drift
 
+// The count follows the reason, so one wording fits any number of items.
 priv fn reason_counts(rows: Vec<SkippedCache>) -> str {
     let counts: Map<str, u64> = Map.new()
     for row in rows { counts.insert(row.reason.clone(), (counts.lookup(row.reason) ?? 0u64) + 1) }
     let parts: Vec<str> = []
-    counts.for_each { reason, n => parts.push(if n == rows.len() { reason.clone() } else { "$n $reason" }) }
+    counts.for_each { reason, n => parts.push(if n == rows.len() { reason.clone() } else { "$reason ($n)" }) }
     std.text.join(parts, ", ")
 }
 
@@ -14,11 +15,55 @@ priv fn total_allocated(rows: Vec<CacheTarget>) -> i64 {
     total
 }
 
-priv fn print_job(mut ui: Inline, item: CleanJob, report: JobReport) needs { std.sys.Stdio } fails { std.sys.IoError } {
+// Everything that a job for other apps found in one app's folder.
+priv struct AppRow {
+    place: str
+    bytes: i64 = 0
+}
+
+priv fn app_rows(rows: Vec<CacheTarget>) -> Vec<AppRow> {
+    let sizes: Map<str, i64> = Map.new()
+    let places: Vec<str> = []
+    for row in rows {
+        let place = app_place(row.relative)
+        if sizes.lookup(place).is_none() { places.push(place.clone()) }
+        sizes.insert(place.clone(), (sizes.lookup(place) ?? 0i64) + row.allocated_bytes)
+    }
+    let found: Vec<AppRow> = []
+    for place in places { found.push(AppRow { place: place.clone(), bytes: sizes.lookup(place) ?? 0i64 }) }
+    found.sort_by { a, b => if a.bytes > b.bytes { .Less } else if a.bytes < b.bytes { .Greater } else { std.text.cmp(a.place, b.place) } }
+    found
+}
+
+priv const APP_LINES: u64 = 12
+
+// In the support folder only what a web engine rebuilds is meant, never the
+// folder of the app that is named.
+priv fn cache_scope(place: str) -> str { if place.starts_with("$SUPPORT/") { " · web caches only" } else { "" } }
+
+// These were found by location, so the reader has to see every one of them
+// before the question. The largest have a line each and the rest are named.
+priv fn print_apps(mut ui: Inline, rows: Vec<CacheTarget>) needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
+    let apps = app_rows(rows)
+    let lines = std.num.min(apps.len(), APP_LINES)
+    for i in 0..lines { say(mut ui, "      ${visible("~/${apps[i].place}")}${hue(ui, .Gray, cache_scope(apps[i].place))} ${hue(ui, .Gray, "·")} ${size_text(ui, apps[i].bytes)}")? }
+    if apps.len() == lines { return }
+    let columns = TtySession.columns()
+    let room = if ui.tty && columns >= 36 { std.num.min(100, columns.to_u64()) - 8 } else { 80 }
+    let text = "and ${apps.len() - lines} smaller${cache_scope(apps[lines].place)}:"
+    for i in lines..apps.len() {
+        let name = "${visible(app_leaf(apps[i].place))}${if i + 1 < apps.len() { "," } else { "" }}"
+        if std.text.str_width(text) + 1 + std.text.str_width(name) > room { say(mut ui, "      ${hue(ui, .Gray, text)}")?; text = name } else { text.push(" $name") }
+    }
+    say(mut ui, "      ${hue(ui, .Gray, text)}")?
+}
+
+priv fn print_job(mut ui: Inline, item: CleanJob, report: JobReport) needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
     begin_section(mut ui, item.section)
     if !report.ready.is_empty() {
         row_line(mut ui, .Green, "✓", item.label,
             "${plural(report.ready.len(), "item", "items")}, ${size_text(ui, total_allocated(report.ready))}${if item.admin { hue(ui, .Gray, " · needs administrator access") } else { "" }}")?
+        if item.other { print_apps(mut ui, report.ready)? }
     }
     let late = report.skipped.filter { row => row.reason == LATE }
     let unsure = report.skipped.filter { row => row.unknown && row.reason != LATE }
@@ -28,10 +73,10 @@ priv fn print_job(mut ui: Inline, item: CleanJob, report: JobReport) needs { std
             hue(ui, .Gray, "time limit reached, skipped ${plural(late.len(), "slow folder", "slow folders")}"))?
     }
     if !unsure.is_empty() {
-        row_line(mut ui, .Yellow, "◎", item.label, hue(ui, .Gray, "not checked ${plural(unsure.len(), "item", "items")}, ${reason_counts(unsure)}"))?
+        row_line(mut ui, .Yellow, "◎", item.label, hue(ui, .Gray, "not checked ${plural(unsure.len(), "item", "items")}: ${reason_counts(unsure)}"))?
     }
     if !rest.is_empty() {
-        row_line(mut ui, .Gray, "◎", item.label, hue(ui, .Gray, "skipped ${plural(rest.len(), "item", "items")}, ${reason_counts(rest)}"))?
+        row_line(mut ui, .Gray, "◎", item.label, hue(ui, .Gray, "skipped ${plural(rest.len(), "item", "items")}: ${reason_counts(rest)}"))?
     }
 }
 
@@ -52,7 +97,7 @@ priv fn print_removed(mut ui: Inline, label: str, job: SweepJobResult) needs { s
     }
     if n.unknown > 0 { row_line(mut ui, .Yellow, "◎", label, "${plural(n.unknown, "item", "items")} could not be confirmed")? }
     if !job.kept.is_empty() {
-        row_line(mut ui, .Gray, "◎", label, hue(ui, .Gray, "kept ${plural(job.kept.len(), "item", "items")}, ${reason_counts(job.kept)}"))?
+        row_line(mut ui, .Gray, "◎", label, hue(ui, .Gray, "kept ${plural(job.kept.len(), "item", "items")}: ${reason_counts(job.kept)}"))?
     }
 }
 
@@ -71,7 +116,7 @@ priv fn clean_header(mut ui: Inline, ctx: CacheContext, dry_run: bool) needs { V
     let free = free_bytes(ctx.home)
     say(mut ui, "${hue(ui, .Blue, "⚙")} ${if ctx.root == ctx.home { "Home" } else { visible(ctx.root) }} | Free space: ${if free is .Some(n) { hue(ui, .Green, compact(n)) } else { "unknown" }}")?
     let own = ctx.prefs.excluded.len() + ctx.prefs.protected.len()
-    say(mut ui, "${hue(ui, .Blue, "⚙")} Protections: ${protected_names().len() + personal_kinds().len()} built in${if own > 0 { ", $own of yours" } else { "" }}")?
+    say(mut ui, "${hue(ui, .Blue, "⚙")} Protections: ${protected_names().len() + kept_apps().len() + personal_kinds().len()} built in${if own > 0 { ", $own of yours" } else { "" }}")?
 }
 
 // Large items that Clean never removes. Each points at the tool that owns it.
@@ -88,6 +133,6 @@ priv fn review_hints(mut ui: Inline, home: str) needs { std.sys.Fs, std.sys.Stdi
     if (try std.sys.Fs.list("$home/Library/Developer/Xcode/Archives")) is .Ok(names) {
         if !names.is_empty() { row_line(mut ui, .Blue, "⊙", "Xcode archives", hue(ui, .Gray, "manage in Xcode Organizer"))? }
     }
-    row_line(mut ui, .Blue, "⊙", "Other app caches and logs", hue(ui, .Gray, "drift analyze"))?
+    row_line(mut ui, .Blue, "⊙", "Caches that Clean left alone", hue(ui, .Gray, "drift analyze"))?
     row_line(mut ui, .Blue, "⊙", "Projects, installers and personal files", hue(ui, .Gray, "drift review"))?
 }

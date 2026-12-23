@@ -71,11 +71,11 @@ priv const EXPIRED_LATER: str = "Review expired while waiting for another Drift.
 
 // Exclusions only ever shrink a plan. The review time stays as it was. unsure
 // counts the locations that left because a rule could not be compared.
-priv fn without_excluded(plan: SweepPlan, rules: LocationRules, mut unsure: u64) -> SweepPlan needs { PathNames, std.sys.Fs } {
+priv fn without_excluded(plan: SweepPlan, jobs: Vec<CleanJob>, rules: LocationRules, mut unsure: u64) -> SweepPlan needs { PathNames, std.sys.Fs } {
     let next = plan.clone()
     next.targets = []
     for row in plan.targets {
-        match excluded_by_user(place_of(target_path(plan.home, row.relative)), "job:${row.job}", rules) {
+        match job_excluded(place_of(target_path(plan.home, row.relative)), jobs, row.relative, row.job, rules) {
             .No => next.targets.push(row.clone()), .Unknown => { unsure += 1 }, .Yes => (),
         }
     }
@@ -151,7 +151,7 @@ priv const ACTIVITY_AGE: u64 = 250000000
 // when the process data was last taken.
 priv struct OwnerCheck {
     path: str
-    owner: str
+    who: Writers
     seen: u64 = 0
 }
 
@@ -163,7 +163,7 @@ priv fn still_idle(mut place: OwnerCheck, device: u64, inode: u64) -> Known need
     if std.sys.Clock.now() - place.seen > ACTIVITY_AGE {
         place.seen = std.sys.Clock.now()
         let _ = ActivityInfo.refresh()
-        idle = both(idle_state(ActivityInfo.path(place.path)), owner_idle(place.owner))
+        idle = both(idle_state(ActivityInfo.path(place.path)), writers_idle(place.who))
     }
     both(idle, idle_state(ActivityInfo.file(device, inode)))
 }
@@ -192,7 +192,7 @@ priv fn sweep_target(ctx: CacheContext, prior: CacheTarget, confirmed: bool, tem
         return if control.cancelled.load(.Relaxed) { result } else { kept_target(fresh) }
     }
     let path = std.path.join(ctx.home, prior.relative)
-    let place = OwnerCheck { path, seen, owner: if governing_job(ctx.jobs, prior.relative) is .Some(index) { ctx.jobs[index].owner.clone() } else { "" } }
+    let place = OwnerCheck { path, seen, who: writers_of(ctx.home, ctx.jobs, governing_job(ctx.jobs, prior.relative), prior.relative) }
     for member in members {
         if control.cancelled.load(.Relaxed) || halt.load(.Acquire) {
             if result.entries > 0 { result.end = .Partial; result.reason = "stopped" }
@@ -225,7 +225,7 @@ priv fn sweep_job(plan: SweepPlan, first: u64, end: u64, index: u64, mut rows: V
     let settings = std.path.parent(lock) ?? ""
     let ctx = CacheContext { home: plan.home.clone(), root: plan.root.clone(), state: plan.state.clone(), jobs: all_jobs(place),
         prefs: Preferences {}, settings: settings.clone(), place: place.clone() }
-    use_rules(mut ctx, read_preferences("$settings/rules.json")?)
+    use_rules(mut ctx, read_preferences("$settings/rules.json")?, other_job(ctx.jobs, result.job))
     let admin = plan.targets[first].admin
     let authorized = sweep_authorized(confirmed, admin, place.granted)
     let row = rows[index].clone()

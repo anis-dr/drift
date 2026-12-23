@@ -18,10 +18,14 @@ priv fn exclusion_rows(ctx: CacheContext, reports: Vec<JobReport>, saved: Vec<st
         let key = "job:${job_id(item)}"
         let _ = shown.insert(key.clone())
         rows.push(ExclusionRow { key, label: item.label.clone(), note: compact(total_allocated(report.ready)) })
-        for row in report.ready {
-            let path = "path:${row.relative}"
+        // One choice for everything of an app that no named job knows.
+        let places: Vec<(str, i64)> = []
+        if item.other { for app in app_rows(report.ready) { places.push((app.place.clone(), app.bytes)) } }
+        else { for row in report.ready { places.push((row.relative.clone(), row.allocated_bytes)) } }
+        for (place, bytes) in places {
+            let path = "path:$place"
             let _ = shown.insert(path.clone())
-            rows.push(ExclusionRow { key: path, label: rule_name(path), note: compact(row.allocated_bytes), nested: true })
+            rows.push(ExclusionRow { key: path, label: rule_name(path), note: compact(bytes), nested: true })
         }
     }
     for item in ctx.jobs {
