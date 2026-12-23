@@ -41,7 +41,7 @@ priv fn cleanup_steps() -> Vec<ReviewStep> {
 }
 
 priv fn cleanup_guide(root: str, state: str, standard: bool, json: bool, unavailable: Vec<str>, locations: Vec<str>) -> u8
-    needs { AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
+    needs { BulkInfo, AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
     fails { std.sys.IoError } {
     let steps = cleanup_steps()
     if json { std.sys.Stdio.write_out("${std.json.encode(steps)}\n")?; return 0 }

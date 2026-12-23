@@ -11,7 +11,7 @@ priv fn include_docker(mut result: Inventory, options: Discovery)
 }
 
 priv fn refresh(root: str, state: str, file: str, options: Discovery, mut totals: RootTotals) -> Journal
-    needs { CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    needs { BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let previous = inventory_read(file, root)?
     let detectors = if options.detectors is .Some(path) { load_detectors(path)? } else { saved_detectors(previous) }
     let shared = std.sync.Mutex.new(ScanState {})
@@ -24,7 +24,7 @@ priv fn refresh(root: str, state: str, file: str, options: Discovery, mut totals
 }
 
 priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u8
-    needs { CatalogInfo, SearchText, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, CloneInfo }
+    needs { BulkInfo, CatalogInfo, SearchText, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, CloneInfo }
     fails { std.sys.IoError } {
     let file = std.path.join(state, "storage-${std.hash.fnv1a(root)}.json")
     if command is .Clean { request } {

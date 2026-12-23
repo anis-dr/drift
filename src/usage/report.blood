@@ -62,7 +62,7 @@ priv fn usage_text(tree: UsageTree, listing: Listing, logical: bool) -> str {
 }
 
 priv fn usage(dir: str, logical: bool, json: bool, cache: CacheOptions, state: str, old: bool) -> u8
-    needs { BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    needs { BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     let path = dir.clone()
     while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() }

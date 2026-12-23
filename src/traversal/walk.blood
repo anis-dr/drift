@@ -17,12 +17,14 @@ priv struct Accounting {
 
 @derive(Copy)
 priv struct Charge {
+    info: Option<Sharing> = .None
     linked: bool = false
     logical: i64 = 0
     allocated: i64 = 0
 }
 
 priv struct WalkProgress {
+    slow: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     spare: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     enabled: bool = false
     visited: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
@@ -89,7 +91,7 @@ priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
     let result = Aggregate { newest: meta.modified.ns }
     for entry in entries {
         if progress.enabled && progress.cancelled.load(.Relaxed) { break }
-        walk_entry(dir, path, meta, folder, entry, mut walk, progress, mut result) { child, next, st, mut branch =>
+        walk_entry(dir, path, meta, folder, entry, BulkObservation {}, mut walk, progress, mut result) { child, next, st, mut branch =>
             walk_dir(child, next, entry.name, st, folder.scope, mut branch, progress)?
         }?
     }
@@ -97,7 +99,7 @@ priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
 }
 
 @inline
-priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Folder, entry: std.sys.DirEntry,
+priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Folder, entry: std.sys.DirEntry, observed: BulkObservation,
                    mut walk: Walk, progress: WalkProgress, mut result: Aggregate,
                    descend: (std.os.DirFd, str, std.sys.Stat, mut Walk) -> Aggregate fails E)
     needs { FileVisitor, std.os.Libc } fails { std.sys.IoError, E } {
@@ -110,10 +112,10 @@ priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Fol
         }
         let _ = progress.visited.fetch_add(1, .Relaxed)
     }
-    let raw = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => {
+    let raw = if observed.raw is .Some(cached) { cached } else { dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => {
         gap(mut walk, std.path.join(path, entry.name), e)?
         return
-    } }
+    } } }
     let st = std.sys.stat_meta(raw)
     if dataless(raw) {
         if walk.strict { fail std.sys.io(.Invalid, entry.name) }
@@ -128,6 +130,7 @@ priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Fol
     }
     if st.kind is .File {
         let size = charge(mut walk.account, raw, st, path)?
+        size.info = observed.info
         FileVisitor.visit(mut walk.output, folder, mut result, path, entry.name, st, size, dir.raw_fd())?
         result.newest = std.num.max(result.newest, st.modified.ns)
     } else if st.kind is .Dir {

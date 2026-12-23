@@ -66,9 +66,34 @@ priv fn rank_usage(mut listing: Listing, logical: bool) {
     for item in mut listing.entries {
         item.share_percent = portion(amount_for(item, logical), total).to_f64() / 10.0
     }
-    listing.entries.sort_by { a, b =>
-        let left = amount_for(a, logical)
-        let right = amount_for(b, logical)
-        if left > right { .Less } else if left < right { .Greater } else { std.text.cmp(a.name, b.name) }
+    sort_rows(mut listing.entries, logical)
+}
+
+priv fn precedes(a: UsageEntry, b: UsageEntry, logical: bool) -> bool {
+    let left = amount_for(a, logical)
+    let right = amount_for(b, logical)
+    left > right || (left == right && std.text.cmp(a.name, b.name) is .Less)
+}
+
+priv fn sort_rows(mut rows: Vec<UsageEntry>, logical: bool) {
+    rows.sort_by { a, b =>
+        if precedes(a, b, logical) { .Less } else if a.name == b.name { .Equal } else { .Greater }
     }
+}
+
+// Existing rows retain their relative order until a stream discount or
+// metric change. Merge a new sorted run from its end without copying names.
+priv fn merge_rows(mut rows: Vec<UsageEntry>, move incoming: Vec<UsageEntry>, logical: bool) {
+    sort_rows(mut incoming, logical)
+    if rows.is_empty() { rows = move incoming; return }
+    let merged: Vec<UsageEntry> = []
+    merged.reserve(rows.len() + incoming.len())
+    while !rows.is_empty() || !incoming.is_empty() {
+        let next: Option<UsageEntry> = if rows.is_empty() || (!incoming.is_empty() && precedes(rows[rows.len()-1], incoming[incoming.len()-1], logical)) {
+            try incoming.pop()
+        } else { try rows.pop() }
+        if next is .Some(item) { merged.push(move item) }
+    }
+    for i in 0..(merged.len() / 2) { merged.swap(i, merged.len() - i - 1) }
+    rows = move merged
 }

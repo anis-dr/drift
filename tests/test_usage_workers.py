@@ -55,6 +55,7 @@ class UsageWorkers(unittest.TestCase):
             build.setdefault("DEVELOPER_DIR", "/Library/Developer/CommandLineTools")
         subprocess.run(["/usr/bin/clang", "-dynamiclib", "-include", "fcntl.h", "-x", "c", "-", "-o", lib],
                        input=PROBE, env=build, text=True, check=True, timeout=30)
+        self.env["DRIFT_SCALAR"] = "1"
         self.env["DYLD_INSERT_LIBRARIES"] = str(lib)
 
     def test_skew_and_limits(self):

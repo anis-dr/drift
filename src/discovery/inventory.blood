@@ -48,8 +48,8 @@ priv struct Inventory {
 }
 
 
-priv fn discover(root: str, directory: str, state: Option<std.sys.FileId>, detectors: Vec<Detector>, mut totals: RootTotals, workers: u64, progress: WalkProgress, shared: std.sync.Mutex<ScanState>, at: std.time.Timestamp) -> Inventory
-    needs { CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+priv fn discover(root: str, directory: str, state: Option<std.sys.FileId>, detectors: Vec<Detector>, mut totals: RootTotals, workers: Workers, progress: WalkProgress, shared: std.sync.Mutex<ScanState>, at: std.time.Timestamp) -> Inventory
+    needs { BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let rows = activity_records(directory)?
     let walk = Walk { follow: follow_up(root, rows), strict: false, one_volume: true, exclude: state, output: Collector { mode: .Inventory, detectors: detectors.clone() } }
     walk.account.track_set = totals.combine
@@ -65,8 +65,8 @@ priv fn discover(root: str, directory: str, state: Option<std.sys.FileId>, detec
         let meta = std.sys.stat_meta(raw)
         let _ = walk.visited.insert(observed_key(meta))
         walk.parallel = true
-        progress.spare.store(workers - 1, .Relaxed)
-        let plan = ScanPlan { mode: .Inventory, detectors: detectors.clone(), exclude: state }
+        progress.spare.store(workers.count - 1, .Relaxed)
+        let plan = ScanPlan { mode: .Inventory, adaptive: workers.adaptive, detectors: detectors.clone(), exclude: state }
         let _ = scan_folder(dir, "", "", meta, Scope {}, mut walk, plan, shared, progress)?
         if walk.recheck {
             // A hard link spans independently charged ranges. Replay in

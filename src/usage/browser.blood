@@ -37,8 +37,8 @@ priv fn buffer_keys(mut host: terminal.Host, mut out: Page, deadline: u64) -> bo
     !pending_cancel(out)
 }
 
-priv fn background_usage(root: str, save: bool, workers: u64, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
-    needs { BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } {
+priv fn background_usage(root: str, save: bool, workers: Workers, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
+    needs { BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } {
     defer { progress.done.store(true, .Release) }
     dispatch_usage(root, save, workers, progress, inbox) catch { e => {
         inbox.with { mut box => box.error = .Some(e.clone()) }
@@ -46,7 +46,7 @@ priv fn background_usage(root: str, save: bool, workers: u64, progress: WalkProg
 }
 
 priv fn browse_usage(root: str, logical: bool, cache: CacheOptions, state: str) -> u8
-    needs { BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    needs { BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     let status: u8 = 130
     let workers = usage_workers()
@@ -217,7 +217,7 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
 
 priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, logical: bool, state: str,
                    progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>, save: bool) -> bool
-    needs { BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, SearchText, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
+    needs { BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, SearchText, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
     let root = short_root(tree.root)
     let indices: Map<str, u64> = Map.new()
     for i in 0..tree.folders.len() { indices.insert(tree.folders[i].path.clone(), i) }
@@ -225,24 +225,23 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
     let pages = LivePages {}
     let trail: Vec<Location> = []
     let loc = Location { folder: tree.folders.len() - 1, logical }
+    let matches: Vec<u64> = []
+    let filtered = ""
+    let matched_folder = std.u64.MAX
+    let matched_logical = logical
     let update: u64 = 0
     rank_usage(mut tree.folders[loc.folder], logical)
     loop {
         let anchor = ""
         if tree.measured.is_empty() && host.now() >= update {
-            if loc.folder == 0 {
-                let rank: u64 = 0
-                for row in tree.folders[0].entries {
-                    if !search_match(row.name, ui.query) { continue }
-                    if rank == loc.cursor { anchor = row.name.clone(); break }
-                    rank += 1
-                }
+            if loc.folder == 0 && matched_folder == 0 && loc.cursor < matches.len() && filtered == ui.query {
+                anchor = tree.folders[0].entries[matches[loc.cursor]].name.clone()
             }
             let finished = progress.done.load(.Acquire)
             let first = tree.folders.len()
-            if collect_usage(inbox, mut tree, mut pages)? {
+            if collect_usage(inbox, mut tree, mut pages, .Some(loc.logical))? {
                 for i in first..tree.folders.len() { indices.insert(tree.folders[i].path.clone(), i) }
-                rank_usage(mut tree.folders[0], loc.logical)
+                if loc.folder == 0 { matched_folder = std.u64.MAX }
             }
             if finished {
                 tree.skipped.sort()
@@ -255,13 +254,18 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
             }
             update = host.now() + 24000000
         }
-        let matches: Vec<u64> = []
         let entries = tree.folders[loc.folder].entries
         let query = ui.query.clone()
-        for i in 0..entries.len() {
-            if search_match(entries[i].name, query) {
-                if loc.folder == 0 && entries[i].name == anchor { loc.cursor = matches.len() }
-                matches.push(i)
+        if matched_folder != loc.folder || matched_logical != loc.logical || filtered != query {
+            matches = []
+            matched_folder = loc.folder
+            matched_logical = loc.logical
+            filtered = query.clone()
+            for i in 0..entries.len() {
+                if query.is_empty() || search_match(entries[i].name, query) {
+                    if loc.folder == 0 && entries[i].name == anchor { loc.cursor = matches.len() }
+                    matches.push(i)
+                }
             }
         }
         if loc.cursor >= matches.len() { loc.cursor = 0 }

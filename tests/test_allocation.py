@@ -130,6 +130,6 @@ class StorageAllocation(unittest.TestCase):
         self.assertEqual(json.loads(self.cli("storage", "--json"))["timestamp"], saved["timestamp"])
         for width in (36, 108):
             view = Terminal(self, self.env, BINARY, "scan", cols=width)
-            self.assertIn("allocated · partial", view())
+            self.assertIn("allocated · partial", view(until="allocated · partial"))
             self.assertIn("logical · partial", view(b"a"))
             view(b"q")
