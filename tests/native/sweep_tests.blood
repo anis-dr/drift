@@ -1,0 +1,72 @@
+namespace drift
+
+test "cache patterns match whole names and leave hidden files to exact rules" {
+    assert glob("*", "com.example") && !glob("*", ".hidden") && glob(".x*", ".xy")
+    assert glob("a*b*c", "a1b2c") && !glob("a*b*c", "a1c2b") && !glob("ab*ba", "aba")
+    assert glob("V*", "V10") && !glob("Name", "name")
+}
+
+test "a named job keeps its folder and everything around it from broad jobs" {
+    let jobs: Vec<CleanJob> = [job("One", "Named", "com.app", 0, ["Library/Caches/com.app/Cache"]), job("Two", "Broad", "*", 0, ["Library/Caches/*"])]
+    assert governing_job(jobs, "Library/Caches/com.app/Cache") == .Some(0)
+    assert governing_job(jobs, "Library/Caches/com.other") == .Some(1)
+    assert governing_job(jobs, "Library/Caches/com.app").is_none()
+    assert governing_job(jobs, "Library/Caches/com.app/Cache/item").is_none()
+    assert governing_job(jobs, "Library/Caches/../Caches/com.other").is_none()
+    assert governing_job(jobs, "Documents/com.other").is_none()
+}
+
+test "the catalog stays inside caches and named app data" {
+    let ids: Set<str> = Set.new()
+    for item in clean_jobs() {
+        assert ids.insert(job_id(item))
+        assert !item.section.is_empty() && !item.paths.is_empty() && item.days >= 0
+        for path in item.paths {
+            assert safe_relative(path.replace("*", "x")) && path.contains("/")
+            for part in ["Documents", "Desktop", "Downloads", "Pictures", "Movies", "Music", ".ssh", "Keychains", "Mobile Documents", "CloudStorage", ".Trash"] {
+                assert !path.split("/").contains(part)
+            }
+        }
+    }
+}
+
+test "broad jobs refuse protected names and sensitive descendants" {
+    let broad = job("Two", "Broad", "*", 0, ["Library/Caches/*"])
+    for name in ["com.apple.Safari", "Ollama", "com.1password.8", "ms-playwright", "JetBrains", "com.docker.docker", "ch.protonvpn.mac", "drift"] {
+        assert !protected_cache(broad, "Library/Caches/$name").is_empty()
+    }
+    assert protected_cache(broad, "Library/Caches/com.example.app").is_empty()
+    for name in [".git", ".env.local", "login.keychain-db", "server.pem", "Docker.raw", "Tool.app", "Photos Library.photoslibrary"] { assert cache_forbidden(name) }
+    assert !cache_forbidden("data_0")
+}
+
+test "exclusions cover one job or a location with its surroundings" {
+    assert excluded_cache(["npm-cache"], "npm-cache", ".npm/_cacache")
+    assert excluded_cache(["Library/Caches/app"], "x", "Library/Caches/app/inner") && excluded_cache(["Library/Caches/app/inner"], "x", "Library/Caches/app")
+    assert !excluded_cache(["Library/Caches/app"], "x", "Library/Caches/app2") && !excluded_cache([], "x", "a/b")
+}
+
+test "sizes use decimal units and never round up a unit" {
+    assert compact(0) == "0B" && compact(999) == "999B" && compact(1000) == "1KB" && compact(1500000) == "1.5MB"
+    assert compact(1540000000) == "1.54GB" && compact(2050000000000) == "2.05TB"
+}
+
+test "status reports carry one state and the program name" {
+    let end = "app=drift\x1b\\"
+    assert status_sequence(.Working) == "\x1b]7501;state=working:$end"
+    assert status_sequence(.Permission) == "\x1b]7501;state=blocked:kind=permission:$end"
+    assert status_sequence(.Auth) == "\x1b]7501;state=blocked:kind=auth:$end"
+    assert status_sequence(.Idle) == "\x1b]7501;state=idle:$end"
+    assert status_sequence(.Done) == "\x1b]7501;state=done:$end" && status_sequence(.Failed) == "\x1b]7501;state=error:$end"
+}
+
+test "a tunnel is ruled out only by complete evidence" {
+    let services = ToolRun { ran: true, ok: true, text: "Available services\n* (Disconnected) Office" }
+    let wired = ToolRun { ran: true, ok: true, text: "   route to: default\n  interface: en0\n" }
+    assert tunnel_state(services, wired) is .None
+    assert tunnel_state(ToolRun { ran: true, ok: true, text: "* (Connected) Office" }, wired) is .Active
+    assert tunnel_state(services, ToolRun { ran: true, ok: true, text: "interface: utun3" }) is .Active
+    assert tunnel_state(services, ToolRun { ran: true, text: "route: writing to routing socket: not in table" }) is .None
+    assert tunnel_state(services, ToolRun { ran: true, late: true, text: "not in table" }) is .Unknown
+    assert tunnel_state(ToolRun {}, wired) is .Unknown && tunnel_state(services, ToolRun { ran: true, ok: true }) is .Unknown
+}

@@ -82,7 +82,7 @@ priv fn scan_system(scope: SystemScope, mut group: SystemGroup) needs { std.os.L
         }
     } catch {
         std.os.Errno { code } => { group.denied = code == 1 || code == 13; group.files = []; group.allocated_bytes = 0 },
-        std.sys.IoError { .. } => (),
+        e => { group.denied = e.kind is .Denied },
     }
 }
 
@@ -121,8 +121,9 @@ priv fn authorize_system(mut ui: Inline, scope: SystemScope, what: str, mut open
     if sudo_status(scope, ["-n", "-v"], false) { return true }
     report_state(ui, .Permission)
     say(mut ui, "")?
-    std.sys.Stdio.write_out("${hue(ui, .Purple, "➤")} $what need administrator access. ${hue(ui, .Green, "Enter")} continue, ${hue(ui, .Gray, "Space")} skip: ")?
+    // Drop earlier typing first. A key pressed after the question counts.
     let _ = TtySession.flush()
+    std.sys.Stdio.write_out("${hue(ui, .Purple, "➤")} $what need administrator access. ${hue(ui, .Green, "Enter")} continue, ${hue(ui, .Gray, "Space")} skip: ")?
     let agreed = false
     loop {
         let key = TtySession.key(200)

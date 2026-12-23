@@ -120,7 +120,7 @@ uint64_t drift_nonce(void) {
     return n;
 }
 
-static int claim(char *out,size_t cap,const unsigned char *tmp,size_t n) {
+static int temporary_name(char *out,size_t cap,const unsigned char *tmp,size_t n) {
     if (n < 14 || n >= cap || memcmp(tmp,"Drift-review-",13) || memchr(tmp,'/',n) || memchr(tmp,0,n)) return 0;
     memcpy(out,tmp,n);
     out[n] = 0;
@@ -131,7 +131,7 @@ int drift_remove_entry(const unsigned char *path,size_t len,const uint64_t *expe
                        const unsigned char *tmp,size_t tlen,const unsigned char *keep,size_t klen,
                        const uint64_t *saved,size_t n) {
     char temporary[64], keeper[PATH_MAX];
-    if (count != 7 || n != 7 || !claim(temporary,sizeof temporary,tmp,tlen) ||
+    if (count != 7 || n != 7 || !temporary_name(temporary,sizeof temporary,tmp,tlen) ||
         klen >= sizeof keeper || (klen && memchr(keep,0,klen))) return 0;
     if (klen) { memcpy(keeper,keep,klen); keeper[klen] = 0; }
     return entry(path,len,0,NULL,expected,temporary,klen ? keeper : NULL,saved,NULL);
@@ -140,6 +140,6 @@ int drift_remove_entry(const unsigned char *path,size_t len,const uint64_t *expe
 int drift_remove_cache(const unsigned char *path,size_t len,const uint64_t *expected,size_t count,
                        const unsigned char *tmp,size_t tlen) {
     char temporary[64];
-    if (count != 7 || expected[6] > SHARED || !claim(temporary,sizeof temporary,tmp,tlen)) return 0;
+    if (count != 7 || expected[6] > SHARED || !temporary_name(temporary,sizeof temporary,tmp,tlen)) return 0;
     return entry(path,len,1,NULL,expected,temporary,NULL,NULL,NULL);
 }

@@ -277,8 +277,7 @@ class UsageWorkers(unittest.TestCase):
             f.truncate(16 * 1024**2)
         view = self.browser()
         view(until="Analyze")
-        view(b"4", until="Select a location")
-        self.assertIn("Scanning", view(b"\r", until="quick/"))
+        self.assertIn("Scanning", view(b"4", until="quick/"))
         view(b"/quick\r\r", until="› ready")
         self.assertIn("Scanning", view(b"a", until="ALLOCATED     LOGICAL"))
         gate.touch()
@@ -487,7 +486,7 @@ class UsageWorkers(unittest.TestCase):
         for location in (self.root, other):
             subprocess.run([BINARY, "settings", "--add", location], env=self.env, check=True,
                            capture_output=True, timeout=5)
-        view = self.browser("clean")
+        view = self.browser("review")
         view(until="Choose a location")
         view(b"\r", until="Scan complete")
         view(b"\r", until="keep.txt")

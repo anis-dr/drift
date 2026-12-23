@@ -72,18 +72,19 @@ class Everyday(unittest.TestCase):
         self.env["DRIFT_ROOT"] = str(self.root)
         path = self.root / "gift.dmg"
         path.write_bytes(b"hello")
-        data = json.loads(self.cli("clean", "--json"))
+        data = json.loads(self.cli("review", "--json"))
         self.assertTrue(data["read_only"])
         row, = data["entries"]
         self.assertFalse(row["eligible"])
-        self.assertIn(row["reason"], self.cli("clean"))
-        for args in [(), ("clean",)]:
+        self.assertIn(row["reason"], self.cli("review"))
+        for args in [(), ("review",)]:
             view = Terminal(self, self.env, BINARY, *args)
             if not args:
                 menu = view(until="Q Quit")
                 self.assertIn("➤ 1. Clean", menu)
                 self.assertNotIn("Installers", menu)
-            page = view(b"\r" if not args else b"", until="v review")
+                view(b"m", until="› Storage")
+            page = view(b"j\r" if not args else b"", until="v review")
             self.assertIn("BLOCKED", page)
             page = view(b"\r", until="gift.dmg")
             self.assertIn("gift.dmg", page)
@@ -125,7 +126,7 @@ class Everyday(unittest.TestCase):
         view = Terminal(self, self.env, BINARY)
         self.assertIn("1 unavailable", view(until="Q Quit"))
         view(b"m", until="› Storage")
-        view(b"jj\r", until="Partial")
+        view(b"jjj\r", until="Partial")
         view(b"s", until="Offline")
         view(b"q", until="Analyze")
         view.resize(30, 8, "Enlarge")

@@ -126,6 +126,7 @@ def validate_json(side, data, root, tree):
 # so a placeholder, an overwritten size and a later footer cannot combine.
 class Screen:
     csi = re.compile(r"\x1b\[([?;0-9]*)([a-zA-Z])")
+    status = re.compile(r"\x1b\]7501;state=[a-z:=]+:app=drift\x1b\\")
 
     def __init__(self):
         self.decoder = codecs.getincrementaldecoder("utf8")("replace")
@@ -146,6 +147,10 @@ class Screen:
                 close = "\x1b]8;;\x1b\\"
                 if text.startswith(close, i):
                     i += len(close)
+                    continue
+                status = self.status.match(text, i)
+                if status:
+                    i = status.end()
                     continue
                 match = self.csi.match(text, i)
                 if not match:

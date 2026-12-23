@@ -186,7 +186,7 @@ class Provider(unittest.TestCase):
             env = dict(os.environ, DRIFT_FAKE_HOME=str(home), HOME=str(home), DRIFT_ROOT=str(home),
                        TERM="xterm", DRIFT_STATE_DIR=str(root / "state"))
             binary = package / "drift"
-            view = Terminal(self, env, binary, "clean", rows=42)
+            view = Terminal(self, env, binary, "review", rows=42)
             view(until="0 selected")
             view(b"\r", until="Space mark")
             view(b" ", until="1 selected")

@@ -45,6 +45,11 @@ REQUIRED = {
     "drift.exhaustive cleanup policy agrees across every reachable journal edge",
     "drift.exhaustive protection boundaries aliases and identities",
     "drift.exhaustive selection excludes incomplete and overlapping marks",
+    "drift.exhaustive cache removal requires every live fact consent and an unchanged review",
+    "drift.exhaustive sweep outcomes never call a short or uncertain removal deleted",
+    "drift.exhaustive sweep plans reject overlaps unfit rows and stale phrases",
+    "drift.exhaustive maintenance needs consent the same check and an observed result",
+    "drift.exhaustive sweep records agree when locations finish in any order",
 }
 
 

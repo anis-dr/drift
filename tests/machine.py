@@ -1,8 +1,15 @@
 """A disposable home and a stand-in Mac. DRIFT_SYSTEM_ROOT sends every system
 program and shared folder to this directory, so no test can reach the host."""
+import fcntl
 import os
 import pathlib
+import pty
+import re
+import select
+import signal
 import sqlite3
+import struct
+import termios
 import time
 
 DAY = 86400
@@ -87,3 +94,69 @@ case "$1" in
 esac''')
         for name in ("plutil", "sqlite3"):
             (self.root / "usr/bin" / name).symlink_to(f"/usr/bin/{name}")
+
+
+class Session:
+    """One program on a real terminal, with every byte it wrote kept."""
+
+    STATUS = re.compile(rb"\x1b\]7501;state=([a-z]+(?::kind=[a-z]+)?):app=drift\x1b\\")
+    CONTROL = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x1b]*\x1b\\")
+
+    def __init__(self, case, env, *argv, rows=40, cols=100):
+        self.raw = b""
+        self.at = 0
+        self.code = None
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.execve(argv[0], [str(a) for a in argv], env)
+        case.addCleanup(self.stop)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def stop(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+        if self.code is None:
+            os.kill(self.pid, signal.SIGKILL)
+            self.code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
+
+    def read(self, limit):
+        if not select.select([self.fd], [], [], limit)[0]:
+            raise AssertionError(f"no output for {limit}s\n{self.text}")
+        try:
+            data = os.read(self.fd, 65536)
+        except OSError:
+            return False
+        self.raw += data
+        return bool(data)
+
+    def expect(self, text, keys=b""):
+        """Wait for text written after the last match, then send keys."""
+        wanted = text.encode()
+        while wanted not in self.raw[self.at:]:
+            if not self.read(15):
+                raise AssertionError(f"ended before {text!r}\n{self.text}")
+        self.at += self.raw[self.at:].index(wanted) + len(wanted)
+        if keys:
+            os.write(self.fd, keys)
+        return self
+
+    def signal(self, number):
+        os.kill(self.pid, number)
+        return self
+
+    def finish(self):
+        while self.read(15):
+            pass
+        self.code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
+        return self.code
+
+    @property
+    def states(self):
+        return [state.decode() for state in self.STATUS.findall(self.raw)]
+
+    @property
+    def text(self):
+        """The text a reader sees, with redrawn lines reduced to their last state."""
+        plain = self.CONTROL.sub(b"", self.raw).decode("utf8", "replace").replace("\r\n", "\n")
+        return "\n".join(line.rsplit("\r", 1)[-1] for line in plain.split("\n"))

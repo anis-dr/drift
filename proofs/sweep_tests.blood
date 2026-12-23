@@ -1,0 +1,202 @@
+namespace drift
+
+// Eleven live facts, then consent and an unchanged second review. The
+// expected refusal is the first fact that fails, stated here by position.
+priv fn expect_cache_rule(i: u64) -> i64 {
+    let first: i64 = 0
+    for n in 0..11 { if first == 0 && bit(i, 1u64 << n) { first = n.to_i64() + 1 } }
+    let remove = i == 0
+    first + 16 * flag(remove)
+}
+
+priv fn observe_cache_rule(i: u64) -> i64 {
+    let facts = CacheFacts { listed: !bit(i, 1), unprotected: !bit(i, 2), included: !bit(i, 4), owned: !bit(i, 8), orphaned: !bit(i, 16),
+        known: !bit(i, 32), idle: !bit(i, 64), closed: !bit(i, 128), contained: !bit(i, 256), complete: !bit(i, 512), aged: !bit(i, 1024) }
+    let code: i64 = match cache_refusal(facts) {
+        "" => 0, "not a supported cache location" => 1, "protected" => 2, "excluded by you" => 3,
+        "another owner, volume or a link" => 4, "app may be installed" => 5, "could not check running apps" => 6,
+        "app is running" => 7, "in use" => 8, "holds files that need a manual review" => 9,
+        "could not check everything inside" => 10, "recently used" => 11, _ => -1,
+    }
+    code + 16 * flag(action_allowed(!bit(i, 2048), code == 0, !bit(i, 4096)))
+}
+
+// Consent, a certain result, whether anything was unlinked, and zero to two
+// of zero to two items finished.
+priv fn expect_sweep_result(i: u64) -> i64 {
+    let done = i / 8 % 3
+    let count = i / 24
+    if bit(i, 1) { 0 } else if bit(i, 2) { 1 } else if done == count && count > 0 { 4 }
+    else if done > 0 || bit(i, 4) { 3 } else { 2 }
+}
+
+priv fn observe_sweep_result(i: u64) -> i64 {
+    match sweep_outcome(!bit(i, 1), !bit(i, 2), i / 8 % 3, i / 24, bit(i, 4)) {
+        "skipped" => 0, "unknown" => 1, "failed" => 2, "partial" => 3, "deleted" => 4, _ => -1,
+    }
+}
+
+priv fn sweep_case(relative: str) -> CacheTarget {
+    CacheTarget { relative: relative.clone(), job: "a", eligible: true, device: 1, inode: 2, parent: 3, entries: 1, logical_bytes: 7, digest: 9 }
+}
+
+// Eight second paths against one first path, five ways one row can be unfit,
+// then an exact reply at five ages with a current or altered plan.
+priv fn expect_sweep_plan(i: u64) -> i64 {
+    if i < 256 {
+        let path = i % 8
+        // None, a sibling, a name that only shares a prefix, or unrelated.
+        return flag((path == 0 || path == 1 || path == 2 || path == 3) && i / 8 == 0)
+    }
+    let n = i - 256
+    flag((n % 5 == 1 || n % 5 == 2) && n / 5 == 0)
+}
+
+priv fn observe_sweep_plan(i: u64) -> i64 {
+    let row = sweep_case("Library/Caches/app")
+    let plan = SweepPlan { state: "/state", home: "/home", root: "/home", review: 1000 }
+    if i < 256 {
+        let other = match i % 8 {
+            0 => "", 1 => "Library/Caches/other", 2 => "Library/Caches/app2", 3 => ".npm/_cacache",
+            4 => "Library/Caches/app", 5 => "Library/Caches/app/inner", 6 => "Library/Caches", _ => "../Caches/app",
+        }
+        if bit(i, 8) { row.eligible = false }
+        if bit(i, 16) { row.reason = "protected" }
+        if bit(i, 32) { row.inode = 0 }
+        if bit(i, 64) { row.entries = 0 }
+        if bit(i, 128) { row.logical_bytes = -1 }
+        plan.targets.push(row)
+        if !other.is_empty() { plan.targets.push(sweep_case(other)) }
+        return flag(sweep_ready(plan))
+    }
+    let n = i - 256
+    plan.targets.push(row)
+    let reply = sweep_phrase(plan)
+    match n / 5 {
+        1 => { plan.targets[0].digest = 10 },
+        2 => { plan.targets[0].inode = 20 },
+        3 => { plan.review = 1001 },
+        4 => { plan.root = "/home/Library" },
+        5 => { plan.targets.push(sweep_case("Library/Caches/more")) },
+        6 => { reply = "yes" },
+        _ => (),
+    }
+    let now: i64 = match n % 5 { 0 => 999, 1 => 1001, 2 => 300000001000, 3 => 300000001002, _ => 0 }
+    flag(sweep_approval(plan, reply, now))
+}
+
+// Consent, readiness, four ways the second check can differ, then zero to
+// two of zero to two steps and whether the new state was observed.
+priv fn expect_maintenance(i: u64) -> i64 {
+    let go = i % 32 == 0
+    let done = i / 32 % 3
+    let count = i / 96 % 3
+    let applied = go && count > 0 && done == count && i / 288 == 0
+    flag(go) + 2 * (if applied { 2 } else if go { 1 } else { 0 })
+}
+
+priv fn observe_maintenance(i: u64) -> i64 {
+    let prior = TaskCheck { id: "ds-store", label: "", state: .Ready, note: "", work: [ToolCall { program: "/usr/bin/defaults", args: ["write"] }], evidence: ["1:2:3"] }
+    let fresh = prior.clone()
+    if bit(i, 2) { fresh.state = .Unchanged }
+    if bit(i, 4) { fresh.work[0].args = ["delete"] }
+    if bit(i, 8) { fresh.evidence = ["1:2:4"] }
+    if bit(i, 16) { fresh.work[0].admin = true }
+    let go = action_allowed(!bit(i, 1), fresh.state is .Ready, same_task(prior, fresh))
+    let end = task_outcome(go, i / 32 % 3, i / 96 % 3, i / 288 == 0)
+    flag(go) + 2 * (match end { .Applied => 2, .Failed => 1, .Skipped => 0, _ => -1 })
+}
+
+// Two locations of one job finish in any order under one durable intent.
+@derive(Copy, std.Eq, std.Hash)
+priv struct SweepPoint {
+    phase: u64 = 0
+    first: u64 = 0
+    second: u64 = 0
+    record: u64 = 0
+}
+
+@derive(Copy)
+priv struct SweepSpec {}
+
+impl verify.Model<SweepPoint, u64> for SweepSpec {
+    fn init(_m: Self, mut out: Vec<SweepPoint>) { out.push(SweepPoint {}) }
+    fn actions(_m: Self, _s: SweepPoint, mut out: Vec<u64>) { for i in 0..8 { out.push(i) } }
+    fn step(_m: Self, s: SweepPoint, a: u64) -> Option<SweepPoint> {
+        // 0 durable intent, 1 and 2 remove, 3 and 4 refuse, 5 lose certainty,
+        // 6 crash, 7 finish. Records: 1 unknown, 2 failed, 3 partial, 4 deleted.
+        let next = s
+        if s.phase == 0 && a == 0 { next.phase = 1; next.record = 1 }
+        if s.phase == 1 {
+            if (a == 1 || a == 3) && s.first == 0 { next.first = a / 2 + 1 }
+            if (a == 2 || a == 4) && s.second == 0 { next.second = a / 2 }
+            if a == 5 || a == 6 { next.phase = 2 }
+            if a == 7 && s.first > 0 && s.second > 0 {
+                next.phase = 2
+                let removed = (if s.first == 1 { 1 } else { 0 }) + (if s.second == 1 { 1 } else { 0 })
+                next.record = 2 + removed
+            }
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<u64> for SweepSpec {
+    fn action_name(_m: Self, a: u64) -> str { "sweep $a" }
+}
+
+@derive(Copy)
+priv struct SweepAdapter {
+    point: SweepPoint = SweepPoint {}
+    hopeful: bool = false
+}
+
+impl verify.Sut<SweepPoint, u64> for SweepAdapter {
+    fn reset(mut sut: Self) { sut.point = SweepPoint {} }
+    fn observe(sut: Self) -> SweepPoint { sut.point }
+    fn apply(mut sut: Self, a: u64) fails { verify.Refused } {
+        let p = sut.point
+        let done: u64 = (if p.first == 1 { 1 } else { 0 }) + (if p.second == 1 { 1 } else { 0 })
+        if a == 0 && p.phase == 0 && action_allowed(true, true, true) { sut.point.phase = 1; sut.point.record = 1 }
+        if p.phase != 1 { return }
+        if a == 1 && p.first == 0 { sut.point.first = 1 }
+        if a == 2 && p.second == 0 { sut.point.second = 1 }
+        if a == 3 && p.first == 0 { sut.point.first = 2 }
+        if a == 4 && p.second == 0 { sut.point.second = 2 }
+        let certain = a != 5 || sut.hopeful
+        if a == 6 { sut.point.phase = 2; return }
+        if a == 5 || (a == 7 && p.first > 0 && p.second > 0) {
+            sut.point.phase = 2
+            sut.point.record = match sweep_outcome(true, certain, recorded_prefix(done, 2), 2, done > 0) {
+                "unknown" => 1, "failed" => 2, "partial" => 3, "deleted" => 4, _ => 0,
+            }
+        }
+    }
+}
+
+test "exhaustive cache removal requires every live fact consent and an unchanged review" {
+    assert prove_cases(.CacheRule, 8192) == 8193
+}
+
+test "exhaustive sweep outcomes never call a short or uncertain removal deleted" {
+    assert prove_cases(.SweepResult, 72) == 73
+}
+
+test "exhaustive sweep plans reject overlaps unfit rows and stale phrases" {
+    assert prove_cases(.SweepPlan, 291) == 292
+}
+
+test "exhaustive maintenance needs consent the same check and an observed result" {
+    assert prove_cases(.Maintenance, 576) == 577
+}
+
+test "exhaustive sweep records agree when locations finish in any order" {
+    let sp = verify.spec<SweepSpec, SweepPoint, u64>(SweepSpec {})
+    let graph = sp.try_explore(.{ name: "sweep", deadlock: true })
+    graph.verdict.assert_proved()
+    let sut = SweepAdapter {}
+    sp.try_conform(graph.space, mut sut, .{ name: "sweep" }).assert_proved()
+    let broken = SweepAdapter { hopeful: true }
+    let rejected = sp.try_conform(graph.space, mut broken, .{ name: "assumed removal" })
+    assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
+}

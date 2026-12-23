@@ -55,7 +55,7 @@ class OnDemand(unittest.TestCase):
         rules.parent.mkdir(parents=True)
         before = json.dumps(dict(protected=[guard], locations=[guard], muted=[guard]))
         rules.write_text(before)
-        self.assertEqual(json.loads(self.cli("settings", "--json")), dict(protected=[guard], locations=[guard]))
+        self.assertEqual(json.loads(self.cli("settings", "--json")), dict(protected=[guard], locations=[guard], excluded=[]))
         key = fnv(str(self.root))
         for name in (f"storage-{key}.json", f"usage-{key}.json", f"{key}.json", "activity.json"):
             (self.state / name).write_text("not valid")

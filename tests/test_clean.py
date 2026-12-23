@@ -20,14 +20,12 @@ class Clean(unittest.TestCase):
         self.make("Desktop/tools/Setup.zip").write_bytes(b"invalid")
         self.make("Downloads/other.bin").write_text("unknown")
         (self.root / "Downloads/link.txt").symlink_to(self.root / "downloads/doc.txt")
-        plain = self.cli("clean", "--dry-run")
-        self.assertEqual(plain, self.cli("clean"))
-        report = json.loads(self.cli("clean", "--json"))
-        self.assertEqual(report, json.loads(self.cli("clean", "--dry-run", "--json")))
+        plain = self.cli("review")
+        report = json.loads(self.cli("review", "--json"))
         self.assertTrue(report["read_only"] and report["complete"])
         self.assertEqual(len(report["entries"]), 3)
         self.assertEqual(sum(r["eligible"] for r in report["entries"]), 1, report)
-        view = Terminal(self, self.env, BINARY, "clean")
+        view = Terminal(self, self.env, BINARY, "review")
         view(until="v review")
         self.assertIn("› ○ Ready", view(b"\r", until="Space mark"))
         self.assertIn("doc.txt", view(b" ", until="1 selected"))
@@ -56,8 +54,8 @@ class Clean(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
     def test_empty_partial_and_project_scope(self):
-        self.assertEqual(json.loads(self.cli("clean", "--json"))["entries"], [])
-        view = Terminal(self, self.env, BINARY, "clean")
+        self.assertEqual(json.loads(self.cli("review", "--json"))["entries"], [])
+        view = Terminal(self, self.env, BINARY, "review")
         self.assertIn("No cleanup candidates", view(until="v review"))
         view(b"q")
         self.project()
@@ -66,10 +64,10 @@ class Clean(unittest.TestCase):
         hidden.mkdir()
         hidden.chmod(0)
         try:
-            report = json.loads(self.cli("clean", "--json", status=2))
+            report = json.loads(self.cli("review", "--json", status=2))
             self.assertFalse(report["complete"])
             self.assertTrue(report["skipped"])
-            self.assertIn("Partial", self.cli("clean", "--dry-run", status=2))
+            self.assertIn("Partial", self.cli("review", status=2))
             project, = [row for row in report["entries"] if row["kind"] == "project"]
             self.assertFalse(project["eligible"])
             self.assertIn("Partial", project["reason"])
@@ -78,7 +76,7 @@ class Clean(unittest.TestCase):
             view = Terminal(self, self.env, BINARY)
             view(until="➤ 1. Clean")
             view(b"M", until="› Storage")
-            view(b"j\r", until="v review")
+            view(b"jj\r", until="v review")
             page = view(b"\r", until="Space mark")
             self.assertIn("Blocked", page)
             self.assertNotIn("doc.txt", page)
@@ -95,7 +93,7 @@ class Clean(unittest.TestCase):
             stream.write(b"x")
             stream.truncate(1 << 30)
         size = f"{file.stat().st_blocks // 2} KiB"
-        view = Terminal(self, self.env, BINARY, "clean", cols=80, rows=24)
+        view = Terminal(self, self.env, BINARY, "review", cols=80, rows=24)
         self.assertIn(size, view(until="v review"))
         self.assertIn(size, view(b"\r", until="Space mark"))
         page = view(b" ", until="1 selected")
@@ -119,10 +117,10 @@ class Clean(unittest.TestCase):
         for i in range(10):
             self.make(f"Library/Caches/org.videolan.vlc/{i}.cache").write_text("fixture")
         self.make("Library/Caches/Other/refused.cache").write_text("unsafe")
-        report = json.loads(self.cli("clean", "--json"))
+        report = json.loads(self.cli("review", "--json"))
         self.assertEqual(sum(r["checked"] for r in report["entries"]), 6)
         self.assertFalse(any(r["eligible"] for r in report["entries"] if not r["checked"]))
-        view = Terminal(self, self.env, BINARY, "clean", cols=44, rows=16)
+        view = Terminal(self, self.env, BINARY, "review", cols=44, rows=16)
         view(until="v review")
         page = view(b"\r", until="Space mark")
         for i in range(4):
@@ -159,7 +157,7 @@ class Clean(unittest.TestCase):
         for workers in (1, 2, 4, 8):
             for backend in ("bulk", "stat"):
                 self.env.update(DRIFT_WORKERS=str(workers), DRIFT_METADATA=backend)
-                data = json.loads(self.cli("clean", "--json"))
+                data = json.loads(self.cli("review", "--json"))
                 if expected is None:
                     expected = data
                 self.assertEqual(data, expected)
@@ -169,7 +167,7 @@ class Clean(unittest.TestCase):
     def test_duplicate_action_cannot_reuse_personal_mark(self):
         for name in ("a.txt", "b.txt"):
             self.make("Downloads/" + name).write_text("same file")
-        view = Terminal(self, self.env, BINARY, "clean", cols=80, rows=24)
+        view = Terminal(self, self.env, BINARY, "review", cols=80, rows=24)
         view(until="v review")
         view(b"\r", until="Space mark")
         view(b" ", until="1 selected")
@@ -190,7 +188,7 @@ class Clean(unittest.TestCase):
         for i in range(7):
             file = self.make(f"Downloads/{i}.txt")
             file.write_text("first")
-        view = Terminal(self, self.env, BINARY, "clean")
+        view = Terminal(self, self.env, BINARY, "review")
         view(until="Scan complete")
         view(b"\r", until="Space mark")
         view(b"G", until="Press p")
@@ -215,7 +213,8 @@ class Clean(unittest.TestCase):
         target = "demo6/.pytest_cache"
         view = Terminal(self, self.env, BINARY, cols=105, rows=30)
         view(until="Q Quit")
-        view(b"1", until="Scan complete")
+        view(b"m", until="› Storage")
+        view(b"j\r", until="Scan complete")
         view(b"\r", until="Space mark")
         self.assertIn("Check", view(b"G", until="Press p"))
         original = tag.parent.stat()

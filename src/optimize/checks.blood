@@ -74,10 +74,12 @@ priv fn damaged(ctx: TaskContext, files: Vec<str>) -> Option<Vec<str>> needs { s
     .Some(bad)
 }
 
-// Regular, readable files directly inside one folder. None when macOS denies
-// the folder.
+// Regular files directly inside one folder. None when macOS denies it.
 priv fn plain_files(dir: str, ends: Vec<str>) -> Option<Vec<str>> needs { std.sys.Fs } {
-    let .Ok(names) = try std.sys.Fs.list(dir) else { return .None }
+    let names = match (try std.sys.Fs.list(dir)) {
+        .Ok(found) => found,
+        .Err(e) => return if e.kind is .NotFound { .Some([]) } else { .None },
+    }
     let rows: Vec<str> = []
     for item in names {
         let name = item.name
@@ -95,7 +97,7 @@ priv fn check_lint(ctx: TaskContext, id: str, files: Option<Vec<str>>, noun: str
     if !has_tool(ctx.place, "/usr/bin/plutil") { return found(ctx, id, .Unavailable, NO_TOOL) }
     let .Some(paths) = files else { return found(ctx, id, .Unavailable, "no permission to read") }
     let .Some(bad) = damaged(ctx, paths) else { return found(ctx, id, .Failed, "check did not finish") }
-    if bad.is_empty() { return found(ctx, id, .Unchanged, healthy) }
+    if bad.is_empty() { return found(ctx, id, .Unchanged, if paths.is_empty() { "Nothing to check" } else { healthy }) }
     let task = found(ctx, id, .Attention, "$noun, left in place")
     for path in bad { if task.detail.len() < 5 { task.detail.push("Damaged · ${home_path(ctx, path)}") } }
     if bad.len() > 5 { task.detail.push("${bad.len() - 5} more") }

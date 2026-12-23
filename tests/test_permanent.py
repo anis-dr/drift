@@ -210,7 +210,7 @@ class Permanent(unittest.TestCase):
         self.assertTrue(remaining)
         row, = json.loads(self.cli("receipts", "--json"))
         self.assertEqual(row["state"], "unknown")
-        self.cli("clean", "--json")
+        self.cli("review", "--json")
         self.assertEqual(sorted((self.root / path).iterdir()), remaining)
 
     def test_late_arrival_yields_partial(self):
@@ -235,7 +235,8 @@ class Permanent(unittest.TestCase):
         self.make("Downloads/note.txt").write_text("note")
         view = Terminal(self, self.env, BINARY, rows=26)
         view(until="➤ 1. Clean")
-        page = view(b"\r", until="v review")
+        view(b"m", until="› Storage")
+        page = view(b"j\r", until="v review")
         self.assertIn("0 selected", page)
         self.assertIn("Installers", page)
         page = view(b"\r", until="Space mark")
@@ -275,7 +276,7 @@ class Permanent(unittest.TestCase):
         self.env.pop("DRIFT_ROOT")
         for root in (self.root, other):
             self.cli("settings", "--add", root)
-        view = Terminal(self, self.env, BINARY, "clean", rows=42)
+        view = Terminal(self, self.env, BINARY, "review", rows=42)
         view(until="Choose a location")
         view(b"\r", until="Switch location")
         view(b"\r", until="Space mark")
@@ -350,7 +351,7 @@ class Permanent(unittest.TestCase):
         (project / ".gitignore").write_text(".pytest_cache/\n")
         subprocess.run(["/usr/bin/git", "init", "-q", project], check=True, env=self.env)
         self.cli("scan", "--json")
-        view = Terminal(self, self.env, BINARY, "clean", rows=40)
+        view = Terminal(self, self.env, BINARY, "review", rows=40)
         view(until="Choose a location")
         view(b"\r", until="Switch location")
         view(b"l", until="Choose a location")
