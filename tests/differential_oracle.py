@@ -1,0 +1,270 @@
+"""Single-threaded reference for the synthetic vocabulary in differential.py.
+
+Read a snapshot via listdir and lstat. Inventory attributes each inode to its
+first path and removes nested findings from the surrounding total. Usage instead
+forms literal sets of inodes and clone streams at each root row. No Drift
+metadata, cached reports, traversal implementation or detector code is used.
+"""
+
+from collections import Counter
+from dataclasses import dataclass
+import json
+import os
+import stat
+
+MIB = 1024**2
+LARGE = 100 * MIB
+KEEP = "May contain unique user or application data. Keep and verify backups."
+PACKAGES = "Local packages or edits may be unique. Reinstallation can require network or registry access."
+
+
+@dataclass
+class Node:
+    name: str
+    path: str
+    meta: os.stat_result
+    children: list
+    error: str = ""
+
+    @property
+    def directory(self):
+        return stat.S_ISDIR(self.meta.st_mode)
+
+    @property
+    def allocated(self):
+        return self.meta.st_blocks * 512
+
+
+def snapshot(root, parts=()):
+    path = root.joinpath(*parts)
+    node = Node(path.name, "/".join(parts), path.lstat(), [])
+    if node.directory:
+        if len(parts) > 96:
+            node.error = "depth limit"
+        else:
+            try:
+                names = os.listdir(path)
+            except PermissionError:
+                node.error = "Permission denied"
+            else:
+                node.children = [snapshot(root, parts + (name,)) for name in sorted(names)]
+    return node
+
+
+def contents(node):
+    if node.directory or stat.S_ISREG(node.meta.st_mode):
+        yield node
+        for child in node.children:
+            yield from contents(child)
+
+
+def usage(root, tree, clones):
+    # The fixture records which inodes share a single data fork when it calls
+    # clonefile. All other data and resource forks belong to individual inodes.
+    def charge(files, seen):
+        logical = allocated = 0
+        for inode, file in files.items():
+            if inode in seen:
+                continue
+            seen.add(inode)
+            logical += file.meta.st_size
+            allocated += file.allocated
+            if inode in clones:
+                if "shared fork" in seen:
+                    allocated -= clones[inode]
+                seen.add("shared fork")
+        return logical, allocated
+
+    entries, skipped, seen = [], [], set()
+    for child in tree.children:
+        if not (child.directory or stat.S_ISREG(child.meta.st_mode)):
+            continue
+        nodes = list(contents(child))
+        errors = [f"{n.path} ({n.error})" for n in nodes if n.error]
+        skipped.extend(errors)
+        files = {n.meta.st_ino: n for n in nodes if not n.directory}
+        standalone = charge(files, set())
+        logical, allocated = charge(files, seen)
+        uncertain = any(n.allocated and (not clones or n.allocated != clones.get(i, n.allocated))
+                        for i, n in files.items())
+        shared = None
+        if not child.directory and child.allocated and clones:
+            shared = child.meta.st_ino in clones
+        entries.append(dict(name=child.name, directory=child.directory, complete=not errors,
+                            logical_bytes=logical, allocated_bytes=allocated,
+                            standalone_logical_bytes=standalone[0], standalone_allocated_bytes=standalone[1],
+                            sharing_uncertain=uncertain, clone_shared=shared,
+                            modified_ns=0 if child.directory else child.meta.st_mtime_ns))
+    entries.sort(key=lambda item: (-item["allocated_bytes"], item["name"]))
+    total = sum(e["allocated_bytes"] for e in entries)
+    for entry in entries:
+        entry["share_percent"] = int(entry["allocated_bytes"] / total * 1000 + 0.5) / 10 if total else 0.0
+    return dict(root=str(root), metric="allocated", logical_bytes=sum(e["logical_bytes"] for e in entries),
+                allocated_bytes=total, sharing_uncertain=any(e["sharing_uncertain"] for e in entries),
+                recoverable_bytes=None, complete=not skipped, skipped=sorted(skipped), entries=entries)
+
+
+def rule(owner, kind, risk, evidence, impact, grouping="Store"):
+    return dict(owner=owner, kind=kind, risk=risk, evidence=evidence, impact=impact,
+                grouping=grouping, extension=False)
+
+
+def directory_rule(node, files, parent, grand):
+    name = node.name
+    if name == ".ssh":
+        return rule("Private data", "Data", "Protected", name, KEEP, "Sealed")
+    if name == ".venv" or "pyvenv.cfg" in files:
+        return rule("Python environment", "Environment", "Review",
+                    "No verified record of installed packages and local changes", PACKAGES, "Sealed")
+    if name == "node_modules":
+        npm = ({"package.json", "package-lock.json"} <= parent and ".package-lock.json" in files
+               and not {"yarn.lock", ".modules.yaml"} & (parent | files))
+        return rule("Node.js dependencies", "Dependencies", "Review",
+                    "npm records present · preview checks lock agreement and signs of local edits" if npm else
+                    "Missing or unsupported install evidence · inspect local edits manually", PACKAGES, "Sealed")
+    if name == "dist" and "package.json" in parent:
+        return rule("JavaScript output", "Build", "Review", "Output beside package.json",
+                    "Custom build outputs can contain unique files. Verify build scripts.")
+    if name == "cache" and node.path.endswith("/.next/cache") and "package.json" in grand:
+        return rule("Next.js cache", "Cache", "Rebuildable", "Project cache under package.json",
+                    "The next build will regenerate cached output and may be slower.", "Sealed")
+    if name == ".next":
+        return rule("JavaScript builds", "Build", "Review", name,
+                    "Check build outputs and running development servers.")
+    if name == ".pytest_cache" and "CACHEDIR.TAG" in files:
+        return rule("pytest cache", "Cache", "Rebuildable", ".pytest_cache with CACHEDIR.TAG",
+                    "pytest will lose its last-failed and test selection history.", "Sealed")
+    if name == ".mcp":
+        return rule("MCP workspace", "Data", "Protected",
+                    "MCP directory or configuration present. Creator unverified.", KEEP, "Mixed")
+    if name == "Downloads":
+        return rule(name, "Data", "Protected", name, KEEP, "Mixed")
+
+
+def file_rule(name, size):
+    if name.endswith(".ips"):
+        return rule("Crash report", "Log", "Review", f"Diagnostic report suffix · {name}",
+                    "May be needed for incident investigation.")
+    if name.endswith(".log") and size >= 10 * MIB:
+        return rule("Log", "Log", "Review", name, "Check the writer and retention settings.")
+    if size >= LARGE:
+        if name.endswith(".sqlite"):
+            return rule("Database", "Data", "Protected", name, KEEP)
+        return rule("Large file", "File", "Unknown", "Large logical size", "Identify the owner before taking action.")
+
+
+def fingerprint(names):
+    if not names:
+        return ""
+    value = 14695981039346656037
+    for byte in json.dumps(sorted(names), separators=(",", ":")).encode():
+        value = ((value ^ byte) * 1099511628211) % (1 << 64)
+    return str(value)
+
+
+def diagnosis(kind, repeated, complete):
+    if not complete:
+        text = ("", "", "", "")
+    elif kind in ("Environment", "Dependencies"):
+        text = ("Matching package metadata suggests repeated installations." if repeated else
+                "Installed dependencies can accumulate across isolated projects.",
+                "Distinct platforms or intentionally isolated builds may need separate copies.",
+                "Check the creator's environment reuse and lockfile policy. Retire obsolete worktrees after review.",
+                "Sharing environments can weaken isolation. Package metadata cannot prove equivalent contents.")
+    elif kind in ("Cache", "Build"):
+        text = ("Incremental builds or downloads may be retaining generated artifacts.",
+                "A dependency or toolchain upgrade can populate a new cache once.",
+                "Inspect project references and set a retention or size limit in the owning tool.",
+                "Eviction can slow builds and require network access.")
+    elif kind == "Log":
+        text = ("Logs can occupy substantial space.",
+                "A one-time import or a rotated log may also change size.",
+                "Inspect the owning application and configure rotation with size and age limits.",
+                "Shorter retention reduces diagnostic history.")
+    else:
+        text = ("This location may contain personal files.",
+                "An archive may contain the only copy.",
+                "Check ownership, backups and the source application's retention settings.",
+                "Removing an unverified item may lose the only copy.")
+    return dict(zip(("explanation", "alternative", "prevention", "tradeoff"), text))
+
+
+def annotate(findings):
+    packages = Counter(f["fingerprint"] for f in findings if f["complete"] and f["fingerprint"])
+    duplicates = Counter((f["logical_bytes"], os.path.basename(f["path"])) for f in findings
+                         if f["rule"]["kind"] == "File" and "/" in f["path"])
+    for f in findings:
+        kind = f["rule"]["kind"]
+        matches = packages[f["fingerprint"]]
+        copies = duplicates[f["logical_bytes"], os.path.basename(f["path"])]
+        f["diagnosis"] = diagnosis(kind, matches >= 3, f["complete"])
+        if not f["complete"]:
+            continue
+        if matches >= 3:
+            f["notes"].append(f"Repeated environment · {matches} matching sets of package names and versions")
+        elif kind == "File" and copies >= 2 and "/" in f["path"]:
+            f["notes"].append(f"Possible duplicate · {copies} equal names and lengths. Contents unverified.")
+        # Fixture mtimes are either fresh or deliberately set to the Unix epoch + 1s.
+        if kind in ("Environment", "Dependencies", "Build", "Cache") and f["modified_ns"] == 10**9:
+            f["notes"].append("Possibly abandoned · no recorded writes in 90 days")
+
+
+def inventory(root, tree):
+    seen, skipped, findings, boundaries = {}, [], [], []
+
+    def visit(node, parent=frozenset(), grand=frozenset(), sealed=False, grouped=False, mcp=False):
+        newest = node.meta.st_mtime_ns
+        logical = allocated = 0
+        signatures = []
+        prior = len(skipped)
+        if node.error:
+            skipped.append(f"{node.path} ({node.error})")
+            return 0, 0, 0
+        if node.directory:
+            files = {n.name for n in node.children if stat.S_ISREG(n.meta.st_mode)}
+            label = None if sealed else directory_rule(node, files, parent, grand)
+            mcp = mcp or (not sealed and node.name == ".mcp")
+            if label:
+                sealed = label["grouping"] == "Sealed"
+                grouped = grouped or label["grouping"] != "Mixed"
+                if label["kind"] == "Environment":
+                    signatures = [d.name for n in contents(node) if n.directory and n.name == "site-packages"
+                                  for d in n.children if d.directory and d.name.endswith(".dist-info")]
+            if not sealed and files & {"package.json", "pyproject.toml"}:
+                boundaries.append(dict(path=node.path or ".", git=False, linked=False, manifest=True))
+            for child in node.children:
+                if child.directory and child.name in (".Trash", ".Trashes"):
+                    continue
+                size, blocks, modified = visit(child, files, parent, sealed, grouped, mcp)
+                logical += size
+                allocated += blocks
+                newest = max(newest, modified)
+            if not label and not grouped and node.path and logical >= LARGE:
+                label = rule("Large directory", "Collection", "Unknown", "Unattributed files",
+                             "Review individual files and backups.")
+            if label and not (logical or allocated or prior != len(skipped)
+                              or label["kind"] in ("Environment", "Dependencies")):
+                label = None
+        elif stat.S_ISREG(node.meta.st_mode):
+            key = (node.meta.st_dev, node.meta.st_ino)
+            if key not in seen:
+                logical, allocated = seen[key] = (node.meta.st_size, node.allocated)
+            label = None if grouped else file_rule(node.name, logical)
+        else:
+            return 0, 0, 0
+        if not label:
+            return logical, allocated, newest
+        findings.append(dict(path=node.path, rule=label, logical_bytes=logical, allocated_bytes=allocated,
+                             device=node.meta.st_dev, inode=node.meta.st_ino, modified_ns=newest,
+                             fingerprint=fingerprint(signatures), complete=len(skipped) == prior, notes=[],
+                             context="MCP context detected · creator unverified" if mcp else ""))
+        return 0, 0, newest
+
+    visit(tree)
+    annotate(findings)
+    findings.sort(key=lambda f: (-f["allocated_bytes"], -f["logical_bytes"], f["path"]))
+    boundaries.sort(key=lambda b: b["path"])
+    return dict(root=str(root), metric="allocated", logical_bytes=sum(s for s, _ in seen.values()),
+                allocated_bytes=sum(a for _, a in seen.values()), findings=findings,
+                skipped=sorted(skipped), boundaries=boundaries, docker=[], detectors=[],
+                allocation_note="Allocated estimate · APFS clones can share blocks. Recoverable space unknown")
