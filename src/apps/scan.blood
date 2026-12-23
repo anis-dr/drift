@@ -158,13 +158,14 @@ priv fn app_folder(mut scan: AppScan, dir: std.os.DirFd, path: str, meta: std.sy
     result
 }
 
-priv fn inspect_apps(roots: Vec<str>, state: str) -> AppsReport
+priv fn inspect_apps(roots: Vec<str>, state: str, unavailable: Vec<str>) -> AppsReport
     needs { CatalogInfo, AppMetadata, BundleInfo, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     let prior = CatalogInfo.policy(1)
     if prior < 0 { fail std.sys.io(.Invalid, "Cannot prevent cloud materialization") }
     defer { let _ = CatalogInfo.policy(prior) }
     let exclude: Option<std.sys.FileId> = if std.sys.Fs.exists(state)? { std.sys.Fs.stat(state)?.file_id() } else { .None }
     let scan = AppScan { report: AppsReport { roots: roots.clone() }, state: state.clone(), exclude }
+    for path in unavailable { scan.report.skipped.push("$path (unavailable location)") }
     for root in roots {
         if within(root, state) || (exclude.is_some() && contains_state(state, root)?) { fail std.sys.io(.Invalid, root) }
         let blocked = false

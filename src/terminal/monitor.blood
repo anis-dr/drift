@@ -1,7 +1,7 @@
 namespace drift
 
 priv fn monitor_menu(roots: Vec<str>, state: str)
-    needs { Darwin, VolumeInfo, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
+    needs { CatalogInfo, Darwin, VolumeInfo, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
     fails { std.sys.IoError } {
     loop {
         let jobs = configured_jobs(agent(state)?)?

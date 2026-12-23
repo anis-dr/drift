@@ -189,11 +189,11 @@ priv fn apps_loop(mut host: terminal.Host, mut out: Page, report: AppsReport)
     }
 }
 
-priv fn applications(roots: Vec<str>, state: str, json: bool) -> u8
+priv fn applications(roots: Vec<str>, state: str, json: bool, unavailable: Vec<str>) -> u8
     needs { CatalogInfo, SearchText, BundleInfo, AppMetadata, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Inspecting app bundles and storage · Ctrl-C cancels") }
-    let report = inspect_apps(roots, state)?
+    let report = inspect_apps(roots, state, unavailable)?
     if json { std.sys.Stdio.write_out("${std.json.encode(report)}\n")? }
     else if interactive() {
         with_terminal() { mut host, mut out => apps_loop(mut host, mut out, report)? }?

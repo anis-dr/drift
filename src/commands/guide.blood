@@ -37,7 +37,7 @@ priv fn cleanup_steps() -> Vec<ReviewStep> {
     ]
 }
 
-priv fn cleanup_guide(root: str, state: str, standard: bool, json: bool) -> u8
+priv fn cleanup_guide(root: str, state: str, standard: bool, json: bool, unavailable: Vec<str>) -> u8
     needs { AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash }
     fails { std.sys.IoError } {
     let steps = cleanup_steps()
@@ -69,7 +69,7 @@ priv fn cleanup_guide(root: str, state: str, standard: bool, json: bool) -> u8
                 },
                 "Caches & Logs" => review_files([root.clone()], state, "junk", all_files(), false)?,
                 "Large & Old Files" => review_files([root.clone()], state, "files", all_files(), false)?,
-                "Applications" => applications(app_locations([root.clone()], standard), state, false)?,
+                "Applications" => applications(app_locations([root.clone()], standard), state, false, unavailable)?,
                 "Trash" => {
                     let dir = trash
                     if !(std.sys.Fs.lstat(dir)?.kind is .Dir) { fail std.sys.io(.NotDir, dir) }

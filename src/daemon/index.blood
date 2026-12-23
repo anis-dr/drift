@@ -106,7 +106,7 @@ priv fn measure_folder(mut index: DiskIndex, dir: std.os.DirFd, path: str, inode
             continue
         } }
         let st = std.sys.stat_meta(raw)
-        if st.dev != index.device { next.skipped += 1; continue }
+        if dataless(raw) || st.dev != index.device { next.skipped += 1; continue }
         if st.kind is .File {
             // Counting an inode once would require tracking its other names
             // outside this event batch. Omit shared files from both endpoints.
@@ -122,6 +122,14 @@ priv fn measure_folder(mut index: DiskIndex, dir: std.os.DirFd, path: str, inode
                     continue
                 } }
                 defer std.os.DirFd.close_quiet(move child)
+                let opened = child.borrow().fstat() catch { std.os.Errno { .. } => {
+                    next.skipped += 1
+                    continue
+                } }
+                if dataless(opened) || std.sys.stat_meta(opened).file_id() != st.file_id() {
+                    next.skipped += 1
+                    continue
+                }
                 measure_folder(mut index, child, sub, st.inode)?
             }
             let _ = present.insert(entry.name.clone())
@@ -148,7 +156,7 @@ priv fn revisit(mut index: DiskIndex, dir: std.os.DirFd, path: str, inode: u64,
             defer std.os.DirFd.close_quiet(move child)
             let raw = child.borrow().fstat() catch { e => fail std.sys.io_of(e.code, sub) }
             let st = std.sys.stat_meta(raw)
-            if st.dev == index.device && index.folders.get_view(sub) is .Some(existing) && existing.inode == st.inode {
+            if !dataless(raw) && st.dev == index.device && index.folders.get_view(sub) is .Some(existing) && existing.inode == st.inode {
                 return revisit(mut index, child, sub, st.inode, parts, depth + 1)?
             }
         }

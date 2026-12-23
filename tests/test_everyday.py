@@ -117,6 +117,9 @@ class Everyday(unittest.TestCase):
         drive.rmdir()
         view = Terminal(self, self.env, BINARY)
         self.assertIn("1 unavailable", view())
+        view(b"jjj\r", until="Partial")
+        view(b"s", until="Offline")
+        view(b"q", until="Explore")
         view.resize(30, 8, "Enlarge")
         view.resize(100, 32)
         view(b"G", until="› Settings")
@@ -140,6 +143,7 @@ class Everyday(unittest.TestCase):
         view(b"q", until="Explore")
         self.assertTrue(list(self.state.glob("storage-*.json")))
         view(b"q")
+
     def test_installer_scope_and_caches(self):
         import zipfile
         self.env["DRIFT_ROOT"] = str(self.root)

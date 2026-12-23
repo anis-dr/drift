@@ -139,7 +139,7 @@ priv fn manage_jobs(base: Agent, roots: Vec<str>, state: str, operation: DaemonA
 }
 
 priv fn daemon_jobs(roots: Vec<str>, state: str, operation: DaemonAction) -> u8
-    needs { VolumeInfo, Darwin, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Stdio }
+    needs { CatalogInfo, VolumeInfo, Darwin, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Stdio }
     fails { std.sys.IoError } {
     let base = agent(state)?
     if operation is .Start { notify, processes } {

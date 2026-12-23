@@ -45,7 +45,7 @@ priv fn run(options: Invocation) -> u8
     }
     if command is .Apps { output } {
         let roots = active_roots(root_arg, default_root)?
-        return applications(app_locations(roots, default_root && preferences()?.locations.is_empty()), state, output.json)?
+        return applications(app_locations(roots, default_root && preferences()?.locations.is_empty()), state, output.json, [])?
     }
     if command is .Installers { output } {
         return review_files(active_roots(root_arg, default_root)?, state, "installers", all_files(), output.json)?
@@ -71,11 +71,11 @@ priv fn run(options: Invocation) -> u8
         return undo(state, true, .None, false, request.output.json)?
     }
     if command is .Clean { request } && request.target.is_none() {
-        if request.output.json || !interactive() { return cleanup_guide(root_arg, state, false, request.output.json)? }
+        if request.output.json || !interactive() { return cleanup_guide(root_arg, state, false, request.output.json, [])? }
         let locations = home_locations(root_arg, default_root)?
         if locations.available.is_empty() { fail std.sys.io(.Invalid, "No available locations · review Settings") }
         let .Some(selected) = choose_root(locations.available)? else { return 0 }
-        return cleanup_guide(selected, state, default_root && preferences()?.locations.is_empty(), false)?
+        return cleanup_guide(selected, state, default_root && preferences()?.locations.is_empty(), false, locations.unavailable)?
     }
     if command is .Daemon { operation } {
         if operation is .Start {

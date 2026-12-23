@@ -131,12 +131,12 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         if section == "Duplicates" {
             if choose("Compare local file contents?", "${roots.len()} available locations · read only · cloud folders skipped",
                       [option("Cancel", ""), option("Compare files", "Read data forks and verify matches")], 0, .None)? == .Some(1) {
-                let _ = duplicates(roots, state, false)?
+                let _ = duplicates(roots, state, false) catch { e => { read_panel("Comparison unavailable", [visible(e.path)])?; 1u8 } }
             }
             continue
         }
         if section == "Applications" {
-            let _ = applications(app_locations(roots, defaults && preferences()?.locations.is_empty()), state, false)?
+            let _ = applications(app_locations(roots, defaults && preferences()?.locations.is_empty()), state, false, locations.unavailable) catch { e => { read_panel("Applications unavailable", [visible(e.path)])?; 1u8 } }
             continue
         }
         let .Some(selected) = choose_root(roots)? else { continue }
@@ -147,7 +147,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
                     if scan_overview(root, state)? is .Some(journal) { browse_storage(journal, 0, false, state, [])? }
                 },
                 "Explore" => { let _ = usage(root, false, false, live, state, false)? },
-                "Clean Up" => { let _ = cleanup_guide(root, state, defaults && preferences()?.locations.is_empty(), false)? },
+                "Clean Up" => { let _ = cleanup_guide(root, state, defaults && preferences()?.locations.is_empty(), false, locations.unavailable)? },
                 "Downloads" => {
                     let dir = if defaults && preferences()?.locations.is_empty() { std.path.join(root, "Downloads") } else { root.clone() }
                     let _ = review_files([dir], state, "downloads", all_files(), false)?

@@ -75,7 +75,10 @@ priv fn coverage(mut h: MonitorHealth, index: DiskIndex, time: str) {
 }
 
 priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
-    needs { VolumeInfo, Darwin, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Env } fails { std.sys.IoError } {
+    needs { CatalogInfo, VolumeInfo, Darwin, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Env } fails { std.sys.IoError } {
+    let policy = CatalogInfo.policy(1)
+    if policy < 0 { fail std.sys.io(.Invalid, "Cannot prevent cloud materialization") }
+    defer { let _ = CatalogInfo.policy(policy) }
     let root = h.root.clone()
     let log = root_timeline(job.dir, root, false)?
     let meta = std.sys.Fs.lstat(root)?
@@ -97,7 +100,7 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
         std.sys.pal_watch_darwin_ctx_free(move ctx)
     }
     let pinned = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }
-    if std.sys.stat_meta(pinned).file_id() != meta.file_id() { fail std.sys.io(.Invalid, "Root identity changed") }
+    if dataless(pinned) || std.sys.stat_meta(pinned).file_id() != meta.file_id() { fail std.sys.io(.Invalid, "Root identity changed") }
     let exclude = std.sys.Fs.stat(state)?.file_id()
     let index = DiskIndex { device: meta.dev, exclude }
     measure_folder(mut index, dir, "", meta.inode)?
@@ -172,7 +175,7 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
 }
 
 priv fn monitor(job: Agent, state: str, notify: bool, processes: bool) -> u8
-    needs { VolumeInfo, Darwin, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Env } fails { std.sys.IoError } {
+    needs { CatalogInfo, VolumeInfo, Darwin, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Env } fails { std.sys.IoError } {
     if !(std.sys.Fs.lstat(job.dir)?.kind is .Dir) || !std.sys.Fs.exists(job.plist)? {
         fail std.sys.io(.Invalid, "Missing monitor configuration")
     }
