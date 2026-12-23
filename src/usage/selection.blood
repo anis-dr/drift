@@ -1,0 +1,37 @@
+namespace drift
+
+priv struct Mark {
+    logical: i64
+    allocated: i64
+    streams: Vec<Stream> = []
+}
+
+priv fn toggle_entry(mut explorer: Explorer, path: str, entry: UsageEntry, listing: Listing) {
+    if !entry.complete || explorer.marked.remove(path).is_some() { return }
+    // Maintain a non-overlapping set, even when marking a whole subtree
+    // after marking individual descendants (or the other way round).
+    let drop: Vec<str> = []
+    for key in explorer.marked.keys_view() {
+        if within(path, key) || within(key, path) { drop.push(key.clone()) }
+    }
+    for key in drop { let _ = explorer.marked.remove(key) }
+    let mark = Mark { logical: entry.standalone_logical_bytes, allocated: entry.standalone_allocated_bytes }
+    for member in listing.members {
+        if member.name == entry.name { mark.streams.push(member.stream) }
+    }
+    explorer.marked.insert(path.clone(), mark)
+}
+
+priv fn marked_total(explorer: Explorer, logical: bool) -> i64 {
+    let sum: i64 = 0
+    let seen: Set<Stream> = Set.new()
+    explorer.marked.for_each { _, mark =>
+        sum += if logical { mark.logical } else { mark.allocated }
+        for stream in mark.streams {
+            if discount(mut seen, stream) is .Some(d) {
+                sum -= if logical { d.logical } else { d.allocated }
+            }
+        }
+    }
+    sum
+}

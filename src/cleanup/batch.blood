@@ -1,0 +1,99 @@
+namespace drift
+
+@derive(std.Json)
+priv struct ReviewedMove {
+    item: Finding
+    plan: Preview
+}
+
+// Ephemeral. Neither this plan nor a reply is loaded from the journal.
+@derive(std.Json)
+priv struct BatchPlan {
+    state: str
+    review: i64
+    root: str = ""
+    moves: Vec<ReviewedMove> = []
+    restore: Option<i64> = .None
+    rows: Vec<Transfer> = []
+}
+
+priv struct BatchResult {
+    accepted: bool = false
+    done: u64 = 0
+    outcomes: Vec<bool> = []
+}
+
+priv fn plan_moves(root: str, state: str, move moves: Vec<ReviewedMove>) -> BatchPlan needs { std.sys.Clock } {
+    BatchPlan { state: state.clone(), root: root.clone(), moves, review: std.sys.Clock.wall().ns }
+}
+
+priv fn ready_for_review(plan: BatchPlan) -> bool {
+    if plan.restore is .Some(batch) {
+        if !plan.moves.is_empty() || plan.rows.len() > MOVE_LIMIT { return false }
+        let ready = false
+        for row in plan.rows {
+            if row.batch != batch { return false }
+            if row.available && recoverable_state(row.state) { ready = true }
+        }
+        return ready
+    }
+    if !plan.rows.is_empty() || plan.moves.is_empty() || plan.moves.len() > MOVE_LIMIT { return false }
+    let seen: Set<str> = Set.new()
+    for m in plan.moves {
+        if !m.plan.eligible || !seen.insert(m.item.path.clone()) ||
+           m.plan.target != std.path.join(plan.root, m.item.path) { return false }
+    }
+    true
+}
+
+priv fn challenge(plan: BatchPlan, stamp: u64) -> str {
+    if plan.restore is .Some(id) { "RESTORE $id" } else { "TRASH ${stamp % 1000000}" }
+}
+
+priv fn review_batch(move plan: BatchPlan) -> BatchResult
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash }
+    fails { std.sys.IoError } {
+    if !interactive() || !ready_for_review(plan) {
+        std.sys.Stdio.eprintln("Requires an eligible item and interactive confirmation")
+        return BatchResult {}
+    }
+    let stamp = std.hash.fnv1a(std.json.encode(plan))
+    let phrase = challenge(plan, stamp)
+    std.sys.Stdio.write_out("Type $phrase to confirm, or press Return to cancel\n")?
+    let answer = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in_max(mut answer, 64)?
+    let reply = answer.to_str() ?? ""
+    apply_batch(move plan, stamp, reply)?
+}
+
+// Consume the reviewed plan. No user input is read under either lock.
+priv fn apply_batch(move plan: BatchPlan, reviewed: u64, reply: str) -> BatchResult
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash }
+    fails { std.sys.IoError } {
+    let stamp = std.hash.fnv1a(std.json.encode(plan))
+    let confirmed = consent(interactive(), reviewed, stamp, challenge(plan, stamp), reply)
+    if !confirmed || !ready_for_review(plan) { return BatchResult {} }
+    let state = plan.state
+    std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
+        let result = BatchResult { accepted: true }
+        let batch = plan.restore ?? std.sys.Clock.wall().ns
+        if plan.restore.is_none() {
+            for prior in transfers(state)? {
+                if prior.batch == batch { fail std.sys.io(.Invalid, "Batch ID collision") }
+            }
+        }
+        let count = plan.moves.len() + plan.rows.len()
+        for i in 0..count {
+            let ok = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+                if plan.restore.is_some() { return restore_one(state, batch, plan.rows[i], confirmed)? }
+                let m = plan.moves[i]
+                let fresh = preview(plan.root, m.item, state)
+                if !move_allowed(confirmed, fresh.eligible, same_preview(m.plan, fresh)) { return false }
+                journal_move(state, m.item, fresh, batch)?
+            }?
+            result.outcomes.push(ok)
+            if ok { result.done += 1 }
+        }
+        result
+    }?
+}

@@ -216,7 +216,7 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, bac
             let count = if panel.tab == 0 { inv.findings.len() } else { indices.len() }
             if key == 'p' && panel.tab < 2 && count > 0 {
                 let index = if panel.tab == 0 { panel.cursor } else { indices[panel.cursor] }
-                let plan = preview(inv, inv.findings[index], state)
+                let plan = preview(inv.root, inv.findings[index], state)
                 panel.preview_lines = plan_lines(plan)
                 panel.offset = 0
             } else if !panel.preview_lines.is_empty() {

@@ -1,6 +1,6 @@
 # Drift
 
-Drift 1.7.0 is a native macOS terminal tool for finding what grew, which
+Drift 1.8.0 is a native macOS terminal tool for finding what grew, which
 project or tool might account for it, and what to check before removing it.
 The usage browser ranks files and directories by **allocated
 disk blocks** by default. Worktree comparisons and discovery history track
@@ -89,12 +89,14 @@ The first path in sorted traversal order gets the shared allocation before
 ranking. A second clone can therefore show zero allocated bytes. Opening its
 folder, selecting it alone or filtering to old downloads counts the stream
 once within that set. Selecting both copies still counts it once. Search
-only changes which rows are visible. Logical totals still count both clones
-and retain the first-path rule for hard links. Cleanup and growth history
-continue to use logical bytes.
+only changes which rows are visible. Two clones count as two logical
+files. Hard links count once per set, even for a sparse file with zero
+allocated blocks. Selecting only its second name shows the full length.
+Cleanup and growth history continue to use logical bytes.
 
-In JSON, `allocated_bytes` is the row's contribution to its listing.
-`standalone_allocated_bytes` measures the row on its own. A file's
+In JSON, `logical_bytes` and `allocated_bytes` give the row's contribution
+to its listing. `standalone_logical_bytes` and `standalone_allocated_bytes`
+measure the row on its own. A file's
 `clone_shared` describes full clone references when available. After a write,
 clones may share just some blocks. Drift keeps the separate allocations
 when it cannot establish full sharing. `sharing_uncertain` flags possible
@@ -106,8 +108,9 @@ complete tree. Reuse it with `drift usage --cached`. Check the measurement
 time before relying on it. Incomplete or cancelled scans preserve the
 previous cache. Each tree is limited to 128 MiB and bound to the root
 directory identity. `drift usage --invalidate` forgets that root's cache.
-Live usage remains the default. Trees saved before 1.6.1 lack stream
-identities. Rebuild one with `drift usage --refresh` for the same root.
+Live usage remains the default. Cache format 3 records hard-link membership
+even when the entire data fork is shared. Drift leaves outdated caches
+untouched and asks you to run `drift usage --refresh` for that root.
 
 ## Track changes over time
 
@@ -183,8 +186,9 @@ across commands if you override `DRIFT_STATE_DIR`.
   per root in private `monitor/history-*.json` files, capped at 64 MiB each.
   A continuously active week needs 672 windows. Frequent gaps or unusually
   large records can shorten coverage. Check the first row for
-  `history_truncated`. Quiet hours create no rows. Older shared journals
-  remain readable and intact. Previously dropped history cannot be recovered.
+  `history_truncated`. Quiet hours create no rows. A backwards clock change
+  records a gap. Drift reads only per-root timelines. It leaves any older
+  shared journal untouched.
 - The overall net includes muted paths. Each window tracks up to 4,096
   folders for detail and shows up to eight, plus overlapping category totals.
   Omitted changes still affect the net. Check `truncated` and `trigger_truncated`.
@@ -197,7 +201,8 @@ across commands if you override `DRIFT_STATE_DIR`.
   and repeated environment warnings visible.
 - For optional macOS notifications, start with
   `drift daemon start --notify`. Drift requests at most one notification
-  per hour via macOS Script Editor. The message omits paths. Delivery
+  per hour via macOS Script Editor. Drift saves the cooldown before requesting
+  delivery, so a failed request also consumes it. The message omits paths. Delivery
   depends on notification permissions and Focus settings.
 - Writer sampling is off by default. `drift daemon start --processes` opts
   in until stopped. On growth, Drift considers up to 128 file events and
@@ -405,9 +410,8 @@ checks, shared hard links and sensitive files it recognizes.
 
 Stop writers first. A live check cannot exclude a concurrent change after
 the final inspection. The move uses the existing same-volume `$HOME/.Trash`
-and refuses to overwrite. It frees no space by itself. To undo, move the
-displayed destination back to the original path before emptying Trash.
-Check for a newly created directory first. Run `discover` again to refresh.
+and refuses to overwrite. It frees no space by itself. Review `drift undo`
+before emptying Trash. Run `discover` again after moving or restoring files.
 
 ### Undo a move
 
@@ -429,7 +433,13 @@ Drift rechecks directory identities, nested metadata, protection and conflicts
 before restoring each available directory. It never replaces an existing
 path. A partial restore exits 2. The journal retains at most 256 entries,
 evicting whole batches. A selection above that limit cannot proceed.
-Trash is not a backup. Missing or changed entries require manual review.
+Drift records intent before each rename and its outcome afterwards.
+The current journal requires the Trash directory identity. Drift refuses
+journals missing that identity and leaves them in place.
+After an interruption, review `pending` or `restoring` entries again.
+Consent expires with the process. A restored directory at its original
+path blocks another restore even if the journal update was interrupted.
+Missing or changed entries require manual review. Keep a separate backup.
 
 ## Extend discovery
 
@@ -474,12 +484,12 @@ All sources share one Blood package.
 
 | Directory | Responsibility |
 | --- | --- |
-| [commands](src/commands) | CLI routes and live cleanup eligibility checks |
-| [cleanup](src/cleanup) | Grouping, protection, Trash decisions, move journal and undo |
+| [commands](src/commands) | CLI routes, previews and presentation |
+| [cleanup](src/cleanup) | Eligibility, protection, reviewed batches, durable journal and recovery |
 | [discovery](src/discovery) | Filesystem walk, metadata collectors, detectors and inventory |
-| [usage](src/usage) | Live disk usage totals, reports and interactive drill-down |
+| [usage](src/usage) | Shared accounting, selection, reports and interactive drill-down |
 | [worktrees](src/worktrees) | T3 snapshots and change calculations |
-| [analysis](src/analysis) | History, behavior alerts and prevention advice |
+| [analysis](src/analysis) | History, growth windows, notification cooldown and volume forecasts |
 | [daemon](src/daemon) | User LaunchAgent, FSEvents, directory index and background reports |
 | [monitoring](src/monitoring) | Foreground sampling and the macOS process bridge |
 | [platform](src/platform) | State path checks and bounded subprocess execution |
@@ -529,13 +539,14 @@ blood test --engine native
 blood check
 blood lint src/ tests/native/ proofs/
 scripts/verify-proofs
+python3 tests/contracts.py
 blood build
 python3 -m unittest discover -s tests -v
 python3 tests/benchmark.py
 ```
 
-Changes to cleanup, purge, Trash or recovery rules require formal
-verification. Extend the specification and its production adapter when a
+Nine proof suites check production decisions against independent finite
+models. Runtime contracts also check caller obligations and guarantees. Extend the specification and its production adapter when a
 modeled decision changes. The [proof check](VERIFICATION.md#required-proof-check)
 runs locally and in GitHub Actions. Follow the setup there to check the
 outgoing commit before pushing to `main`.

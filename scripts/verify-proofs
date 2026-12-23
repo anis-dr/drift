@@ -10,8 +10,15 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "drift.exhaustive accounting agrees across orders filters and marks",
+    "drift.exhaustive cleanup consent and live eligibility",
     "drift.exhaustive cleanup policy agrees across every reachable journal edge",
+    "drift.exhaustive daemon readiness restart and event loss",
+    "drift.exhaustive forecasts reject isolated jumps gaps and inconsistent readings",
     "drift.exhaustive mixed mute windows retain net, peak and trigger evidence",
+    "drift.exhaustive per root retention preserves chronology and gaps",
+    "drift.exhaustive protection boundaries aliases and identities",
+    "drift.exhaustive selection excludes incomplete and overlapping marks",
 }
 
 

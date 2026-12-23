@@ -5,7 +5,7 @@ priv fn periods_for(dir: str, root: str, use_latest: bool) -> Vec<GrowthPeriod>
     let log = root_timeline(dir, root, use_latest)?
     if log.periods.is_empty() { return [] }
     let selected = if use_latest { log.periods[log.periods.len() - 1].root.clone() } else { root.clone() }
-    log.periods.filter { item => item.root == selected }
+    root_periods(log.periods, selected)
 }
 
 priv fn growth_lines(periods: Vec<GrowthPeriod>, alerts: bool) -> Vec<str> {

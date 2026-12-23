@@ -1,0 +1,208 @@
+namespace drift
+
+@derive(std.Json)
+priv struct Preview {
+    target: str
+    destination: str = ""
+    logical_bytes: i64 = 0
+    eligible: bool = false
+    reason: str
+    consequence: str = ""
+    stamp: u64 = 0
+    parent_inode: u64 = 0
+    trash_inode: u64 = 0
+    content_stamp: u64 = 0
+}
+
+priv fn safe_relative(path: str) -> bool {
+    if path.is_empty() || visible(path) != path || path.starts_with("/") { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part == ".git" || part == ".Trash" { return false }
+    }
+    true
+}
+
+priv fn git_and_idle(parent: str, name: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let env: Vec<str> = ["PATH=/usr/bin:/bin", "GIT_OPTIONAL_LOCKS=0", "GIT_CONFIG_NOSYSTEM=1",
+                         "GIT_CONFIG_GLOBAL=/dev/null"]
+    let ignored = tool_output("/usr/bin/git", ["-c", "core.fsmonitor=false", "check-ignore", "-q", "--", name.clone()], env, parent)?
+    if ignored.status != .Code(0) { return "Git does not ignore this directory" }
+    let files = tool_output("/usr/bin/git", ["-c", "core.fsmonitor=false", "ls-files", "-z", "--cached",
+                            "--others", "--exclude-standard", "--", name.clone()], env, parent)?
+    if files.status != .Code(0) || !files.stdout.is_empty() { return "Tracked or non-ignored files detected" }
+    let open = tool_output("/usr/sbin/lsof", ["-nP", "-Fp", "+D", std.path.join(parent, name)], env, "/")?
+    if open.status != .Code(1) || !open.stdout.is_empty() { return "Open files or uncertain process activity" }
+    ""
+}
+
+@derive(Copy)
+priv struct Audit {
+    bytes: i64 = 0
+    digest: u64 = 0
+    newest: i64 = 0
+    device: u64
+    uid: u32
+}
+
+// Use the change timestamp and identity of every entry, including links.
+// Compare two live walks around confirmation. Never follow a link or read file contents.
+priv fn audit_contents(dir: std.os.DirFd, mut audit: Audit, rules: Vec<Guard>) -> bool
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let entries = dir.list_dir()?
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for entry in entries {
+        let name = entry.name
+        let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        let st = std.sys.stat_meta(raw)
+        if st.dev != audit.device || std.sys.stat_uid(raw) != audit.uid { return false }
+        audit.newest = std.num.max(audit.newest, std.num.max(st.changed.ns, st.modified.ns))
+        let lower = std.text.ascii_lower_str(name)
+        if lower == ".git" || lower == ".env" || lower.starts_with(".env.") || lower == ".ssh" ||
+           lower.ends_with(".db") || lower.ends_with(".sqlite") || lower.ends_with(".sqlite3") ||
+           lower.ends_with(".pem") || lower.ends_with(".key") || lower.ends_with(".bak") ||
+           lower.ends_with(".sql") || lower.ends_with(".backup") || lower.ends_with(".photoslibrary") {
+            return false
+        }
+        audit.digest = std.hash.fnv1a_from(audit.digest, "${st.inode}/${st.changed.ns}/${st.len}/$name")
+        if st.kind is .Dir {
+            for rule in rules { if guarded_identity(rule, st.dev, st.inode) { return false } }
+            let child = dir.open_dir_at_nofollow(name)?
+            defer std.os.DirFd.close_quiet(move child)
+            if !audit_contents(child, mut audit, rules)? { return false }
+        } else if st.kind is .File {
+            if std.sys.stat_nlink(raw) > 1 || st.len.to_i64() > std.i64.MAX - audit.bytes { return false }
+            audit.bytes += st.len.to_i64()
+        } else if !(st.kind is .Symlink) { return false }
+    }
+    true
+}
+
+// Independent allowlist. A rule, including a custom detector, can never
+// authorize a move. The live check additionally requires project evidence.
+priv fn supported(item: Finding) -> bool {
+    let p = "/${item.path}"
+    if item.rule.risk == PROTECT || !item.complete || item.rule.extension || !safe_relative(item.path) { return false }
+    if protected_path(p) { return false }
+    if item.rule.kind is .Dependencies { return p.ends_with("/node_modules") }
+    return item.rule.risk == REBUILD && item.rule.kind is .Cache &&
+           (p.ends_with("/.next/cache") || p.ends_with("/.turbo/cache") || p.ends_with("/.pytest_cache"))
+}
+
+priv fn eligible_layout(name: str, here: Markers, parent: Markers, grand: Markers) -> bool {
+    if here.git || here.conda { return false }
+    if name == "node_modules" {
+        return npm_layout(here, parent)
+    }
+    if name == ".pytest_cache" { return here.cache_tag }
+    name == "cache" && grand.package
+}
+
+// Also check absolute ancestors. A scan may have started inside a backup,
+// so its relative path alone cannot establish the surrounding context.
+priv fn protected_path(target: str) -> bool {
+    let path = ""
+    for name in target.split("/") {
+        if name.is_empty() { continue }
+        path.push("/$name")
+        if !application_store(path).is_empty() || name.ends_with(".simruntime") || protected_store(path, name).is_some() || name == ".Trash" || name == ".Trashes" ||
+           path.ends_with("/.cache/uv") || path.ends_with("/Caches/uv") { return true }
+    }
+    false
+}
+
+priv fn check_target(root: str, item: Finding, state: str) -> Preview
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno } {
+    let path = item.path
+    let target = std.path.join(root, path)
+    let plan = Preview { target: target.clone(), logical_bytes: item.logical_bytes, reason: "Protected or unverified finding" }
+    let prefs = preferences()?
+    if guarded(target, prefs.protected)? {
+        plan.reason = "Protected by your Drift rules"
+        return plan
+    }
+    if !supported(item) || protected_path(target) { return plan }
+    let .Some(home) = std.sys.home_dir() else { return plan }
+    let trash = std.path.join(std.sys.Fs.resolve(home)?, ".Trash")
+    let uid = std.os.current_euid() ?? 0
+    if uid == 0 || std.sys.Fs.resolve(target)? != target || contains_state(target, state)? { return plan }
+    let pair = target.rsplit_once("/") catch { NotFound { .. } => return plan }
+    let parent = pair.before
+    let name = pair.after
+    let base = std.os.DirFd.open_dir_nofollow(parent)?
+    defer std.os.DirFd.close_quiet(move base)
+    let parent_markers = markers(base.list_dir()?)
+    let grand = base.open_dir_at_nofollow("..")?
+    defer std.os.DirFd.close_quiet(move grand)
+    let grand_markers = markers(grand.list_dir()?)
+    let raw = base.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    let st = std.sys.stat_meta(raw)
+    if !(st.kind is .Dir) || st.inode != item.inode || st.dev != item.device || std.sys.stat_uid(raw) != uid {
+        plan.reason = "Target changed since discovery"
+        return plan
+    }
+    let dir = base.open_dir_at_nofollow(name)?
+    let here = markers(dir.list_dir() catch { e => {
+        std.os.DirFd.close_quiet(move dir)
+        fail e
+    } })
+    std.os.DirFd.close_quiet(move dir)
+    let .Some(live) = directory_rule(path, name, here, parent_markers, grand_markers) else { return plan }
+    if name == "node_modules" { plan.reason = "Missing or conflicting npm install records. Review local changes." }
+    if !eligible_layout(name, here, parent_markers, grand_markers) ||
+       live.kind != item.rule.kind || live.risk != item.rule.risk { return plan }
+    plan.consequence = live.impact.clone()
+    let reason = git_and_idle(parent, name)?
+    if !reason.is_empty() {
+        plan.reason = reason
+        return plan
+    }
+    let contents = base.open_dir_at_nofollow(name)?
+    defer std.os.DirFd.close_quiet(move contents)
+    let audit = Audit { uid, device: st.dev, newest: std.num.max(st.modified.ns, st.changed.ns) }
+    if !audit_contents(contents, mut audit, prefs.protected)? || audit.bytes != item.logical_bytes {
+        plan.reason = "Changed, shared or sensitive contents. Review manually."
+        return plan
+    }
+    plan.content_stamp = audit.digest
+    audit.digest = std.hash.fnv1a_from(audit.digest, "${st.inode}/${st.changed.ns}")
+    if name == "node_modules" {
+        let proof = verify_npm(base, contents, st.dev, uid, audit.newest) catch {
+            std.os.Errno { .. } | std.json.Bad { .. } | NotFound { .. } => .None
+        }
+        let .Some(stamp) = proof else {
+            plan.reason = "Unverified npm records or changes since installation. Review manually."
+            return plan
+        }
+        audit.digest = std.hash.fnv1a_from(audit.digest, "$stamp")
+    }
+    let bin = std.os.DirFd.open_dir_nofollow(trash)?
+    defer std.os.DirFd.close_quiet(move bin)
+    let dest = bin.borrow().fstat()?
+    if std.sys.stat_uid(dest) != uid || std.sys.stat_dev(dest) != st.dev { return plan }
+    let parent_id = std.sys.stat_meta(base.borrow().fstat()?).inode
+    let trash_id = std.sys.stat_meta(dest).inode
+    plan.parent_inode = parent_id
+    plan.trash_inode = trash_id
+    plan.stamp = std.hash.fnv1a_from(audit.digest, "$parent_id/$trash_id")
+    plan.destination = std.path.join(trash, "drift-${st.inode}-$name")
+    if guarded(plan.destination, prefs.protected)? { return plan }
+    if std.sys.Fs.exists(plan.destination)? {
+        plan.reason = "Existing Trash destination. No overwrite."
+        return plan
+    }
+    plan.eligible = true
+    plan.reason = "Git ignored · no tracked files or visible open handles"
+    if name == "node_modules" { plan.reason.push(" · npm v3 records match, no newer edits observed") }
+    plan
+}
+
+priv fn preview(root: str, item: Finding, state: str) -> Preview
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } {
+    check_target(root, item, state) catch {
+        std.sys.IoError { .. } | std.os.Errno { .. } => Preview {
+            target: std.path.join(root, item.path), logical_bytes: item.logical_bytes
+            reason: "Cannot verify Git, open files, ownership or Trash access. No action."
+        }
+    }
+}

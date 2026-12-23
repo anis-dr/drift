@@ -90,7 +90,7 @@ priv fn show_status(job: Agent, info: Option<str>, enabled: bool, json: bool) ->
         }
     }
     if info.is_none() {
-        h.phase = if enabled { "not loaded" } else { "disabled" }
+        h.phase = if enabled { "not loaded" } else { lifecycle(h.phase, .Stop, false) }
     } else if pid == 0 {
         h.phase = "waiting for launchd"
     } else if pid != h.pid {

@@ -2,18 +2,46 @@ namespace drift
 
 // Final policy decisions shared by the CLI and the finite conformance tests.
 // The filesystem layer supplies these facts under the per-move lock.
-priv fn move_allowed(confirmed: bool, eligible: bool, unchanged: bool) -> bool {
+priv fn move_allowed(confirmed: bool, eligible: bool, unchanged: bool) -> bool
+    ensures { ok => !ok || (confirmed && eligible && unchanged) } {
     confirmed && eligible && unchanged
 }
 
-priv fn restore_member(batch: i64, actual: i64, confirmed: bool, same_record: bool) -> bool {
+priv fn restore_member(batch: i64, actual: i64, confirmed: bool, same_record: bool) -> bool
+    ensures { ok => !ok || (confirmed && same_record && batch == actual) } {
     confirmed && batch == actual && same_record
 }
 
-priv fn restore_block(protected: bool, occupied: bool, present: bool, unchanged: bool) -> str {
+priv fn restore_block(protected: bool, occupied: bool, present: bool, unchanged: bool) -> str
+    ensures { reason => !reason.is_empty() || (!protected && !occupied && present && unchanged) } {
     if protected { return "Protected path" }
     if occupied { return "Original path occupied" }
     if !present { return "Missing from Trash" }
     if !unchanged { return "Contents changed or protected" }
     ""
+}
+
+priv fn consent(tty: bool, reviewed: u64, current: u64, phrase: str, reply: str) -> bool
+    ensures { ok => !ok || (tty && reviewed == current) } {
+    tty && reviewed == current && !phrase.is_empty() && reply == "${phrase}\n"
+}
+
+// Compare the two opened directory descriptors and the final source
+// observation against the review. Undo exchanges source and destination.
+priv fn transfer_identity(device: u64, parent: u64, bin: u64, inode: u64,
+                          base: FileKey, trash: FileKey, item: FileKey, directory: bool) -> bool
+    ensures { ok => !ok || (directory && item.inode == inode && base.inode == parent && trash.inode == bin) } {
+    directory && item.device == device && base.device == device && trash.device == device &&
+    item.inode == inode && base.inode == parent && trash.inode == bin
+}
+
+priv fn observed_key(meta: std.sys.Stat) -> FileKey {
+    FileKey { device: meta.dev, inode: meta.inode }
+}
+
+priv fn same_preview(prior: Preview, fresh: Preview) -> bool {
+    prior.eligible && prior.target == fresh.target && prior.destination == fresh.destination &&
+    prior.parent_inode == fresh.parent_inode && prior.trash_inode == fresh.trash_inode &&
+    prior.stamp == fresh.stamp && prior.content_stamp == fresh.content_stamp &&
+    prior.logical_bytes == fresh.logical_bytes && prior.consequence == fresh.consequence
 }

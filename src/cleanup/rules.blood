@@ -48,15 +48,23 @@ priv fn muted_path(path: str, rules: Vec<Guard>) -> bool {
     false
 }
 
+priv fn guarded_identity(rule: Guard, device: u64, inode: u64) -> bool {
+    rule.device == device && rule.inode == inode
+}
+
+priv fn overlaps(path: str, other: str) -> bool {
+    within(path, other) || within(other, path)
+}
+
 priv fn guarded(target: str, rules: Vec<Guard>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     if rules.is_empty() { return false }
     let resolved = std.sys.Fs.resolve(target)?
     let actual = std.sys.pal_watch_darwin_canonical(resolved) ?? resolved.clone()
     for rule in rules {
-        if within(actual, rule.path) || within(rule.path, actual) { return true }
+        if overlaps(actual, rule.path) { return true }
         if std.sys.Fs.exists(rule.path)? {
             let now = std.sys.Fs.resolve(rule.path)?
-            if within(actual, now) || within(now, actual) { return true }
+            if overlaps(actual, now) { return true }
         }
     }
     let ancestor = actual.clone()
@@ -64,7 +72,7 @@ priv fn guarded(target: str, rules: Vec<Guard>) -> bool needs { std.sys.Fs } fai
         if std.sys.Fs.exists(ancestor)? {
             let st = std.sys.Fs.stat(ancestor)?
             for rule in rules {
-                if st.dev == rule.device && st.inode == rule.inode { return true }
+                if guarded_identity(rule, st.dev, st.inode) { return true }
             }
         }
         let up = std.path.parent(ancestor) ?? ancestor.clone()

@@ -43,29 +43,20 @@ priv fn timeline_file(dir: str, root: str) -> str {
     "$dir/history-${std.hash.fnv1a(root)}.json"
 }
 
-// Import a root's old windows in memory on first use. Never overwrite
-// the legacy journal or discard another root on migration.
 priv fn root_timeline(dir: str, root: str, latest: bool) -> Timeline needs { std.sys.Fs } fails { std.sys.IoError } {
     let selected = if latest { read_health(dir)?.root } else { root.clone() }
     let file = timeline_file(dir, selected)
-    if std.sys.Fs.exists(file)? {
-        let log = load_periods(file)?
-        for row in log.periods { if row.root != selected { fail std.sys.io(.Invalid, file) } }
-        return log
-    }
-    let legacy = load_periods("$dir/history.json")?
-    if selected.is_empty() && !legacy.periods.is_empty() { selected = legacy.periods[legacy.periods.len() - 1].root.clone() }
-    let periods = legacy.periods.filter { p => p.root == selected }
-    if legacy.periods.len() >= 192 && !periods.is_empty() { periods[0].history_truncated = true }
-    Timeline { periods, notified_ns: legacy.notified_ns }
+    let log = load_periods(file)?
+    for row in log.periods { if row.root != selected { fail std.sys.io(.Invalid, file) } }
+    log
 }
 
 priv fn save_timeline(dir: str, root: str, mut log: Timeline) needs { std.sys.Fs } fails { std.sys.IoError } {
     let body = std.json.encode(log)
     while body.len() > 67108864 {
         if log.periods.len() <= 1 { fail std.sys.io(.Invalid, "History record too large") }
-        log.periods = log.periods.slice(std.num.max(1, log.periods.len() / 8), log.periods.len())
-        log.periods[0].history_truncated = true
+        let keep = log.periods.len() - std.num.max(1, log.periods.len() / 8)
+        trim_history(mut log, keep)
         body = std.json.encode(log)
     }
     std.sys.Fs.write_durable(timeline_file(dir, root), body, .Stable)?

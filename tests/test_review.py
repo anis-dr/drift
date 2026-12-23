@@ -209,10 +209,13 @@ class Review(unittest.TestCase):
         journal = self.state / "moves.json"
         row, = json.loads(journal.read_text())
         row["state"] = "pending"
-        row.pop("batch_id", None)
         journal.write_text(json.dumps([row]))
         plan, = json.loads(self.cli("undo", "--json"))
         self.assertTrue(plan["available"])
+        row["state"] = "restoring"
+        journal.write_text(json.dumps([row]))
+        self.assertTrue(json.loads(self.cli("undo", "--json"))[0]["available"])
+        self.cli("undo", "--apply", status=1)
         view = Terminal(self, self.env, BINARY, "undo", "--apply")
         screen = view(until="to confirm")
         phrase = re.search(r"Type (RESTORE \d+)", screen).group(1)
@@ -224,6 +227,17 @@ class Review(unittest.TestCase):
         self.assertIn("occupied", self.cli("undo"))
         self.cli("undo", "--apply", status=1)
         self.assertTrue(Path(row["original"]).is_dir())
+
+    def test_replacing_trash_during_confirmation_blocks_move(self):
+        file = self.project()
+
+        def replace_trash():
+            self.trash.rename(self.home / "previous-trash")
+            self.trash.mkdir()
+
+        self.assertEqual(self.confirm(during=replace_trash), 1)
+        self.assertTrue(file.exists())
+        self.assertFalse(list(self.trash.iterdir()))
 
     def test_undo_rechecks_identity_conflicts_and_protection(self):
         file = self.project()

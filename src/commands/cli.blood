@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(cli.Command)
-@cli.Command(name: "drift", version: "drift 1.7.0",
+@cli.Command(name: "drift", version: "drift 1.8.0",
     about: "Run drift to browse disk usage in your home directory. No baseline required.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nWorktrees, scan and diff use ~/.t3/worktrees. Other commands start at home.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
@@ -20,7 +20,7 @@ priv enum Action {
     Scan,
     @cli.Command(help: "Compare the last two complete worktree scans")
     Diff { output: Output },
-    @cli.Command(help: "Browse disk usage. Count verified full clones once per listing")
+    @cli.Command(help: "Browse disk usage. Count hard links and verified full clone allocation once per selection")
     Usage {
         @cli.Command(positional: true, complete: "dirs", help: "Directory to inspect (defaults to DRIFT_ROOT or home)")
         path: Option<str>,
@@ -69,7 +69,7 @@ priv enum Action {
 
 @derive(cli.Command, Copy)
 priv struct CacheOptions {
-    @cli.Command(conflicts: "refresh", help: "Open a saved tree with its measurement time. Refresh pre-1.6.1 caches first")
+    @cli.Command(conflicts: "refresh", help: "Open a saved tree with its measurement time. Use --refresh to replace an outdated cache")
     cached: bool
     @cli.Command(help: "Replace the cache only after a complete scan")
     refresh: bool

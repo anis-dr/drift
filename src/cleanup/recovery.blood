@@ -1,0 +1,118 @@
+namespace drift
+
+priv fn restore_check(row: Transfer, perform: bool) -> str
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, MacTrash }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, NotFound } {
+    if !recoverable_state(row.state) { return if row.state.is_empty() { "Invalid record" } else { row.state.clone() } }
+    let src = row.trash.rsplit_once("/")?
+    let dst = row.original.rsplit_once("/")?
+    let home = std.sys.Fs.resolve(std.sys.home_dir() ?? "")?
+    if src.before != "$home/.Trash" || src.after != "drift-${row.inode}-${dst.after}" ||
+       !row.original.starts_with("/") || !safe_relative(dst.after) || protected_path(row.original) ||
+       std.sys.Fs.resolve(dst.before)? != dst.before { return "Unverified location" }
+    let prefs = preferences()?
+    let protected = guarded(row.original, prefs.protected)? || guarded(row.trash, prefs.protected)?
+    let occupied = !protected && std.sys.Fs.exists(row.original)?
+    let present = !protected && !occupied && std.sys.Fs.exists(row.trash)?
+    let block = restore_block(protected, occupied, present, true)
+    if !block.is_empty() { return block }
+    let bin = std.os.DirFd.open_dir_nofollow(src.before)?
+    defer std.os.DirFd.close_quiet(move bin)
+    let parent = std.os.DirFd.open_dir_nofollow(dst.before)?
+    defer std.os.DirFd.close_quiet(move parent)
+    let base = parent.borrow().fstat()?
+    let trash = bin.borrow().fstat()?
+    let st = std.sys.stat_meta(base)
+    let raw = bin.fstatat(src.after, std.os.AT_SYMLINK_NOFOLLOW)?
+    let item = std.sys.stat_meta(raw)
+    let uid = std.os.current_euid() ?? 0
+    if uid == 0 || std.sys.stat_uid(raw) != uid || std.sys.stat_uid(trash) != uid ||
+       !transfer_identity(row.device, row.parent, row.bin, row.inode, observed_key(st),
+                          observed_key(std.sys.stat_meta(trash)), observed_key(item), item.kind is .Dir) {
+        return "Identity changed"
+    }
+    let contents = bin.open_dir_at_nofollow(src.after)?
+    defer std.os.DirFd.close_quiet(move contents)
+    let audit = Audit { uid, device: row.device }
+    let unchanged = audit_contents(contents, mut audit, prefs.protected)? && audit.digest == row.digest &&
+                    audit.bytes == row.logical_bytes
+    let reason = restore_block(protected, occupied, present, unchanged)
+    if !reason.is_empty() { return reason }
+    if perform {
+        let last = std.sys.stat_meta(bin.fstatat(src.after, std.os.AT_SYMLINK_NOFOLLOW)?)
+        if last.file_id() != item.file_id() { return "Identity changed" }
+        provide { std.mem.Arena } {
+            let _ = MacTrash.relocate(bin.raw_fd(), std.ffi.CStr.from_str(src.after)?,
+                                      parent.raw_fd(), std.ffi.CStr.from_str(dst.after)?, 4)?
+        }
+    }
+    ""
+}
+
+priv fn restore_reason(row: Transfer, perform: bool) -> str
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, MacTrash } {
+    restore_check(row, perform) catch {
+        std.sys.IoError { .. } | std.os.Errno { .. } | std.Malformed { .. } | NotFound { .. } => "Unavailable or changed"
+    }
+}
+
+priv fn recoverable_state(state: str) -> bool {
+    state == "trashed" || state == "pending" || state == "restoring"
+}
+
+priv fn select_batch(rows: Vec<Transfer>, requested: Option<str>) -> Option<i64> {
+    let latest: i64 = 0
+    for row in rows {
+        if requested == .Some("${row.batch}") { return .Some(row.batch) }
+        if recoverable_state(row.state) { latest = row.batch }
+    }
+    if requested.is_some() { .None } else { .Some(latest) }
+}
+
+priv fn recovery_plan(rows: Vec<Transfer>, batch: i64, history: bool) -> Vec<Transfer>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, MacTrash } {
+    let selected: Vec<Transfer> = []
+    for row in rows {
+        if !history && (row.batch != batch || row.state == "restored") { continue }
+        let item = row.clone()
+        item.batch_id = "${row.batch}"
+        item.reason = restore_reason(row, false)
+        item.available = item.reason.is_empty()
+        selected.push(item)
+    }
+    selected
+}
+
+priv fn same_transfer(row: Transfer, item: Transfer) -> bool {
+    row.batch == item.batch && row.original == item.original && row.inode == item.inode &&
+    row.trash == item.trash && row.state == item.state && row.digest == item.digest &&
+    row.bin == item.bin && row.parent == item.parent && row.device == item.device && row.logical_bytes == item.logical_bytes
+}
+
+priv fn restore_authorized(batch: i64, row: Transfer, reviewed: Transfer, confirmed: bool) -> bool
+    ensures { ok => !ok || (confirmed && reviewed.available && batch == row.batch) } {
+    reviewed.available && recoverable_state(row.state) &&
+    restore_member(batch, row.batch, confirmed, same_transfer(row, reviewed))
+}
+
+priv fn restore_outcome(prior: str, success: bool) -> str
+    ensures { state => (success && state == "restored") || (!success && state == prior) } {
+    if success { "restored" } else { prior.clone() }
+}
+
+// Record each restore separately. An interrupted intent needs another
+// preview and confirmation and is subject to the same live conflict checks.
+priv fn restore_one(state: str, batch: i64, item: Transfer, confirmed: bool) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, MacTrash } fails { std.sys.IoError } {
+    let current = transfers(state)?
+    for i in 0..current.len() {
+        if !restore_authorized(batch, current[i], item, confirmed) { continue }
+        current[i].state = "restoring"
+        persist_moves(state, current)?
+        let ok = restore_reason(item, true).is_empty()
+        current[i].state = restore_outcome(item.state, ok)
+        persist_moves(state, current)?
+        return ok
+    }
+    false
+}

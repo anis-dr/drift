@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from test_cli import BINARY
+from timeline_fixture import timeline_file
 
 GIB = 1024**3
 
@@ -72,7 +73,7 @@ def export(out):
                 row["folders"] = row["trigger_folders"] = [
                     dict(path=deps, owner="Node.js dependencies", logical_delta_bytes=delta * GIB)]
             periods.append(row)
-        (monitor / "history.json").write_text(json.dumps(dict(periods=periods)))
+        timeline_file(monitor, root).write_text(json.dumps(dict(periods=periods)))
         save("history", "history")
         save("history-daemon", "history", "--daemon")
         save("alerts", "alerts", "--since", "2")

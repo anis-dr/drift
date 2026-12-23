@@ -1,0 +1,47 @@
+namespace drift
+
+// Exactly one of {neither, parent, child}, independently of the neighbor.
+// An incomplete entry never changes this set.
+@derive(Copy)
+priv struct MarksModel {}
+
+impl verify.Model<u64, u64> for MarksModel {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, _s: u64, mut out: Vec<u64>) { out = [0, 1, 2, 3] }
+    fn step(_m: Self, s: u64, a: u64) -> Option<u64> {
+        let table: Vec<Vec<u64>> = [[1,2,3,0], [0,2,4,1], [1,0,5,2], [4,5,0,3], [3,5,1,4], [4,3,2,5]]
+        .Some(table[s][a])
+    }
+}
+
+impl verify.Named<u64> for MarksModel {
+    fn action_name(_m: Self, a: u64) -> str { "toggle $a" }
+}
+
+priv struct MarksAdapter { view: Explorer = Explorer {} }
+
+impl verify.Sut<u64, u64> for MarksAdapter {
+    fn reset(mut sut: Self) { sut.view = Explorer {} }
+    fn observe(sut: Self) -> u64 {
+        let marked = sut.view.marked
+        if marked.contains("a/unreadable") || (marked.contains("a") && marked.contains("a/b")) { return 99 }
+        let base: u64 = if marked.contains("a") { 1 } else if marked.contains("a/b") { 2 } else { 0 }
+        if marked.contains("ab") { base + 3 } else { base }
+    }
+    fn apply(mut sut: Self, a: u64) fails { verify.Refused } {
+        let paths = ["a", "a/b", "ab", "a/unreadable"]
+        let item = UsageEntry { name: paths[a].clone(), directory: true, logical_bytes: 1, standalone_logical_bytes: 1,
+                                allocated_bytes: 1, standalone_allocated_bytes: 1, complete: a != 3 }
+        toggle_entry(mut sut.view, paths[a], item, Listing { path: "", entries: [], logical_bytes: 0, allocated_bytes: 0 })
+    }
+}
+
+test "exhaustive selection excludes incomplete and overlapping marks" {
+    let sp = verify.spec<MarksModel, u64, u64>(MarksModel {})
+    let graph = sp.try_explore(.{ name: "selection", deadlock: true })
+    graph.verdict.assert_proved()
+    let sut = MarksAdapter {}
+    let proof = sp.try_conform(graph.space, mut sut, .{ name: "selection" })
+    proof.assert_proved()
+    assert graph.space.states_len() == 6 && graph.space.generated_edges() == 24
+}

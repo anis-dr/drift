@@ -2,7 +2,7 @@ namespace drift
 
 test "bounded windows retain the newest periods and do not span coverage gaps" {
     let log = Timeline {}
-    let window = Contributors {}
+    let window = Contributors { notifications: true }
     let index = DiskIndex { device: 1, exclude: .None }
     index.changes.insert("project/node_modules/pkg", LARGE)
     for i in 0..RETAINED_PERIODS + 5 {
@@ -14,7 +14,7 @@ test "bounded windows retain the newest periods and do not span coverage gaps" {
     assert log.periods[0].to == std.time.format_rfc3339(std.time.Timestamp { ns: 6 * PERIOD_NS })
     assert log.periods[0].folders[0].path == "project/node_modules"
     index.uncertain = true
-    let later = std.time.Timestamp { ns: 200 * PERIOD_NS }
+    let later = std.time.Timestamp { ns: (RETAINED_PERIODS.to_i64() + 10) * PERIOD_NS }
     assert !record_growth(mut log, mut window, "/sample", "prior", later, index, LARGE)
     assert log.periods[RETAINED_PERIODS - 1].logical_delta_bytes.is_none()
     index.uncertain = false
@@ -26,7 +26,7 @@ test "bounded windows retain the newest periods and do not span coverage gaps" {
 
 test "late growth displaces small folders, notifications cool down and a spike survives shrinkage" {
     let log = Timeline {}
-    let window = Contributors {}
+    let window = Contributors { notifications: true }
     let index = DiskIndex { device: 1, exclude: .None }
     for i in 0..12 { index.changes.insert("small-$i", 1) }
     let now = std.time.Timestamp { ns: 10 * PERIOD_NS }
@@ -37,7 +37,7 @@ test "late growth displaces small folders, notifications cool down and a spike s
     assert log.periods.len() == 1
     assert log.periods[0].truncated && log.periods[0].folders.len() == 8
     assert log.periods[0].folders[0].path == ".venv"
-    log.notified_ns = now.ns
+    assert log.notified_ns == now.ns
     assert !record_growth(mut log, mut window, "/sample", "third", now, index, LARGE)
     index.changes.insert(".venv/lib", -2 * LARGE)
     assert !record_growth(mut log, mut window, "/sample", "fourth", now, index, -2 * LARGE)
@@ -47,7 +47,7 @@ test "late growth displaces small folders, notifications cool down and a spike s
 
 test "detector groups include installations beyond the visible path limit" {
     let log = Timeline {}
-    let window = Contributors {}
+    let window = Contributors { notifications: true }
     let index = DiskIndex { device: 1, exclude: .None }
     for i in 0..17 { index.changes.insert("web/branch-$i/node_modules/pkg", 10485760) }
     let now = std.time.Timestamp { ns: 10 * PERIOD_NS }
@@ -60,7 +60,7 @@ test "detector groups include installations beyond the visible path limit" {
 test "mute changes preserve unrelated spikes and do not revive muted growth" {
     let log = Timeline {}
     let rule = Guard { path: "/sample/quiet", device: 1, inode: 2 }
-    let window = Contributors { muted: [rule.clone()] }
+    let window = Contributors { notifications: true, muted: [rule.clone()] }
     let index = DiskIndex { device: 1, exclude: .None }
     let now = std.time.Timestamp { ns: 10 * PERIOD_NS }
     index.changes.insert("quiet/pkg", 2 * LARGE)
@@ -81,7 +81,7 @@ test "mute changes preserve unrelated spikes and do not revive muted growth" {
 
 test "eight simulated active days retain a full week through daily restarts" {
     let log = Timeline {}
-    let window = Contributors {}
+    let window = Contributors { notifications: true }
     let index = DiskIndex { device: 1, exclude: .None }
     index.changes.insert("project/node_modules/x", 1)
     for i in 0..768 {
@@ -105,7 +105,7 @@ test "eight simulated active days retain a full week through daily restarts" {
 
 test "negative net does not conceal unmuted growth or later shrinkage" {
     let log = Timeline {}
-    let window = Contributors { muted: [Guard { path: "/demo/quiet", device: 1, inode: 2 }] }
+    let window = Contributors { notifications: true, muted: [Guard { path: "/demo/quiet", device: 1, inode: 2 }] }
     let index = DiskIndex { device: 1, exclude: .None }
     index.changes.insert("build", 125829120)
     index.changes.insert("quiet", -157286400)
@@ -119,4 +119,23 @@ test "negative net does not conceal unmuted growth or later shrinkage" {
     assert !record_growth(mut log, mut window, "/demo", "again", at, index, -125829120)
     let text = std.text.join(growth_lines(log.periods, true), " ")
     assert text.contains("Unmuted peak · +120 MiB") && text.contains("At peak  +120 MiB  build")
+}
+
+test "clock rollback records a gap without reusing the previous peak" {
+    let log = Timeline {}
+    let window = Contributors {}
+    let index = DiskIndex { device: 1, exclude: .None }
+    index.changes.insert("build", LARGE)
+    let first = std.time.Timestamp { ns: 10 * PERIOD_NS }
+    let early = std.time.Timestamp { ns: first.ns - 1 }
+    let later = std.time.Timestamp { ns: first.ns + 1 }
+    assert !record_growth(mut log, mut window, "/demo", "start", first, index, LARGE)
+    assert log.periods[0].alert && log.notified_ns == 0
+    assert !record_growth(mut log, mut window, "/demo", std.time.format_rfc3339(first), early, index, LARGE)
+    assert log.periods[1].logical_delta_bytes.is_none() && log.periods[1].to == log.periods[0].to
+    assert !record_growth(mut log, mut window, "/demo", std.time.format_rfc3339(early), later, index, LARGE)
+    assert log.periods[2].logical_delta_bytes.is_none()
+    index.changes.insert("build", 1)
+    assert !record_growth(mut log, mut window, "/demo", std.time.format_rfc3339(later), later, index, 1)
+    assert !log.periods[3].alert && log.periods[3].unmuted_peak_bytes == .Some(1)
 }

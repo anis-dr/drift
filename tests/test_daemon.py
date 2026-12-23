@@ -12,6 +12,7 @@ import unittest
 
 from terminal_session import Terminal
 from test_cli import BINARY, MIB
+from timeline_fixture import timeline_file
 
 
 class Monitor(unittest.TestCase):
@@ -80,10 +81,10 @@ class Monitor(unittest.TestCase):
         baseline = self.cli("history")
         monitor = self.state / "monitor"
         monitor.mkdir(mode=0o700)
-        (monitor / "history.json").write_text("{")
+        timeline_file(monitor, self.root).write_text("{")
         self.assertEqual(self.cli("history"), baseline)
-        self.cli("history", "--daemon", status=1)
-        self.cli("daemon", "start", status=1)
+        self.cli("history", "--daemon", "--root", self.root, status=1)
+        self.cli("daemon", "start", "--root", self.root, status=1)
         self.assertFalse(self.status()["enabled"])
         self.assertFalse(list(self.agents.glob("*.plist")))
 
@@ -165,34 +166,31 @@ class Monitor(unittest.TestCase):
         self.assertIn("build", screen)
         view(b"q")
 
-    def test_legacy_full_mixed_history_migrates_per_root_without_erasing_other(self):
+    def test_full_per_root_history_isolation_and_eviction(self):
         monitor = self.state / "monitor"
         monitor.mkdir(parents=True)
-        legacy = monitor / "history.json"
-        records = []
-        for i in range(192):
-            root = self.home if i % 2 else self.root
-            records.append({"root": str(root), "from": "2026-01-01T00:00:00Z", "to": "2026-01-01T00:15:00Z",
-                            "evidence": "Legacy window", "logical_delta_bytes": i, "alert": i == 190})
-        original = json.dumps({"periods": records})
-        legacy.write_text(original)
-        self.assertEqual(len(json.loads(self.cli("history", "--daemon", "--json"))), 96)
-        old, = json.loads(self.cli("alerts", "--daemon", "--root", ".", "--json"))
-        self.assertTrue(old["history_truncated"])
-        self.assertIsNone(old["unmuted_peak_bytes"])
-        self.assertIn("unmuted peak unknown", self.cli("alerts", "--daemon", "--root", "."))
         for root in (self.root, self.home):
-            self.cli("daemon", "start", "--root", root)
-            self.ready()
-            self.stop()
-        self.assertEqual(len(list(monitor.glob("history-*.json"))), 2)
-        self.assertEqual(legacy.read_text(), original)
-        for root in (self.root, self.home):
-            rows = json.loads(self.cli("history", "--daemon", "--root", root, "--json"))
-            self.assertEqual(len(rows), 97)
-            self.assertEqual({row["root"] for row in rows}, {str(root)})
-            self.assertIn("gap", rows[-1]["evidence"])
-            self.assertTrue(rows[0]["history_truncated"])
+            rows = [dict(root=str(root), **{"from": "2026-01-01T00:00:00Z"}, to="2026-01-01T00:00:00Z",
+                         evidence="Measured", logical_delta_bytes=i, alert=i == 190) for i in range(1024)]
+            timeline_file(monitor, root).write_text(json.dumps({"periods": rows}))
+        other = timeline_file(monitor, self.home)
+        original = other.read_bytes()
+        self.cli("daemon", "start", "--root", self.root)
+        self.ready()
+        self.stop()
+        self.assertEqual(other.read_bytes(), original)
+        rows = json.loads(self.cli("history", "--daemon", "--root", self.root, "--json"))
+        self.assertEqual(len(rows), 1024)
+        self.assertEqual({r["root"] for r in rows}, {str(self.root)})
+        self.assertEqual(rows[0]["logical_delta_bytes"], 1)
+        self.assertTrue(rows[0]["history_truncated"])
+        self.assertIn("gap", rows[-1]["evidence"])
+        alert, = json.loads(self.cli("alerts", "--daemon", "--root", self.root, "--json"))
+        self.assertTrue(alert["history_truncated"])
+        self.assertIsNone(alert["unmuted_peak_bytes"])
+        self.assertIn("unmuted peak unknown", self.cli("alerts", "--daemon", "--root", self.root))
+        timeline_file(monitor, self.root).write_bytes(original)
+        self.cli("history", "--daemon", "--root", self.root, status=1)
 
     def test_ready_waits_for_first_capacity_sample(self):
         self.cli("status", "--record", "--json")

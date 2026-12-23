@@ -1,4 +1,4 @@
-# Drift 1.7 verification
+# Drift 1.8 verification
 
 ## Required proof check
 
@@ -53,15 +53,32 @@ modeled every relevant hazard. Review the model and adapter together.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-Both tests require `.Proved` for exact graph exploration and for conformance
+All nine suites require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
 
 | Finite model | Reachable states | Edges | Exploration | Conformance |
 | --- | ---: | ---: | --- | --- |
-| [Trash and undo](proofs/cleanup_tests.blood) | 392 | 7,840 | Proved | Proved |
+| [Cleanup consent and eligibility](proofs/cleanup_tests.blood) | 1,025 | 1,024 | Proved | Proved |
+| [Recovery and crash graph](proofs/recovery_tests.blood) | 392 | 7,840 | Proved | Proved |
+| [Recovery, selection, retention and identity inputs](proofs/recovery_tests.blood) | 1,409 | 1,408 | Proved | Proved |
+| [Protection](proofs/protection_tests.blood) | 49 | 48 | Proved | Proved |
+| [Accounting](proofs/accounting_tests.blood) | 385 | 384 | Proved | Proved |
+| [Selection](proofs/selection_tests.blood) | 6 | 24 | Proved | Proved |
 | [Mixed mute window](proofs/alerts_tests.blood) | 49 | 90 | Proved | Proved |
+| [Notification thresholds](proofs/alerts_tests.blood) | 25 | 24 | Proved | Proved |
+| [Retention](proofs/retention_tests.blood) | 513 | 512 | Proved | Proved |
+| [Daemon lifecycle](proofs/daemon_tests.blood) | 7 | 63 | Proved | Proved |
+| [Forecasts](proofs/forecast_tests.blood) | 897 | 896 | Proved | Proved |
+
+Recovery and alerts each have two graphs. The crash, mixed mute, selection
+and daemon graphs follow state transitions. The other seven graphs use
+[a shared harness](proofs/cases_tests.blood) with one initial state and one
+edge per finite input or complete trace. Each terminal state includes the
+input index and observed result. Each domain has separate specification
+and production adapter functions. Graph sizes refer only to these domains.
+No claim extends to arbitrary filesystems, input sizes or OS behavior.
 
 ### Trash and undo
 
@@ -77,7 +94,7 @@ The independent `expected_step` specifies which attempts can succeed.
 The `adapter_step` implementation uses
 [the production gates](src/cleanup/decisions.blood) called by
 [clean](src/commands/cleanup.blood), [purge](src/cleanup/purge.blood)
-and [undo](src/cleanup/undo.blood). The two sides share only journal and
+and [undo](src/cleanup/recovery.blood) via the [batch runner](src/cleanup/batch.blood). The two sides share only journal and
 environment events. They compute move and restore outcomes independently.
 The model exercises changed and protected targets, missing entries,
 stale records, wrong batch IDs and occupied destinations. For every
@@ -88,6 +105,18 @@ confirming the older batch restores it and leaves both newer items alone.
 The negative control bypasses move consent. Blood returns `.Violated`
 with the checked counterexample `SelectMove → Confirm → Intent → Crash → Move`.
 The final move must be refused because the crash cleared consent.
+
+The cleanup inputs vary a malformed reply, terminal presence, plan stamp,
+protected path, risk, completeness, external detector, cache tag, duplicate
+selection and changed Trash identity. The recovery table crosses five
+journal states with four batch requests, sixteen combinations of protection,
+occupancy, missing Trash entry and record replacement, and four whole-batch
+capacity cases at a three-row limit. This includes interruption before or
+after either rename. A successful restore leaves the recoverable states.
+Another 128 inputs vary device and inode matches on all three objects and
+the final directory type. Both rename paths use this identity decision.
+The protection suite varies six component relationships, a resolved alias,
+device and inode. It assumes macOS supplied the correct observations.
 
 This is a finite policy result. Hazards are representative inputs to the
 gates. The model assumes accurate eligibility, identity, protection,
@@ -103,11 +132,72 @@ evidence for the surrounding code.
 
 Each of two measurements in one window changes two directories, one muted
 and one unmuted, independently by −100, 0 or +100 MiB. The adapter drives
-[record_growth](src/analysis/growth.blood). The independent model checks
+[record_growth](src/analysis/window.blood). The independent model checks
 the overall net and peak, unmuted net and peak, alert bit and preserved
 positive trigger. This finite result excludes arbitrary directory counts,
 notification delivery and missing filesystem events. Other tests exercise
 later mute changes, crowded contributor lists and negative overall growth.
+
+The cooldown table crosses notifications on and off, three growth amounts
+around 100 MiB and four timestamps covering clock reversal, just before,
+at and just after one hour. It checks both the decision and saved timestamp.
+
+### Accounting, selection and history
+
+The accounting proof visits all 24 permutations and 16 subsets of four
+files on one device. Two names share an inode, a second inode shares the
+same full data fork and a third has unknown sharing. Residual blocks stay
+independent. The oracle counts distinct inodes and forks directly. The
+adapter checks the listing, selected subset and filtered downloads.
+Observations are valid, stable and fit signed 64-bit totals. The proof
+cannot infer partial block overlap or recoverable space. Real APFS tests
+exercise clones, sparse hard links, drill-down, cache checks and the TUI.
+
+Selection explores every reachable marking of a parent, child and prefix
+neighbor, plus toggles of an incomplete entry. Retention checks all four-row
+traces assigning each chronological measurement or gap to one of two roots.
+Each query keeps the newest two entries and reports eviction. Production
+uses 1,024 entries with the same trim operation for its 64 MiB byte cap.
+Filesystem tests check isolated journals and reject a mismatched root.
+
+The daemon transition table covers startup, baseline, first sample, dropped
+events, complete and partial measurements, stop, failure and restart. The
+worker publishes readiness only after the first capacity attempt. Real
+launchd, event timing and crash durability require integration tests.
+The forecast domain checks every seven-day sequence of flat days or
+100-byte losses in seven variants. Those include valid data, short history,
+changed capacity, time disorder, invalid available space, a gap over
+48 hours and invalid current use. At least five declining days are needed
+to project in this domain. Real trends can change after measurement.
+
+## Runtime contracts
+
+Blood 0.0.19 checks `requires` and `ensures` at runtime. Run the disposable
+[contract probe](tests/contracts.py) with `python3 tests/contracts.py`. It
+builds an isolated package with a nonnegative argument requirement and a
+positive result guarantee. Passing −1 triggers `requires_violation`.
+Returning zero triggers `ensures_violation`. Both development and release
+executables exited 101 for each violation and both native test modes
+reported failure with exit 1. These eight checks exercise actual enforcement.
+
+Production preconditions constrain internal inputs such as nonempty median
+samples, positive retention bounds and nonnegative stream charges.
+Postconditions check consent, eligibility and identity on successful moves,
+restore membership and outcomes, journal bounds, stream deductions, cooldown
+and the minimum evidence for a projection. Missing consent, protected items,
+stale plans and inconsistent readings remain normal inputs. Explicit checks
+handle them. Contracts check executed paths and successful returns. They
+cannot validate external observations or establish behavior on unexecuted
+paths. Keep the independent finite models and integration tests.
+
+## Local 1.8 verification
+
+The pinned compiler passed `blood check` and reported zero lint findings.
+All 29 native tests, including the nine suites, passed in development and
+release modes. The macOS integration run passed all 72 tests. Disposable
+fixtures covered replacement of Trash during confirmation, interruption
+on either side of a restore rename, an isolated corrupt root journal and
+the logical size of a marked sparse hard link after cache reload.
 
 ## Scale and retention
 
@@ -122,7 +212,16 @@ python3 tests/stress.py --files 100000 --churn-seconds 30
 blood test --engine native -k "simulated active days"
 ```
 
-Observed locally on Apple silicon with temporary APFS fixtures. These are
+For 1.8, `python3 tests/benchmark.py` measured medians of 0.281 s for scan,
+0.256 s for usage JSON and 0.319 s for discovery over 12,020 files.
+`python3 tests/stress.py --files 50000 --churn-seconds 10` measured
+0.113 s and 7.4 MiB peak RSS for usage JSON, then 0.141 s and 7.5 MiB
+after adding 4,096 clones. The interactive first view took 0.186 s and
+quit took 0.008 s with 14.2 MiB peak RSS. The disposable worker handled
+7,550 writes in ten seconds in six batches without a full rescan. These
+are local observations.
+
+The following 1.7 baseline was recorded on Apple silicon with temporary APFS fixtures. These are
 individual wall-clock runs, including startup. Cache warmth differed between
 runs. RSS is the peak resident memory of the measured process.
 
@@ -150,12 +249,9 @@ This short run cannot establish long-term CPU or memory behavior.
 Eight **simulated** days exercise 768 active quarters plus eight baseline
 markers, serializing and decoding the timeline across daily restarts.
 A separate overflow test verifies eviction and the truncation marker.
-The macOS tests also start and stop two temporary roots against one
-legacy journal and check that each retains its own history. A held
-capacity lock verifies that readiness follows the first sample attempt.
-In a separate compatibility check the 1.7 binary read discovery history,
-worktree snapshots, cached usage, mute and protection rules created by
-the 1.6.1 executable. The fixture kept its file sizes and modification times.
+The current macOS tests fill two temporary per-root journals and verify
+that eviction in one leaves the other untouched. A held capacity lock
+verifies that readiness follows the first sample attempt.
 
 ## Independent skill evaluation
 

@@ -1,0 +1,41 @@
+namespace drift
+
+// Four chronological records. Each independently chooses a root and
+// measurement or gap. Read either root and retain the newest two.
+priv fn expect_retention(i: u64) -> i64 {
+    let digits = i
+    let seen: i64 = 0
+    let recent: i64 = 0
+    for day in 1..5 {
+        if digits % 2 == i / 256 {
+            seen += 1
+            recent = (recent % 10) * 10 + day.to_i64() + 4 * flag(digits % 4 >= 2)
+        }
+        digits /= 4
+    }
+    recent + 100 * flag(seen > 2)
+}
+
+priv fn observe_retention(i: u64) -> i64 {
+    let mixed: Vec<GrowthPeriod> = []
+    let roots = ["/a", "/ab"]
+    let input = i
+    for day in 1..5 {
+        mixed.push(GrowthPeriod { root: roots[input % 2].clone(), from: "", to: "$day", evidence: "",
+                                   logical_delta_bytes: if bit(input, 2) { .None } else { .Some(1) } })
+        input /= 4
+    }
+    let log = Timeline {}
+    for entry in root_periods(mixed, roots[i / 256]) { retain_period(mut log, entry.clone(), 2) }
+    let result: i64 = 0
+    for row in log.periods {
+        if row.root != roots[i / 256] { return -1 }
+        result = result * 10 + (std.num.parse_i64(row.to) ?? 0) + 4 * flag(row.logical_delta_bytes.is_none())
+    }
+    if !log.periods.is_empty() && log.periods[0].history_truncated { result += 100 }
+    result
+}
+
+test "exhaustive per root retention preserves chronology and gaps" {
+    assert prove_cases(.Retention, 512) == 513
+}

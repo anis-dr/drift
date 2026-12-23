@@ -1,0 +1,145 @@
+namespace drift
+
+priv shareable extern service CloneInfo {
+    fn read(fd: i32, name: [u8], mut values: [u64]) -> i32 = "drift_clone_info"
+}
+
+// The usage walk stays on one device. Equal nonzero stream IDs identify
+// full clones. Include both lengths so a changing file cannot silently
+// discount a different measurement. Resource forks stay independently charged.
+@derive(Copy, Eq, Hash, std.Json)
+priv struct Stream {
+    hard_link: bool = false
+    logical: i64 = 0
+    id: u64
+    length: i64
+    allocated: i64
+}
+
+@derive(std.Json)
+priv struct Membership {
+    name: str
+    stream: Stream
+}
+
+priv struct LinkedFile {
+    logical: i64
+    allocated: i64
+    info: Sharing
+}
+
+@derive(Copy)
+priv struct Sharing {
+    shared: Option<bool> = .None
+    uncertain: bool = true
+    stream: Option<Stream> = .None
+}
+
+priv fn sharing(values: [u64], inode: u64, size: Charge) -> Sharing {
+    if values[0] != inode || values[1] != size.logical.to_u64() ||
+       values[2] > size.allocated.to_u64() || values[4] == 0 { return Sharing {} }
+    if values[4] == 1 {
+        return Sharing { shared: .Some(false), uncertain: values[5] != 0 }
+    }
+    if values[3] == 0 || values[5] == 0 { return Sharing {} }
+    let stream = Stream { id: values[3], length: size.logical, allocated: values[2].to_i64() }
+    Sharing { shared: .Some(true), uncertain: stream.allocated != size.allocated, stream: .Some(stream) }
+}
+
+priv fn file_sharing(fd: i32, name: str, inode: u64, size: Charge) -> Sharing needs { CloneInfo } {
+    if size.allocated == 0 { return Sharing { uncertain: false } }
+    let values: [u64; 6] = [0; 6]
+    if CloneInfo.read(fd, name, mut values) != 0 { return Sharing {} }
+    sharing(values, inode, size)
+}
+
+// Unlike the discovery walk, the intermediate sum includes every alias.
+priv struct UsageLedger {
+    linked: Map<u64, LinkedFile> = Map.new()
+    remaining_logical: i64 = std.i64.MAX
+    remaining_allocated: i64 = std.i64.MAX
+}
+
+priv fn usage_file(mut ledger: UsageLedger, mut sum: Aggregate, name: str, size: Charge, retain: bool, meta: std.sys.Stat, fd: i32) needs { CloneInfo } fails { std.sys.IoError } {
+    // A hard link can be the only selected path to a file. Reuse the
+    // first observation even if a later lookup would fail or see a write.
+    let file = if size.linked && ledger.linked.lookup(meta.inode) is .Some(first) { first.clone() } else {
+        let measured = LinkedFile { logical: size.logical, allocated: size.allocated, info: file_sharing(fd, name, meta.inode, size) }
+        if size.linked { ledger.linked.insert(meta.inode, measured.clone()) }
+        measured
+    }
+    if file.logical < 0 || file.logical > ledger.remaining_logical || file.allocated > ledger.remaining_allocated {
+        fail std.sys.io(.Invalid, name)
+    }
+    ledger.remaining_logical -= file.logical
+    ledger.remaining_allocated -= file.allocated
+    add_observation(mut sum, name, meta.inode, meta.modified.ns, size.linked, file, retain)
+}
+
+priv fn add_observation(mut sum: Aggregate, name: str, inode: u64, modified: i64, linked: bool, file: LinkedFile, retain: bool) {
+    sum.bytes += file.logical
+    let allocated = file.allocated
+    sum.allocated += allocated
+    let info = file.info
+    let residual = allocated
+    if info.stream is .Some(stream) {
+        sum.members.push(Membership { name: name.clone(), stream })
+        residual -= stream.allocated
+    }
+    if linked {
+        let stream = Stream { hard_link: true, id: inode, logical: file.logical, length: file.logical, allocated: residual }
+        sum.members.push(Membership { name: name.clone(), stream })
+    }
+    sum.sharing_uncertain = sum.sharing_uncertain || info.uncertain
+    if retain {
+        sum.entries.push(UsageEntry {
+            modified_ns: modified, clone_shared: info.shared, sharing_uncertain: info.uncertain
+            name: name.clone(), directory: false, logical_bytes: file.logical, standalone_logical_bytes: file.logical
+            allocated_bytes: allocated, standalone_allocated_bytes: allocated, complete: true
+        })
+    }
+}
+
+// Both listings and arbitrary selections charge each stream once.
+// Clone streams carry allocation only. An inode carries its logical
+// length and the allocation outside its shared data fork.
+@derive(Copy)
+priv struct Discount {
+    logical: i64 = 0
+    allocated: i64 = 0
+}
+
+priv fn discount(mut seen: Set<Stream>, stream: Stream) -> Option<Discount>
+    requires stream.logical >= 0 && stream.allocated >= 0
+    ensures { d => d.is_none() || (d is .Some(value) && value.logical == stream.logical && value.allocated == stream.allocated) } {
+    if seen.insert(stream) { return .None }
+    .Some(Discount { logical: stream.logical, allocated: stream.allocated })
+}
+
+// Each scope starts from standalone sizes. Charge a stream to its first
+// member in traversal order and pass just one copy up to the next scope.
+priv fn account_streams(mut listing: Listing, parent: str) -> Vec<Membership> {
+    if listing.members.is_empty() { return [] }
+    let seen: Set<Stream> = Set.new()
+    let discounts: Map<str, Discount> = Map.new()
+    let up: Vec<Membership> = []
+    for member in listing.members {
+        let stream = member.stream
+        if discount(mut seen, stream) is .Some(d) {
+            let amount = discounts.remove(member.name) ?? Discount {}
+            amount.logical += d.logical
+            amount.allocated += d.allocated
+            discounts.insert(member.name.clone(), amount)
+            listing.logical_bytes -= d.logical
+            listing.allocated_bytes -= d.allocated
+        } else {
+            if !parent.is_empty() { up.push(Membership { name: parent.clone(), stream }) }
+        }
+    }
+    for item in mut listing.entries {
+        let d = discounts.lookup(item.name) ?? Discount {}
+        item.allocated_bytes = item.standalone_allocated_bytes - d.allocated
+        item.logical_bytes = item.standalone_logical_bytes - d.logical
+    }
+    up
+}

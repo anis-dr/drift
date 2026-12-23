@@ -7,6 +7,7 @@ priv struct UsageEntry {
     logical_bytes: i64
     allocated_bytes: i64
     standalone_allocated_bytes: i64 = 0
+    standalone_logical_bytes: i64
     sharing_uncertain: bool = false
     complete: bool
     modified_ns: i64 = 0
@@ -36,50 +37,17 @@ priv struct UsageTree {
     skipped: Vec<str>
 }
 
-// Script output needs only one level. In the browser, retain child lists so
-// opening a directory preserves this walk's hard-link attribution.
-priv fn usage_file(mut linked: Map<u64, LinkedFile>, mut sum: Aggregate, name: str, size: Charge, retain: bool, meta: std.sys.Stat, fd: i32) needs { CloneInfo } {
-    sum.bytes += size.logical
-    // A hard link can be the only selected path to a file. Reuse the
-    // first observation even if a later lookup would fail or see a write.
-    let file = if size.linked && linked.lookup(meta.inode) is .Some(first) { first } else {
-        let measured = LinkedFile { logical: size.logical, allocated: size.allocated, info: file_sharing(fd, name, meta.inode, size) }
-        if size.linked { linked.insert(meta.inode, measured) }
-        measured
-    }
-    let allocated = file.allocated
-    sum.allocated += allocated
-    let info = file.info
-    let residual = allocated
-    if info.stream is .Some(stream) {
-        sum.members.push(Membership { name: name.clone(), stream })
-        residual -= stream.allocated
-    }
-    if size.linked && residual > 0 {
-        let stream = Stream { hard_link: true, id: meta.inode, length: file.logical, allocated: residual }
-        sum.members.push(Membership { name: name.clone(), stream })
-    }
-    sum.sharing_uncertain = sum.sharing_uncertain || info.uncertain
-    if retain {
-        sum.entries.push(UsageEntry {
-            modified_ns: meta.modified.ns, clone_shared: info.shared, sharing_uncertain: info.uncertain
-            name: name.clone(), directory: false, logical_bytes: size.logical
-            allocated_bytes: allocated, standalone_allocated_bytes: allocated, complete: true
-        })
-    }
-}
-
 priv fn usage_folder(mut output: Collector, path: str, name: str, move sum: Aggregate, complete: bool) -> Aggregate {
     let listing = Listing {
         path: path.clone(), logical_bytes: sum.bytes, allocated_bytes: sum.allocated
         entries: sum.entries, members: sum.members, sharing_uncertain: sum.sharing_uncertain
     }
     let members = account_streams(mut listing, name)
-    let up = Aggregate { bytes: sum.bytes, allocated: listing.allocated_bytes, members, sharing_uncertain: sum.sharing_uncertain }
+    let up = Aggregate { bytes: listing.logical_bytes, allocated: listing.allocated_bytes, members, sharing_uncertain: sum.sharing_uncertain }
     if output.retain_children || path.is_empty() { output.folders.push(listing) }
     if !path.is_empty() && (output.retain_children || !path.contains("/")) {
         up.entries.push(UsageEntry {
-            name: name.clone(), directory: true, logical_bytes: up.bytes, sharing_uncertain: up.sharing_uncertain
+            name: name.clone(), directory: true, logical_bytes: up.bytes, standalone_logical_bytes: up.bytes, sharing_uncertain: up.sharing_uncertain
             allocated_bytes: up.allocated, standalone_allocated_bytes: up.allocated, complete
         })
     }

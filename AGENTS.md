@@ -15,8 +15,12 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
   conformance coverage in the same change for every new or changed safety
   decision. Cover concrete filesystem and terminal behavior with disposable
   integration fixtures. Document changes to assumptions and graph sizes.
-- Run `scripts/verify-proofs` before pushing. Both cleanup and mixed mute
-  proofs must pass uncached exact exploration and conformance with
+- Keep native `requires` for actual caller obligations. Express guarantees
+  with `ensures` and keep expected refusals on ordinary control paths.
+  Run `python3 tests/contracts.py` when changing contract enforcement.
+- Run `scripts/verify-proofs` before pushing. All nine suites covering
+  cleanup, recovery, protection, accounting, selection, alerts, retention,
+  daemon lifecycle and forecasts must pass uncached exact exploration and conformance with
   `.Proved`. Preserve the cleanup negative control and its counterexample.
   Never substitute a filtered test run, cached verdict, sampling, a bounded
   search or an unknown result. Update the required names deliberately when

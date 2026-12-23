@@ -35,13 +35,31 @@ priv fn notify_growth(net: i64) -> bool needs { std.sys.Process } {
     result.status == .Code(0)
 }
 
+@derive(Copy, std.Eq, std.Hash, std.Show)
+priv enum MonitorEvent { Start, Baseline, Sample, Drop, Measured, Stop, Error }
+
+// Only the initial capacity attempt or a finished reconciliation can
+// publish readiness. Idle heartbeats leave the phase alone.
+priv fn lifecycle(phase: str, event: MonitorEvent, partial: bool) -> str {
+    let ready = if partial { "partial" } else { "monitoring" }
+    match event {
+        .Start => "indexing",
+        .Stop => "disabled",
+        .Error => "error",
+        .Baseline if phase == "indexing" => "sampling",
+        .Sample if phase == "sampling" => ready,
+        .Drop if phase == "monitoring" || phase == "partial" => "rebuilding",
+        .Measured if phase == "rebuilding" || phase == "monitoring" || phase == "partial" => ready,
+        _ => phase.clone(),
+    }
+}
+
 priv fn coverage(mut h: MonitorHealth, index: DiskIndex, time: str) {
     h.directories = index.folders.len()
     h.skipped = index.skipped
     h.shared = index.shared
     h.logical_bytes = index.bytes
     h.last_measurement = time.clone()
-    h.phase = if index.skipped > 0 || index.shared > 0 { "partial" } else { "monitoring" }
 }
 
 priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
@@ -71,7 +89,7 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
     let index = DiskIndex { device: meta.dev, exclude }
     measure_folder(mut index, dir, "", meta.inode)?
     index.baseline = false
-    let window = Contributors {}
+    let window = Contributors { notifications: h.notifications }
     let at = std.sys.Clock.wall()
     let start = std.time.format_rfc3339(at)
     let prior = log.periods.len()
@@ -81,6 +99,7 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
     let next_writer: i64 = 0
     let next_sample: i64 = 0
     coverage(mut h, index, start)
+    h.phase = lifecycle(h.phase, .Baseline, false)
     loop {
         let hour = std.sys.Clock.wall().ns / HOUR
         if hour >= next_sample {
@@ -88,6 +107,7 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
             if reading.is_err() { h.error = "Volume reading unavailable" }
             else if h.error == "Volume reading unavailable" { h.error = "" }
             next_sample = hour + 1
+            h.phase = lifecycle(h.phase, .Sample, h.skipped > 0 || h.shared > 0)
             // Publish readiness only after the baseline and first capacity
             // sample have settled, including any sampling error.
             checkpoint(job.dir, mut h)?
@@ -106,7 +126,7 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
         let send = false
         let save = false
         if batch.dropped {
-            h.phase = "rebuilding"
+            h.phase = lifecycle(h.phase, .Drop, false)
             h.error = "FSEvents lost coverage · full reconciliation required"
             h.rescans += 1
             checkpoint(job.dir, mut h)?
@@ -135,11 +155,9 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
         h.batches += 1
         h.last_activity = std.time.format_rfc3339(std.sys.Clock.wall())
         coverage(mut h, index, h.last_activity.clone())
-        if send && h.notifications {
-            log.notified_ns = std.sys.Clock.wall().ns
-            if !notify_growth(window.unmuted) { h.error = "Could not request a macOS notification" }
-        }
+        h.phase = lifecycle(h.phase, .Measured, h.skipped > 0 || h.shared > 0)
         if save { save_timeline(job.dir, root, mut log)? }
+        if send && !notify_growth(window.unmuted) { h.error = "Could not request a macOS notification" }
         checkpoint(job.dir, mut h)?
     }
 }
@@ -149,10 +167,10 @@ priv fn monitor(job: Agent, root: str, state: str, notify: bool, processes: bool
     if !(std.sys.Fs.lstat(job.dir)?.kind is .Dir) || !std.sys.Fs.exists(job.plist)? {
         fail std.sys.io(.Invalid, "Missing monitor configuration")
     }
-    let h = MonitorHealth { root: root.clone(), phase: "indexing", pid: std.os.current_pid(), notifications: notify, processes }
+    let h = MonitorHealth { root: root.clone(), phase: lifecycle("disabled", .Start, false), pid: std.os.current_pid(), notifications: notify, processes }
     checkpoint(job.dir, mut h)?
     monitor_loop(job, state, mut h) catch { e => {
-        h.phase = "error"
+        h.phase = lifecycle(h.phase, .Error, false)
         h.error = "${visible(e.path)} · ${std.text.show(e.kind)}"
         checkpoint(job.dir, mut h)?
         return 1

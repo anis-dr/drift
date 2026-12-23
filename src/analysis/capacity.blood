@@ -40,11 +40,18 @@ priv fn add_reading(mut readings: Vec<Reading>, now: Reading) {
 
 // Only an actual observation near the seven-day boundary is comparable.
 // Treat long gaps and a changed volume size as discontinuities.
-priv fn forecast(volume: str, now: Reading, readings: Vec<Reading>) -> Capacity {
+priv fn forecast(volume: str, now: Reading, readings: Vec<Reading>) -> Capacity
+    ensures { r => r.days_until_full.is_none() || (r.trend_intervals >= 5 &&
+              r.declining_intervals * 3 >= r.trend_intervals * 2 && r.seven_day_change_bytes.is_some()) } {
     let report = Capacity { volume: volume.clone(), timestamp: std.time.format_rfc3339(std.time.Timestamp { ns: now.ns }),
                             current: now, samples: readings.len() }
     if volume.is_empty() {
         report.evidence = "No stable volume UUID · trend unavailable"
+        return report
+    }
+    if now.ns <= 0 || now.capacity_bytes <= 0 || now.used_bytes < 0 || now.used_bytes > now.capacity_bytes ||
+       now.available_bytes < 0 || now.available_bytes > now.capacity_bytes {
+        report.evidence = "Invalid current reading"
         return report
     }
     let daily: Vec<Reading> = [now]
@@ -106,7 +113,7 @@ priv fn forecast(volume: str, now: Reading, readings: Vec<Reading>) -> Capacity 
     report
 }
 
-priv fn median_rate(mut rates: Vec<i64>) -> i64 {
+priv fn median_rate(mut rates: Vec<i64>) -> i64 requires rates.len() > 0 {
     rates.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
     let mid = rates.len() / 2
     if rates.len() % 2 == 1 { return rates[mid] }

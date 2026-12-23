@@ -23,7 +23,7 @@ priv fn artifacts(inv: Inventory, state: str) -> Vec<Artifact>
     for item in inv.findings {
         if item.rule.risk == PROTECT || item.rule.extension { continue }
         if !(item.rule.kind is .Build | .Dependencies) && !supported(item) { continue }
-        let plan = preview(inv, item, state)
+        let plan = preview(inv.root, item, state)
         let parent = std.path.parent(item.path) ?? "."
         if item.path.ends_with("/cache") { parent = std.path.parent(parent) ?? "." }
         if parent.is_empty() { parent = "." }
@@ -134,14 +134,6 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
     }
 }
 
-priv fn confirm(phrase: str) -> bool needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
-    if !interactive() { return false }
-    std.sys.Stdio.write_out("Type $phrase to confirm, or press Return to cancel\n")?
-    let answer = std.bytes.Bytes.new()
-    let _ = std.sys.Stdio.read_in_max(mut answer, 64)?
-    (answer.to_str() ?? "") == "${phrase}\n"
-}
-
 priv fn purge(inv: Inventory, state: str, json: bool) -> u8
     needs { SearchText, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash, terminal.HostSys, std.os.ExitCleanup }
     fails { std.sys.IoError } {
@@ -161,32 +153,28 @@ priv fn purge(inv: Inventory, state: str, json: bool) -> u8
         return 1
     }
     let total: i64 = 0
-    let stamp: u64 = 0
+    let moves: Vec<ReviewedMove> = []
     for i in selected {
         let plan = rows[i].plan
         total += plan.logical_bytes
-        stamp = std.hash.fnv1a_from(stamp, "${plan.stamp}/${plan.target}")
-        std.sys.Stdio.write_out("${visible(plan.target)} → ${visible(plan.destination)}\n${plan.consequence}\n")?
-    }
-    std.sys.Stdio.write_out("${selected.len()} directories · ${readable(total, false)} logical · Trash still occupies disk space.\n")?
-    let confirmed = confirm("TRASH ${stamp % 1000000}")?
-    if !confirmed { return 1 }
-    let moved = std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
-        let batch = std.sys.Clock.wall().ns
-        let moved: u64 = 0
-        for i in selected {
-            let row = rows[i]
-            for item in inv.findings {
-                if item.path != row.path { continue }
-                let ok = apply_move(inv, item, state, row.plan, batch, confirmed)?
-                if ok { moved += 1 }
-                let label = if ok { "Moved to Trash" } else { "Skipped · changed or blocked" }
-                std.sys.Stdio.write_out("$label  ${visible(row.path)}\n")?
+        for item in inv.findings {
+            if item.path == rows[i].path {
+                moves.push(ReviewedMove { item: item.clone(), plan: plan.clone() })
                 break
             }
         }
-        moved
-    }?
+        std.sys.Stdio.write_out("${visible(plan.target)} → ${visible(plan.destination)}\n${plan.consequence}\n")?
+    }
+    if moves.len() != selected.len() { return 1 }
+    std.sys.Stdio.write_out("${selected.len()} directories · ${readable(total, false)} logical · Trash still occupies disk space.\n")?
+    let batch = plan_moves(inv.root, state, move moves)
+    let result = review_batch(move batch)?
+    if !result.accepted { return 1 }
+    for j in 0..selected.len() {
+        let label = if result.outcomes[j] { "Moved to Trash" } else { "Skipped · changed or blocked" }
+        std.sys.Stdio.write_out("$label  ${visible(rows[selected[j]].path)}\n")?
+    }
+    let moved = result.done
     std.sys.Stdio.write_out("Moved $moved of ${selected.len()} directories\n")?
     if moved == selected.len() { 0 } else { 2 }
 }

@@ -80,6 +80,7 @@ impl verify.Sut<PeakState, ChangePair> for PeakAdapter {
 }
 
 test "exhaustive mixed mute windows retain net, peak and trigger evidence" {
+    assert prove_cases(.Notices, 24) == 25
     let sp = verify.spec<PeakModel, PeakState, ChangePair>(PeakModel {})
     let graph = sp.try_explore(.{ name: "peaks" })
     graph.verdict.assert_proved()
@@ -87,4 +88,21 @@ test "exhaustive mixed mute windows retain net, peak and trigger evidence" {
     let proof = sp.try_conform(graph.space, mut sut, .{ name: "peaks" })
     proof.assert_proved()
     assert graph.space.states_len() == 49 && graph.space.generated_edges() == 90
+}
+
+priv fn expect_notices(i: u64) -> i64 {
+    let eligible = i % 2 == 1 && i / 2 % 3 > 0 && i / 6 >= 2
+    if eligible { 3 } else { 0 }
+}
+
+priv fn observe_notices(i: u64) -> i64 {
+    let amount = LARGE - 1 + (i / 2 % 3).to_i64()
+    let log = Timeline { notified_ns: 10 * PERIOD_NS }
+    let window = Contributors { notifications: bit(i, 1) }
+    let index = DiskIndex { device: 1, exclude: .None }
+    index.changes.insert("build", amount)
+    let offsets: Vec<i64> = [-1, 4 * PERIOD_NS - 1, 4 * PERIOD_NS, 4 * PERIOD_NS + 1]
+    let now = std.time.Timestamp { ns: log.notified_ns + offsets[i / 6] }
+    let sent = record_growth(mut log, mut window, "/demo", "start", now, index, amount)
+    flag(sent) + 2 * flag(log.notified_ns == now.ns) + 4 * flag(notification_due(true, amount, log.notified_ns, now.ns) && sent)
 }

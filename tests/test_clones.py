@@ -113,6 +113,8 @@ class Clones(unittest.TestCase):
         view = Terminal(self, self.env, BINARY, "usage", "--cached", cols=120)
         view()
         view(b"/second\r ", until="1 selected · 1 MiB allocated")
+        view(b"a", until="1 selected · 1 MiB logical")
+        view(b"a", until="1 selected · 1 MiB allocated")
         view(b"\x7f/third\r ", until="2 selected · 1 MiB allocated")
         view(b"q")
         file, = self.state.glob("usage-*.json")
@@ -120,6 +122,22 @@ class Clones(unittest.TestCase):
         tree["folders"][-1]["members"][0]["stream"]["allocated"] += 1
         file.write_text(json.dumps(tree))
         self.cli("usage", "--cached", status=1)
+
+    def test_sparse_alias_standalone_and_filtered_scope(self):
+        nested = self.root / "a"
+        nested.mkdir()
+        original = nested / "payload"
+        with original.open("wb") as file:
+            file.truncate(MIB)
+        os.link(original, self.root / "second")
+        os.utime(original, (1, 1))
+        self.measure("--refresh")
+        self.assertEqual(self.measure("--cached")["logical_bytes"], MIB)
+        self.assertEqual(json.loads(self.cli("downloads", "--json"))["logical_bytes"], MIB)
+        view = Terminal(self, self.env, BINARY, "usage", "--cached", "--logical", cols=120)
+        view()
+        view(b"/second\r ", until="1 selected · 1 MiB logical")
+        view(b"q")
 
     def test_old_cache_requires_refresh(self):
         (self.root / "test").write_text("example")

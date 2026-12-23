@@ -1,0 +1,81 @@
+namespace drift
+
+// Each action selects one complete input or trace. Keep its index in the
+// observation so equivalent outcomes never collapse different test inputs.
+@derive(Copy)
+priv enum Domain { Cleanup, Protection, Accounting, Recovery, Retention, Forecast, Notices }
+
+@derive(Copy)
+priv struct Cases {
+    domain: Domain
+    count: u64
+}
+
+@derive(Copy, std.Eq, std.Hash)
+priv struct CasePoint {
+    index: u64 = 0
+    value: i64 = 0
+}
+
+priv fn flag(value: bool) -> i64 { if value { 1 } else { 0 } }
+
+priv fn bit(i: u64, place: u64) -> bool { i / place % 2 == 1 }
+
+impl verify.Model<CasePoint, u64> for Cases {
+    fn init(_m: Self, mut out: Vec<CasePoint>) { out.push(CasePoint {}) }
+    fn actions(m: Self, s: CasePoint, mut out: Vec<u64>) {
+        if s.index == 0 { for i in 0..m.count { out.push(i) } }
+    }
+    fn step(m: Self, s: CasePoint, i: u64) -> Option<CasePoint> {
+        if s.index != 0 || i >= m.count { return .None }
+        let value = match m.domain {
+            .Cleanup => expect_cleanup(i),
+            .Protection => expect_protection(i),
+            .Accounting => expect_accounting(i),
+            .Recovery => expect_recovery(i),
+            .Retention => expect_retention(i),
+            .Forecast => expect_forecast(i),
+            .Notices => expect_notices(i),
+        }
+        .Some(CasePoint { index: i + 1, value })
+    }
+}
+
+impl verify.Named<u64> for Cases {
+    fn action_name(_m: Self, i: u64) -> str { "input $i" }
+}
+
+@derive(Copy)
+priv struct CaseAdapter {
+    domain: Domain
+    point: CasePoint = CasePoint {}
+}
+
+impl verify.Sut<CasePoint, u64> for CaseAdapter {
+    fn reset(mut sut: Self) { sut.point = CasePoint {} }
+    fn observe(sut: Self) -> CasePoint { sut.point }
+    fn apply(mut sut: Self, i: u64) fails { verify.Refused } {
+        if sut.point.index != 0 { fail verify.Refused {} }
+        let value = match sut.domain {
+            .Cleanup => observe_cleanup(i),
+            .Protection => observe_protection(i),
+            .Accounting => observe_accounting(i),
+            .Recovery => observe_recovery(i),
+            .Retention => observe_retention(i),
+            .Forecast => observe_forecast(i),
+            .Notices => observe_notices(i),
+        }
+        sut.point = CasePoint { index: i + 1, value }
+    }
+}
+
+priv fn prove_cases(domain: Domain, count: u64) -> u64 needs { std.test.Asserts } {
+    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain, count })
+    let graph = sp.try_explore(.{ name: "cases" })
+    graph.verdict.assert_proved()
+    let sut = CaseAdapter { domain }
+    let proof = sp.try_conform(graph.space, mut sut, .{ name: "cases" })
+    proof.assert_proved()
+    assert graph.space.generated_edges() == count
+    graph.space.states_len()
+}

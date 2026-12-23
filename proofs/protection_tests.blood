@@ -1,0 +1,22 @@
+namespace drift
+
+priv fn expect_protection(i: u64) -> i64 {
+    let lexical = i % 6 < 3
+    let alias = i / 6 % 2 == 1
+    let identity = i / 12 == 0
+    flag(lexical) + 2 * flag(identity) + 4 * flag(lexical || alias || identity)
+}
+
+priv fn observe_protection(i: u64) -> i64 {
+    let paths = ["/a/pkg", "/a", "/a/pkg/sub", "/a/pkg2", "/a/p", "/other"]
+    let guard = Guard { path: paths[i % 6].clone(), device: 1, inode: 2 }
+    let actual = "/a/pkg"
+    let resolved = if bit(i / 6, 1) { "/a/pkg/alias" } else { "/other" }
+    let lexical = overlaps(actual, guard.path)
+    let identity = guarded_identity(guard, if bit(i / 12, 1) { 3 } else { 1 }, if bit(i / 12, 2) { 4 } else { 2 })
+    flag(lexical) + 2 * flag(identity) + 4 * flag(lexical || overlaps(actual, resolved) || identity)
+}
+
+test "exhaustive protection boundaries aliases and identities" {
+    assert prove_cases(.Protection, 48) == 49
+}
