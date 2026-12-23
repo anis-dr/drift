@@ -255,7 +255,10 @@ priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
             std.sys.Stdio.eprintln("Cancelled")
             return 1
         }
-        if !apply_move(inv, item, state, plan, std.sys.Clock.wall().ns)? {
+        let moved = std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
+            apply_move(inv, item, state, plan, std.sys.Clock.wall().ns)?
+        }?
+        if !moved {
             std.sys.Stdio.eprintln("Target or eligibility changed. Run discovery again.")
             return 1
         }

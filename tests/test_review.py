@@ -48,7 +48,7 @@ class Review(unittest.TestCase):
         self.cli("mute", "--remove", self.root / "quiet")
         self.assertEqual(len(json.loads(self.cli("alerts", "--json"))["findings"]), 2)
 
-    def test_batch_review_partial_success(self):
+    def prepare_batch(self):
         for name in ("one", "two"):
             self.make(name + "/.pytest_cache/CACHEDIR.TAG").write_text("tag")
             self.make(name + "/.gitignore").write_text(".pytest_cache/\n")
@@ -57,7 +57,10 @@ class Review(unittest.TestCase):
         plans = json.loads(self.cli("purge", "--json"))
         self.assertEqual(len(plans), 2)
         self.assertTrue(all(x["plan"]["eligible"] for x in plans), plans)
-        view = Terminal(self, self.env, BINARY, "purge")
+        return Terminal(self, self.env, BINARY, "purge")
+
+    def test_batch_review_partial_success(self):
+        view = self.prepare_batch()
         self.assertIn("Project artifacts", view())
         self.assertNotIn("two/", view(b"/one", until="Enter done"))
         view(b"\x1b", until="two/")
@@ -69,6 +72,34 @@ class Review(unittest.TestCase):
         view(b"q")
         self.assertFalse((self.root / "one/.pytest_cache").exists())
         self.assertTrue((self.root / "two/.pytest_cache").exists())
+
+    def test_whole_batch_and_partial_restore(self):
+        view = self.prepare_batch()
+        view()
+        view(b" j ", until="2 selected")
+        review = view(b"\r", until="to confirm")
+        for name in ("one", "two"):
+            self.assertIn(str(self.root / name / ".pytest_cache"), review)
+        phrase = re.search(r"Type (TRASH \d+)", review).group(1)
+        subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
+        view(b"q")
+        plans = json.loads(self.cli("undo", "--json"))
+        self.assertEqual(len(plans), 2)
+        self.assertEqual(len({row["batch"] for row in plans}), 1)
+        self.assertTrue(all(row["available"] for row in plans))
+        view = Terminal(self, self.env, BINARY, "undo", "--apply")
+        prompt = view(until="to confirm")
+        conflict = Path(plans[0]["original"])
+        conflict.mkdir()
+        (conflict / "keep").write_text("preserve")
+        phrase = re.search(r"Type (RESTORE \d+)", prompt).group(1)
+        subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
+        view(b"q")
+        remaining, = json.loads(self.cli("undo", "--json"))
+        self.assertEqual(remaining["original"], str(conflict))
+        self.assertFalse(remaining["available"])
+        self.assertEqual((conflict / "keep").read_text(), "preserve")
+        self.assertTrue((Path(plans[1]["original"]) / "CACHEDIR.TAG").is_file())
 
     def test_undo_rechecks_identity_conflicts_and_protection(self):
         file = self.project()

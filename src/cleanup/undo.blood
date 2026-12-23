@@ -17,6 +17,11 @@ priv struct Transfer {
 
 priv const MOVE_LIMIT: u64 = 256
 
+// Keep each journal batch contiguous across concurrent CLI invocations.
+// Lock the batch before the per-move guard so rule changes can still take
+// effect between moves. Never hold either lock while waiting for input.
+priv fn batch_lock(state: str) -> str { "$state/moves.lock" }
+
 priv fn reserve_batch(mut rows: Vec<Transfer>, batch: i64) -> bool {
     if rows.len() < MOVE_LIMIT { return true }
     let oldest = rows[0].batch
@@ -133,20 +138,22 @@ priv fn undo(state: str, history: bool, apply: bool, json: bool)
     if selected.is_empty() { std.sys.Stdio.write_out("No matching cleanup operations.\n")? }
     if !apply { return 0 }
     if count == 0 || !confirm("RESTORE ${batch % 1000000}")? { return 1 }
-    let restored = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
-        let current = transfers(state)?
-        let done: u64 = 0
-        for item in selected {
-            if !item.available { continue }
-            for row in mut current {
-                if row.batch != item.batch || row.original != item.original || row.inode != item.inode ||
-                   row.trash != item.trash || row.state != item.state { continue }
-                if restore_reason(item, true).is_empty() { row.state = "restored"; done += 1 }
-                break
+    let restored = std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
+        std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+            let current = transfers(state)?
+            let done: u64 = 0
+            for item in selected {
+                if !item.available { continue }
+                for row in mut current {
+                    if row.batch != item.batch || row.original != item.original || row.inode != item.inode ||
+                       row.trash != item.trash || row.state != item.state { continue }
+                    if restore_reason(item, true).is_empty() { row.state = "restored"; done += 1 }
+                    break
+                }
             }
-        }
-        persist_moves(state, current)?
-        done
+            persist_moves(state, current)?
+            done
+        }?
     }?
     std.sys.Stdio.write_out("Restored $restored of ${selected.len()} directories. Run discovery to refresh.\n")?
     if restored == selected.len() { 0 } else { 2 }

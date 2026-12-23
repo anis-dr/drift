@@ -142,19 +142,22 @@ priv fn purge(inv: Inventory, state: str, json: bool) -> u8
     }
     std.sys.Stdio.write_out("${selected.len()} directories · ${readable(total, false)} logical · Trash still occupies disk space.\n")?
     if !confirm("TRASH ${stamp % 1000000}")? { return 1 }
-    let batch = std.sys.Clock.wall().ns
-    let moved: u64 = 0
-    for i in selected {
-        let row = rows[i]
-        for item in inv.findings {
-            if item.path != row.path { continue }
-            let ok = apply_move(inv, item, state, row.plan, batch)?
-            if ok { moved += 1 }
-            let label = if ok { "Moved to Trash" } else { "Skipped · changed or blocked" }
-            std.sys.Stdio.write_out("$label  ${visible(row.path)}\n")?
-            break
+    let moved = std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
+        let batch = std.sys.Clock.wall().ns
+        let moved: u64 = 0
+        for i in selected {
+            let row = rows[i]
+            for item in inv.findings {
+                if item.path != row.path { continue }
+                let ok = apply_move(inv, item, state, row.plan, batch)?
+                if ok { moved += 1 }
+                let label = if ok { "Moved to Trash" } else { "Skipped · changed or blocked" }
+                std.sys.Stdio.write_out("$label  ${visible(row.path)}\n")?
+                break
+            }
         }
-    }
+        moved
+    }?
     std.sys.Stdio.write_out("Moved $moved of ${selected.len()} directories\n")?
     if moved == selected.len() { 0 } else { 2 }
 }
