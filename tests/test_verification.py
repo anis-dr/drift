@@ -17,7 +17,7 @@ RELEASE = runpy.run_path(str(ROOT / "scripts/verify-release"))
 class Verification(unittest.TestCase):
     def test_proof_completion(self):
         names = PROOFS["REQUIRED"]
-        self.assertEqual(len(names), 45)
+        self.assertEqual(len(names), 46)
         observed = dict(engine="native", stop="Complete", ran=1, budget_reached=False)
         choices = [dict(name=name, cached=False, refusal=None, cases=1, observation=observed.copy())
                    for name in sorted(names)]
@@ -52,7 +52,7 @@ class Verification(unittest.TestCase):
 
     def test_case_completion(self):
         names = sorted(RELEASE["REQUIRED"])
-        self.assertEqual(len(names), 109)
+        self.assertEqual(len(names), 113)
         result = dict(wasSuccessful=lambda: True, skipped=[], expectedFailures=[],
                       passed=names, testsRun=len(names))
         check = RELEASE["check_cases"]

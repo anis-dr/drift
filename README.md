@@ -363,11 +363,12 @@ only be removed from the interactive list. Preview a cache entry with
 Clean does not empty Trash or clear recent items, Mail downloads,
 incomplete downloads, browser service workers, the Go module cache or
 `.gradle`. It does not run `brew cleanup` or change Time Machine. Activity
-checks see only your own processes. The final check uses a process list that
-is at most a quarter of a second old for your own files, and one list per
-folder for system files. An app that opens a file after that can still lose
-it. macOS may ask separately
-before letting the terminal read another app's data. Without that access the
+checks see only your own processes. For your own files Drift uses a process
+list that is at most a quarter of a second old, and macOS itself then refuses
+to remove a file that any program has open. If macOS cannot make that check,
+Drift removes nothing. System files are checked with one list per folder, so
+an app that opens one after that can still lose it. An empty folder can be
+removed while a program is using it. macOS may ask separately before letting the terminal read another app's data. Without that access the
 check stays incomplete and exits 2.
 
 ## Optimize this Mac

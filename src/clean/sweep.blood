@@ -168,6 +168,12 @@ priv fn still_idle(mut place: OwnerCheck, device: u64, inode: u64) -> Known need
     both(idle, idle_state(ActivityInfo.file(device, inode)))
 }
 
+// Stopping leaves what is already gone. Only a name that could not be given
+// back is in doubt.
+priv fn stopped_end(end: Attempt, removed: u64) -> TargetEnd {
+    if end is .InDoubt { .Unknown } else if removed > 0 { .Partial } else if end is .Refused { .Failed } else { .Kept }
+}
+
 // Review the location again and remove exactly what that review listed. A
 // name that appears later is never in the list, so its folder stays.
 priv fn sweep_target(ctx: CacheContext, prior: CacheTarget, confirmed: bool, temporary: str, control: SweepControl,
@@ -188,24 +194,17 @@ priv fn sweep_target(ctx: CacheContext, prior: CacheTarget, confirmed: bool, tem
     let path = std.path.join(ctx.home, prior.relative)
     let place = OwnerCheck { path, seen, owner: if governing_job(ctx.jobs, prior.relative) is .Some(index) { ctx.jobs[index].owner.clone() } else { "" } }
     for member in members {
-        // Stopping here leaves what is already gone, and nothing in doubt.
-        let short: TargetEnd = if result.entries > 0 { .Partial } else { .Kept }
         if control.cancelled.load(.Relaxed) || halt.load(.Acquire) {
             if result.entries > 0 { result.end = .Partial; result.reason = "stopped" }
             return result
         }
         let idle = still_idle(mut place, member.facts[0], member.facts[2])
-        if !(idle is .Yes) {
-            result.end = short
-            result.unknown = idle is .Unknown
-            result.reason = if result.unknown { UNKNOWN_FILES } else { "in use" }
-            return result
-        }
-        let status = CacheRemoval.remove(member.path, member.facts, temporary)
-        if status != 1 {
-            result.end = if status != 0 { TargetEnd.Unknown } else if result.entries > 0 { TargetEnd.Partial } else { TargetEnd.Failed }
-            if status != 0 { halt.store(true, .Release) }
-            result.reason = "stopped at ${visible(app_leaf(member.path))}"
+        let end = attempt(idle, if idle is .Yes { CacheRemoval.remove(member.path, member.facts, temporary) } else { 0 })
+        if !(end is .Removed) {
+            result.end = stopped_end(end, result.entries)
+            if end is .InDoubt { halt.store(true, .Release) }
+            result.unknown = end is .Unchecked
+            result.reason = match end { .InUse => "in use", .Unchecked => UNKNOWN_FILES.clone(), _ => "stopped at ${visible(app_leaf(member.path))}" }
             return result
         }
         result.entries += 1

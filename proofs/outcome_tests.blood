@@ -26,6 +26,40 @@ priv fn observe_exit_status(i: u64) -> i64 {
     outcome_code(rows).to_i64()
 }
 
+// The last look at the programs, every number the native removal can report and
+// two it cannot, and whether something of the location is already gone.
+// Expected: 0 gone, 1 in use, 2 not checked, 3 refused, 4 in doubt, and then
+// 0 removed, 1 kept, 2 partly removed, 3 failed, 4 unknown.
+priv const ATTEMPTS: u64 = 42
+
+priv fn expect_attempt(i: u64) -> i64 {
+    let code = i / 3 % 7
+    let some = i / 21 == 1
+    let end: i64 = if i % 3 == 1 { 1 } else if i % 3 == 2 { 2 } else if code == 1 { 0 } else if code == 2 { 1 } else if code == 3 { 2 } else if code == 0 { 3 } else { 4 }
+    let whole: i64 = if end == 0 { 0 } else if end == 4 { 4 } else if some { 2 } else if end == 3 { 3 } else { 1 }
+    end + 8 * whole
+}
+
+priv fn observe_attempt(i: u64, ignore_busy: bool) -> i64 {
+    let idle: Known = match i % 3 { 0 => .Yes, 1 => .No, _ => .Unknown }
+    let codes: Vec<i32> = [0, 1, 2, 3, -1, -2, 4]
+    let status = codes[i / 3 % 7]
+    if ignore_busy && status == 2 { status = 1 }
+    let end = attempt(idle, status)
+    let whole: i64 = if end is .Removed { 0 } else { match stopped_end(end, i / 21) { .Kept => 1, .Partial => 2, .Failed => 3, .Unknown => 4, _ => -1 } }
+    (match end { .Removed => 0, .InUse => 1, .Unchecked => 2, .Refused => 3, .InDoubt => 4 }) + 8 * whole
+}
+
+test "exhaustive removal attempts keep what is open unchecked or in doubt" {
+    assert prove_cases(.Attempt, ATTEMPTS) == ATTEMPTS + 1
+    // Taking a busy file for a removed one must fail.
+    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .Attempt, count: ATTEMPTS })
+    let graph = sp.try_explore(.{ name: "attempts" })
+    let sut = CaseAdapter { domain: .Attempt, ignore_scope: true }
+    let rejected = sp.try_conform(graph.space, mut sut, .{ name: "ignored busy file" })
+    assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
+}
+
 // One saved rule, one place and three callers: a command that knows only the
 // path, a maintenance task and the job itself. The place is reached by its own
 // name or by another one with the same identity, and macOS answers for both

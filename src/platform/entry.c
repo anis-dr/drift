@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,9 @@ extern int drift_clone_info(int, const unsigned char *, size_t, uint64_t *, size
 // directory. A regenerable cache also holds links and clones. Cache mode
 // removes that one name, never a link's target, and keeps every other check.
 enum { PLAIN, DIRECTORY, LINK, SHARED };
+// What a removal reports. IN_DOUBT means that the claimed name could not be
+// given back. In every other case but REMOVED the entry has its name again.
+enum { IN_DOUBT = -1, REFUSED, REMOVED, BUSY, UNCHECKED };
 static int entry(const unsigned char *path, size_t len, int cache, uint64_t *out,
                  const uint64_t *expected, const char *temporary, const char *keeper, const uint64_t *saved, uint64_t *allocated) {
     char file[PATH_MAX], actual[PATH_MAX], attrs[8192];
@@ -95,15 +99,24 @@ static int entry(const unsigned char *path, size_t len, int cache, uint64_t *out
     }
     if (renameatx_np(parent,name,parent,temporary,RENAME_EXCL)) goto done;
     uint64_t current[7];
-    if ((!keeper || (entry((const unsigned char *)keeper,strlen(keeper),0,current,NULL,NULL,NULL,NULL,NULL) &&
+    int intact = (!keeper || (entry((const unsigned char *)keeper,strlen(keeper),0,current,NULL,NULL,NULL,NULL,NULL) &&
                      !memcmp(current,saved,sizeof current))) &&
         !fstatat(parent,temporary,&last,AT_SYMLINK_NOFOLLOW) &&
         last.st_dev == item.st_dev && last.st_ino == item.st_ino &&
         (dir || ((last.st_nlink == 1 || facts[6] == SHARED) && last.st_size == item.st_size &&
                  last.st_mtimespec.tv_sec == item.st_mtimespec.tv_sec &&
-                 last.st_mtimespec.tv_nsec == item.st_mtimespec.tv_nsec)) &&
-        !unlinkat(parent,temporary,dir ? AT_REMOVEDIR : 0)) ok = 1;
-    else if (renameatx_np(parent,temporary,parent,name,RENAME_EXCL)) ok = -1;
+                 last.st_mtimespec.tv_nsec == item.st_mtimespec.tv_nsec));
+    // The process list is always a moment old. Here the kernel itself refuses
+    // a file, a link or another name of a shared file that anyone has open,
+    // mapped or running. Our own O_EVTONLY descriptor does not count. macOS
+    // has no such refusal for folders, and rmdir takes only an empty one.
+    if (intact && !unlinkat(parent,temporary,dir ? AT_REMOVEDIR : AT_NODELETEBUSY)) ok = REMOVED;
+    else {
+        int why = intact && !dir ? errno : 0;
+        // EINVAL is a kernel without this check. Never remove without it.
+        ok = renameatx_np(parent,temporary,parent,name,RENAME_EXCL) ? IN_DOUBT :
+            why == EBUSY ? BUSY : why == EINVAL ? UNCHECKED : REFUSED;
+    }
 done:
     if (survivor >= 0) close(survivor);
     if (fd >= 0) close(fd);

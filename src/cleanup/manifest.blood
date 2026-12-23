@@ -85,6 +85,22 @@ priv fn collect_members(mut scope: RemovalScope, path: str, relative: str, paren
     true
 }
 
+// How one attempt ended, decided once for Clean and every reviewed item. Idle
+// is the last look at the running programs. The status comes from entry.c and
+// counts only when that look was clear. In use wins over everything else, and
+// a number that is not listed there may mean anything.
+@derive(Copy)
+priv enum Attempt { Removed, InUse, Unchecked, Refused, InDoubt }
+
+priv fn attempt(idle: Known, status: i32) -> Attempt
+    ensures { end => !(end is .Removed) || (idle is .Yes && status == 1) } {
+    match idle {
+        .No => .InUse,
+        .Unknown => .Unchecked,
+        .Yes => match status { 1 => .Removed, 0 => .Refused, 2 => .InUse, 3 => .Unchecked, _ => .InDoubt },
+    }
+}
+
 priv fn remove_member(entry: Member, temporary: str, plan: Preview) -> i32 needs { RemovalIO } {
     let facts: [u64; 7] = [entry.device, entry.parent, entry.inode, entry.changed, entry.modified, entry.bytes, if entry.directory { 1 } else { 0 }]
     let survivor: [u64; 7] = [0; 7]

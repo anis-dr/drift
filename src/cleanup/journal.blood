@@ -170,10 +170,12 @@ priv fn journal_item(batch: BatchPlan, request: ReviewedItem, index: u64, mut ro
                     }
                 }
                 let idle = still_idle(mut place, member.device, member.inode)
-                if !(idle is .Yes) { row.reason = "Stopped at ${member.path} · ${if idle is .Unknown { UNKNOWN_FILES } else { "in use" }}"; break }
-                let status = remove_member(member, temporary, plan)
-                if status == -1 { return row }
-                if status != 1 { row.reason = "Stopped at ${member.path}"; break }
+                let end = attempt(idle, if idle is .Yes { remove_member(member, temporary, plan) } else { 0 })
+                if end is .InDoubt { return row }
+                if !(end is .Removed) {
+                    row.reason = "Stopped at ${member.path}${match end { .InUse => " · in use", .Unchecked => " · $UNKNOWN_FILES", _ => "" }}"
+                    break
+                }
                 row.reason = ""
                 row.completed_entries += 1
             }

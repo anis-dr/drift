@@ -31,7 +31,7 @@ python3 tests/contracts.py
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 109 individually registered critical cases against the exported
+3. Run the 113 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests and [gate regressions](tests/test_verification.py).
@@ -82,7 +82,7 @@ The final answer includes the completeness status and ownership of bytes.
 | 3. Logical lengths and allocation follow documented ownership | `combine_root`, `collect_usage`, listing and mark accounting, `selection_size` | [Selection totals](proofs/clean_mark_tests.blood), [Storage](proofs/allocation_tests.blood), [Analyze](proofs/accounting_tests.blood), [marks](proofs/selection_tests.blood) | [APFS clones](tests/test_clones.py), resource forks, sparse files, hard links and [metric changes](tests/test_allocation.py). Partial extent overlap and recoverable space are unknown. |
 | 4. Gaps remain visible and cannot authorize project cleanup | `scan_folder`, `discover`, `project_inventory`, Storage and Analyze terminal loops | [Depth and skipped paths](proofs/replay_tests.blood), [incomplete selection](proofs/selection_tests.blood), [eligibility](proofs/cleanup_tests.blood) | Seeded permission denials, exit 2, injected cloud and mount evidence, PTY cancellation and a moved directory. A changing tree has no atomic observation guarantee. |
 | 5. Classification and signatures are independent of order | `enter`, `leave`, `emit_item`, `review_evidence` | [Classification](proofs/inventory_tests.blood), [attribution](proofs/attribution_tests.blood), [detectors](proofs/isolation_tests.blood), [app hints](proofs/leftovers_tests.blood) | Reversed package names, real [Git worktrees](tests/test_worktrees.py) and misleading markers. The Python oracle implements a documented subset of detector inputs. A matching fingerprint is only a hint. |
-| 6. Only an approved, unchanged, eligible target can be acted on | `ready_for_review`, `scoped_approval`, `commit_batch`, `commit_sweep`, `sweep_system`, `apply_task`, `journal_item`, native claim or provider call | [Scoped approval](proofs/approval_tests.blood), [locked review](proofs/authority_tests.blood), [interleavings](proofs/interleavings_tests.blood), [journal](proofs/permanent_tests.blood), [cache removal and maintenance](proofs/sweep_tests.blood), [real cleanup commits](proofs/commit_tests.blood), [saved exclusions and exit statuses](proofs/outcome_tests.blood) and evidence models below | [CLI](tests/test_on_demand.py), [durability](tests/test_permanent.py), [claim race](tests/test_entry.py), [provider doubles](tests/test_provider.py). The caller obtains human authorization. A phrase alone cannot establish intent. |
+| 6. Only an approved, unchanged, eligible target can be acted on | `ready_for_review`, `scoped_approval`, `commit_batch`, `commit_sweep`, `sweep_system`, `apply_task`, `journal_item`, native claim or provider call | [Scoped approval](proofs/approval_tests.blood), [locked review](proofs/authority_tests.blood), [interleavings](proofs/interleavings_tests.blood), [journal](proofs/permanent_tests.blood), [cache removal and maintenance](proofs/sweep_tests.blood), [real cleanup commits](proofs/commit_tests.blood), [saved exclusions and exit statuses](proofs/outcome_tests.blood) and evidence models below | [CLI](tests/test_on_demand.py), [durability](tests/test_permanent.py), [claim race and open files](tests/test_entry.py), [files that open last](tests/test_busy.py), [provider doubles](tests/test_provider.py). The caller obtains human authorization. A phrase alone cannot establish intent. |
 | 7. Text, JSON and TUI use the same policy | `cache_refusal`, `check_candidate`, `mark_candidate`, `clean`, `purge`, `review_selection`, terminal review and locked recheck | [Clean marks](proofs/clean_mark_tests.blood), [Consent](proofs/cleanup_tests.blood), [groups](proofs/group_consent_tests.blood), [quiet selection](proofs/review_tests.blood), [protection](proofs/protection_tests.blood) | Compare project reason and eligibility in text, JSON, purge and PTY, then exercise stale scope and refusals. Terminal rendering and every possible combination of UI events remain outside the model. |
 
 ### Clean discovery and selection
@@ -233,9 +233,18 @@ do not cover processes of other users, the rules a third-party app uses for
 its own cache or what a real maintenance tool does. The owner of a cache
 folder is inferred from its name, running programs and open files. For
 home caches and for the older removal path the last check of each file uses a
-process snapshot that began at most 250 ms earlier. System files share one snapshot per folder and run. A
-write or open after that snapshot, or while `find` compares and removes a
-system file, can go unnoticed. An access rule that forbids deletion is found
+process snapshot that began at most 250 ms earlier. The removal itself then
+passes `AT_NODELETEBUSY`, so the kernel refuses a file, a symbolic link or
+another name of a shared file that any process has open, mapped or running at
+that moment. `attempt` combines both answers for Clean and for reviewed items.
+A kernel that does not know the flag reports `could not check open files` and
+nothing is removed. The build targets macOS 15. These cases run on macOS 27
+locally and on macOS 26 in CI, not on macOS 15. A descriptor that only watches
+for events does not count as open, and macOS has no such refusal for folders.
+`rmdir` takes only an empty folder. System files are removed by `find`, which
+has no such flag, and share one snapshot per folder and run. A write or open
+of a system file after that snapshot, or while `find` compares and removes it,
+can go unnoticed. An access rule that forbids deletion is found
 only when the removal fails, and is then reported. Native cases cover the
 five-minute limit and the commit model covers its refusal. No terminal case
 waits that long. Real `sudo` and real maintenance programs are untested.
@@ -286,7 +295,7 @@ must also trip the negative controls below.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 45 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 46 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
@@ -332,6 +341,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Catalog changes and personal places](proofs/sweep_tests.blood) | 37,585 | 37,584 | Proved | Proved |
 | [Exit statuses](proofs/outcome_tests.blood) | 730 | 729 | Proved | Proved |
 | [Saved exclusions](proofs/outcome_tests.blood) | 529 | 528 | Proved | Proved |
+| [Removal attempts](proofs/outcome_tests.blood) | 43 | 42 | Proved | Proved |
 | [Sweep journal and crashes](proofs/sweep_tests.blood) | 23 | 184 | Proved | Proved |
 
 The 40 positive graphs include [one-step tables](proofs/cases_tests.blood)
@@ -440,6 +450,11 @@ or an unavailable volume sample. The graph abstracts a single item.
 The [claim fixture](tests/test_entry.py) substitutes a racing rename in a
 disposable build of the production C routine. It replaces the selected
 name, removes a keeper and obstructs a return rename in separate cases.
+The second fixture there holds files, shared files, links, mappings and
+folders open from another process and runs the same routine on each, beside
+an idle control. The [late open cases](tests/test_busy.py) run the release
+binary and open a file after its last check and before its removal, for Clean
+and for personal files, duplicates and project caches.
 
 The keeper adapter crosses identity, metadata, selection and per-copy
 independence evidence. The provider adapter crosses ten evidence bits and
