@@ -72,8 +72,14 @@ priv fn status_sequence(state: ProgramState) -> str {
 
 priv fn report_state(ui: Inline, state: ProgramState) needs { std.sys.Stdio } { signal_state(ui.tty, state) }
 
+// False when the terminal has gone away. Decoration never changes the outcome,
+// and the next ordinary line reports the lost terminal.
+priv fn write_note(text: str) -> bool needs { std.sys.Stdio } {
+    (try std.sys.Stdio.write_out(text)) is .Ok(_)
+}
+
 priv fn signal_state(tty: bool, state: ProgramState) needs { std.sys.Stdio } {
-    if tty { let _ = try std.sys.Stdio.write_out(status_sequence(state)) }
+    if tty { let _ = write_note(status_sequence(state)) }
 }
 
 priv fn open_inline() -> Inline needs { TtySession, std.sys.Env, std.sys.Stdio } {
@@ -87,7 +93,7 @@ priv fn open_inline() -> Inline needs { TtySession, std.sys.Env, std.sys.Stdio }
 // The last status is written before the terminal is handed back, so a shell
 // prompt never follows a pane that still says it is working.
 priv fn close_inline(mut ui: Inline, state: ProgramState) -> i32 needs { TtySession, std.sys.Stdio } {
-    if ui.live { let _ = try std.sys.Stdio.write_out("\r${escape("[2K")}"); ui.live = false }
+    if ui.live { let _ = write_note("\r${escape("[2K")}"); ui.live = false }
     report_state(ui, state)
     TtySession.end()
 }

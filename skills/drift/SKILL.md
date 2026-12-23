@@ -41,18 +41,21 @@ overlapping groups or totals repeated on each member. Check
 
 ## Find candidates
 
-Start with `drift clean --root "$root" --json` for read-only discovery or
-`drift clean --root "$root" --dry-run` for text. Verify `read_only`, `root`,
+Use `drift clean --json` for caches, logs and app leftovers in the user's home.
+Every entry was checked live and lists its `job`, `eligible` and `reason`.
+For projects, installers and personal files start with
+`drift review --root "$root" --json`. Verify `read_only`, `root`,
 `complete` and `skipped`. For each entry check `path`, `relative`, `kind`,
 `allocated_bytes`, `logical_bytes`, `checked`, `eligible` and `reason`.
-Only the first six rows per group get automatic checks. Treat unchecked
+In a review only the first six rows per group get automatic checks. Treat unchecked
 rows as unresolved. Preview each specific target separately with its
 `relative` and `kind`. Use the targeted preview's `allocated_bytes` for
 review. It reflects the files inspected for that plan. Treat null as
 unknown. Discovery cannot authorize any action.
 
-- Use `drift optimize --root "$root" --json` for cache and project diagnostics.
-  Counts separate ready, blocked and unchecked items. Groups can overlap.
+- Use `drift optimize --json` for maintenance checks on this Mac. It takes no
+  root and changes nothing. `Ready` tasks list the exact programs they would
+  run. Leave applying them to the user in a terminal.
 - `drift uninstall --root "$root" --json` lists apps and matched caches.
   Shared and system apps in the default catalog are review-only. Incomplete
   catalogs block removal. An app mark never includes its cache implicitly.
@@ -78,7 +81,7 @@ unknown. Discovery cannot authorize any action.
 drift clean "$relative" --root "$root" --kind "$kind" --json
 ```
 
-Use `project` (default), `installer`, `junk`, `personal`, `app`, `app-data`,
+Use `project` (default), `cache`, `installer`, `junk`, `personal`, `app`, `app-data`,
 `duplicate` or `cloud`. Add `--keep "$keeper"` for duplicates, relative to the
 same root. Inspect `target`, `category`, `keeper`, `members`, `logical_bytes`,
 `reason`, `consequence`, `eligible` and `confirmation`. A successful preview

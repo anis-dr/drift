@@ -194,6 +194,7 @@ test "exhaustive sweep records agree when locations finish in any order" {
     let sp = verify.spec<SweepSpec, SweepPoint, u64>(SweepSpec {})
     let graph = sp.try_explore(.{ name: "sweep", deadlock: true })
     graph.verdict.assert_proved()
+    assert graph.space.states_len() == 23 && graph.space.generated_edges() == 184
     let sut = SweepAdapter {}
     sp.try_conform(graph.space, mut sut, .{ name: "sweep" }).assert_proved()
     let broken = SweepAdapter { hopeful: true }

@@ -56,8 +56,11 @@ priv fn electron_folders() -> Vec<str> {
      "CachedData", "CachedExtensionVSIXs", "Crashpad/completed", "logs"]
 }
 
-priv fn electron(section: str, label: str, owner: str, support: str, more: Vec<str>) -> CleanJob {
-    job(section, label, owner, 0, with_paths(each("$SUPPORT/$support", electron_folders()), more))
+// Adds the cache folders that every Electron app keeps in its support folder.
+priv fn electron(base: CleanJob, support: str) -> CleanJob {
+    let item = base.clone()
+    item.paths = with_paths(each("$SUPPORT/$support", electron_folders()), base.paths)
+    item
 }
 
 priv fn clean_jobs() -> Vec<CleanJob> {
@@ -148,23 +151,23 @@ priv fn clean_jobs() -> Vec<CleanJob> {
         job(dev, "Command line cache", "", 0, with_paths([".oh-my-zsh/cache/*", ".opam/download-cache/*", ".hex/cache/*",
             ".grafana/cache/*"], each(".cache", ["curl", "wget", "gitlab-runner"]))),
         job(dev, "JetBrains logs", "", 7, ["Library/Logs/JetBrains/*"]),
-        electron(dev, "VS Code cache", "com.microsoft.VSCode", "Code", ["$CACHES/com.microsoft.VSCode.ShipIt/*"]),
-        electron(dev, "Cursor cache", "Cursor", "Cursor", []),
-        electron(dev, "Windsurf cache", "Windsurf", "Windsurf", []),
-        electron(dev, "Antigravity cache", "Antigravity", "Antigravity", []),
+        electron(job(dev, "VS Code cache", "com.microsoft.VSCode", 0, ["$CACHES/com.microsoft.VSCode.ShipIt/*"]), "Code"),
+        electron(job(dev, "Cursor cache", "Cursor", 0, []), "Cursor"),
+        electron(job(dev, "Windsurf cache", "Windsurf", 0, []), "Windsurf"),
+        electron(job(dev, "Antigravity cache", "Antigravity", 0, []), "Antigravity"),
         job(dev, "Zed cache", "Zed", 0, ["$CACHES/Zed/*", "Library/Logs/Zed/*", "$SUPPORT/Zed/node/cache/*"]),
         job(dev, "Database client cache", "", 1, ["$CACHES/com.tinyapp.TablePlus/*", "$CACHES/com.sequel-ace.sequel-ace/*",
             "$CACHES/redis-desktop-manager/*", "$CACHES/com.mongodb.compass/*"]),
-        electron(dev, "Postman cache", "Postman", "Postman", ["$CACHES/com.postmanlabs.mac/*"]),
-        electron(dev, "GitHub Desktop cache", "GitHub Desktop", "GitHub Desktop", ["$CACHES/com.github.GitHubDesktop/*"]),
+        electron(job(dev, "Postman cache", "Postman", 0, ["$CACHES/com.postmanlabs.mac/*"]), "Postman"),
+        electron(job(dev, "GitHub Desktop cache", "GitHub Desktop", 0, ["$CACHES/com.github.GitHubDesktop/*"]), "GitHub Desktop"),
 
-        electron(apps, "Slack cache", "Slack", "Slack", []),
-        electron(apps, "Discord cache", "Discord", "discord", []),
-        electron(apps, "Teams cache", "MSTeams", "Microsoft/Teams", ["$CACHES/com.microsoft.teams2/*"]),
-        electron(apps, "Claude cache", "Claude", "Claude", ["Library/Logs/Claude/*", "$CACHES/com.anthropic.claudefordesktop/*"]),
-        electron(apps, "Notion cache", "Notion", "Notion", ["$CACHES/notion.id/*"]),
-        electron(apps, "Obsidian cache", "Obsidian", "obsidian", ["$CACHES/md.obsidian/*"]),
-        electron(apps, "Figma cache", "Figma", "Figma", ["$CACHES/com.figma.Desktop/*"]),
+        electron(job(apps, "Slack cache", "Slack", 0, []), "Slack"),
+        electron(job(apps, "Discord cache", "Discord", 0, []), "discord"),
+        electron(job(apps, "Teams cache", "MSTeams", 0, ["$CACHES/com.microsoft.teams2/*"]), "Microsoft/Teams"),
+        electron(job(apps, "Claude cache", "Claude", 0, ["Library/Logs/Claude/*", "$CACHES/com.anthropic.claudefordesktop/*"]), "Claude"),
+        electron(job(apps, "Notion cache", "Notion", 0, ["$CACHES/notion.id/*"]), "Notion"),
+        electron(job(apps, "Obsidian cache", "Obsidian", 0, ["$CACHES/md.obsidian/*"]), "obsidian"),
+        electron(job(apps, "Figma cache", "Figma", 0, ["$CACHES/com.figma.Desktop/*"]), "Figma"),
         job(apps, "ChatGPT cache", "ChatGPT", 0, ["$CACHES/com.openai.chat/*"]),
         job(apps, "Zoom cache", "zoom.us", 0, ["$CACHES/us.zoom.xos/*"]),
         job(apps, "Telegram cache", "Telegram", 0, ["$CACHES/ru.keepcoder.Telegram/*"]),

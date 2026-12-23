@@ -38,7 +38,7 @@ priv fn apply_states(ctx: TaskContext, prior: TaskCheck, confirmed: bool, contro
     fails { std.sys.IoError } {
     let plan = SweepPlan { state: ctx.cache.state.clone(), home: ctx.cache.home.clone(), root: ctx.cache.root.clone(), review: std.sys.Clock.wall().ns }
     for text in prior.evidence {
-        plan.targets.push(std.json.decode<CacheTarget>(text) catch { _ => return result_of(prior, .Failed, "review could not be read") })
+        plan.targets.push(std.json.decode<CacheTarget>(text) catch { e => return result_of(prior, .Failed, "review could not be read: $e") })
     }
     let feed = std.sync.Mutex.new(SweepFeed {})
     defer { let _ = std.sync.Mutex.into_inner(move feed) }

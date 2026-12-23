@@ -19,13 +19,14 @@ drift clean
 Press **Enter** to open Clean. Use the arrow keys and **Enter**, or press
 a number to open an action immediately.
 
-1. **Clean** scans for cleanup candidates and groups them by type.
+1. **Clean** checks named caches, logs and app leftovers, printing each
+   result as it arrives. Nothing is removed until you confirm once.
 2. **Uninstall** searches applications and shows individual cache entries.
    Mark each item explicitly. You can still cancel at final review.
-3. **Optimize** checks capacity, project artifacts, caches and logs. It
-   explains what to verify and links to Clean. It changes no system settings.
-4. **Analyze** opens a location picker with live sizes. Drill into folders
-   or mark a subset to measure it.
+3. **Optimize** checks 18 maintenance tasks, then applies the ones that are
+   needed after one confirmation. It explains every task it skips.
+4. **Analyze** opens the whole file and folder tree with live sizes. Drill
+   into folders, press **l** for shortcuts or mark a subset to measure it.
 5. **Status** shows current volume use, available space, CPU load, memory
    and uptime. **R** refreshes the readings. No background process runs.
 
@@ -35,8 +36,9 @@ version and **Q** quits. Each action also has a direct command.
 
 ```bash
 drift clean --dry-run
+drift review
 drift uninstall --json
-drift optimize --json
+drift optimize --dry-run
 drift analyze
 drift status
 ```
@@ -50,7 +52,7 @@ its identity. The overview keeps available locations usable when a drive
 is offline. An all-location CLI scan refuses unavailable selections and
 names the affected path. Override saved locations with `--root DIR` or
 `DRIFT_ROOT`. With multiple locations, choose one explicitly for purge
-and single-path review. Clean can switch among available
+and single-path review. `drift review` can switch among available
 locations while retaining its selection.
 Multi-root scan JSON includes independent inventories plus combined
 logical and allocated totals. Both totals count a shared file identity
@@ -90,7 +92,7 @@ and timestamps and omits unstable groups. This compares regular data forks
 only. Permissions, extended attributes and resource forks may differ.
 Hard-link aliases count once. A single-link copy with explicit independent
 allocation evidence is kept before any other independent copy is suggested
-for review. Unknown sharing and clones cannot serve as keepers. Use Clean for a separate live check and keeper selection.
+for review. Unknown sharing and clones cannot serve as keepers. Use `drift review` for a separate live check and keeper selection.
 
 **Applications** associates storage by bundle ID and name. Shared owners,
 system locations, incomplete coverage and uncertain matches limit plans.
@@ -100,8 +102,9 @@ malware or tune the system.
 
 ## See what takes space now
 
-`drift analyze` shows the chosen root and locations discovered within it.
-These can include the user Library, Applications, old Downloads and logs.
+`drift analyze` opens on the children of the chosen root, largest first.
+**l** lists locations discovered within it. These can include the user
+Library, Applications, old Downloads and logs. **Esc** returns to the tree.
 A shortcut never expands the scan beyond the selected root. Locations can
 overlap. Old Downloads includes direct files last modified at least 90 days
 ago. Redirected and JSON output use the same report as `drift usage`.
@@ -267,9 +270,91 @@ independently. A skipped item returns status 2. Piped output and
 repeated totals. Rust, SwiftPM, Gradle and custom JavaScript outputs stay
 review-only.
 
-## Permanent cleanup
+## Clean caches, logs and leftovers
 
-Press **Enter** on **Clean** or run `drift clean`. The first pass reads the
+Press **Enter** on **Clean** or run `drift clean`. Output stays in the
+terminal's scrollback. Drift checks about 95 named jobs in fixed locations
+under your home folder and never walks the rest of it. Jobs cover app caches
+and logs, browsers, cloud and office apps, developer tools, package
+managers, utilities, virtual machines and data left by removed apps.
+Personal files, projects, installers and duplicates are never part of Clean.
+Use `drift review` for those.
+
+```bash
+drift clean --dry-run
+drift clean --json
+drift clean --exclusions
+```
+
+- Each line shows the job, the number of items and their allocated size.
+  Skipped items show a reason, such as a running app, an open file, recent
+  use or a protected name.
+- A job stops looking after 20 seconds and reports what it could not check.
+- Type `yes` to remove everything listed, **e** to exclude jobs or single
+  locations, or press **Enter** to cancel. Removal is permanent.
+- **q**, **Esc** or Ctrl-C stops at the next entry. Finished removals stand.
+  A large folder can be left partly removed.
+- Drift checks each location again under lock just before removing it. A
+  location that changed, opened or gained a file since the review is kept.
+- The summary counts removed items and their allocated size. The measured
+  change in free space is a separate figure. Other apps, snapshots and
+  shared blocks also move it.
+
+Exclusions are saved under `~/.config/drift` and apply to every later run.
+Built-in protections always apply to broad jobs. They cover AI models,
+password managers, VPN and security software, input methods, containers,
+backups, JetBrains caches and Apple data that has no named job.
+
+Three groups of system files need administrator access: old system crash
+reports, rotated system logs and old files in `/Library/Caches`. After you
+confirm, macOS `sudo` asks for the password in the terminal. Drift never
+reads or stores it, and only the listed removals use the access. Decline
+to clean your own files only. A dry run and JSON output never ask.
+
+`drift clean --json` reports `entries` with `path`, `relative`, `group`,
+`job`, sizes, `eligible` and `reason`, plus `system` groups, `complete` and
+`skipped`. Preview one entry with `drift clean RELATIVE --kind cache --json`.
+Exit 0 means finished or cancelled at the prompt, 2 means something was
+kept or could not be checked, 1 means a failed or uncertain removal and 130
+means interrupted.
+
+Clean does not empty Trash or clear recent items, Mail downloads,
+incomplete downloads, browser service workers, the Go module cache or
+`.gradle`. It does not run `brew cleanup` or change Time Machine. Activity
+checks see only your own processes. macOS may ask separately before letting
+the terminal read another app's data.
+
+## Optimize this Mac
+
+`drift optimize` samples processor use, checks 18 tasks and shows which
+would change something. Type `yes` to apply those marked **→**. Each task is
+checked again before it runs and gets a record in `drift receipts`.
+
+| Result | Tasks |
+| --- | --- |
+| Can apply | Quick Look cache, old saved app states, DNS cache, database compaction for closed Apple apps, network `.DS_Store` setting, invalid legacy system overrides, network routes, home folder permissions, Spotlight, periodic maintenance, download quarantine history |
+| Reports only | Damaged preferences, Finder shared lists, disk health, launch agents, notification and usage database size |
+| Always skipped | Login items. Reading them needs Automation permission. Drift points to System Settings |
+
+Tasks report **Unchanged** when there is nothing to do and **Unavailable**
+when this Mac lacks a tool or the data cannot be read. Clearing quarantine history deletes the local
+list of past downloads. It does not change the quarantine flag on any file.
+Steps that need administrator access use the same `sudo` prompt as Clean.
+Decline it and the other tasks still run. Optimize works only on your own
+account. It refuses `--root` and running as root. The DNS check looks up
+`example.com`. Use `--dry-run` or `--json` to check without applying.
+
+## Terminal status
+
+Clean, Optimize, Analyze and `drift usage` report their state to terminals
+that support the OSC 7501 program status sequence. States are working,
+waiting for permission, done, idle after cancellation and error. Drift sends
+them only to a terminal, never to pipes or JSON. Other terminals ignore them,
+and tmux does not pass them on. The terminal decides how to display them.
+
+## Review one item at a time
+
+Run `drift review`. The first pass reads the
 chosen location and groups results by type. Use the arrows and **Enter**
 to open a group. Personal files have a separate tab because they may be your only copy. Check your backups before proceeding.
 
@@ -279,7 +364,7 @@ to open a group. Personal files have a separate tab because they may be your onl
 - Drift checks up to six candidates per group initially. **Space** toggles
   a **Ready** row. On **Check**, Space runs the same live check and marks
   the item only if eligible. **Blocked** rows cannot be selected. If the
-  item changed since discovery, reopen Clean to start a fresh review.
+  item changed since discovery, reopen the review to start again.
 - **Enter** with marks in a list or **v** opens your selection. Go back to keep choosing, deselect individual
   items or clear everything. **l** switches saved locations when available.
   A cancelled or failed switch retains the previous list and selection.
@@ -307,8 +392,8 @@ with its review.
 
 ### Review and act from the CLI
 
-For a read-only list, run `drift clean --dry-run` or pipe `drift clean`.
-Untargeted `drift clean --json` returns `read_only`, `root`, `complete`,
+For a read-only list, pipe `drift review` or run `drift review --json`.
+The JSON returns `read_only`, `root`, `complete`,
 `skipped` and `entries`. Each row includes the absolute `path`, `relative`
 path, `kind`, sizes, `checked`, `eligible` and `reason`. Unchecked entries
 need an individual preview. Discovery never supplies confirmation phrases.
@@ -376,6 +461,7 @@ fi
 | --- | --- |
 | `installer` | Downloads or Desktop. A local ZIP with checked installer entries, a flat XAR package with distribution or package and payload metadata, or a single-segment UDIF v4 DMG with a block map. DMG requires a successful empty attachment list from `hdiutil info`. Even an unrelated attachment blocks it. No mounting or execution. A valid container may hold other files. Inspect them first. ISO, XIP, MPKG, package directories and ambiguous formats stay review-only. |
 | `junk` | Individual VLC `.cache` files directly under `~/Library/Caches/org.videolan.vlc`, `tmp/*.tmp` there after seven days, and `~/Library/Logs/VLC/*.log` after 30 days. Also Chrome Default network cache entries named `f_*` under `Cache/Cache_Data`. Quit the app first. Offline data and diagnostics may be lost. |
+| `cache` | One location listed by `drift clean --json`. The same job rules, protections, exclusions and live checks apply. |
 | `project` (default) | Exact eligible artifact from the current inventory. Rebuilds can require a network. See below. |
 | `personal` | One recognized document, photo, audio or video file in Downloads, or at least 100 MiB in Documents, Desktop, Movies or Pictures. Check the backup yourself. |
 | `duplicate` | Choose a separate keeper in the supported personal folders. Both copies must be independent with matching full bytes and acceptable metadata. Links, uncertain sharing, resource forks, ACLs and most extended attributes block removal. The keeper must stay outside all selected paths. |
