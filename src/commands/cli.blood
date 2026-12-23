@@ -62,6 +62,8 @@ priv enum Action {
         output: Output,
     },
     @cli.Command(help: "Manage optional background monitoring at login")
+    Monitor { operation: DaemonAction },
+    @cli.Command(help: "Alias for monitor")
     Daemon { operation: DaemonAction },
     @cli.Command(help: "Review anomalies from discovery or background monitoring")
     Alerts { comparison: Comparison, source: BackgroundSource, output: Output },
@@ -99,7 +101,7 @@ priv struct CacheOptions {
 
 @derive(cli.Command, Copy)
 priv enum DaemonAction {
-    @cli.Command(help: "Start monitoring home or --root DIR now and at login")
+    @cli.Command(help: "Start monitoring saved locations, home or --root DIR now and at login")
     Start {
         @cli.Command(help: "Request macOS notifications for large growth (off by default)")
         notify: bool,
@@ -216,6 +218,7 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
         }
     }
     let invocation = cli.Command.decode<Invocation>(m, cli.ROOT_CMD)?
+    if invocation.action is .Monitor { operation } { invocation.action = .Daemon { operation } }
     if invocation.action is .Scan { discovery, output } {
         invocation.action = .Discover { discovery: discovery.clone(), output }
     }

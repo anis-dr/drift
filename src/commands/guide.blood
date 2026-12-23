@@ -50,6 +50,7 @@ priv fn cleanup_guide(root: str, state: str, standard: bool, json: bool) -> u8
         return 0
     }
     for step in steps { choices.push(option(step.label, step.reason)) }
+    let trash = if root.ends_with("/.Trash") { root.clone() } else { std.path.join(root, ".Trash") }
     let cursor: u64 = 0
     loop {
         let .Some(i) = choose("Clean Up", "Review first · space recovered is unknown", choices, cursor, .None)? else { return 0 }
@@ -70,7 +71,7 @@ priv fn cleanup_guide(root: str, state: str, standard: bool, json: bool) -> u8
                 "Large & Old Files" => review_files([root.clone()], state, "files", all_files(), false)?,
                 "Applications" => applications(app_locations([root.clone()], standard), state, false)?,
                 "Trash" => {
-                    let dir = if root.ends_with("/.Trash") { root.clone() } else { std.path.join(root, ".Trash") }
+                    let dir = trash
                     if !(std.sys.Fs.lstat(dir)?.kind is .Dir) { fail std.sys.io(.NotDir, dir) }
                     usage(dir, false, false, CacheOptions { cached: false, refresh: false, invalidate: false }, state, false)?
                 },

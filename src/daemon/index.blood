@@ -24,7 +24,10 @@ priv struct DiskIndex {
 }
 
 priv fn account_folder(mut index: DiskIndex, path: str, old: DirectorySize, next: DirectorySize)
-    fails { std.sys.IoError } {
+    fails { std.sys.IoError }
+    requires old.bytes >= 0 && next.bytes >= 0 && old.bytes <= index.bytes &&
+             old.skipped <= index.skipped && old.shared <= index.shared
+    ensures { _ => index.bytes >= next.bytes && index.skipped >= next.skipped && index.shared >= next.shared } {
     let delta = next.bytes - old.bytes
     if delta > std.i64.MAX - index.bytes { fail std.sys.io(.Invalid, "monitor size overflow") }
     index.bytes += delta
@@ -42,6 +45,40 @@ priv fn forget_folder(mut index: DiskIndex, path: str) fails { std.sys.IoError }
     let .Some(old) = index.folders.remove(path) else { return }
     account_folder(mut index, path, old, DirectorySize { inode: 0 })?
     for name in old.children { forget_folder(mut index, std.path.join(path, name))? }
+}
+
+// Refresh only new or replaced children during a parent visit. After a
+// stream gap every surviving subtree must also be enumerated.
+priv fn refresh_child(mut index: DiskIndex, path: str, inode: u64) -> bool
+    fails { std.sys.IoError }
+    ensures { refresh => refresh || !index.rebuilding } {
+    if index.folders.get_view(path) is .Some(prev) && prev.inode != inode {
+        forget_folder(mut index, path)?
+    }
+    index.rebuilding || !index.folders.contains(path)
+}
+
+priv fn store_folder(mut index: DiskIndex, path: str, move next: DirectorySize, present: Set<str>)
+    fails { std.sys.IoError } {
+    let old = index.folders.remove(path) ?? DirectorySize { inode: 0 }
+    for name in old.children {
+        if !present.contains(name) { forget_folder(mut index, std.path.join(path, name))? }
+    }
+    account_folder(mut index, path, old, next)?
+    index.folders.insert(path.clone(), next)
+}
+
+priv fn begin_refresh(mut index: DiskIndex, dropped: bool)
+    ensures { _ => index.rebuilding == dropped && !index.uncertain && !index.baseline } {
+    index.baseline = false
+    index.changes = Map.new()
+    index.uncertain = false
+    index.rebuilding = dropped
+}
+
+priv fn finish_refresh(mut index: DiskIndex)
+    ensures { _ => !index.rebuilding || index.uncertain || (index.skipped == 0 && index.shared == 0) } {
+    if index.rebuilding && (index.skipped > 0 || index.shared > 0) { index.uncertain = true }
 }
 
 // list_dir consumes the directory cursor. The pinned root stays open across
@@ -79,10 +116,7 @@ priv fn measure_folder(mut index: DiskIndex, dir: std.os.DirFd, path: str, inode
         } else if st.kind is .Dir {
             if st.file_id() == index.exclude || entry.name == ".Trash" || entry.name == ".Trashes" { continue }
             let sub = std.path.join(path, entry.name)
-            if index.folders.get_view(sub) is .Some(prev) && prev.inode != st.inode {
-                forget_folder(mut index, sub)?
-            }
-            if index.rebuilding || !index.folders.contains(sub) {
+            if refresh_child(mut index, sub, st.inode)? {
                 let child = dir.open_dir_at_nofollow(entry.name) catch { std.os.Errno { .. } => {
                     next.skipped += 1
                     continue
@@ -94,12 +128,7 @@ priv fn measure_folder(mut index: DiskIndex, dir: std.os.DirFd, path: str, inode
             next.children.push(entry.name.clone())
         }
     }
-    let old = index.folders.remove(path) ?? DirectorySize { inode: 0 }
-    for name in old.children {
-        if !present.contains(name) { forget_folder(mut index, std.path.join(path, name))? }
-    }
-    account_folder(mut index, path, old, next)?
-    index.folders.insert(path.clone(), next)
+    store_folder(mut index, path, move next, present)?
 }
 
 // Follow only already indexed directory components, relative to the pinned
@@ -110,9 +139,12 @@ priv fn revisit(mut index: DiskIndex, dir: std.os.DirFd, path: str, inode: u64,
         let name = parts[depth]
         let sub = std.path.join(path, name)
         if !name.is_empty() && name != "." && name != ".." && index.folders.contains(sub) {
-            let child = dir.open_dir_at_nofollow(name) catch { _ =>
+            let child = dir.open_dir_at_nofollow(name) catch { _ => {
+                // An indexed child may still stat successfully after access
+                // is revoked. Do not reuse its stale totals on the parent walk.
+                forget_folder(mut index, sub)?
                 return measure_folder(mut index, dir, path, inode)?
-            }
+            } }
             defer std.os.DirFd.close_quiet(move child)
             let raw = child.borrow().fstat() catch { e => fail std.sys.io_of(e.code, sub) }
             let st = std.sys.stat_meta(raw)

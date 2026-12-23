@@ -1,7 +1,7 @@
 namespace drift
 
 priv fn notification_due(enabled: bool, amount: i64, last: i64, now: i64) -> bool
-    ensures { send => !send || (enabled && amount >= LARGE && now >= last) } {
+    ensures { send => !send || (enabled && amount >= LARGE && last >= 0 && now >= last && now - last >= 4 * PERIOD_NS) } {
     enabled && amount >= LARGE && last >= 0 && now >= last && now - last >= 4 * PERIOD_NS
 }
 

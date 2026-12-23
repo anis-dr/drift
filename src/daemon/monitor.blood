@@ -29,8 +29,20 @@ priv fn collect_events(ctx: std.sys.DarwinWatchCtx, root: str, state: str, proce
     if std.sys.pal_watch_darwin_take_overrun(ctx) != 0 { batch.dropped = true }
 }
 
-priv fn notify_growth(net: i64) -> bool needs { std.sys.Process } {
-    let script = "display notification \"Measured ${readable(net, true)} unmuted logical growth. Run drift alerts --daemon for details.\" with title \"Drift\""
+// Only aggregate measurements enter the notification. In particular,
+// never include paths or interpolate filesystem text into AppleScript.
+priv fn growth_notice(window: Contributors, reconciled: bool) -> str {
+    let largest: i64 = 0
+    window.causes.for_each { _, amount => largest = std.num.max(largest, amount) }
+    let when = if reconciled { "since an event gap" } else { "in this 15-minute window" }
+    let message = "${readable(window.unmuted, true)} unmuted logical growth $when."
+    if largest > 0 && !window.causes_truncated { message.push(" Largest folder gain ${readable(largest, true)}.") }
+    message.push(" Review drift alerts --daemon --root DIR.")
+    message
+}
+
+priv fn notify_growth(window: Contributors, reconciled: bool) -> bool needs { std.sys.Process } {
+    let script = "display notification \"${growth_notice(window, reconciled)}\" with title \"Drift\""
     let result = tool_output("/usr/bin/osascript", ["-e", script], ["PATH=/usr/bin:/bin"], "/") catch { std.sys.IoError { .. } => return false }
     result.status == .Code(0)
 }
@@ -68,7 +80,8 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
     let log = root_timeline(job.dir, root, false)?
     let meta = std.sys.Fs.lstat(root)?
     if !(meta.kind is .Dir) || contains_state(state, root)? { fail std.sys.io(.Invalid, root) }
-    if std.sys.Env.var("DRIFT_ROOT_INODE") != .Some("${meta.inode}") ||
+    if std.sys.Env.var("DRIFT_ROOT_DEVICE") != .Some("${meta.dev}") ||
+       std.sys.Env.var("DRIFT_ROOT_INODE") != .Some("${meta.inode}") ||
        std.sys.pal_watch_darwin_canonical(root) != .Some(root.clone()) {
         fail std.sys.io(.Invalid, "Monitored directory changed · stop and start to select it again")
     }
@@ -88,7 +101,6 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
     let exclude = std.sys.Fs.stat(state)?.file_id()
     let index = DiskIndex { device: meta.dev, exclude }
     measure_folder(mut index, dir, "", meta.inode)?
-    index.baseline = false
     let window = Contributors { notifications: h.notifications }
     let at = std.sys.Clock.wall()
     let start = std.time.format_rfc3339(at)
@@ -110,7 +122,7 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
             h.phase = lifecycle(h.phase, .Sample, h.skipped > 0 || h.shared > 0)
             // Publish readiness only after the baseline and first capacity
             // sample have settled, including any sampling error.
-            checkpoint(job.dir, mut h)?
+            checkpoint(job.health, mut h)?
         }
         let _ = std.sys.pal_watch_darwin_wait(handles, 120000)?
         if !std.sys.Fs.exists(job.plist)? { return }
@@ -119,26 +131,26 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
         let beat = std.time.parse_rfc3339(h.heartbeat) ?? std.time.Timestamp { ns: 0 }
         if batch.folders.len() == 0 && !batch.dropped && std.sys.Clock.wall().ns - beat.ns < 120000000000 { continue }
         if std.sys.Fs.lstat(root)?.file_id() != meta.file_id() { fail std.sys.io(.Invalid, "Root identity changed") }
-        if batch.folders.len() == 0 && !batch.dropped { checkpoint(job.dir, mut h)?; continue }
+        if batch.folders.len() == 0 && !batch.dropped { checkpoint(job.health, mut h)?; continue }
         std.sys.Clock.sleep(std.time.Duration { ns: 1500000000 })
         collect_events(ctx, root, state, h.processes, mut batch)?
         let before = index.bytes
         let send = false
         let save = false
-        if batch.dropped {
+        begin_refresh(mut index, batch.dropped)
+        if index.rebuilding {
             h.phase = lifecycle(h.phase, .Drop, false)
             h.error = "FSEvents lost coverage · full reconciliation required"
             h.rescans += 1
-            checkpoint(job.dir, mut h)?
-            index.rebuilding = true
+            checkpoint(job.health, mut h)?
             measure_folder(mut index, dir, "", meta.inode)?
-            if index.skipped > 0 || index.shared > 0 { index.uncertain = true }
             h.error = "FSEvents lost coverage · full reconciliation completed"
         } else {
             for path in batch.folders.items_view() {
                 revisit(mut index, dir, "", meta.inode, path.split("/"), 0)?
             }
         }
+        finish_refresh(mut index)
         if index.changes.len() > 0 || index.uncertain || index.rebuilding {
             // Apply the current rules only to new changes in this window.
             window.muted = preferences()?.muted
@@ -149,30 +161,27 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
             }
             save = true
         }
-        index.changes = Map.new()
-        index.uncertain = false
-        index.rebuilding = false
         h.batches += 1
         h.last_activity = std.time.format_rfc3339(std.sys.Clock.wall())
         coverage(mut h, index, h.last_activity.clone())
         h.phase = lifecycle(h.phase, .Measured, h.skipped > 0 || h.shared > 0)
         if save { save_timeline(job.dir, root, mut log)? }
-        if send && !notify_growth(window.unmuted) { h.error = "Could not request a macOS notification" }
-        checkpoint(job.dir, mut h)?
+        if send && !notify_growth(window, index.rebuilding) { h.error = "Could not request a macOS notification" }
+        checkpoint(job.health, mut h)?
     }
 }
 
-priv fn monitor(job: Agent, root: str, state: str, notify: bool, processes: bool) -> u8
+priv fn monitor(job: Agent, state: str, notify: bool, processes: bool) -> u8
     needs { VolumeInfo, Darwin, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Env } fails { std.sys.IoError } {
     if !(std.sys.Fs.lstat(job.dir)?.kind is .Dir) || !std.sys.Fs.exists(job.plist)? {
         fail std.sys.io(.Invalid, "Missing monitor configuration")
     }
-    let h = MonitorHealth { root: root.clone(), phase: lifecycle("disabled", .Start, false), pid: std.os.current_pid(), notifications: notify, processes }
-    checkpoint(job.dir, mut h)?
+    let h = MonitorHealth { root: job.root.clone(), phase: lifecycle("disabled", .Start, false), pid: std.os.current_pid(), notifications: notify, processes }
+    checkpoint(job.health, mut h)?
     monitor_loop(job, state, mut h) catch { e => {
         h.phase = lifecycle(h.phase, .Error, false)
         h.error = "${visible(e.path)} · ${std.text.show(e.kind)}"
-        checkpoint(job.dir, mut h)?
+        checkpoint(job.health, mut h)?
         return 1
     } }
     0

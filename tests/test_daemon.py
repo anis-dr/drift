@@ -76,6 +76,120 @@ class Monitor(unittest.TestCase):
         self.assertFalse(self.agents.exists())
         self.assertFalse(self.state.exists())
 
+    def ready_roots(self, roots, check=lambda health: True, timeout=15):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            rows = json.loads(self.cli("monitor", "status", "--json"))
+            by_root = {Path(row["health"]["root"]): row["health"] for row in rows
+                       if row["running"] and row["health"]["phase"] in ("monitoring", "partial")}
+            if set(by_root) == set(roots) and check(by_root):
+                return by_root
+            time.sleep(0.15)
+        self.fail(rows)
+
+    def test_home_monitor_cancel_and_status(self):
+        self.cli("settings", "--add", self.root)
+        view = Terminal(self, self.env, BINARY)
+        view()
+        view(b"Gk\r", until="configure monitoring")
+        view(b"\r", until="Measure growth")
+        view(b"j\r", until="Locations to monitor")
+        view(b"\r", until="Enable monitoring")
+        view(b"\r", until="configure monitoring")
+        self.assertFalse(self.agents.exists())
+        view(b"q", until="Explore")
+        view(b"q")
+        self.assertFalse(self.status()["enabled"])
+
+    def test_multiple_settings_roots_growth_restart_and_stop(self):
+        other = self.home / "music & <video>"
+        other.mkdir()
+        roots = [self.root, other]
+        for path in roots:
+            self.cli("settings", "--add", path)
+        self.cli("monitor", "start")
+        first = self.ready_roots(roots)
+        self.assertNotEqual(first[self.root]["pid"], first[other]["pid"])
+        self.assertFalse(any(h["notifications"] for h in first.values()))
+        for path in roots:
+            self.assertIn(str(path), self.cli("monitor", "status"))
+        with (other / "album").open("wb") as fp:
+            fp.truncate(125 * MIB)
+        self.ready_roots(roots, lambda h: h[other]["logical_bytes"] == 125 * MIB)
+        self.assertEqual(json.loads(self.cli("alerts", "--daemon", "--root", self.root, "--json")), [])
+        jobs = [plistlib.loads(file.read_bytes()) for file in self.agents.glob("*.plist")]
+        self.assertEqual(len(jobs), 2)
+        job, = [j for j in jobs if j["EnvironmentVariables"]["DRIFT_ROOT"] == str(other)]
+        self.assertEqual(job["EnvironmentVariables"]["HOME"], str(self.home))
+        target = f'gui/{os.getuid()}/{job["Label"]}'
+        subprocess.run(["launchctl", "kill", "SIGTERM", target], check=True, timeout=15)
+        live = self.ready_roots(roots, lambda h: h[other]["pid"] != first[other]["pid"], timeout=45)
+        self.assertEqual(live[self.root]["pid"], first[self.root]["pid"])
+        self.stop()
+        alert, = json.loads(self.cli("alerts", "--daemon", "--root", other, "--json"))
+        self.assertEqual(alert["logical_delta_bytes"], 125 * MIB)
+        self.assertIn("gap", self.cli("history", "--daemon", "--root", other))
+
+    def test_start_preflights_every_root_and_keeps_existing_jobs(self):
+        other = self.home / "second"
+        other.mkdir()
+        for path in (self.root, other):
+            self.cli("settings", "--add", path)
+        monitor = self.state / "monitor"
+        monitor.mkdir(mode=0o700, parents=True, exist_ok=True)
+        bad = timeline_file(monitor, other)
+        bad.write_text("{")
+        self.cli("monitor", "start", status=1)
+        self.assertFalse(list(self.agents.glob("*.plist")))
+        bad.unlink()
+        self.cli("monitor", "start", "--root", self.root)
+        first = self.ready()
+        nested = self.root / "nested"
+        nested.mkdir()
+        self.cli("monitor", "start", "--root", nested, status=1)
+        self.cli("monitor", "start", "--root", self.home, status=1)
+        self.cli("monitor", "start", "--root", other)
+        self.ready_roots([self.root, other])
+        self.assertEqual(json.loads(self.cli("history", "--daemon", "--json"))[-1]["root"], str(other))
+        self.cli("monitor", "stop", "--root", other)
+        self.assertEqual(self.ready()["pid"], first["pid"])
+        self.assertEqual(json.loads(self.cli("history", "--daemon", "--json"))[-1]["root"], str(self.root))
+        self.assertFalse(json.loads(self.cli("monitor", "status", "--root", other, "--json"))["enabled"])
+        self.stop()
+
+    def test_concurrent_overlapping_starts_and_offline_stop(self):
+        nested = self.root / "project"
+        nested.mkdir()
+        commands = [[BINARY, "monitor", "start", "--root", path] for path in (self.root, nested)]
+        with subprocess.Popen(commands[0], env=self.env, cwd=self.home, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as first:
+            second = subprocess.run(commands[1], env=self.env, cwd=self.home, capture_output=True, timeout=15)
+            first.communicate(timeout=15)
+        self.assertEqual(sorted([first.returncode, second.returncode]), [0, 1])
+        measured = self.ready()
+        self.assertEqual(len(list(self.agents.glob("*.plist"))), 1)
+        (self.root / "project").rename(self.home / "detached")
+        self.root.rename(self.home / "moved")
+        self.root = self.home / "moved"  # Keep the subprocess working directory valid.
+        self.assertEqual(self.status()["health"]["root"], measured["root"])
+        self.stop()
+
+    @unittest.skipIf(os.getuid() == 0, "root bypasses permissions")
+    def test_revoked_subtree_is_no_longer_counted(self):
+        private = self.root / "private"
+        private.mkdir()
+        self.addCleanup(private.chmod, 0o700)
+        (private / "file").write_bytes(b"previously accessible")
+        self.cli("daemon", "start", "--root", self.root)
+        self.assertGreater(self.ready()["logical_bytes"], 0)
+        private.chmod(0)
+        self.ready(lambda h: h["logical_bytes"] == 0 and h["skipped"] > 0)
+        private.chmod(0o700)
+        self.ready(lambda h: h["logical_bytes"] > 0 and h["skipped"] == 0)
+        self.stop()
+        self.assertTrue(all(row["logical_delta_bytes"] is None
+                            for row in json.loads(self.cli("history", "--daemon", "--json"))))
+
     def test_invalid_monitor_journal_does_not_hide_manual_scans(self):
         self.cli("discover", "--json")
         baseline = self.cli("history")

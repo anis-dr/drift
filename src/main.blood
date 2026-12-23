@@ -78,16 +78,20 @@ priv fn run(options: Invocation) -> u8
         return cleanup_guide(selected, state, default_root && preferences()?.locations.is_empty(), false)?
     }
     if command is .Daemon { operation } {
-        let job = agent(state)?
-        if operation is .Start { notify, processes } {
-            if std.sys.Env.var("DRIFT_LAUNCH_AGENT") == .Some(job.label.clone()) {
-                return monitor(job, root_arg, state, notify, processes)?
+        if operation is .Start {
+            if std.sys.Env.var("DRIFT_LAUNCH_AGENT").is_some() {
+                return daemon_jobs([root_arg.clone()], state, operation)?
             }
-            if !(std.sys.Fs.lstat(root_arg)?.kind is .Dir) { fail std.sys.io(.Invalid, root_arg) }
-            let .Some(path) = std.sys.pal_watch_darwin_canonical(root_arg) else { fail std.sys.io(.Invalid, root_arg) }
-            return manage(job, operation, path, state)?
+            let paths: Vec<str> = []
+            for root in active_roots(root_arg, default_root)? {
+                if !(std.sys.Fs.lstat(root)?.kind is .Dir) { fail std.sys.io(.Invalid, root) }
+                paths.push(location(root)?.path.clone())
+            }
+            return daemon_jobs(paths, state, operation)?
         }
-        return manage(job, operation, "", state)?
+        let filter: Vec<str> = []
+        if options.root.is_some() { filter.push(std.sys.pal_watch_darwin_canonical(root_arg) ?? std.sys.Fs.resolve(root_arg)?) }
+        return daemon_jobs(filter, state, operation)?
     }
     if command is .Discover { discovery, output } {
         let roots = active_roots(root_arg, default_root)?

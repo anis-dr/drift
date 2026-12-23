@@ -27,24 +27,30 @@ priv fn load_periods(file: str) -> Timeline needs { std.sys.Fs } fails { std.sys
     log
 }
 
-priv fn read_health(dir: str) -> MonitorHealth needs { std.sys.Fs } fails { std.sys.IoError } {
-    let file = "$dir/status.json"
+priv fn read_health(file: str) -> MonitorHealth needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(file)? { return MonitorHealth {} }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 65536)?
     std.json.decode<MonitorHealth>(bytes.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
 }
 
-priv fn checkpoint(dir: str, mut health: MonitorHealth) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn checkpoint(file: str, mut health: MonitorHealth) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     health.heartbeat = std.time.format_rfc3339(std.sys.Clock.wall())
-    std.sys.write_text("$dir/status.json", std.json.encode(health))?
+    std.sys.Fs.write_durable(file, std.json.encode(health), .Stable)?
 }
 
 priv fn timeline_file(dir: str, root: str) -> str {
     "$dir/history-${std.hash.fnv1a(root)}.json"
 }
 
+priv fn default_monitor_root(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = "$dir/default-root"
+    if !std.sys.Fs.exists(file)? { return "" }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(file, 65536)?
+    data.to_str() catch { _ => fail std.sys.io(.Invalid, file) }
+}
+
 priv fn root_timeline(dir: str, root: str, latest: bool) -> Timeline needs { std.sys.Fs } fails { std.sys.IoError } {
-    let selected = if latest { read_health(dir)?.root } else { root.clone() }
+    let selected = if latest { default_monitor_root(dir)? } else { root.clone() }
     let file = timeline_file(dir, selected)
     let log = load_periods(file)?
     for row in log.periods { if row.root != selected { fail std.sys.io(.Invalid, file) } }

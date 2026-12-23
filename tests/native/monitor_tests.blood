@@ -1,0 +1,30 @@
+namespace drift
+
+test "monitor cooldown survives journal reload without muting a different root" {
+    let log = Timeline {}
+    let window = Contributors { notifications: true }
+    let index = DiskIndex { device: 1, exclude: .None }
+    let now = std.time.Timestamp { ns: 10 * PERIOD_NS }
+    index.changes.insert("private", LARGE)
+    assert record_growth(mut log, mut window, "/first", "start", now, index, LARGE)
+    let message = growth_notice(window, false)
+    assert message.contains("+100 MiB") && message.contains("15-minute") && !message.contains("private")
+    let reloaded = std.json.decode<Timeline>(std.json.encode(log))?
+    let second = Timeline {}
+    let later = std.time.Timestamp { ns: now.ns + PERIOD_NS }
+    assert !record_growth(mut reloaded, mut window, "/first", "restart", later, index, LARGE)
+    assert record_growth(mut second, mut window, "/second", "start", later, index, LARGE)
+    assert second.notified_ns == later.ns && reloaded.notified_ns == now.ns
+    assert !notification_due(true, LARGE, later.ns, now.ns)
+    assert !notification_due(false, LARGE, now.ns, now.ns + 4 * PERIOD_NS)
+    assert notification_due(true, LARGE, now.ns, now.ns + 4 * PERIOD_NS)
+    assert growth_notice(window, true).contains("event gap")
+}
+
+test "monitor rejects overflow without publishing an invalid total" {
+    let index = DiskIndex { device: 1, exclude: .None, bytes: std.i64.MAX }
+    let old = DirectorySize { inode: 1 }
+    let next = DirectorySize { inode: 1, bytes: 1 }
+    let result = try account_folder(mut index, "", old, next)
+    assert result.is_err() && index.bytes == std.i64.MAX && index.changes.len() == 0
+}
