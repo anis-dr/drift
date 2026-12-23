@@ -65,7 +65,7 @@ priv fn tabs_for(inv: Inventory) -> Vec<str> {
 }
 
 priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec<u64>, panel: Panel,
-                     width: u64, height: u64, color: bool) -> u64 needs { std.sys.Env } {
+                     width: u64, height: u64, color: bool, background: Vec<str>) -> u64 needs { std.sys.Env } {
     begin_page(mut out)
     if width < 36 || height < 12 {
         put(mut out, "Enlarge terminal · q quit")
@@ -115,6 +115,8 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec
                 lines.push("Scan history · UTC")
                 lines.push("")
                 for line in history_lines(inv) { wrapped(mut lines, line, width) }
+            } else if title == "Background" {
+                for line in background { wrapped(mut lines, line, width) }
             } else if title == "Docker" {
                 lines.push("Docker · separate totals")
                 for line in inv.docker { wrapped(mut lines, visible(line), width) }
@@ -183,17 +185,18 @@ priv fn flagged(inv: Inventory) -> Vec<u64> {
     indices
 }
 
-priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, mut host: terminal.Host, mut out: Page)
+priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, background: Vec<str>, mut host: terminal.Host, mut out: Page)
     needs { terminal.HostSys, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let inv = analyze(journal, since)
     let indices = flagged(inv)
     let tabs = tabs_for(inv)
+    if !background.is_empty() { tabs.push("Background") }
     let panel = Panel { tab: if alerts { 1 } else { 0 } }
     loop {
         let width = std.num.min(150, out.screen.cols.to_u64())
         let height = out.screen.rows.to_u64()
         let color = out.color
-        let max_scroll = storage_page(mut out, inv, tabs, indices, panel, width, height, color)
+        let max_scroll = storage_page(mut out, inv, tabs, indices, panel, width, height, color, background)
         present(mut host, mut out)?
         for key in keys(mut host, mut out, 0) {
             if key == 'q' { return }
@@ -236,7 +239,8 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, mut
     }
 }
 
-priv fn browse_storage(journal: Journal, since: u64, alerts: bool, state: str)
+priv fn browse_storage(journal: Journal, since: u64, alerts: bool, state: str, periods: Vec<GrowthPeriod>)
     needs { terminal.HostSys, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
-    with_terminal() { mut host, mut out => storage_loop(journal, since, alerts, state, mut host, mut out)? }?
+    let background = if periods.is_empty() { [] } else { growth_lines(periods, true) }
+    with_terminal() { mut host, mut out => storage_loop(journal, since, alerts, state, background, mut host, mut out)? }?
 }

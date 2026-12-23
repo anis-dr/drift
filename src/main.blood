@@ -8,7 +8,8 @@ priv fn run(options: Invocation) -> u8
     let root_arg = options.root.clone() ?? ""
     if command is .Usage { path: .Some(dir), .. } { root_arg = dir.clone() }
     if root_arg.is_empty() { root_arg = std.sys.Env.var("DRIFT_ROOT") ?? "" }
-    if root_arg.is_empty() {
+    let default_root = root_arg.is_empty()
+    if default_root {
         let .Some(home) = std.sys.home_dir() else {
             std.sys.Stdio.eprintln("Set --root or DRIFT_ROOT")
             return 1
@@ -29,8 +30,20 @@ priv fn run(options: Invocation) -> u8
     while root_arg.len() > 1 && root_arg.ends_with("/") {
         root_arg = root_arg[0..root_arg.len() - 1].clone()
     }
-    let root = std.sys.Fs.resolve(root_arg)?
     let state = std.sys.Fs.resolve(state_arg)?
+    if command is .Daemon { operation } {
+        let job = agent(state)?
+        if operation is .Start { notify } {
+            if std.sys.Env.var("DRIFT_LAUNCH_AGENT") == .Some(job.label.clone()) {
+                return monitor(job, root_arg, state, notify)?
+            }
+            if !(std.sys.Fs.lstat(root_arg)?.kind is .Dir) { fail std.sys.io(.Invalid, root_arg) }
+            let .Some(path) = std.sys.pal_watch_darwin_canonical(root_arg) else { fail std.sys.io(.Invalid, root_arg) }
+            return manage(job, operation, path, state)?
+        }
+        return manage(job, operation, "", state)?
+    }
+    let root = std.sys.Fs.resolve(root_arg)?
     if command is .Scan | .Discover | .Clean | .Watch {
         if !(std.sys.Fs.lstat(root_arg)?.kind is .Dir) {
             std.sys.Stdio.eprintln("Choose a directory as the scan root, without a trailing symlink")
@@ -38,7 +51,7 @@ priv fn run(options: Invocation) -> u8
         }
     }
     if command is .Watch { sampling, output } { return watch(root, state, sampling, output.json)? }
-    if !worktrees { return storage(command, root, state)? }
+    if !worktrees { return storage(command, root, state, default_root)? }
     let file = std.path.join(state, "${std.hash.fnv1a(root)}.json")
     if command is .Scan {
         if contains_state(root, state)? {

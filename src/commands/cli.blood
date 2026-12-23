@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(cli.Command)
-@cli.Command(name: "drift", version: "drift 1.0.0",
+@cli.Command(name: "drift", version: "drift 1.1.0",
     about: "Run drift to browse disk usage in your home directory. No baseline required.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nWorktrees, scan and diff use ~/.t3/worktrees. Other commands start at home.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
@@ -32,14 +32,35 @@ priv enum Action {
     Discover { discovery: Discovery, output: Output },
     @cli.Command(help: "Browse findings and compare earlier scans")
     Storage { comparison: Comparison, output: Output },
-    @cli.Command(help: "Show flagged items and prevention advice")
-    Alerts { comparison: Comparison, output: Output },
-    @cli.Command(help: "List up to 12 inventories and compare their totals")
-    History { comparison: Comparison, output: Output },
+    @cli.Command(help: "Manage optional background monitoring at login")
+    Daemon { operation: DaemonAction },
+    @cli.Command(help: "Review anomalies from discovery or background monitoring")
+    Alerts { comparison: Comparison, source: BackgroundSource, output: Output },
+    @cli.Command(help: "Review scan history or background growth windows")
+    History { comparison: Comparison, source: BackgroundSource, output: Output },
     @cli.Command(help: "Sample home in the foreground. Ctrl-C stops early.\nLimit of 250,000 files. Try drift watch --root . to narrow the scan.\nJSON emits one object per interval. Writers require --processes.")
     Watch { sampling: Sampling, output: Output },
     @cli.Command(help: "Preview one directory. Applying requires typed terminal confirmation.")
     Clean { request: Cleanup },
+}
+
+@derive(cli.Command, Copy)
+priv enum DaemonAction {
+    @cli.Command(help: "Start monitoring home or --root DIR now and at login")
+    Start {
+        @cli.Command(help: "Request macOS notifications for large growth (off by default)")
+        notify: bool,
+    },
+    @cli.Command(help: "Stop monitoring and disable login startup, keeping history")
+    Stop,
+    @cli.Command(help: "Show launchd health, coverage, activity and errors")
+    Status { output: Output },
+}
+
+@derive(cli.Command, Copy)
+priv struct BackgroundSource {
+    @cli.Command(help: "Read the background monitor journal, including after stop")
+    daemon: bool
 }
 
 @derive(cli.Command)
@@ -158,6 +179,11 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
         },
         .Storage { comparison, .. } | .Alerts { comparison, .. } | .History { comparison, .. } => {
             if comparison.since == .Some(0) { fail cli.invalid(m, cmd, "since", "0", "a positive scan count", "") }
+            let background = match invocation.action {
+                .Alerts { source, .. } | .History { source, .. } => source.daemon,
+                _ => false,
+            }
+            if background && comparison.since.is_some() { fail cli.refuse("error: --since compares manual scans only") }
         },
         _ => (),
     }

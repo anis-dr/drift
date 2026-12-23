@@ -18,3 +18,9 @@ int drift_name(int pid, unsigned char *out, size_t capacity) {
     int bytes = proc_name(pid, out, (uint32_t)capacity);
     return bytes > 0 && (size_t)bytes < capacity ? bytes : 0;
 }
+
+int drift_executable(int pid, unsigned char *out, size_t capacity) {
+    if (pid <= 0 || capacity > UINT32_MAX) return 0;
+    int bytes = proc_pidpath(pid, out, (uint32_t)capacity);
+    return bytes > 0 && (size_t)bytes < capacity ? bytes : 0;
+}

@@ -1,0 +1,143 @@
+namespace drift
+
+priv struct EventBatch {
+    folders: Set<str> = Set.new()
+    dropped: bool = false
+}
+
+priv fn collect_events(ctx: std.sys.DarwinWatchCtx, root: str, state: str, mut batch: EventBatch)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    let prefix = if root == "/" { "/" } else { "$root/" }
+    for _ in 0..std.sys.PAL_WATCH_DARWIN_RING_SLOTS {
+        let .Some(event) = std.sys.pal_watch_darwin_next(ctx, mut buf) else { break }
+        if (event.flags & std.sys.PAL_WATCH_DARWIN_ROOT_CHANGED) != 0 {
+            fail std.sys.io(.Invalid, "Monitored root moved or replaced")
+        }
+        if (event.flags & std.sys.PAL_WATCH_DARWIN_LOST) != 0 { batch.dropped = true; continue }
+        let path = buf.to_str() catch { std.Malformed { .. } => { batch.dropped = true; continue } }
+        if !path.starts_with(prefix) || path == state || path.starts_with("$state/") { continue }
+        let rel = path[prefix.len()..path.len()]
+        if "/$rel/".contains("/.Trash/") || "/$rel/".contains("/.Trashes/") { continue }
+        let parent = if (try rel.rsplit_once("/")) is .Ok(parts) { parts.before.clone() } else { "" }
+        let _ = batch.folders.insert(parent)
+        if (event.flags & std.sys.PAL_WATCH_DARWIN_ITEM_IS_DIR) != 0 {
+            let _ = batch.folders.insert(rel.clone())
+        }
+    }
+    if std.sys.pal_watch_darwin_take_overrun(ctx) != 0 { batch.dropped = true }
+}
+
+priv fn notify_growth(net: i64) -> bool needs { std.sys.Process } {
+    let script = "display notification \"Measured ${readable(net, true)} logical growth. Run drift alerts --daemon for details.\" with title \"Drift\""
+    let result = tool_output("/usr/bin/osascript", ["-e", script], ["PATH=/usr/bin:/bin"], "/") catch { std.sys.IoError { .. } => return false }
+    result.status == .Code(0)
+}
+
+priv fn coverage(mut h: MonitorHealth, index: DiskIndex, time: str) {
+    h.directories = index.folders.len()
+    h.skipped = index.skipped
+    h.shared = index.shared
+    h.logical_bytes = index.bytes
+    h.last_measurement = time.clone()
+    h.phase = if index.skipped > 0 || index.shared > 0 { "partial" } else { "monitoring" }
+}
+
+priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Env } fails { std.sys.IoError } {
+    let root = h.root.clone()
+    let log = read_timeline(job.dir)?
+    let meta = std.sys.Fs.lstat(root)?
+    if !(meta.kind is .Dir) || contains_state(state, root)? { fail std.sys.io(.Invalid, root) }
+    if std.sys.Env.var("DRIFT_ROOT_INODE") != .Some("${meta.inode}") ||
+       std.sys.pal_watch_darwin_canonical(root) != .Some(root.clone()) {
+        fail std.sys.io(.Invalid, "Monitored directory changed · stop and start to select it again")
+    }
+    let dir = std.os.DirFd.open_dir_nofollow(root) catch { e => fail std.sys.io_of(e.code, root) }
+    defer std.os.DirFd.close_quiet(move dir)
+    // Attach before indexing. The stream queues changes during the initial walk.
+    let handles = std.sys.pal_watch_darwin_open()?
+    defer std.sys.pal_watch_darwin_close(move handles)
+    let .Some(ctx) = std.sys.pal_watch_darwin_stream_open(handles, root) else { fail std.sys.io(.Invalid, "FSEvents") }
+    defer {
+        std.sys.pal_watch_darwin_stream_stop(handles, ctx)
+        std.sys.pal_watch_darwin_queue_barrier(handles)
+        std.sys.pal_watch_darwin_ctx_free(move ctx)
+    }
+    let pinned = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }
+    if std.sys.stat_meta(pinned).file_id() != meta.file_id() { fail std.sys.io(.Invalid, "Root identity changed") }
+    let exclude = std.sys.Fs.stat(state)?.file_id()
+    let index = DiskIndex { device: meta.dev, exclude }
+    measure_folder(mut index, dir, "", meta.inode)?
+    index.baseline = false
+    let window = Contributors {}
+    let at = std.sys.Clock.wall()
+    let start = std.time.format_rfc3339(at)
+    let prior = log.periods.len()
+    let from = if prior > 0 && log.periods[prior - 1].root == root { log.periods[prior - 1].to.clone() } else { start.clone() }
+    gap_period(mut log, root, from, at, if prior == 0 { "Initial baseline" } else { "New baseline · gap since previous session" }, index)
+    std.sys.write_text("${job.dir}/history.json", std.json.encode(log))?
+    coverage(mut h, index, start)
+    checkpoint(job.dir, mut h)?
+    loop {
+        let _ = std.sys.pal_watch_darwin_wait(handles, 120000)?
+        if !std.sys.Fs.exists(job.plist)? { return }
+        let batch = EventBatch {}
+        collect_events(ctx, root, state, mut batch)?
+        let beat = std.time.parse_rfc3339(h.heartbeat) ?? std.time.Timestamp { ns: 0 }
+        if batch.folders.len() == 0 && !batch.dropped && std.sys.Clock.wall().ns - beat.ns < 120000000000 { continue }
+        if std.sys.Fs.lstat(root)?.file_id() != meta.file_id() { fail std.sys.io(.Invalid, "Root identity changed") }
+        if batch.folders.len() == 0 && !batch.dropped { checkpoint(job.dir, mut h)?; continue }
+        std.sys.Clock.sleep(std.time.Duration { ns: 1500000000 })
+        collect_events(ctx, root, state, mut batch)?
+        let before = index.bytes
+        let send = false
+        let save = false
+        if batch.dropped {
+            h.phase = "rebuilding"
+            h.error = "FSEvents lost coverage · full reconciliation required"
+            h.rescans += 1
+            checkpoint(job.dir, mut h)?
+            index.rebuilding = true
+            measure_folder(mut index, dir, "", meta.inode)?
+            if index.skipped > 0 || index.shared > 0 { index.uncertain = true }
+            h.error = "FSEvents lost coverage · full reconciliation completed"
+        } else {
+            for path in batch.folders.items_view() {
+                revisit(mut index, dir, "", meta.inode, path.split("/"), 0)?
+            }
+        }
+        if index.changes.len() > 0 || index.uncertain || index.rebuilding {
+            send = record_growth(mut log, mut window, root, h.last_measurement, std.sys.Clock.wall(), index, index.bytes - before)
+            save = true
+        }
+        index.changes = Map.new()
+        index.uncertain = false
+        index.rebuilding = false
+        h.batches += 1
+        h.last_activity = std.time.format_rfc3339(std.sys.Clock.wall())
+        coverage(mut h, index, h.last_activity.clone())
+        if send && h.notifications {
+            log.notified_ns = std.sys.Clock.wall().ns
+            if !notify_growth(log.periods[log.periods.len() - 1].logical_delta_bytes ?? 0) { h.error = "Could not request a macOS notification" }
+        }
+        if save { std.sys.write_text("${job.dir}/history.json", std.json.encode(log))? }
+        checkpoint(job.dir, mut h)?
+    }
+}
+
+priv fn monitor(job: Agent, root: str, state: str, notify: bool) -> u8
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Env } fails { std.sys.IoError } {
+    if !(std.sys.Fs.lstat(job.dir)?.kind is .Dir) || !std.sys.Fs.exists(job.plist)? {
+        fail std.sys.io(.Invalid, "Missing monitor configuration")
+    }
+    let h = MonitorHealth { root: root.clone(), phase: "indexing", pid: std.os.current_pid(), notifications: notify }
+    checkpoint(job.dir, mut h)?
+    monitor_loop(job, state, mut h) catch { e => {
+        h.phase = "error"
+        h.error = "${visible(e.path)} · ${std.text.show(e.kind)}"
+        checkpoint(job.dir, mut h)?
+        return 1
+    } }
+    0
+}

@@ -1,0 +1,57 @@
+namespace drift
+
+test "bounded windows retain the newest periods and do not span coverage gaps" {
+    let log = Timeline {}
+    let window = Contributors {}
+    let index = DiskIndex { device: 1, exclude: .None }
+    index.changes.insert("project/node_modules/pkg", LARGE)
+    for i in 0..RETAINED_PERIODS + 5 {
+        let now = std.time.Timestamp { ns: (i.to_i64() + 1) * PERIOD_NS }
+        let _ = record_growth(mut log, mut window, "/sample", "start", now, index, LARGE)
+    }
+    assert log.periods.len() == RETAINED_PERIODS
+    assert log.periods[0].to == std.time.format_rfc3339(std.time.Timestamp { ns: 6 * PERIOD_NS })
+    assert log.periods[0].folders[0].path == "project/node_modules"
+    index.uncertain = true
+    let later = std.time.Timestamp { ns: 200 * PERIOD_NS }
+    assert !record_growth(mut log, mut window, "/sample", "prior", later, index, LARGE)
+    assert log.periods[RETAINED_PERIODS - 1].logical_delta_bytes.is_none()
+    index.uncertain = false
+    index.rebuilding = true
+    let _ = record_growth(mut log, mut window, "/sample", "prior", later, index, LARGE)
+    assert log.periods[RETAINED_PERIODS - 1].reconciled
+    assert log.periods.len() == RETAINED_PERIODS
+}
+
+test "late growth displaces small folders, notifications cool down and a spike survives shrinkage" {
+    let log = Timeline {}
+    let window = Contributors {}
+    let index = DiskIndex { device: 1, exclude: .None }
+    for i in 0..12 { index.changes.insert("small-$i", 1) }
+    let now = std.time.Timestamp { ns: 10 * PERIOD_NS }
+    assert !record_growth(mut log, mut window, "/sample", "start", now, index, 12)
+    index.changes = Map.new()
+    index.changes.insert(".venv/lib", LARGE)
+    assert record_growth(mut log, mut window, "/sample", "second", now, index, LARGE)
+    assert log.periods.len() == 1
+    assert log.periods[0].truncated && log.periods[0].folders.len() == 8
+    assert log.periods[0].folders[0].path == ".venv"
+    log.notified_ns = now.ns
+    assert !record_growth(mut log, mut window, "/sample", "third", now, index, LARGE)
+    index.changes.insert(".venv/lib", -2 * LARGE)
+    assert !record_growth(mut log, mut window, "/sample", "fourth", now, index, -2 * LARGE)
+    assert log.periods[0].logical_delta_bytes == .Some(12)
+    assert log.periods[0].peak_growth_bytes == 2 * LARGE + 12 && log.periods[0].alert
+}
+
+test "detector groups include installations beyond the visible path limit" {
+    let log = Timeline {}
+    let window = Contributors {}
+    let index = DiskIndex { device: 1, exclude: .None }
+    for i in 0..17 { index.changes.insert("web/branch-$i/node_modules/pkg", 10485760) }
+    let now = std.time.Timestamp { ns: 10 * PERIOD_NS }
+    assert record_growth(mut log, mut window, "/sample", "start", now, index, 178257920)
+    let group = log.periods[0].categories[0]
+    assert group.directories == 17 && group.logical_delta_bytes == 178257920
+    assert std.text.join(growth_lines(log.periods, true), " ").contains("Node.js dependencies · +170 MiB across 17 folders")
+}

@@ -1,0 +1,150 @@
+namespace drift
+
+priv const RETAINED_PERIODS: u64 = 192
+priv const PERIOD_NS: i64 = 900000000000
+
+@derive(std.Json)
+priv struct FolderChange {
+    path: str
+    owner: str
+    logical_delta_bytes: i64
+}
+
+@derive(std.Json)
+priv struct CategoryChange {
+    owner: str
+    directories: u64 = 0
+    logical_delta_bytes: i64 = 0
+}
+
+@derive(std.Json)
+priv struct GrowthPeriod {
+    root: str
+    from: str
+    to: str
+    logical_delta_bytes: Option<i64> = .None
+    skipped: u64 = 0
+    shared: u64 = 0
+    evidence: str
+    folders: Vec<FolderChange> = []
+    categories: Vec<CategoryChange> = []
+    truncated: bool = false
+    reconciled: bool = false
+    alert: bool = false
+    peak_growth_bytes: i64 = 0
+}
+
+@derive(std.Json)
+priv struct Timeline {
+    periods: Vec<GrowthPeriod> = []
+    notified_ns: i64 = 0
+}
+
+priv fn growth_folder(path: str) -> str {
+    let part = ""
+    for name in path.split("/") {
+        part = std.path.join(part, name)
+        if directory_rule(part, name, Markers {}, Markers {}, Markers {}) is .Some(info) &&
+           !(info.grouping is .Mixed) { return part }
+    }
+    if path.is_empty() { "." } else { path.clone() }
+}
+
+priv fn folder_owner(path: str) -> str {
+    let name = if (try path.rsplit_once("/")) is .Ok(pair) { pair.after.clone() } else { path.clone() }
+    if directory_rule(path, name, Markers {}, Markers {}, Markers {}) is .Some(info) {
+        return info.owner.clone()
+    }
+    "Direct files"
+}
+
+priv fn retain_period(mut log: Timeline, move entry: GrowthPeriod) {
+    if log.periods.len() >= RETAINED_PERIODS { log.periods = log.periods.slice(1, log.periods.len()) }
+    log.periods.push(entry)
+}
+
+priv fn gap_period(mut log: Timeline, root: str, from: str, at: std.time.Timestamp, reason: str, index: DiskIndex) {
+    retain_period(mut log, GrowthPeriod {
+        root: root.clone(), from: from.clone(), to: std.time.format_rfc3339(at), evidence: reason.clone()
+        skipped: index.skipped, shared: index.shared
+    })
+}
+
+// The net is always calculated over the whole measured set. Only the
+// largest contributors travel with each quarter-hour window.
+priv struct Contributors {
+    totals: Map<str, i64> = Map.new()
+    truncated: bool = false
+}
+
+priv fn record_growth(mut log: Timeline, mut window: Contributors, root: str, from: str, now: std.time.Timestamp,
+                      index: DiskIndex, delta: i64) -> bool {
+    let to = std.time.format_rfc3339(now)
+    if index.uncertain {
+        let reason = if index.rebuilding { "Event gap · partial rescan, comparison unavailable" }
+                     else { "Coverage changed · comparison unavailable" }
+        gap_period(mut log, root, from, now, reason, index)
+        return false
+    }
+    let last = log.periods.len()
+    let start = from.clone()
+    let net = delta
+    let peak: i64 = 0
+    let extend = false
+    if last > 0 && !index.rebuilding {
+        let prior = log.periods[last - 1].clone()
+        let end = std.time.parse_rfc3339(prior.to) ?? std.time.Timestamp { ns: 0 }
+        if prior.root == root && prior.logical_delta_bytes.is_some() && !prior.reconciled &&
+           end.ns <= now.ns && end.ns / PERIOD_NS == now.ns / PERIOD_NS {
+            start = prior.from.clone()
+            net += prior.logical_delta_bytes ?? 0
+            peak = prior.peak_growth_bytes
+            extend = true
+            let _ = log.periods.pop() ?? prior
+        }
+    }
+    if !extend { window = Contributors {} }
+    index.changes.for_each { path, amount =>
+        let folder = growth_folder(path)
+        if window.totals.len() >= 4096 && !window.totals.contains(folder) {
+            window.truncated = true
+            return
+        }
+        let old = window.totals.remove(folder) ?? 0
+        window.totals.insert(folder.clone(), old + amount)
+    }
+    let categories: Map<str, CategoryChange> = Map.new()
+    let rows: Vec<FolderChange> = []
+    window.totals.for_each { path, amount =>
+        if amount == 0 { return }
+        let owner = folder_owner(path)
+        if owner != "Direct files" {
+            let group = categories.remove(owner) ?? CategoryChange { owner: owner.clone() }
+            group.directories += 1
+            group.logical_delta_bytes += amount
+            categories.insert(owner.clone(), group)
+        }
+        rows.push(FolderChange { path: path.clone(), owner, logical_delta_bytes: amount })
+    }
+    rows.sort_by { a, b =>
+        if a.logical_delta_bytes > b.logical_delta_bytes { .Less }
+        else if a.logical_delta_bytes < b.logical_delta_bytes { .Greater }
+        else { std.text.cmp(a.path, b.path) }
+    }
+    let top = rows.slice(0, std.num.min(8, rows.len()))
+    let groups: Vec<CategoryChange> = []
+    categories.for_each { _, group =>
+        if group.directories > 1 { groups.push(group.clone()) }
+    }
+    groups.sort_by { a, b => std.text.cmp(a.owner, b.owner) }
+    peak = std.num.max(peak, net)
+    let alert = peak >= LARGE
+    let evidence = if alert { "At least 100 MiB of measured logical growth" } else { "FSEvents · directory sizes remeasured" }
+    if index.rebuilding { evidence.push(" · event gap, endpoints reconciled by full scan") }
+    retain_period(mut log, GrowthPeriod {
+        root: root.clone(), from: start, to, logical_delta_bytes: .Some(net)
+        folders: top, categories: groups, truncated: window.truncated || rows.len() > 8, peak_growth_bytes: peak, reconciled: index.rebuilding
+        evidence, alert, skipped: index.skipped, shared: index.shared
+    })
+    net >= LARGE && now.ns - log.notified_ns >= 4 * PERIOD_NS
+}

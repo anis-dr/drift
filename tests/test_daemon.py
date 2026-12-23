@@ -1,0 +1,183 @@
+"""Real user-domain LaunchAgents with disposable HOME, state and unique labels."""
+
+import json
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import tempfile
+import time
+import unittest
+
+from terminal_session import Terminal
+from test_cli import BINARY, MIB
+
+
+class Monitor(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir="/private/tmp")
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.root = self.home / "code & data"
+        self.root.mkdir()
+        self.state = self.home / "state"
+        self.env = dict(os.environ, HOME=str(self.home), DRIFT_STATE_DIR=str(self.state),
+                        TERM="xterm", NO_COLOR="1")
+        self.env.pop("DRIFT_ROOT", None)
+        self.env.pop("DRIFT_LAUNCH_AGENT", None)
+        self.agents = self.home / "Library/LaunchAgents"
+        self.addCleanup(self.stop_fixture)
+
+    def stop_fixture(self):
+        for file in self.agents.glob("*.plist"):
+            job = plistlib.loads(file.read_bytes())
+            self.assertEqual(job["EnvironmentVariables"]["HOME"], str(self.home))
+            target = f'gui/{os.getuid()}/{job["Label"]}'
+            subprocess.run(["launchctl", "bootout", target], capture_output=True, timeout=10)
+            self.assertNotEqual(subprocess.run(["launchctl", "print", target], capture_output=True).returncode, 0)
+
+    def cli(self, *args, status=0):
+        result = subprocess.run([BINARY, *args], env=self.env, cwd=self.root, text=True,
+                                capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, status, result)
+        return result.stderr if status else result.stdout
+
+    def status(self):
+        return json.loads(self.cli("daemon", "status", "--json"))
+
+    def ready(self, check=lambda health: True, timeout=15):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            status = self.status()
+            h = status["health"]
+            if status["running"] and h["phase"] in ("monitoring", "partial") and check(h):
+                return h
+            time.sleep(0.15)
+        self.fail(status)
+
+    def stop(self):
+        self.cli("daemon", "stop")
+        self.assertFalse(list(self.agents.glob("*.plist")))
+        status = self.status()
+        self.assertFalse(status["enabled"] or status["loaded"] or status["running"], status)
+
+    def test_explicit_lifecycle_only_and_rejections(self):
+        self.assertFalse(self.status()["enabled"])
+        self.assertIn("start", self.cli("daemon", "--help"))
+        self.assertIn("--notify", self.cli("daemon", "start", "--help"))
+        self.cli("daemon", "start", "--root", "missing", status=1)
+        (self.home / "alias").symlink_to(self.root)
+        self.cli("daemon", "start", "--root", self.home / "alias", status=1)
+        self.cli("daemon", "stop", "--notify", status=1)
+        self.cli("history", "--daemon", "--since", "1", status=1)
+        self.cli("alerts", "--daemon", "--since", "1", status=1)
+        self.assertFalse(self.agents.exists())
+        self.assertFalse(self.state.exists())
+
+    def test_invalid_monitor_journal_does_not_hide_manual_scans(self):
+        self.cli("discover", "--json")
+        baseline = self.cli("history")
+        monitor = self.state / "monitor"
+        monitor.mkdir(mode=0o700)
+        (monitor / "history.json").write_text("{")
+        self.assertEqual(self.cli("history"), baseline)
+        self.cli("history", "--daemon", status=1)
+        self.cli("daemon", "start", status=1)
+        self.assertFalse(self.status()["enabled"])
+        self.assertFalse(list(self.agents.glob("*.plist")))
+
+    def test_home_growth_idle_restart_and_retained_evidence(self):
+        self.cli("daemon", "start")
+        initial = self.ready()
+        self.assertEqual(initial["root"], str(self.home))
+        self.assertFalse(initial["notifications"])
+        self.cli("daemon", "start", "--notify", status=1)
+        self.assertEqual(initial["pid"], self.ready()["pid"])
+        data = self.root / "app/node_modules/pkg/file"
+        data.parent.mkdir(parents=True)
+        with data.open("wb") as out:
+            out.truncate(300 * MIB)
+        live = self.ready(lambda h: h["logical_bytes"] == initial["logical_bytes"] + 300 * MIB)
+        self.assertEqual(live["rescans"], 0)
+        time.sleep(3.5)
+        self.assertEqual(self.ready()["batches"], live["batches"])
+        with data.open("ab") as out:
+            out.truncate(350 * MIB)
+        self.ready(lambda h: h["logical_bytes"] == initial["logical_bytes"] + 350 * MIB)
+        self.stop()
+        rows = json.loads(self.cli("history", "--json"))
+        self.assertEqual(sum(r["logical_delta_bytes"] or 0 for r in rows), 350 * MIB)
+        alert = json.loads(self.cli("alerts", "--json"))[0]
+        self.assertIn("100 MiB", alert["evidence"])
+        self.assertEqual(alert["folders"][0]["path"], "code & data/app/node_modules")
+        self.assertIn("Node.js dependencies", self.cli("alerts"))
+        self.assertIn("Background monitoring", self.cli("history"))
+        data.unlink()
+        self.cli("daemon", "start")
+        self.ready()
+        self.stop()
+        resumed = json.loads(self.cli("history", "--daemon", "--json"))
+        self.assertEqual(resumed[:-1], rows)
+        self.assertIsNone(resumed[-1]["logical_delta_bytes"])
+        self.assertIn("gap", resumed[-1]["evidence"])
+
+    def test_scoped_monitor_does_not_replace_manual_reports(self):
+        self.cli("discover", "--root", ".", "--json")
+        manual = self.cli("history", "--root", ".", "--json")
+        manual_alerts = self.cli("alerts", "--root", ".", "--json")
+        self.cli("daemon", "start", "--root", ".")
+        self.assertEqual(self.ready()["root"], str(self.root))
+        (self.home / "outside").write_bytes(b"ignore")
+        (self.root / "alias").symlink_to(self.home)
+        with (self.root / "large").open("wb") as out:
+            out.truncate(150 * MIB)
+        self.ready(lambda h: h["logical_bytes"] == 150 * MIB)
+        self.stop()
+        self.assertEqual(self.cli("history", "--root", ".", "--json"), manual)
+        self.assertEqual(self.cli("alerts", "--root", ".", "--json"), manual_alerts)
+        self.assertIn("+150 MiB", self.cli("history", "--root", "."))
+        self.assertIn("+150 MiB", self.cli("alerts", "--root", "."))
+        self.assertEqual(json.loads(self.cli("alerts", "--daemon", "--json"))[0]["root"], str(self.root))
+        self.assertEqual(json.loads(self.cli("history", "--daemon", "--root", self.home, "--json")), [])
+        view = Terminal(self, self.env, BINARY, "alerts", "--root", self.root)
+        self.assertIn("[Alerts]", view())
+        self.assertIn("[History]", view(b"\t"))
+        self.assertIn("+150 MiB", view(b"\t"))
+        view(b"q")
+        self.env["DRIFT_ROOT"] = str(self.root)
+        self.cli("daemon", "start", "--notify")
+        restarted = self.ready()
+        self.assertEqual(restarted["root"], str(self.root))
+        self.assertTrue(restarted["notifications"])
+        self.stop()
+
+    @unittest.skipIf(os.getuid() == 0, "root bypasses permissions")
+    def test_partial_coverage_rename_deletion_and_worker_restart(self):
+        locked = self.root / "private"
+        locked.mkdir()
+        self.addCleanup(locked.chmod, 0o700)
+        locked.chmod(0)
+        dep = self.root / "project/node_modules"
+        dep.mkdir(parents=True)
+        (dep / "file").write_bytes(b"abcd")
+        os.link(dep / "file", self.root / "duplicate")
+        self.cli("daemon", "start", "--root", self.root)
+        h = self.ready()
+        self.assertEqual(h["phase"], "partial")
+        self.assertGreater(h["skipped"], 0)
+        self.assertEqual(h["shared"], 2)
+        self.assertEqual(h["logical_bytes"], 0)
+        (dep / "single").write_bytes(b"test data")
+        self.ready(lambda h: h["logical_bytes"] == 9)
+        (self.root / "project").rename(self.root / "moved")
+        self.ready(lambda h: h["batches"] >= 2 and h["logical_bytes"] == 9)
+        (self.root / "moved/node_modules/single").unlink()
+        self.ready(lambda h: h["logical_bytes"] == 0)
+        file, = self.agents.glob("*.plist")
+        job = plistlib.loads(file.read_bytes())
+        self.assertEqual(job["EnvironmentVariables"]["HOME"], str(self.home))
+        target = f'gui/{os.getuid()}/{job["Label"]}'
+        subprocess.run(["launchctl", "kill", "SIGTERM", target], check=True, timeout=15)
+        self.ready(lambda new: h["pid"] != new["pid"], timeout=45)
+        self.assertIn("gap", self.cli("history", "--daemon"))
+        self.stop()

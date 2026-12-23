@@ -15,10 +15,30 @@ priv fn refresh(root: str, state: str, file: str, options: Discovery) -> Journal
     journal
 }
 
-priv fn storage(command: Action, root: str, state: str) -> u8
+priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, MacTrash }
     fails { std.sys.IoError } {
     let file = std.path.join(state, "storage-${std.hash.fnv1a(root)}.json")
+    // An explicit monitor request never depends on the manual journal.
+    // When both exist, preserve the original manual JSON and scan offsets.
+    let periods: Vec<GrowthPeriod> = []
+    match command {
+        .Alerts { source, comparison, output } | .History { source, comparison, output } => {
+            let manual = !source.daemon && std.sys.Fs.exists(file)?
+            if comparison.since.is_none() && (!manual || !output.json) {
+                periods = periods_for("$state/monitor", root, default_root) catch { e => {
+                    if !manual { fail e }
+                    std.sys.Stdio.eprintln("Background history unavailable · showing manual scans only")
+                    []
+                } }
+                if source.daemon || (!manual && !periods.is_empty()) {
+                    print_growth(periods, command is .Alerts, output.json)?
+                    return 0
+                }
+            }
+        },
+        _ => (),
+    }
     let journal = if command is .Discover { discovery, .. } {
         if std.sys.Fs.exists(state)? && contains_state(state, root)? {
             std.sys.Stdio.eprintln("Choose a root outside Drift's state directory")
@@ -37,7 +57,7 @@ priv fn storage(command: Action, root: str, state: str) -> u8
     let (since, json) = match command {
         .Clean { request } => return clean(journal.latest, request, state)?,
         .Discover { output, .. } => (0u64, output.json),
-        .Storage { comparison, output } | .Alerts { comparison, output } | .History { comparison, output } =>
+        .Storage { comparison, output } | .Alerts { comparison, output, .. } | .History { comparison, output, .. } =>
             (comparison.since ?? 0, output.json),
         _ => fail std.sys.io(.Invalid, root),
     }
@@ -47,7 +67,7 @@ priv fn storage(command: Action, root: str, state: str) -> u8
     }
     let alerts_only = command is .Alerts
     if !(command is .History) && !json && interactive() {
-        browse_storage(journal, since, alerts_only, state)?
+        browse_storage(journal, since, alerts_only, state, periods)?
         return if journal.latest.skipped.is_empty() { 0 } else { 2 }
     }
     let inventory = analyze(journal, since)
@@ -55,8 +75,10 @@ priv fn storage(command: Action, root: str, state: str) -> u8
         let body = if json { std.json.encode(inventory.history) }
                    else { std.text.join(history_lines(inventory), "\n") }
         std.sys.Stdio.write_out("${body}\n")?
+        if !periods.is_empty() { print_growth(periods, false, false)? }
         return 0
     }
     print_inventory(inventory, json, alerts_only)?
+    if !periods.is_empty() { print_growth(periods, true, false)? }
     if inventory.skipped.is_empty() { 0 } else { 2 }
 }

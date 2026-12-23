@@ -1,6 +1,6 @@
 # Drift
 
-Drift 1.0 is a native macOS terminal tool for finding what grew, which
+Drift 1.1 is a native macOS terminal tool for finding what grew, which
 project or tool might account for it, and what to check before removing it.
 The usage browser ranks files and directories by **allocated
 disk blocks** by default. Worktree comparisons and discovery history track
@@ -59,6 +59,78 @@ Discovery starts at home. To track a smaller directory, use the same
 `--root DIR` or `DRIFT_ROOT` for each command. For T3 worktrees, run
 `drift scan` twice with a work session in between, then open `drift worktrees`.
 
+## Investigate overnight growth
+
+Background monitoring is **off by default**. Installing Drift, opening the
+browser and running `watch` leave it off. Check the current state at any time
+with `drift daemon status`.
+
+To enable monitoring for your home directory now and at future logins, run
+the installed executable from a stable location.
+
+```bash
+drift daemon start
+drift daemon status
+```
+
+To monitor a smaller tree instead, run `drift daemon start --root .` from
+that directory. One user LaunchAgent runs at a time. Stop it before
+switching roots or changing options. The agent runs in your macOS login
+session after Terminal closes. It requires no sudo. Logging out ends that
+session. A restart or new login establishes a fresh baseline and records a
+gap. Changes made while disabled cannot be reconstructed.
+
+```bash
+drift history
+drift alerts
+drift daemon stop
+```
+
+Stop removes the LaunchAgent from launchd and login startup. Recorded
+windows remain available. Use `drift history --daemon` and
+`drift alerts --daemon` to select only background records. They default to
+the last monitored root unless you supply `--root` or `DRIFT_ROOT`.
+Add `--json` for an array of windows including UTC timestamps, measured net
+change, peak growth, affected folders and coverage. A null delta indicates
+a baseline or coverage gap. A positive delta measures logical file growth,
+which can differ from the physical space used.
+
+When both sources exist, plain reports include a background section and
+interactive `alerts` adds a **Background** tab. Manual scan JSON stays
+unchanged. `--since` selects a manual scan. Use the same state directory
+across commands if you override `DRIFT_STATE_DIR`.
+
+### What the monitor records
+
+- After the first metadata scan, Blood's macOS FSEvents stream wakes the
+  agent. It groups events for 1.5 seconds, remeasures affected directories
+  and indexes newly attached subtrees. Idle checks update a heartbeat every
+  two minutes. No periodic home scans run. The in-memory index scales with
+  directories, so large developer trees may take time and memory to index.
+- A dropped batch triggers a full reconciliation. Comparable endpoints
+  can still show net growth with an event gap. Uncertain coverage starts a
+  new comparison. Short-lived changes between measurements can be missed.
+  A stopped or interrupted worker can lose the last pending batch.
+- Monitoring stays on the starting device, ignores symlinks, Trash and
+  Drift state, and excludes multiply linked files. Check
+  `drift daemon status --json` for the current launchd PID, heartbeat,
+  last measurement, skipped and shared counts, rescans and last error.
+  macOS privacy restrictions can leave parts of a tree unreadable.
+- A private `monitor` subdirectory in Drift state holds status and up to
+  192 recent windows or gap markers across roots. Changes observed in the
+  same 15-minute UTC bucket are grouped. Each record shows up to eight
+  paths plus totals for repeated stores such as `node_modules`. Category
+  totals summarize the same bytes as the folder rows.
+  The monitor tracks up to 4,096 contributing directories per window.
+  Omitted contributors still count toward the net. It reads no file
+  contents, samples no processes and performs no cleanup.
+- Alerts flag measured net growth reaching 100 MiB in a window. The peak
+  survives later shrinkage. Folder labels are path evidence and cannot
+  identify a writer. For optional macOS notifications, start with
+  `drift daemon start --notify`. Drift requests at most one notification
+  per hour via macOS Script Editor. The message omits paths. Delivery
+  depends on notification permissions and Focus settings.
+
 ## Watch live changes
 
 `drift watch` monitors your home directory in the foreground. It takes an
@@ -86,6 +158,9 @@ drift watch --root . --interval 3 --samples 5 --processes --json
 | `drift storage` | Reopen the latest inventory without scanning |
 | `drift alerts` | Show findings with unusual activity or possible duplication |
 | `drift history` | List up to 12 inventories in UTC and compare their totals |
+| `drift daemon start` | Enable background monitoring now and at login |
+| `drift daemon status` | Check service health and recent activity |
+| `drift daemon stop` | Disable monitoring and keep recorded history |
 | `drift watch` | Observe changes over three two-second intervals in the foreground |
 | `drift clean PATH` | Check one exact relative path from the latest discovery and show a preview |
 
@@ -200,7 +275,7 @@ priority. Extensions cannot authorize cleanup or execute code.
 
 ## Coverage and privacy
 
-- Scans skip symlinks and count each hard-linked regular file once by
+- Manual scans skip symlinks and count each hard-linked regular file once by
   device and inode. The first sorted path gets the bytes. Link changes can
   shift attribution. APFS clones and sparse files may share or omit physical
   storage. Walks are live and support UTF-8 names. Non-UTF-8 names are skipped.
@@ -227,6 +302,7 @@ All sources share one Blood package.
 | [usage](src/usage) | Live disk usage totals, reports and interactive drill-down |
 | [worktrees](src/worktrees) | T3 snapshots and change calculations |
 | [analysis](src/analysis) | History, behavior alerts and prevention advice |
+| [daemon](src/daemon) | User LaunchAgent, FSEvents, directory index and background reports |
 | [monitoring](src/monitoring) | Foreground sampling and the macOS process bridge |
 | [platform](src/platform) | State path checks and bounded subprocess execution |
 | [terminal](src/terminal) | Keyboard navigation, layouts and drill-down |
@@ -274,6 +350,10 @@ python3 tests/benchmark.py
 The Python standard-library tests run the built executable against temporary
 fixtures on macOS. A pseudo-terminal tests restoration and fragmented input.
 Isolated tmux sessions check screen contents after incremental redraws.
+Daemon tests need a logged-in macOS GUI session. They register temporary
+LaunchAgents with distinct labels and disposable home directories, exercise
+automatic restart and remove the test jobs. No test enables monitoring for
+your actual home directory.
 
 The benchmark creates 100 dependency trees, 1,000 Python environments and
 20 sparse disk images. It checks the totals and measures five warm runs
