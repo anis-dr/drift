@@ -48,7 +48,7 @@ class Scale(unittest.TestCase):
 
     def test_progress_and_last_scan_are_not_fresh(self):
         for mode, page in (
-            ("scan-pty", f"≋ drift  {self.root}   12 KiB allocated\nStorage  Alerts  History\n"
+            ("scan-pty", f"≋ drift  {self.root}   12 KiB allocated\nStorage\n"
                          "› Downloads Protected Downloads  4 KiB\nRecoverable space unknown\nq quit"),
             ("usage-pty", f"≋ drift  Usage  {self.root}\n12 KiB allocated · 12 KiB logical · 2 entries\n"
                           "› dominant/ 66.7%  8 KiB  8 KiB\n  Downloads/ 33.3%  4 KiB  4 KiB\nq quit"),
@@ -64,7 +64,7 @@ class Scale(unittest.TestCase):
     def test_json_rejects_missing_or_incorrect_measurements(self):
         scan = dict(root=str(self.root), metric="allocated", skipped=[], allocated_bytes=12288, logical_bytes=12288,
                     findings=[dict(path="Downloads", complete=True, allocated_bytes=4096, logical_bytes=4096)])
-        usage = dict(scan, cached=False, complete=True, entries=[
+        usage = dict(scan, complete=True, entries=[
             dict(name=k, directory=True, complete=True, allocated_bytes=v, logical_bytes=v)
             for k, v in self.tree["groups"].items()])
         for cmd, data, wrong in (("scan", scan, dict(findings=[])), ("usage", usage, dict(entries=usage["entries"]*2))):
@@ -74,15 +74,32 @@ class Scale(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bench.validate_json(data | change, self.root, self.tree, cmd, False)
 
-    def test_differential_preserves_journal_and_entry_details(self):
-        def scan(t, delta):
-            return dict(timestamp=t, history=[dict(timestamp="past"), dict(timestamp=t)],
-                        findings=[dict(path="Downloads", delta_bytes=delta)])
-        ref = bench.comparable(scan("a", 5), "scan")
-        self.assertEqual(ref, bench.comparable(scan("b", 5), "scan"))
-        self.assertNotEqual(ref, bench.comparable(scan("c", 6), "scan"))
-        self.assertNotEqual(bench.comparable(dict(entries=[dict(clone_shared=True)]), "usage"),
-                            bench.comparable(dict(entries=[dict(clone_shared=False)]), "usage"))
+        bench.validate_json(dict(usage, cached=False), self.root, self.tree, "usage", False)
+        del usage["complete"]
+        with self.assertRaises(ValueError):
+            bench.validate_json(usage, self.root, self.tree, "usage", False)
+
+    def test_repeat_series_use_fixture_totals_without_journals_or_extra_scans(self):
+        bench.prepare(self.base, "original", 216)
+        tree = bench.inventory(self.root, "original", 216)
+        report = dict(tree=tree, runs=[])
+        args = SimpleNamespace(output=self.base, timeout=1, mode=None, warmups=0, trials=1, baseline=True, mole=True)
+
+        def measure(argv, home, root, expected, timeout, run, raw):
+            self.assertEqual(expected["allocated_bytes"], bench.inventory(root, "original", 216)["allocated_bytes"])
+            run["fresh_s"] = 1
+
+        for candidate_only in (True, False):
+            args.repeat_candidate, args.repeat = candidate_only, not candidate_only
+            for mode, _, variant in bench.schedule(args, "original"):
+                report["runs"].clear()
+                with patch.object(bench, "measure", side_effect=measure), contextlib.redirect_stdout(io.StringIO()):
+                    bench.series(args, report, Path(variant), self.root, mode, 1, variant)
+                phases = [("initial", 0)]
+                if variant == "drift" or (variant == "baseline" and not candidate_only):
+                    phases.extend([("unchanged", 0), ("changed", 2)])
+                self.assertEqual([(r["phase"], r["changed_files"]) for r in report["runs"]], phases)
+                self.assertEqual(bench.inventory(self.root, "original", 216), tree)
 
     def test_reuse_rejects_replaced_sample_before_launch(self):
         bench.prepare(self.base, "original", 216)

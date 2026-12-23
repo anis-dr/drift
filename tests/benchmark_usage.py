@@ -91,16 +91,22 @@ def environment(home, root, variant=None):
     return env
 
 
+def validate_drift_totals(data, root, command, logical_bytes, allocated_bytes=None):
+    # 5131fa7 marks fresh Explore results cached=false. On-demand Drift omits
+    # that field. Only Explore reports completeness at the root level.
+    if not (data["root"] == str(root) and data["metric"] == "allocated" and data["skipped"] == []
+            and data.get("cached", False) is False and data.get("complete", command == "scan") is True
+            and data["logical_bytes"] == logical_bytes
+            and (allocated_bytes is None or data["allocated_bytes"] == allocated_bytes)):
+        raise ValueError("incorrect, cached or incomplete Drift report")
+
+
 def validate_json(side, data, root, tree):
     entries = data["entries"]
     if len(entries) != len(tree["groups"]) or {e["name"] for e in entries} != set(tree["groups"]):
         raise ValueError("wrong root listing")
     if side == "drift":
-        if not (data["root"] == str(root) and data["complete"] is True and data["cached"] is False
-                and data["skipped"] == [] and data["metric"] == "allocated"
-                and data["logical_bytes"] == tree["logical_bytes"]
-                and data["allocated_bytes"] == tree["allocated_bytes"]):
-            raise ValueError("incorrect, cached or incomplete Drift report")
+        validate_drift_totals(data, root, "usage", tree["logical_bytes"], tree["allocated_bytes"])
         for e in entries:
             if not (e["complete"] is True and e["directory"] is True
                     and e["logical_bytes"] == e["allocated_bytes"] == tree["groups"][e["name"]]):
@@ -232,7 +238,7 @@ def observe(side, screen, root, tree, elapsed, result):
             or ("Usage" if drift else "Analyze Disk") not in screen
             or ("q quit" if drift else "Q/Ctrl+C Quit") not in screen):
         return
-    if re.search(r"partial|unavailable|cached|skipped|error|failed", screen, re.I):
+    if re.search(r"partial|unavailable|cached|last scan|skipped|error|failed", screen, re.I):
         raise ValueError("partial, cached or failed interactive scan")
     lines = screen.splitlines()
     names = []

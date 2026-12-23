@@ -7,16 +7,19 @@ Run against the same generated tree, with a new output directory for each invoca
     --mode scan-json --mode scan-pty --trials 1 --repeat --output /private/tmp/storage-results
 
 Only --prepare retains the fixture. Use trusted binaries. Every variant, trial and mode
-gets a new HOME. --repeat reuses that state within a series, appends 4 KiB to 1% of
-entries in adjacent leaves, then restores lengths (not mtimes). The eight-entry
-sharing case has only an unchanged repeat. Mole runs initial Explore trials only.
+gets a new HOME. --repeat runs both Drift binaries again in their respective homes,
+first unchanged, then with 4 KiB appended to 1% of entries in adjacent leaves.
+--repeat-candidate repeats only the new Drift. Every run checks the JSON or
+visible page against the fixture. Lengths are restored afterward, but mtimes
+change. The eight-entry sharing case has only an unchanged repeat. Mole runs
+initial Explore trials only.
 
 Inspect report.json and adjacent raw transcripts together. Times are seconds from
-launch to receipt of the first verified cached screen, usable fresh row or complete
-fresh page, or to exit for JSON. A page without findings has no usable row time.
-Frames coalesced by the PTY can hide a brief intermediate screen. CPU and peak RSS
-include shutdown. Trial numbers <= 0 are warmups. A single trial checks behavior
-but cannot establish timing variation.
+launch to receipt of the first usable fresh row or complete fresh page, or to
+exit for JSON. Legacy cached screens are timed separately. A page without findings
+has no usable row time. Frames coalesced by the PTY can hide a brief intermediate
+screen. CPU and peak RSS include shutdown. Trial numbers <= 0 are warmups.
+A single trial checks behavior but cannot establish timing variation.
 """
 
 import argparse
@@ -140,7 +143,8 @@ def options():
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--output", type=Path, help="new directory for JSON report and raw transcripts")
     parser.add_argument("--repeat", action="store_true", help="also measure unchanged and 1%% changed scans")
-    parser.add_argument("--repeat-candidate", action="store_true", help="only repeat the new binary, retaining independent clean JSON controls")
+    parser.add_argument("--repeat-candidate", action="store_true",
+                        help="only repeat the new Drift binary unchanged and 1%% changed")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("requires macOS")
@@ -329,11 +333,8 @@ def validate_json(data, root, tree, command, mole):
         if not (data["path"] == str(root) and data["scan_status"] == "complete" and not data["overview"]
                 and data["total_files"] == tree["files"] and data["total_size"] == tree["allocated_bytes"]):
             raise ValueError("incorrect Mole totals")
-    elif not (data["root"] == str(root) and data["metric"] == "allocated" and data["skipped"] == []
-              and data.get("cached", False) is False and data.get("complete", True) is True
-              and data["logical_bytes"] == tree["logical_bytes"]
-              and data["allocated_bytes"] == charge(tree, command)):
-        raise ValueError("wrong root, totals, cached or incomplete Drift result")
+    else:
+        usage.validate_drift_totals(data, root, command, tree["logical_bytes"], charge(tree, command))
     if command == "scan":
         expected = findings(tree)
         if len(data["findings"]) != len(expected) or {f["path"] for f in data["findings"]} != set(expected):
@@ -344,8 +345,6 @@ def validate_json(data, root, tree, command, mole):
             if not item["complete"] or item["allocated_bytes"] != size or item["logical_bytes"] != logical:
                 raise ValueError("wrong Storage finding")
         return
-    if not mole and (data["cached"] is not False or data["complete"] is not True):
-        raise ValueError("expected fresh Explore")
     count = tree["files"] if direct else len(tree["groups"])
     if len(data["entries"]) != count or len({e["name"] for e in data["entries"]}) != count:
         raise ValueError("wrong Explore count")
@@ -361,17 +360,6 @@ def validate_json(data, root, tree, command, mole):
                      and row["allocated_bytes"] == size and row["logical_bytes"] == logical)
         if size is None or not valid:
             raise ValueError(f"wrong Explore entry {name}")
-
-
-def comparable(data, command):
-    # Reference scans have the identical prior Storage journal, but no index.
-    # Drop only the new wall-clock reading, including its history copy.
-    if command == "scan":
-        data["timestamp"] = ""
-        data["history"][-1]["timestamp"] = ""
-    else:
-        data["measured"] = ""
-    return data
 
 
 def observe(frame, root, tree, elapsed, run):
@@ -511,7 +499,6 @@ def measure(argv, home, root, tree, timeout, run, raw):
             data = json.loads(raw)
             validate_json(data, root, tree, run["mode"].split("-")[0], side == "mole")
             run["fresh_s"] = wall
-            return data
     finally:
         os.close(master)
         if slave is not None:
@@ -559,7 +546,7 @@ def series(args, report, binary, root, mode, trial, variant):
         flags.append(str(root))
     tree = report["tree"]
 
-    def launch(phase, home, expected, prior=None):
+    def launch(phase, expected):
         name = f"{mode}-{trial}-{variant}-{phase}"
         load = os.getloadavg()
         run = dict(mode=mode, phase=phase, trial=trial, variant=variant, argv=[binary.name, *flags],
@@ -568,10 +555,10 @@ def series(args, report, binary, root, mode, trial, variant):
         raw = bytearray()
         print(name, flush=True, end=" ")
         try:
-            run["_prior"] = prior
-            result = measure([binary, *flags], home, root, expected, args.timeout, run, raw)
+            if phase != "initial" and channel == "pty":
+                run["_prior"] = tree
+            measure([binary, *flags], home, root, expected, args.timeout, run, raw)
             print(f"{run['fresh_s']:.4f}s", flush=True)
-            return result
         except Exception as exc:
             run["error"] = f"{type(exc).__name__}: {exc}"
             raise
@@ -580,31 +567,14 @@ def series(args, report, binary, root, mode, trial, variant):
             (args.output / run["transcript"]).write_bytes(raw)
             save(args.output, report)
 
-    def repeat(phase, home, expected):
-        if channel == "pty":
-            launch(phase, home, expected, tree)
-            return
-        with tempfile.TemporaryDirectory(dir=TMP) as temp:
-            clean = Path(temp)
-            if command == "scan":
-                journal, = (home / "drift").glob("storage-*.json")
-                (clean / "drift").mkdir()
-                shutil.copyfile(journal, clean / "drift" / journal.name)
-            actual = launch(phase, home, expected)
-            reference = launch(phase + "-reconciled", clean, expected)
-            same = comparable(actual, command) == comparable(reference, command)
-            report["runs"][-2]["matches_reconciled"] = same
-            if not same:
-                raise ValueError(f"{command} {phase} differs from clean reconciliation")
-
     with tempfile.TemporaryDirectory(dir=TMP) as temp:
         home = Path(temp)
-        launch("initial", home, tree)
+        launch("initial", tree)
         if (args.repeat and variant != "mole") or (args.repeat_candidate and variant == "drift"):
-            repeat("unchanged", home, tree)
+            launch("unchanged", tree)
             if tree["kind"] != "sharing":
                 with changed(root, tree) as expected:
-                    repeat("changed", home, expected)
+                    launch("changed", expected)
 
 
 def benchmark(args, base):

@@ -90,9 +90,10 @@ class Benchmark(unittest.TestCase):
     def test_incomplete_cached_wrong_root_and_wrong_sizes(self):
         entries = [dict(name=k, directory=True, complete=True, allocated_bytes=v, logical_bytes=v)
                    for k, v in self.tree["groups"].items()]
-        drift = dict(root=str(self.root), metric="allocated", complete=True, cached=False,
+        drift = dict(root=str(self.root), metric="allocated", complete=True,
                      skipped=[], logical_bytes=12288, allocated_bytes=12288, entries=entries)
         bench.validate_json("drift", drift, self.root, self.tree)
+        bench.validate_json("drift", dict(drift, cached=False), self.root, self.tree)
         for change in (dict(root="/"), dict(cached=True), dict(skipped=["x"]), dict(complete=False),
                        dict(logical_bytes=1), dict(entries=[entries[0]] * 2),
                        dict(entries=[entries[0], dict(entries[1], allocated_bytes=0)])):
@@ -146,6 +147,8 @@ class Benchmark(unittest.TestCase):
         self.assertIsNone(bench.next_key(f"{header}\n{photos}\n{footer}", self.root, self.tree, 2, result))
         self.assertEqual(result["usable_s"], 2)
         full = f"{header}\n{photos}\n{builds}\n"
+        with self.assertRaisesRegex(ValueError, "cached"):
+            bench.next_key(full + "Last scan · q quit", self.root, self.tree, 3, result)
         self.assertIsNone(bench.next_key(full + footer, self.root, self.tree, 3, result))
         self.assertNotIn("listing_s", result)
         self.assertEqual(bench.next_key(full + "r refresh  q quit", self.root, self.tree, 4, result), b"q")
@@ -181,6 +184,16 @@ assert os.read(0, 1) == b'\\r'
         with patch("benchmark_usage.resident_bytes", return_value=100), self.assertRaisesRegex(
                 ValueError, "verified drilldown"):
             self.child("drilldown", program + f"display({root!r})", side="drift")
+
+    def test_release_drilldown_checks_visible_rows_and_offscreen_totals(self):
+        tree = dict(files=192000, groups={"archives": 1000 * 432 * 1024})
+        rows = "".join(f"  set-{i:04}/ 0.1% 432 KiB 432 KiB\n" for i in range(23))
+        frame = (f"Usage  {self.root}/archives\n421.9 MiB allocated · 421.9 MiB logical · 1000 entries\n"
+                 f"›{rows[1:]}q quit")
+        self.assertTrue(bench.drilldown_listing(frame, self.root, tree))
+        for wrong in (frame.replace("set-0022", "set-0023"), frame.replace("1000 entries", "23 entries"),
+                      frame.replace("421.9 MiB", "9.7 MiB")):
+            self.assertFalse(bench.drilldown_listing(wrong, self.root, tree))
 
     def test_progress_placeholder_then_one_usable_row_then_complete(self):
         screen = bench.Screen()
