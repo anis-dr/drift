@@ -1,0 +1,188 @@
+namespace drift
+
+// Eight folder layouts x two package-presence bits x two delivery orders
+// x eight file profiles x partial coverage. Each action is a whole join.
+// The second branch always contributes five ordinary bytes. In profile 6
+// this pushes only the unsealed parent over the large directory threshold.
+priv const INVENTORY_INPUTS: u64 = 1024
+
+priv fn inventory_file_length(profile: u64) -> i64 {
+    let sizes = [3i64, 3, 3, 10485760, 10485759, 104857600, 104857599, 104857600]
+    sizes[profile]
+}
+
+@derive(std.Eq, std.Hash)
+priv struct InventoryPoint {
+    index: u64 = 0
+    count: u64 = 0
+    owner: str = ""
+    kind: str = ""
+    risk: str = ""
+    sealed: bool = false
+    fingerprint: str = ""
+    complete: bool = false
+    logical: i64 = 0
+    allocated: i64 = 0
+    residual: i64 = 0
+    residual_allocated: i64 = 0
+}
+
+@derive(Copy)
+priv struct InventoryModel {}
+
+impl verify.Model<InventoryPoint, u64> for InventoryModel {
+    fn init(_m: Self, mut out: Vec<InventoryPoint>) { out.push(InventoryPoint {}) }
+    fn actions(_m: Self, s: InventoryPoint, mut out: Vec<u64>) {
+        if s.index == 0 { for i in 0..INVENTORY_INPUTS { out.push(i) } }
+    }
+    fn step(_m: Self, s: InventoryPoint, i: u64) -> Option<InventoryPoint> {
+        if s.index != 0 || i >= INVENTORY_INPUTS { return .None }
+        let layout = i % 8
+        let profile = i / 64 % 8
+        let bytes = inventory_file_length(profile)
+        let complete = !bit(i, 512)
+        if layout == 7 {
+            // Unsealed directories expose independently classified files.
+            if profile == 0 || profile == 4 {
+                return .Some(InventoryPoint { index: i + 1, residual: bytes + 5, residual_allocated: 1536 })
+            }
+            if profile == 6 {
+                return .Some(InventoryPoint { index: i + 1, count: 1, owner: "Large directory", kind: "Collection",
+                                              risk: "Unknown", complete, logical: bytes + 5, allocated: 1536 })
+            }
+            let owners = ["", "private", "Crash report", "Log", "", "Large file", "", "Backup"]
+            let kinds = ["", "Data", "Log", "Log", "", "File", "", "Data"]
+            let risks = ["", "Protected", "Review", "Review", "", "Unknown", "", "Protected"]
+            return .Some(InventoryPoint { index: i + 1, count: 1, owner: owners[profile].clone(), kind: kinds[profile].clone(),
+                                          risk: risks[profile].clone(), sealed: profile == 1, complete: true, logical: bytes,
+                                          allocated: 512, residual: 5, residual_allocated: 1024 })
+        }
+        // Conda outranks the virtualenv name, private data outranks both.
+        let owners = ["Python environment", "Python environment", "Conda environment", "Conda environment",
+                      "Node.js dependencies", "pytest cache", "Private data"]
+        let kinds = ["Environment", "Environment", "Environment", "Environment", "Dependencies", "Cache", "Data"]
+        let risk = if layout == 6 || profile == 1 { "Protected" } else if layout == 5 { "Rebuildable" } else { "Review" }
+        // Golden FNV-1a 64 values over compact JSON, in byte order.
+        // No production sorting, filtering, encoding or hashing in the oracle.
+        let fingerprint = if layout >= 4 { "" } else { match i / 8 % 4 {
+            1 => "3141010393565558115", // ["a.dist-info"]
+            2 => "5058890135742327458", // ["z.dist-info"]
+            3 => "2723840307364816464", // ["a.dist-info","z.dist-info"]
+            _ => "",
+        } }
+        .Some(InventoryPoint { index: i + 1, count: 1, owner: owners[layout].clone(), kind: kinds[layout].clone(),
+                               risk, sealed: true, fingerprint, complete, logical: bytes + 5, allocated: 1536 })
+    }
+}
+
+impl verify.Named<u64> for InventoryModel {
+    fn action_name(_m: Self, i: u64) -> str { "inventory layout $i" }
+}
+
+priv fn inventory_join(i: u64, arrival_order: bool) -> InventoryPoint
+    needs { CatalogInfo, FileVisitor } fails { std.sys.IoError } {
+    let layout = i % 8
+    let names = [".venv", "env", "env", ".venv", "node_modules", ".pytest_cache", ".ssh", "env"]
+    let name = names[layout]
+    let entries: Vec<std.sys.DirEntry> = []
+    if layout == 1 || layout == 6 { entries.push(.{ name: "pyvenv.cfg", kind: .File }) }
+    if layout == 2 || layout == 3 || layout == 6 { entries.push(.{ name: "conda-meta", kind: .Dir }) }
+    if layout == 5 { entries.push(.{ name: "CACHEDIR.TAG", kind: .File }) }
+    if layout == 7 { entries.push(.{ name: "pyvenv.cfg", kind: .Dir }) }
+    let plan = ScanPlan { mode: .Inventory }
+    let profile = i / 64 % 8
+    let files = ["data", "secret.keep", "trace.ips", "trace.log", "trace.log", "data", "data", "data.bak"]
+    plan.detectors.push(Detector { owner: "private", target: "file", suffix: ".keep", kind: "data", impact: "keep" })
+    let root = branch_walk(plan, false)
+    let parent = enter(root.output, Scope {}, name, name, entries, -1)
+    let meta = std.sys.stat_meta(std.sys.zero_stat())
+    let box = Deliveries {}
+    for pos in 0u64..2 {
+        let first = (pos == 0) != bit(i, 32)
+        let child = if first { "a" } else { "b" }
+        let path = "$name/$child/site-packages"
+        let listing: Vec<std.sys.DirEntry> = [.{ name: "ignore.dist-info", kind: .File }, .{ name: "other", kind: .Dir }]
+        if bit(i, if first { 8 } else { 16 }) {
+            listing.push(.{ name: if first { "a.dist-info" } else { "z.dist-info" }, kind: .Dir })
+        }
+        let branch = branch_walk(plan, false)
+        let middle = enter(branch.output, parent.scope, "$name/$child", child, [.{ name: "site-packages", kind: .Dir }], -1)
+        let site = enter(branch.output, middle.scope, path, "site-packages", listing, -1)
+        let sum = Aggregate {}
+        let file = if first { files[profile].clone() } else { "other.bin" }
+        let size = Charge { logical: if first { inventory_file_length(profile) } else { 5 }, allocated: if first { 512 } else { 1024 } }
+        FileVisitor.visit(mut branch.output, site, mut sum, path, file, meta, size, .None, -1)?
+        let nested = leave(mut branch.output, site, path, "site-packages", meta, move sum, true)
+        let part = leave(mut branch.output, middle, "$name/$child", child, meta, move nested, true)
+        publish(mut box, mut branch, mut part)
+    }
+    let unsorted = if arrival_order && !box.sum.signatures.is_empty() {
+        "${std.hash.fnv1a(std.json.encode(box.sum.signatures))}"
+    } else { "" }
+    root.output.findings.append_move(box.findings)
+    let up = leave(mut root.output, parent, name, name, meta, move box.sum, !bit(i, 512))
+    let result = InventoryPoint { index: i + 1, count: root.output.findings.len(), residual: up.bytes, residual_allocated: up.allocated }
+    if result.count == 1 {
+        let item = root.output.findings[0]
+        result.owner = item.rule.owner.clone()
+        result.kind = match item.rule.kind {
+            .Environment => "Environment", .Dependencies => "Dependencies", .Data => "Data", .Cache => "Cache",
+            .Log => "Log", .File => "File", .Collection => "Collection", _ => "other",
+        }
+        result.risk = item.rule.risk.clone()
+        result.sealed = item.rule.grouping is .Sealed
+        result.fingerprint = if arrival_order { unsorted } else { item.fingerprint.clone() }
+        result.complete = item.complete
+        result.logical = item.logical_bytes
+        result.allocated = item.allocated_bytes ?? -1
+    }
+    result
+}
+
+priv struct InventoryAdapter {
+    points: Vec<InventoryPoint> = []
+    index: u64 = 0
+}
+
+// Sut.apply is pure. Run the service-backed collector for each input at
+// the test root, then replay its actual observations by action index.
+priv fn inventory_adapter(arrival_order: bool) -> InventoryAdapter
+    needs { CatalogInfo, BundleInfo, CloneInfo } fails { std.sys.IoError } {
+    let sut = InventoryAdapter {}
+    provide { ScanFiles } {
+        for i in 0..INVENTORY_INPUTS { sut.points.push(inventory_join(i, arrival_order)?) }
+    }
+    sut
+}
+
+impl verify.Sut<InventoryPoint, u64> for InventoryAdapter {
+    fn reset(mut sut: Self) { sut.index = 0 }
+    fn observe(sut: Self) -> InventoryPoint {
+        if sut.index == 0 { InventoryPoint {} } else { sut.points[sut.index - 1].clone() }
+    }
+    fn apply(mut sut: Self, i: u64) fails { verify.Refused } {
+        if sut.index != 0 || i >= sut.points.len() { fail verify.Refused {} }
+        sut.index = i + 1
+    }
+}
+
+test "exhaustive inventory classification and package fingerprints survive worker order" {
+    let sp = verify.spec<InventoryModel, InventoryPoint, u64>(InventoryModel {})
+    let graph = sp.try_explore(.{ name: "inventory join" })
+    graph.verdict.assert_proved()
+    assert graph.space.states_len() == 1025 && graph.space.generated_edges() == 1024
+    let sut = provide { CatalogInfo, BundleInfo, CloneInfo } { inventory_adapter(false)? }
+    sp.try_conform(graph.space, mut sut, .{ name: "inventory join" }).assert_proved()
+}
+
+test "inventory rejects package fingerprints in worker arrival order" {
+    let sp = verify.spec<InventoryModel, InventoryPoint, u64>(InventoryModel {})
+    let graph = sp.try_explore(.{ name: "inventory join" })
+    graph.verdict.assert_proved()
+    let broken = provide { CatalogInfo, BundleInfo, CloneInfo } { inventory_adapter(true)? }
+    let rejected = sp.try_conform(graph.space, mut broken, .{ name: "unsorted signatures" })
+    assert match rejected {
+        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 1 && steps[0] == 56,
+        _ => false,
+    }
+}
