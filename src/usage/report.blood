@@ -3,6 +3,8 @@ namespace drift
 @derive(std.Json)
 priv struct UsageReport {
     root: str
+    measured: str
+    cached: bool
     metric: str
     logical_bytes: i64
     allocated_bytes: i64
@@ -28,7 +30,8 @@ priv fn percent(share: u64) -> str {
 priv fn usage_name(item: UsageEntry) -> str {
     let prefix = if item.complete { "" } else { "? " }
     let suffix = if item.directory { "/" } else { "" }
-    "$prefix${visible(item.name)}$suffix"
+    let clone = if item.clone_shared == .Some(true) { "  [clone]" } else { "" }
+    "$prefix${visible(item.name)}$suffix$clone"
 }
 
 priv fn totals(listing: Listing) -> str {
@@ -37,6 +40,7 @@ priv fn totals(listing: Listing) -> str {
 
 priv fn usage_text(tree: UsageTree, listing: Listing, logical: bool) -> str {
     let text = "drift usage  ${visible(tree.root)}\n${totals(listing)} · recoverable space unknown\n"
+    if tree.cached { text.push("Cached · ${tree.measured}\n") }
     let total = if logical { listing.logical_bytes } else { listing.allocated_bytes }
     text.push("\nAllocated    Logical      Share (${metric(logical)})\n")
     for item in listing.entries {
@@ -52,22 +56,33 @@ priv fn usage_text(tree: UsageTree, listing: Listing, logical: bool) -> str {
     text
 }
 
-priv fn usage(dir: str, logical: bool, json: bool) -> u8
-    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+priv fn usage(dir: str, logical: bool, json: bool, cache: CacheOptions, state: str, old: bool) -> u8
+    needs { CloneInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     let path = dir.clone()
     while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() }
     if !(std.sys.Fs.lstat(path)?.kind is .Dir) { fail std.sys.io(.NotDir, path) }
     let root = std.sys.Fs.resolve(path)?
-    if !json && interactive() { return browse_usage(root, logical)? }
-    if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Measuring ${visible(root)} · Ctrl-C cancels") }
-    let tree = measure_usage(root, false, WalkProgress {})?
-    rank_usage(mut tree.folders[0], logical)
-    let listing = tree.folders[0]
+    if cache.invalidate {
+        let file = cache_path(state, root)
+        if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+        if json { std.sys.Stdio.write_out("true\n")? }
+        return 0
+    }
+    if !old && !json && interactive() { return browse_usage(root, logical, cache, state)? }
+    if !cache.cached && std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Measuring ${visible(root)} · Ctrl-C cancels") }
+    let identity = std.sys.Fs.lstat(root)?
+    let tree = if cache.cached { load_tree(state, root)? } else { measure_usage(root, cache.refresh, WalkProgress {})? }
+    if !tree.cached { tree.measured = std.time.format_rfc3339(std.sys.Clock.wall()) }
+    if cache.refresh { tree.device = identity.dev; tree.inode = identity.inode; save_tree(state, tree)? }
+    let last = tree.folders.len() - 1
+    if old { old_downloads(mut tree.folders[last], std.sys.Clock.wall().ns) }
+    rank_usage(mut tree.folders[last], logical)
+    let listing = tree.folders[last]
     let complete = tree.skipped.is_empty()
     if json {
         let report = UsageReport {
-            root, metric: metric(logical), logical_bytes: listing.logical_bytes, allocated_bytes: listing.allocated_bytes
+            root, measured: tree.measured.clone(), cached: tree.cached, metric: metric(logical), logical_bytes: listing.logical_bytes, allocated_bytes: listing.allocated_bytes
             complete, skipped: tree.skipped, entries: listing.entries.clone()
         }
         std.sys.Stdio.write_out("${std.json.encode(report)}\n")?

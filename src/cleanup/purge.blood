@@ -58,7 +58,7 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
         begin_page(mut out)
         tint(mut out, .Mint, "≋ drift  ·  Project artifacts")
         divider(mut out, width)
-        let mode = if only { "Eligible" } else { "All" }
+        let mode = if selected.len() > MOVE_LIMIT { "Limit $MOVE_LIMIT" } else if only { "Eligible" } else { "All" }
         put(mut out, "$mode  /$query   ·   ${selected.len()} selected   ${readable(total, false)} logical")
         newline(mut out)
         let cap = if height > 10 { (height - 7) / 3 } else { 1 }
@@ -128,6 +128,10 @@ priv fn purge(inv: Inventory, state: str, json: bool) -> u8
     let selected: Vec<u64> = []
     with_terminal() { mut host, mut out => selected = select_artifacts(rows, mut host, mut out)? }?
     if selected.is_empty() { return 0 }
+    if selected.len() > MOVE_LIMIT {
+        std.sys.Stdio.eprintln("Select at most $MOVE_LIMIT directories so the whole batch fits the undo journal.")
+        return 1
+    }
     let total: i64 = 0
     let stamp: u64 = 0
     for i in selected {
@@ -138,12 +142,13 @@ priv fn purge(inv: Inventory, state: str, json: bool) -> u8
     }
     std.sys.Stdio.write_out("${selected.len()} directories · ${readable(total, false)} logical · Trash still occupies disk space.\n")?
     if !confirm("TRASH ${stamp % 1000000}")? { return 1 }
+    let batch = std.sys.Clock.wall().ns
     let moved: u64 = 0
     for i in selected {
         let row = rows[i]
         for item in inv.findings {
             if item.path != row.path { continue }
-            let ok = apply_move(inv, item, state, row.plan)?
+            let ok = apply_move(inv, item, state, row.plan, batch)?
             if ok { moved += 1 }
             let label = if ok { "Moved to Trash" } else { "Skipped · changed or blocked" }
             std.sys.Stdio.write_out("$label  ${visible(row.path)}\n")?

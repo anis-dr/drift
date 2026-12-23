@@ -36,7 +36,7 @@ priv fn load_history(file: str, root: str) -> Option<History>
 }
 
 priv fn save_scan(root: str, file: str) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    needs { CloneInfo, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     let old = load_history(file, root)?
     let previous: Option<Snapshot> = match old { .Some(h) => .Some(h.latest), .None => .None }
     let latest = measure(root) catch { e => {

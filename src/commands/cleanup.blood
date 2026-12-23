@@ -14,6 +14,7 @@ priv struct Preview {
     reason: str
     consequence: str = ""
     stamp: u64 = 0
+    content_stamp: u64 = 0
 }
 
 priv fn safe_relative(path: str) -> bool {
@@ -161,11 +162,13 @@ priv fn check_target(root: str, item: Finding, state: str) -> Preview
     }
     let contents = base.open_dir_at_nofollow(name)?
     defer std.os.DirFd.close_quiet(move contents)
-    let audit = Audit { uid, device: st.dev, newest: std.num.max(st.modified.ns, st.changed.ns), digest: std.hash.fnv1a("${st.inode}/${st.changed.ns}") }
+    let audit = Audit { uid, device: st.dev, newest: std.num.max(st.modified.ns, st.changed.ns) }
     if !audit_contents(contents, mut audit, prefs.protected)? || audit.bytes != item.logical_bytes {
         plan.reason = "Changed, shared or sensitive contents. Review manually."
         return plan
     }
+    plan.content_stamp = audit.digest
+    audit.digest = std.hash.fnv1a_from(audit.digest, "${st.inode}/${st.changed.ns}")
     if name == "node_modules" {
         let proof = verify_npm(base, contents, st.dev, uid, audit.newest) catch {
             std.os.Errno { .. } | std.json.Bad { .. } | NotFound { .. } => .None
@@ -182,6 +185,7 @@ priv fn check_target(root: str, item: Finding, state: str) -> Preview
     if std.sys.stat_uid(dest) != uid || std.sys.stat_dev(dest) != st.dev { return plan }
     plan.stamp = audit.digest
     plan.destination = std.path.join(trash, "drift-${st.inode}-$name")
+    if guarded(plan.destination, prefs.protected)? { return plan }
     if std.sys.Fs.exists(plan.destination)? {
         plan.reason = "Existing Trash destination. No overwrite."
         return plan
@@ -232,7 +236,7 @@ priv fn move_to_trash(item: Finding, plan: Preview) needs { std.os.Libc, MacTras
 }
 
 priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, MacTrash } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash } fails { std.sys.IoError } {
     for item in inv.findings {
         if item.path != options.target { continue }
         let plan = preview(inv, item, state)
@@ -251,7 +255,7 @@ priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
             std.sys.Stdio.eprintln("Cancelled")
             return 1
         }
-        if !apply_move(inv, item, state, plan)? {
+        if !apply_move(inv, item, state, plan, std.sys.Clock.wall().ns)? {
             std.sys.Stdio.eprintln("Target or eligibility changed. Run discovery again.")
             return 1
         }
@@ -262,12 +266,11 @@ priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
     1
 }
 
-priv fn apply_move(inv: Inventory, item: Finding, state: str, plan: Preview) -> bool
+priv fn apply_move(inv: Inventory, item: Finding, state: str, plan: Preview, batch: i64) -> bool
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, MacTrash } fails { std.sys.IoError } {
     std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
         let fresh = preview(inv, item, state)
         if !fresh.eligible || fresh.stamp != plan.stamp || fresh.destination != plan.destination { return false }
-        move_to_trash(item, fresh) catch { std.os.Errno { .. } | std.Malformed { .. } | NotFound { .. } => return false }
-        true
+        journal_move(state, item, fresh, batch)?
     }?
 }

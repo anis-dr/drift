@@ -1,7 +1,7 @@
 namespace drift
 
 priv fn run(options: Invocation) -> u8
-    needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
+    needs { CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
     fails { std.sys.IoError } {
     let command = options.action
     match command {
@@ -20,8 +20,7 @@ priv fn run(options: Invocation) -> u8
         }
         root_arg = if worktrees { std.path.join(home, ".t3/worktrees") } else { home.clone() }
     }
-    if command is .Browse { return usage(root_arg, false, false)? }
-    if command is .Usage { logical, output, .. } { return usage(root_arg, logical, output.json)? }
+
     let state_arg = std.sys.Env.var("DRIFT_STATE_DIR") ?? ""
     if state_arg.is_empty() {
         let .Some(state_home) = std.sys.state_dir() else {
@@ -35,6 +34,18 @@ priv fn run(options: Invocation) -> u8
         root_arg = root_arg[0..root_arg.len() - 1].clone()
     }
     let state = std.sys.Fs.resolve(state_arg)?
+    let live = CacheOptions { cached: false, refresh: false, invalidate: false }
+    if command is .Browse { return usage(root_arg, false, false, live, state, false)? }
+    if command is .Usage { logical, output, cache, .. } { return usage(root_arg, logical, output.json, cache, state, false)? }
+    if command is .Downloads { output } {
+        if default_root { root_arg = std.path.join(root_arg, "Downloads") }
+        return usage(root_arg, false, output.json, live, state, true)?
+    }
+    if command is .Undo { apply, output } { return undo(state, false, apply, output.json)? }
+    if command is .Clean { request } && request.target == "history" {
+        if request.apply { return 1 }
+        return undo(state, true, false, request.output.json)?
+    }
     if command is .Daemon { operation } {
         let job = agent(state)?
         if operation is .Start { notify } {
@@ -85,7 +96,7 @@ priv fn run(options: Invocation) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, MacTrash, Darwin } {
+    provide { CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, MacTrash, Darwin } {
         let invocation = read_command() catch { usage => {
             // Exit 2 is reserved for a partial scan.
             return if cli.report(move usage) == 0 { 0 } else { 1 }

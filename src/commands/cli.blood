@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(cli.Command)
-@cli.Command(name: "drift", version: "drift 1.2.0",
+@cli.Command(name: "drift", version: "drift 1.3.0",
     about: "Run drift to browse disk usage in your home directory. No baseline required.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nWorktrees, scan and diff use ~/.t3/worktrees. Other commands start at home.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
@@ -26,8 +26,11 @@ priv enum Action {
         path: Option<str>,
         @cli.Command(help: "Rank by logical length instead of allocated disk blocks")
         logical: bool,
+        cache: CacheOptions,
         output: Output,
     },
+    @cli.Command(help: "Show direct files in Downloads last modified at least 90 days ago")
+    Downloads { output: Output },
     @cli.Command(help: "Inventory storage and flag unusual growth (defaults to home)")
     Discover { discovery: Discovery, output: Output },
     @cli.Command(help: "Browse findings and compare earlier scans")
@@ -46,8 +49,24 @@ priv enum Action {
     Mute { rule: RuleRequest },
     @cli.Command(help: "Review project artifacts. Piped and JSON output only preview.")
     Purge { output: Output },
-    @cli.Command(help: "Preview one directory. Applying requires typed terminal confirmation.")
+    @cli.Command(help: "Preview the latest outstanding Trash batch")
+    Undo {
+        @cli.Command(conflicts: "json", help: "Restore after typed confirmation without overwriting")
+        apply: bool,
+        output: Output,
+    },
+    @cli.Command(help: "Preview one directory or show clean history. Applying requires typed terminal confirmation.")
     Clean { request: Cleanup },
+}
+
+@derive(cli.Command, Copy)
+priv struct CacheOptions {
+    @cli.Command(conflicts: "refresh", help: "Open the saved tree with its measurement time")
+    cached: bool
+    @cli.Command(help: "Replace the cache only after a complete scan")
+    refresh: bool
+    @cli.Command(help: "Forget the saved tree for this root")
+    invalidate: bool
 }
 
 @derive(cli.Command, Copy)
@@ -170,7 +189,8 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
         fail cli.invalid(m, cli.ROOT_CMD, "root", root, "a directory path", "")
     }
     match invocation.action {
-        .Usage { path, .. } => {
+        .Usage { path, cache, .. } => {
+            if cache.invalidate && (cache.cached || cache.refresh) { fail cli.refuse("error: use --invalidate separately") }
             if path.is_some() && invocation.root.is_some() {
                 fail cli.refuse("error: choose either PATH or --root for drift usage")
             }

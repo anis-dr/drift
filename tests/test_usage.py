@@ -86,7 +86,10 @@ class Usage(unittest.TestCase):
         report = json.loads(self.run_usage(empty, "--json"))
         self.assertEqual(report["entries"], [])
         self.assertEqual(report["allocated_bytes"], 0)
-        self.assertEqual(report, json.loads(self.run_usage("--root", empty, "--json")))
+        alternate = json.loads(self.run_usage("--root", empty, "--json"))
+        for scan in (alternate, report):
+            self.assertTrue(scan.pop("measured"))
+        self.assertEqual(report, alternate)
         self.run_usage(empty, "--root", self.root, status=1)
         self.run_usage("sparse", status=1)
         self.run_usage("data/nested/loop/", status=1)
@@ -184,3 +187,43 @@ class Usage(unittest.TestCase):
                 if proc.poll() is None:
                     proc.kill()
         self.assertFalse(self.state.exists())
+
+    def test_explorer_filter_selection_and_history(self):
+        self.populate()
+        view = Terminal(self, self.env, BINARY, "usage")
+        self.assertIn("data/", view())
+        self.assertNotIn("sparse", view(b"/data", until="Enter done"))
+        view(b"\r")
+        self.assertIn("1 selected", view(b" "))
+        view(b"\r", until="nested/")
+        self.assertIn("1 selected", view(b" "))
+        self.assertIn("Growth history", view(b"g"))
+        view(b"q")
+
+    def test_cache_clone_evidence_and_downloads(self):
+        source = self.root / "old"
+        source.write_bytes(os.urandom(65536))
+        subprocess.run(["cp", "-c", source, self.root / "clone"], check=True)
+        os.utime(source, (1, 1))
+        downloads = json.loads(self.cli("downloads", "--json"))
+        self.assertEqual([r["name"] for r in downloads["entries"]], ["old"])
+        self.assertTrue(downloads["entries"][0]["clone_shared"])
+        report = json.loads(self.run_usage("--refresh", "--json"))
+        (self.root / "fresh").write_bytes(b"hello")
+        if os.getuid() != 0:
+            locked = self.root / "locked"
+            locked.mkdir()
+            locked.chmod(0)
+            try:
+                self.run_usage("--refresh", "--json", status=2)
+            finally:
+                locked.chmod(0o700)
+        cached = json.loads(self.run_usage("--cached", "--json"))
+        self.assertTrue(cached["cached"])
+        self.assertEqual(cached["measured"], report["measured"])
+        self.assertEqual(cached["entries"], report["entries"])
+        self.root.rename(self.home / "earlier")
+        self.root.mkdir()
+        self.assertIn("replaced", self.run_usage("--cached", status=1))
+        self.run_usage("--invalidate")
+        self.run_usage("--cached", status=1)

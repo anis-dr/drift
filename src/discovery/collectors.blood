@@ -99,9 +99,9 @@ priv fn emit_item(mut output: Collector, path: str, meta: std.sys.Stat, rule: Ru
 }
 
 priv fn collect_file(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str,
-                     name: str, meta: std.sys.Stat, size: Charge) fails { std.sys.IoError } {
+                     name: str, meta: std.sys.Stat, size: Charge, fd: i32) needs { CloneInfo } fails { std.sys.IoError } {
     if output.mode is .Usage {
-        usage_file(mut sum, name, size, output.retain_children || path.is_empty())
+        usage_file(mut sum, name, size, output.retain_children || path.is_empty(), meta.modified.ns, fd)
         return
     }
     let bytes = size.logical

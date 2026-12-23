@@ -1,0 +1,55 @@
+namespace drift
+
+priv fn cache_path(state: str, root: str) -> str {
+    "$state/usage-${std.hash.fnv1a(root)}.json"
+}
+
+priv fn save_tree(state: str, tree: UsageTree) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !tree.skipped.is_empty() { return }
+    let current = std.sys.Fs.lstat(tree.root)?
+    if current.dev != tree.device || current.inode != tree.inode { fail std.sys.io(.Invalid, "Root replaced during scan") }
+    let body = std.json.encode(tree)
+    if body.len() > 134217728 { fail std.sys.io(.Invalid, "Cache exceeds 128 MiB · previous scan retained") }
+    std.sys.Fs.make_dir_all(state)?
+    std.sys.write_text(cache_path(state, tree.root), body)?
+}
+
+priv fn load_tree(state: str, root: str) -> UsageTree needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = cache_path(state, root)
+    let data = std.sys.Fs.read_regular_bounded_nofollow(file, 134217728)?
+    let tree = std.json.decode<UsageTree>(data.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
+    if tree.root != root || tree.folders.is_empty() || !tree.skipped.is_empty() ||
+       !(try std.time.parse_rfc3339(tree.measured)).is_ok() { fail std.sys.io(.Invalid, file) }
+    for folder in tree.folders {
+        if !folder.path.is_empty() && (folder.path.starts_with("/") || std.path.normalize(folder.path) != folder.path ||
+           folder.path.starts_with("../") || folder.path == "..") { fail std.sys.io(.Invalid, file) }
+        let a = folder.allocated_bytes
+        let n = folder.logical_bytes
+        for item in folder.entries {
+            if item.name.is_empty() || item.name.contains("/") || item.name == ".." || item.name == "." ||
+               item.logical_bytes < 0 || item.logical_bytes > n || item.allocated_bytes < 0 || item.allocated_bytes > a {
+                fail std.sys.io(.Invalid, file)
+            }
+            n -= item.logical_bytes
+            a -= item.allocated_bytes
+        }
+        if a != 0 || n != 0 { fail std.sys.io(.Invalid, file) }
+    }
+    if !tree.folders[tree.folders.len() - 1].path.is_empty() { fail std.sys.io(.Invalid, file) }
+    let current = std.sys.Fs.lstat(root)?
+    if current.dev != tree.device || current.inode != tree.inode { fail std.sys.io(.Invalid, "Cached directory replaced · use --refresh") }
+    tree.cached = true
+    tree
+}
+
+priv fn old_downloads(mut listing: Listing, now: i64) {
+    let entries = std.mem.take(mut listing.entries)
+    listing.allocated_bytes = 0
+    listing.logical_bytes = 0
+    for item in entries {
+        if item.directory || item.modified_ns <= 0 || item.modified_ns > now - 7776000000000000 { continue }
+        listing.entries.push(item.clone())
+        listing.allocated_bytes += item.allocated_bytes
+        listing.logical_bytes += item.logical_bytes
+    }
+}

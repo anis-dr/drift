@@ -1,5 +1,9 @@
 namespace drift
 
+priv shareable extern service CloneInfo {
+    fn shared(fd: i32, name: [u8]) -> i32 = "drift_clone_refs"
+}
+
 @derive(std.Json)
 priv struct UsageEntry {
     name: str
@@ -7,9 +11,12 @@ priv struct UsageEntry {
     logical_bytes: i64
     allocated_bytes: i64
     complete: bool
+    modified_ns: i64 = 0
+    clone_shared: Option<bool> = .None
     share_percent: f64 = 0.0
 }
 
+@derive(std.Json)
 priv struct Listing {
     path: str
     logical_bytes: i64
@@ -17,7 +24,12 @@ priv struct Listing {
     entries: Vec<UsageEntry>
 }
 
+@derive(std.Json)
 priv struct UsageTree {
+    device: u64 = 0
+    inode: u64 = 0
+    measured: str = ""
+    cached: bool = false
     root: str
     folders: Vec<Listing>
     skipped: Vec<str>
@@ -25,11 +37,13 @@ priv struct UsageTree {
 
 // Script output needs only one level. In the browser, retain child lists so
 // opening a directory preserves this walk's hard-link attribution.
-priv fn usage_file(mut sum: Aggregate, name: str, size: Charge, retain: bool) {
+priv fn usage_file(mut sum: Aggregate, name: str, size: Charge, retain: bool, modified: i64, fd: i32) needs { CloneInfo } {
     sum.bytes += size.logical
     sum.allocated += size.allocated
     if retain {
+        let shared = CloneInfo.shared(fd, name)
         sum.entries.push(UsageEntry {
+            modified_ns: modified, clone_shared: if shared < 0 { .None } else { .Some(shared == 1) }
             name: name.clone(), directory: false, logical_bytes: size.logical
             allocated_bytes: size.allocated, complete: true
         })
@@ -54,7 +68,7 @@ priv fn usage_folder(mut output: Collector, path: str, name: str, move sum: Aggr
 }
 
 priv fn measure_usage(root: str, interactive_mode: bool, progress: WalkProgress) -> UsageTree
-    needs { std.os.Libc } fails { std.sys.IoError } {
+    needs { CloneInfo, std.os.Libc } fails { std.sys.IoError } {
     let walk = Walk { strict: false, one_volume: true, output: Collector { mode: .Usage, retain_children: interactive_mode } }
     walk.account.track_blocks = true
     measured_walk(root, mut walk, progress)?

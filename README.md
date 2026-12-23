@@ -1,6 +1,6 @@
 # Drift
 
-Drift 1.2 is a native macOS terminal tool for finding what grew, which
+Drift 1.3 is a native macOS terminal tool for finding what grew, which
 project or tool might account for it, and what to check before removing it.
 The usage browser ranks files and directories by **allocated
 disk blocks** by default. Worktree comparisons and discovery history track
@@ -45,6 +45,21 @@ can take time to scan and macOS may ask for access.
 drift usage --logical
 drift usage --root . --json
 ```
+
+**Explore** · Press **/** to filter names, **Space** to mark items across
+folders, **f** to reveal the focused path in Finder, or **g** to inspect
+related history. Marking a parent replaces nested marks and vice versa.
+`drift downloads` lists direct files last modified at least 90 days ago in
+Downloads or the selected root. Modification age cannot establish disuse.
+A clone badge means macOS reports multiple APFS clone references. A null
+`clone_shared` means unavailable. References cannot quantify shared extents.
+
+**Optional cache** · Run `drift usage --refresh` or press **r** to save a
+complete tree. Reuse it with `drift usage --cached`. Check the measurement
+time before relying on it. Incomplete or cancelled scans preserve the
+previous cache. Each tree is limited to 128 MiB and bound to the root
+directory identity. `drift usage --invalidate` forgets that root's cache.
+Live usage remains the default.
 
 ## Track changes over time
 
@@ -270,6 +285,17 @@ the final inspection. The move uses the existing same-volume `$HOME/.Trash`
 and refuses to overwrite. It frees no space by itself. To undo, move the
 displayed destination back to the original path before emptying Trash.
 Check for a newly created directory first. Run `discover` again to refresh.
+
+### Undo a move
+
+`drift clean history` lists recent moves and checks restoration availability.
+`drift undo` previews the most recent outstanding batch. Add `--json` to
+either for a script preview. `drift undo --apply` requires typed confirmation.
+Drift rechecks directory identities, nested metadata, protection and conflicts
+before restoring each available directory. It never replaces an existing
+path. A partial restore exits 2. The journal retains at most 256 entries,
+evicting whole batches. A selection above that limit cannot proceed.
+Trash is not a backup. Missing or changed entries require manual review.
 
 ## Extend discovery
 

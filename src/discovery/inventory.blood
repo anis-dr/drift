@@ -38,7 +38,7 @@ priv struct Inventory {
 
 
 priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detector>) -> Inventory
-    needs { std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    needs { CloneInfo, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
     let walk = Walk { strict: false, exclude: state, output: Collector { mode: .Inventory, detectors: detectors.clone() } }
     traverse(root, mut walk)?
     walk.output.findings.sort_by { a, b =>
