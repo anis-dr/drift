@@ -1,16 +1,58 @@
 # Drift 1.7 verification
 
-## Exhaustive checks
+## Required proof check
 
-Use Blood 0.0.19 on macOS. The lockfile pins Blood's `pkg/verify` as a
-test-only dependency. Run from the package root.
+Run this command from the package root on Apple silicon macOS with Python 3,
+Blood 0.0.19 and the Command Line Tools on PATH.
 
 ```bash
-export BLOOD_CC=/usr/bin/clang
-blood pkg fetch
-BLOOD_NO_VERDICT_CACHE=1 blood test --engine native -k exhaustive --show-output
+scripts/verify-proofs
 ```
 
+The [check](scripts/verify-proofs) fetches locked dependencies and runs
+the entire [proof directory](proofs) with Blood's native engine and
+`BLOOD_NO_VERDICT_CACHE=1`. It accepts no filters. It checks the exact
+set of test names, totals and individual completion records in Blood's
+JSON. Missing, renamed, extra, skipped, refused, cached, incomplete or
+failed cases fail the command. Register new proofs in `REQUIRED` alongside
+their implementation. Normal `blood test` discovers these tests too, but
+can reuse results.
+
+Formal verification is mandatory for cleanup, purge, Trash and recovery
+rule changes. Trace the rule through every caller and update the independent
+model, conformance adapter and integration tests when changing a modeled
+decision. If a new safety decision sits outside today's model, extend the
+model and document the new assumptions. Keep the broken-consent control,
+the mixed mute proof and explicit graph-size assertions. Explain every
+change to the state space in review.
+
+### Push and pull request checks
+
+[GitHub Actions](.github/workflows/proofs.yml) runs the same command on
+push and pull request events using a checksum-pinned Blood 0.0.19 release.
+A failing check reports the problem after a push. It cannot prevent a direct
+push or require a passing check for merge without repository rules.
+
+To enable [the pre-push hook](.githooks/pre-push) in a new clone, inspect
+`git config --show-origin --get core.hooksPath` and existing hooks first.
+If you already use hooks, chain this hook from your existing pre-push
+handler with the same ref input. Otherwise run once from the checkout.
+
+```bash
+git config --local core.hooksPath .githooks
+```
+
+This config applies to the clone and its linked worktrees. Each non-deletion
+update to `refs/heads/main` checks a temporary Git archive of the outgoing
+tip, even if HEAD or local edits differ. A missing tool, failed package
+fetch or failed proof blocks that push. Git can bypass local hooks with
+`--no-verify`, a different hooks path or a checkout without the hook.
+Other clones need their own setup. Only the outgoing tip is verified. Neither runner can decide whether a human
+modeled every relevant hazard. Review the model and adapter together.
+
+## Exhaustive checks
+
+The lockfile pins Blood's `pkg/verify` as a test-only dependency.
 Both tests require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
@@ -18,8 +60,8 @@ A bounded, sampled or unknown result fails the proof gate.
 
 | Finite model | Reachable states | Edges | Exploration | Conformance |
 | --- | ---: | ---: | --- | --- |
-| [Trash and undo](src/cleanup/policy_tests.blood) | 392 | 7,840 | Proved | Proved |
-| [Mixed mute window](src/analysis/alert_policy_tests.blood) | 49 | 90 | Proved | Proved |
+| [Trash and undo](proofs/cleanup_tests.blood) | 392 | 7,840 | Proved | Proved |
+| [Mixed mute window](proofs/alerts_tests.blood) | 49 | 90 | Proved | Proved |
 
 ### Trash and undo
 
@@ -31,11 +73,12 @@ writing intent, moving, completing the journal, losing a Trash item,
 creating a replacement and attempting restores. A pending rename can leave
 the item at the source or in Trash. A blocked attempt is a self-loop.
 
-The reference transition specifies which attempts can succeed. The adapter
-uses [the production gates](src/cleanup/decisions.blood) called by
+The independent `expected_step` specifies which attempts can succeed.
+The `adapter_step` implementation uses
+[the production gates](src/cleanup/decisions.blood) called by
 [clean](src/commands/cleanup.blood), [purge](src/cleanup/purge.blood)
-and [undo](src/cleanup/undo.blood). All paths share the modeled effects of
-a successful operation. Conformance checks the admission decisions.
+and [undo](src/cleanup/undo.blood). The two sides share only journal and
+environment events. They compute move and restore outcomes independently.
 The model exercises changed and protected targets, missing entries,
 stale records, wrong batch IDs and occupied destinations. For every
 reachable state with the first newer item missing, the second blocked by

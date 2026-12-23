@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Run the entire proof directory and require fresh, complete Blood verdicts."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+ROOT = Path(__file__).resolve().parents[1]
+REQUIRED = {
+    "drift.exhaustive cleanup policy agrees across every reachable journal edge",
+    "drift.exhaustive mixed mute windows retain net, peak and trigger evidence",
+}
+
+
+def check_report(report):
+    # A green exit can mean only one proof matched. Check identities AND
+    # execution evidence, including per-case status, before accepting it.
+    choices = report["choices"]
+    names = [case["name"] for case in choices]
+    if sorted(names) != sorted(REQUIRED):
+        raise ValueError(f"expected {sorted(REQUIRED)}, received {names}")
+    totals = dict.fromkeys(("picked", "executed", "passed"), len(REQUIRED))
+    totals.update(cached=0, failed=0, skipped=0, refused=0, omitted=0, exit_code=0)
+    for key, expected in totals.items():
+        if report[key] != expected:
+            raise ValueError(f"expected {key}={expected}, received {report[key]}")
+    if report["ok"] is not True or report["listing"] is not False or report["exclusions"] or report["refusals"]:
+        raise ValueError("Blood did not complete the full proof suite")
+    for case in choices:
+        observed = case["observation"]
+        if (case["cached"] is not False or case["refusal"] or case["cases"] != 1
+                or observed["engine"] != "native" or observed["stop"] != "Complete"
+                or observed["ran"] != 1 or observed["budget_reached"] is not False):
+            raise ValueError(f"incomplete or cached proof {case['name']}")
+
+
+def main():
+    if len(sys.argv) != 1:
+        sys.exit("Usage: scripts/verify-proofs (no filters)")
+    os.chdir(ROOT)
+    os.environ["BLOOD_NO_VERDICT_CACHE"] = "1"
+    os.environ.setdefault("BLOOD_CC", "/usr/bin/clang")
+    os.environ.pop("BLOOD_DB", None)
+    version = subprocess.check_output(["blood", "--version"], text=True).split()
+    if version[:2] != ["blood", "0.0.19"]:
+        sys.exit("Proofs require Blood 0.0.19")
+    subprocess.run(["blood", "pkg", "fetch"], check=True)
+    result = subprocess.run(["blood", "test", "--engine", "native", "--json", "proofs/"],
+                            text=True, stdout=subprocess.PIPE)
+    if result.returncode:
+        print(result.stdout, file=sys.stderr)
+        sys.exit(result.returncode)
+    try:
+        check_report(json.loads(result.stdout))
+    except (KeyError, TypeError, ValueError) as error:
+        sys.exit(f"Proof check failed: {error}")
+    for name in sorted(REQUIRED):
+        print(f"PASS (uncached) {name}")
+
+
+if __name__ == "__main__":
+    main()

@@ -28,10 +28,9 @@ priv struct MoveJournalModel {}
 
 priv fn in_trash(s: Slot) -> bool { s == .Trashed || s == .Renamed }
 
-// Share the mechanical effects of a successful rename and the scheduling
-// of failures. The specification and the implementation decide admission
-// independently. A refused attempt must leave the state untouched.
-priv fn transition(s: MoveJournal, a: Attempt, production: bool, mutant: bool) -> MoveJournal {
+// Both sides see the same environment and journal events. Only the
+// specification decides expected outcomes. It never calls the adapter.
+priv fn journal_event(s: MoveJournal, a: Attempt) -> MoveJournal {
     let next = s
     match a {
         .Crash => { next.choice = 0; next.confirmed = false },
@@ -45,34 +44,47 @@ priv fn transition(s: MoveJournal, a: Attempt, production: bool, mutant: bool) -
         .ReplaceFirst => { if in_trash(s.first) { next.first = .Occupied } },
         .LoseSecond => { if in_trash(s.second) { next.second = .Missing } },
         .ReplaceSecond => { if in_trash(s.second) { next.second = .Occupied } },
+        _ => (),
+    }
+    next
+}
+
+priv fn expected_step(s: MoveJournal, a: Attempt) -> MoveJournal {
+    let next = journal_event(s, a)
+    if !s.confirmed { return next }
+    if a == .Move && s.choice == 3 && s.second == .Intent { next.second = .Renamed }
+    if a == .RestoreOld && s.choice == 1 && in_trash(s.older) { next.older = .Restored }
+    if a == .RestoreFirst && s.choice == 2 && in_trash(s.first) { next.first = .Restored }
+    if a == .RestoreSecond && s.choice == 2 && in_trash(s.second) { next.second = .Restored }
+    next
+}
+
+// Translate modeled observations into the same inputs as clean, purge
+// and undo. Production gates alone decide which rename to admit here.
+priv fn adapter_step(s: MoveJournal, a: Attempt, mutant: bool) -> MoveJournal {
+    let next = s
+    match a {
         .Move | .MoveProtected | .MoveChanged => {
-            if s.second != .Intent { return next }
-            let ok = if production {
-                move_allowed(mutant || (s.choice == 3 && s.confirmed), a != .MoveProtected, a != .MoveChanged)
-            } else { s.choice == 3 && s.confirmed && a == .Move }
-            if ok { next.second = .Renamed }
+            if s.second == .Intent && move_allowed(mutant || (s.choice == 3 && s.confirmed),
+                                                  a != .MoveProtected, a != .MoveChanged) {
+                next.second = .Renamed
+            }
         },
-        _ => {
+        .RestoreOld | .RestoreFirst | .RestoreSecond | .RestoreProtected | .RestoreChanged | .StaleRecord => {
             let old = a == .RestoreOld
             let first = a == .RestoreFirst
             let slot = if old { s.older } else if first { s.first } else { s.second }
             let owner: i64 = if old { 1 } else { 2 }
-            let ok = if production {
-                let available = slot == .Trashed || slot == .Renamed || slot == .Occupied
-                restore_member(s.choice, owner, s.confirmed, a != .StaleRecord) &&
-                    restore_block(a == .RestoreProtected, slot == .Occupied || slot == .Restored || slot == .Intent ||
-                                  slot == .Source, available, a != .RestoreChanged).is_empty()
-            } else {
-                s.confirmed && in_trash(slot) &&
-                    ((s.choice == 1 && a == .RestoreOld) ||
-                     (s.choice == 2 && (a == .RestoreFirst || a == .RestoreSecond)))
-            }
-            if ok {
+            let present = slot == .Trashed || slot == .Renamed || slot == .Occupied
+            let occupied = slot == .Occupied || slot == .Restored || slot == .Intent || slot == .Source
+            if restore_member(s.choice, owner, s.confirmed, a != .StaleRecord) &&
+               restore_block(a == .RestoreProtected, occupied, present, a != .RestoreChanged).is_empty() {
                 if old { next.older = .Restored }
                 else if first { next.first = .Restored }
                 else { next.second = .Restored }
             }
         },
+        _ => return journal_event(s, a),
     }
     next
 }
@@ -85,7 +97,7 @@ impl verify.Model<MoveJournal, Attempt> for MoveJournalModel {
                .RestoreOld, .RestoreFirst, .RestoreSecond, .RestoreProtected, .RestoreChanged, .StaleRecord]
     }
     fn step(_m: Self, s: MoveJournal, a: Attempt) -> Option<MoveJournal> {
-        .Some(transition(s, a, false, false))
+        .Some(expected_step(s, a))
     }
 }
 
@@ -103,7 +115,7 @@ impl verify.Sut<MoveJournal, Attempt> for PolicyAdapter {
     fn reset(mut sut: Self) { sut.journal = MoveJournal {} }
     fn observe(sut: Self) -> MoveJournal { sut.journal }
     fn apply(mut sut: Self, a: Attempt) fails { verify.Refused } {
-        sut.journal = transition(sut.journal, a, true, sut.mutant)
+        sut.journal = adapter_step(sut.journal, a, sut.mutant)
     }
 }
 
@@ -121,9 +133,9 @@ test "exhaustive cleanup policy agrees across every reachable journal edge" {
     for i in 0..states {
         let .Some(s) = graph.space.get_cloned(i) else { continue }
         if s.older != .Trashed || s.first != .Missing || s.second != .Occupied { continue }
-        let selected = transition(s, .SelectOld, true, false)
-        let confirmed = transition(selected, .Confirm, true, false)
-        let result = transition(confirmed, .RestoreOld, true, false)
+        let selected = adapter_step(s, .SelectOld, false)
+        let confirmed = adapter_step(selected, .Confirm, false)
+        let result = adapter_step(confirmed, .RestoreOld, false)
         assert result.older == .Restored && result.first == .Missing && result.second == .Occupied
         blocked += 1
     }

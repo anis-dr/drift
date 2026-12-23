@@ -1,0 +1,32 @@
+name: Formal verification
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  proofs:
+    name: Drift proofs
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Blood 0.0.19 for Apple silicon
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-macos-arm64.tar.gz
+          echo '7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128  blood.tar.gz' | shasum -a 256 -c -
+          mkdir blood-toolchain
+          tar -xzf blood.tar.gz -C blood-toolchain
+          echo "$RUNNER_TEMP/blood-toolchain" >> "$GITHUB_PATH"
+          if [[ -x /Library/Developer/CommandLineTools/usr/bin/clang ]]; then
+            echo 'DEVELOPER_DIR=/Library/Developer/CommandLineTools' >> "$GITHUB_ENV"
+          fi
+      - name: Run uncached conformance proofs
+        run: scripts/verify-proofs

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Verify the exact main tip Git is sending, even from a dirty worktree
+# or when the source of the refspec is not HEAD.
+set -eu
+while read -r source oid destination previous; do
+    [ "$destination" = refs/heads/main ] || continue
+    [ "$source" != "(delete)" ] || continue
+    echo "Checking Drift proofs for $oid" >&2
+    (
+        dir=$(mktemp -d)
+        trap 'rm -rf "$dir"' EXIT
+        git archive --format=tar --output="$dir/tree.tar" "$oid"
+        tar -xf "$dir/tree.tar" -C "$dir"
+        unset $(git rev-parse --local-env-vars)
+        "$dir/scripts/verify-proofs"
+    ) </dev/null
+done

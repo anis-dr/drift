@@ -106,39 +106,9 @@ priv fn forecast(volume: str, now: Reading, readings: Vec<Reading>) -> Capacity 
     report
 }
 
-priv fn capacity_fixture(ns: i64, used: i64) -> Reading {
-    Reading { ns, capacity_bytes: 1000000, used_bytes: used, available_bytes: 1000000 - used }
-}
-
-test "volume forecast requires dense comparable endpoints, no projection from sparse data" {
-    let points: Vec<Reading> = []
-    let end = capacity_fixture(10 * DAY, 100000)
-    assert forecast("test", end, [capacity_fixture(3 * DAY, 30000)]).days_until_full.is_none()
-    for i in 3..11 { add_reading(mut points, capacity_fixture(i.to_i64() * DAY, i.to_i64() * 10000)) }
-    let report = forecast("test", end, points)
-    assert report.seven_day_change_bytes == .Some(70000)
-    assert report.daily_growth_bytes == .Some(10000)
-    assert report.days_until_full == .Some(90.0)
-    assert forecast("test", capacity_fixture(10 * DAY, 100), points).days_until_full.is_none()
-    assert forecast("", end, points).days_until_full.is_none()
-    points[1].capacity_bytes = 1
-    assert forecast("test", end, points).seven_day_change_bytes.is_none()
-    for i in 0..400 { add_reading(mut points, capacity_fixture(i.to_i64() * HOUR, 1)) }
-    assert points.len() == 336
-}
-
 priv fn median_rate(mut rates: Vec<i64>) -> i64 {
     rates.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
     let mid = rates.len() / 2
     if rates.len() % 2 == 1 { return rates[mid] }
     rates[mid] / 2 + rates[mid - 1] / 2 + (rates[mid] % 2 + rates[mid - 1] % 2) / 2
-}
-
-test "a single large download with flat days is not a trend" {
-    let points: Vec<Reading> = []
-    for i in 1..8 { points.push(capacity_fixture(i.to_i64() * DAY, if i < 4 { 100 } else { 900000 })) }
-    let report = forecast("demo", capacity_fixture(8 * DAY, 900000), points)
-    assert report.seven_day_change_bytes == .Some(899900)
-    assert report.daily_available_loss_bytes == .Some(0)
-    assert report.confidence == "low" && report.days_until_full.is_none()
 }

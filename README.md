@@ -484,12 +484,15 @@ All sources share one Blood package.
 | [monitoring](src/monitoring) | Foreground sampling and the macOS process bridge |
 | [platform](src/platform) | State path checks and bounded subprocess execution |
 | [terminal](src/terminal) | Keyboard navigation, layouts and drill-down |
-| [tests](tests) | Black-box CLI and pseudo-terminal tests |
+| [tests/native](tests/native) | Blood tests and fixtures |
+| [proofs](proofs) | Finite models and conformance against production decisions |
+| [tests](tests) | Python CLI and pseudo-terminal tests, helpers and benchmarks |
 
 The walker delegates file handling to a feature-specific visitor. Inventory
 alone needs bundle metadata, usage needs clone information, and worktree
 and foreground watch scans need neither. Cleanup policy runs outside the walk.
-Blood unit tests live next to the code they exercise.
+Blood discovers `*_tests.blood` across this package. Native tests and proofs
+use its private functions and stay out of production builds.
 
 ## Build and install locally
 
@@ -524,11 +527,18 @@ control, stress commands, measurements and their limits.
 export BLOOD_CC=/usr/bin/clang
 blood test --engine native
 blood check
-blood lint src/
+blood lint src/ tests/native/ proofs/
+scripts/verify-proofs
 blood build
 python3 -m unittest discover -s tests -v
 python3 tests/benchmark.py
 ```
+
+Changes to cleanup, purge, Trash or recovery rules require formal
+verification. Extend the specification and its production adapter when a
+modeled decision changes. The [proof check](VERIFICATION.md#required-proof-check)
+runs locally and in GitHub Actions. Follow the setup there to check the
+outgoing commit before pushing to `main`.
 
 The Python standard-library tests run the built executable against temporary
 fixtures on macOS. A pseudo-terminal tests restoration and fragmented input.
