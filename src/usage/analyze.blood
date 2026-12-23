@@ -71,8 +71,8 @@ priv fn analyze_page(mut out: Page, tree: UsageTree, menu: AnalyzeMenu, root: st
     let total = if logical { listing.logical_bytes } else { listing.allocated_bytes }
     let live = tree.measured.is_empty()
     tint(mut out, .Mint, " ≋ drift   ")
-    tint(mut out, .Bold, "Analyze Disk")
-    if w >= 64 { tint(mut out, .Dim, fit("   $root", w - 23)) }
+    tint(mut out, .Bold, "Analyze · Locations")
+    if w >= 64 { tint(mut out, .Dim, fit("   $root", w - 30)) }
     newline(mut out)
     tint(mut out, .Plain, " Select a location to explore")
     if w >= 78 { tint(mut out, .Mint, "   ${totals(listing)}") }
@@ -159,7 +159,7 @@ priv struct AnalyzeResume {
 }
 
 @derive(Copy)
-priv enum AnalyzeAction { Wait, Quit, Refresh, Open, Preview, Files }
+priv enum AnalyzeAction { Wait, Quit, Back, Refresh, Open, Preview, Files }
 
 priv fn pick_analyze(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, mut pages: LivePages,
                      mut menu: AnalyzeMenu, root: str, mut logical: bool,
@@ -186,7 +186,8 @@ priv fn pick_analyze(mut host: terminal.Host, mut out: Page, mut tree: UsageTree
         if out.pending.is_empty() { return .Wait }
     }
     let .Some(key) = next_key(mut host, mut out, false) else { return .Wait }
-    if key == CANCEL_KEY || key == 'q' || key == 'Q' || key == 27 || key == 127 || key == terminal.KEY_LEFT { return .Quit }
+    if key == CANCEL_KEY || key == 'q' || key == 'Q' { return .Quit }
+    if key == 27 || key == 127 || key == terminal.KEY_LEFT || key == 'l' || key == 'L' { return .Back }
     if out.screen.cols < 36 || out.screen.rows < 12 { return .Wait }
     if key == 'r' || key == 'R' { return .Refresh }
     if key == 'a' { logical = !logical }

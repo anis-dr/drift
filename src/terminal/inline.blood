@@ -70,8 +70,10 @@ priv fn status_sequence(state: ProgramState) -> str {
     "${escape("]7501;$body:app=drift")}${escape("\\")}"
 }
 
-priv fn report_state(ui: Inline, state: ProgramState) needs { std.sys.Stdio } {
-    if ui.tty { let _ = try std.sys.Stdio.write_out(status_sequence(state)) }
+priv fn report_state(ui: Inline, state: ProgramState) needs { std.sys.Stdio } { signal_state(ui.tty, state) }
+
+priv fn signal_state(tty: bool, state: ProgramState) needs { std.sys.Stdio } {
+    if tty { let _ = try std.sys.Stdio.write_out(status_sequence(state)) }
 }
 
 priv fn open_inline() -> Inline needs { TtySession, std.sys.Env, std.sys.Stdio } {
