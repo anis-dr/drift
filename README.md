@@ -84,7 +84,7 @@ Associated totals can overlap. Review excluded folders in the owning app.
 Drift cannot certify that a folder is unused, scan for
 malware or tune the system.
 
-## Investigate with Codex or T3 Code
+## Investigate with Codex
 
 The [Drift skill](skills/drift/SKILL.md) guides a read-only investigation.
 To make it available locally, link the skill directory from a stable checkout
@@ -186,11 +186,26 @@ drift scan
 drift storage
 ```
 
-Scan uses saved locations or Home. `discover` is an alias. To track a smaller directory, use the same
-`--root DIR` or `DRIFT_ROOT` for each command. For T3 worktrees, run
-`drift snapshot --root ~/.t3/worktrees` twice with a work session in between,
-then open `drift worktrees --root ~/.t3/worktrees`. Use the same root for
-`drift diff`. Store state outside that root. No T3 path is selected automatically.
+Scan uses saved locations or Home. `discover` is an alias. To track a smaller
+directory, use the same `--root DIR` or `DRIFT_ROOT` for each command.
+
+### Compare worktrees
+
+Choose the directory that contains your projects in the layout
+`<root>/<project>/<worktree>`. Replace the example path below with that
+directory and keep Drift's state outside it. Take one snapshot before a
+work session and another afterward, using the same root both times.
+
+```bash
+root="/path/to/worktrees"
+drift snapshot --root "$root"
+# After your work session
+drift snapshot --root "$root"
+drift worktrees --root "$root"
+```
+
+To print the same comparison, run `drift diff --root "$root"`. Add
+`--json` for a machine-readable report.
 
 ### Did the folder come back?
 
@@ -343,8 +358,8 @@ drift watch --root . --interval 3 --samples 5 --processes --json
 | `drift settings` | Inspect locations, protections and mutes |
 | `drift usage [PATH]` | Browse home or a chosen directory with no baseline |
 | `drift snapshot --root DIR` | Save a complete worktree snapshot |
-| `drift worktrees` | Browse changes between the last two worktree scans, or print them when piped |
-| `drift diff` | Print the same worktree comparison as text or JSON |
+| `drift worktrees --root DIR` | Browse changes between the last two worktree scans, or print them when piped |
+| `drift diff --root DIR` | Print the same worktree comparison as text or JSON |
 | `drift scan` | Save and show a general inventory with findings, skipped paths and growth |
 | `drift storage` | Reopen the latest inventory without scanning |
 | `drift alerts` | Show findings with unusual activity or possible duplication |
@@ -604,7 +619,7 @@ All sources share one Blood package.
 | [catalog](src/catalog), [apps](src/apps), [duplicates](src/duplicates) | File reviews, ownership associations and content comparisons |
 | [config](src/config), [safety](src/safety), [history](src/history) | Locations, restrictions and saved observations |
 | [usage](src/usage) | Shared accounting, selection, reports and interactive drill-down |
-| [worktrees](src/worktrees) | T3 snapshots and change calculations |
+| [worktrees](src/worktrees) | Worktree snapshots and change calculations |
 | [analysis](src/analysis) | History, growth windows, notification cooldown and volume forecasts |
 | [daemon](src/daemon) | User LaunchAgent, FSEvents, directory index and background reports |
 | [monitoring](src/monitoring) | Foreground sampling and the macOS process bridge |

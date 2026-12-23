@@ -1,6 +1,6 @@
 ---
 name: drift
-description: Investigate missing macOS disk space and explain growth with the local Drift CLI. Use when someone asks why they lost space this week, what grew overnight, which project or tool accounts for storage, whether T3 worktrees or Python environments multiplied, or what Drift can safely preview before cleanup.
+description: Investigate missing macOS disk space and explain growth with the local Drift CLI. Use when someone asks why they lost space this week, what grew overnight, which project or tool accounts for storage, whether worktrees or Python environments multiplied, or what Drift can safely preview before cleanup.
 ---
 
 # Investigate disk growth
@@ -59,8 +59,9 @@ Leave state writes to the user.
   Report path, time and confidence from `writers`, disclose `writer_status`
   and avoid attributing bytes to a process or inferring inactivity from
   missing evidence.
-- **Worktrees** use `drift diff --root "$HOME/.t3/worktrees" --json` or the
-  configured worktree root. Verify the last two scan dates. Compare
+- **Worktrees** use the directory the user chose for both snapshots
+  (`<root>/<project>/<worktree>`). Run `drift diff --root "$root" --json`
+  and verify the reported `root`, `from` and `to`. Compare
   `changes[].delta` for `node_modules`, `venv` and `other`. A path, package
   signature or MCP marker can suggest an owner without identifying a writer.
 - **Current sizes** use `drift usage "$root" --json` within the agreed scope.
