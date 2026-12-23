@@ -27,10 +27,12 @@ priv fn scan_interactive(mut host: terminal.Host, mut out: Page, root: str) -> O
         let error: Option<std.sys.IoError> = .None
         while !progress.done.load(.Acquire) {
             let input = keys(mut host, mut out, host.now() + 60000000)
-            if input.contains('q') || input.contains(27) {
+            if input.contains(CANCEL_KEY) || (out.next == out.pending.len() && !input.is_empty() &&
+               (input[0] == 'q' || input[0] == 27)) {
                 progress.cancelled.store(true, .Relaxed)
                 break
             }
+            for key in input { out.pending.push(key) }
             scanning(mut out, label, progress.visited.load(.Relaxed))
             present(mut host, mut out) catch { e => {
                 error = .Some(e)
@@ -177,11 +179,14 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
         }
     }
     divider(mut out, width)
-    if !tree.skipped.is_empty() {
+    if listing.sharing_uncertain {
+        tint(mut out, .Warning, "Sharing uncertain · allocated sizes may overlap")
+        if !tree.skipped.is_empty() { tint(mut out, .Warning, " · Partial · s skipped") }
+    } else if !tree.skipped.is_empty() {
         tint(mut out, .Warning, "Partial · ${tree.skipped.len()} skipped · s toggle")
     } else {
         tint(mut out, .Dim, "Recoverable space unknown")
-        if width >= 64 { tint(mut out, .Dim, "  ·  Read only  ·  One volume") }
+        if width >= 64 { tint(mut out, .Dim, "  ·  Full clones counted once") }
     }
     newline(mut out)
     let keys = if ui.typing { "Type to filter  Enter done  Esc clear" } else if location.skipped { "↑↓ scroll  s back  q quit" }
@@ -209,73 +214,73 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
         }
         let limit = usage_page(mut out, tree, loc, root, ui, matches)
         present(mut host, mut out)?
-        for key in keys(mut host, mut out, 0) {
-            if ui.typing {
-                if key == '\r' || key == 27 { ui.typing = false; if key == 27 { ui.query = "" } }
-                else { edit_search(mut ui.query, key) }
-                loc.cursor = 0
-                continue
+        let .Some(key) = next_key(mut host, mut out) else { continue }
+        if key == CANCEL_KEY { return false }
+        if ui.typing {
+            if key == '\r' || key == 27 { ui.typing = false; if key == 27 { ui.query = "" } }
+            else { edit_search(mut ui.query, key) }
+            loc.cursor = 0
+            continue
+        }
+        if key == 'q' { return false }
+        if !ui.detail.is_empty() {
+            if key == 'j' && ui.scroll < limit { ui.scroll += 1 }
+            if key == 'k' && ui.scroll > 0 { ui.scroll -= 1 }
+            if key == 27 || key == 127 || key == '\r' { ui.detail = []; ui.scroll = 0 }
+            continue
+        }
+        if key == 'r' { return true }
+        if key == '/' { ui.typing = true; continue }
+        if key == 's' && !tree.skipped.is_empty() {
+            loc.skipped = !loc.skipped
+            loc.offset = 0
+            continue
+        }
+        if loc.skipped {
+            if key == 'j' && loc.offset < limit { loc.offset += 1 }
+            if key == 'k' && loc.offset > 0 { loc.offset -= 1 }
+            if key == 127 || key == 27 { loc.skipped = false }
+            continue
+        }
+        let count = matches.len()
+        if key == 'j' && loc.cursor + 1 < count { loc.cursor += 1 }
+        else if key == 'k' && loc.cursor > 0 { loc.cursor -= 1 }
+        else if key == 'a' {
+            let name = if count > 0 { entries[matches[loc.cursor]].name.clone() } else { "" }
+            loc.logical = !loc.logical
+            rank_usage(mut tree.folders[loc.folder], loc.logical)
+            let rank: u64 = 0
+            for item in tree.folders[loc.folder].entries {
+                if item.name == name { loc.cursor = rank; break }
+                if query.is_empty() || std.text.ascii_lower_str(item.name).contains(query) { rank += 1 }
             }
-            if key == 'q' { return false }
-            if !ui.detail.is_empty() {
-                if key == 'j' && ui.scroll < limit { ui.scroll += 1 }
-                if key == 'k' && ui.scroll > 0 { ui.scroll -= 1 }
-                if key == 27 || key == 127 || key == '\r' { ui.detail = []; ui.scroll = 0 }
-                continue
-            }
-            if key == 'r' { return true }
-            if key == '/' { ui.typing = true; continue }
-            if key == 's' && !tree.skipped.is_empty() {
-                loc.skipped = !loc.skipped
-                loc.offset = 0
-                continue
-            }
-            if loc.skipped {
-                if key == 'j' && loc.offset < limit { loc.offset += 1 }
-                if key == 'k' && loc.offset > 0 { loc.offset -= 1 }
-                if key == 127 || key == 27 { loc.skipped = false }
-                continue
-            }
-            let count = matches.len()
-            if key == 'j' && loc.cursor + 1 < count { loc.cursor += 1 }
-            else if key == 'k' && loc.cursor > 0 { loc.cursor -= 1 }
-            else if key == 'a' {
-                let name = if count > 0 { entries[matches[loc.cursor]].name.clone() } else { "" }
-                loc.logical = !loc.logical
-                rank_usage(mut tree.folders[loc.folder], loc.logical)
-                let rank: u64 = 0
-                for item in tree.folders[loc.folder].entries {
-                    if item.name == name { loc.cursor = rank; break }
-                    if query.is_empty() || std.text.ascii_lower_str(item.name).contains(query) { rank += 1 }
+            continue
+        } else if key == 127 || key == 27 {
+            if !ui.query.is_empty() { ui.query = ""; loc.cursor = 0; continue }
+            if !trail.is_empty() {
+                let metric = loc.logical
+                loc = trail.pop() ?? loc
+                if metric != loc.logical {
+                    loc.logical = metric
+                    rank_usage(mut tree.folders[loc.folder], metric)
+                    loc.cursor = 0
                 }
-                break
-            } else if key == 127 || key == 27 {
-                if !ui.query.is_empty() { ui.query = ""; loc.cursor = 0; break }
-                if !trail.is_empty() {
-                    let metric = loc.logical
-                    loc = trail.pop() ?? loc
-                    if metric != loc.logical {
-                        loc.logical = metric
-                        rank_usage(mut tree.folders[loc.folder], metric)
-                        loc.cursor = 0
-                    }
-                } else if key == 27 { return false }
-                break
-            } else if count > 0 {
-                let entry = entries[matches[loc.cursor]]
-                let path = std.path.join(tree.folders[loc.folder].path, entry.name)
-                if key == ' ' { toggle_entry(mut ui, path, entry) }
-                if key == 'f' && !reveal_entry(tree.root, path)? { ui.detail = ["Cannot reveal changed or unavailable path"] }
-                if key == 'g' { ui.detail = relevant_history(state, tree.root, path)? }
-                if key == '\r' && entry.directory {
-                    let .Some(child) = indices.lookup(path) else { continue }
-                    loc.cursor = matches[loc.cursor]
-                    ui.query = ""
-                    trail.push(loc)
-                    loc = Location { folder: child, logical: loc.logical }
-                    rank_usage(mut tree.folders[child], loc.logical)
-                    break
-                }
+            } else if key == 27 { return false }
+            continue
+        } else if count > 0 {
+            let entry = entries[matches[loc.cursor]]
+            let path = std.path.join(tree.folders[loc.folder].path, entry.name)
+            if key == ' ' { toggle_entry(mut ui, path, entry, tree.folders[loc.folder]) }
+            if key == 'f' && !reveal_entry(tree.root, path)? { ui.detail = ["Cannot reveal changed or unavailable path"] }
+            if key == 'g' { ui.detail = relevant_history(state, tree.root, path)? }
+            if key == '\r' && entry.directory {
+                let .Some(child) = indices.lookup(path) else { continue }
+                loc.cursor = matches[loc.cursor]
+                ui.query = ""
+                trail.push(loc)
+                loc = Location { folder: child, logical: loc.logical }
+                rank_usage(mut tree.folders[child], loc.logical)
+                continue
             }
         }
     }

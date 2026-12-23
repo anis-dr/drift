@@ -1,6 +1,6 @@
 # Drift
 
-Drift 1.6 is a native macOS terminal tool for finding what grew, which
+Drift 1.6.1 is a native macOS terminal tool for finding what grew, which
 project or tool might account for it, and what to check before removing it.
 The usage browser ranks files and directories by **allocated
 disk blocks** by default. Worktree comparisons and discovery history track
@@ -71,15 +71,41 @@ folders, **f** to reveal the focused path in Finder, or **g** to inspect
 related history. Marking a parent replaces nested marks and vice versa.
 `drift downloads` lists direct files last modified at least 90 days ago in
 Downloads or the selected root. Modification age cannot establish disuse.
-A clone badge means macOS reports multiple APFS clone references. A null
-`clone_shared` means unavailable. References cannot quantify shared extents.
+In usage and purge, **Enter** finishes a filter and **Esc** clears it while
+typing. Type **q** to search for that letter. **Ctrl-C** cancels even during
+a search. Commands following a filter use the updated results.
+
+### How shared files count
+
+Each listing charges verified full APFS clones once, even across folders.
+Drift checks the file identity, length, data-fork allocation, sharing flag,
+reference count and a matching nonzero macOS data-stream ID on one volume.
+A matching name, size or reference count alone cannot establish sharing.
+Resource forks remain independently charged. Sparse holes add no blocks.
+
+The first path in sorted traversal order gets the shared allocation before
+ranking. A second clone can therefore show zero allocated bytes. Opening its
+folder, selecting it alone or filtering to old downloads counts the stream
+once within that set. Selecting both copies still counts it once. Search
+only changes which rows are visible. Logical totals still count both clones
+and retain the first-path rule for hard links. Cleanup and growth history
+continue to use logical bytes.
+
+In JSON, `allocated_bytes` is the row's contribution to its listing.
+`standalone_allocated_bytes` measures the row on its own. A file's
+`clone_shared` describes full clone references when available. After a write,
+clones may share just some blocks. Drift keeps the separate allocations
+when it cannot establish full sharing. `sharing_uncertain` flags possible
+overlap or unavailable evidence. Even verified full clones cannot reveal
+all overlap across data streams or snapshots. Recoverable space stays unknown.
 
 **Optional cache** · Run `drift usage --refresh` or press **r** to save a
 complete tree. Reuse it with `drift usage --cached`. Check the measurement
 time before relying on it. Incomplete or cancelled scans preserve the
 previous cache. Each tree is limited to 128 MiB and bound to the root
 directory identity. `drift usage --invalidate` forgets that root's cache.
-Live usage remains the default.
+Live usage remains the default. Trees saved before 1.6.1 lack stream
+identities. Rebuild one with `drift usage --refresh` for the same root.
 
 ## Track changes over time
 

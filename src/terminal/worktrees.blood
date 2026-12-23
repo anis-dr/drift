@@ -149,7 +149,7 @@ priv fn worktree_loop(report: Report, mut host: terminal.Host, mut out: Page)
         frame(mut out, report, root, rows, view, selected, width, height, color)
         present(mut host, mut out)?
         for key in keys(mut host, mut out, 0) {
-            if key == 'q' { return }
+            if key == CANCEL_KEY || key == 'q' { return }
             let old = view.parent
             navigate(mut view, key, rows.len())
             if key == '\t' || old != view.parent {

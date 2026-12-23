@@ -7,6 +7,7 @@ priv struct Collector {
     mode: Mode
     retain_children: bool = false
     folders: Vec<Listing> = []
+    linked_files: Map<u64, LinkedFile> = Map.new()
     detectors: Vec<Detector> = []
     trees: Vec<Tree> = []
     findings: Vec<Finding> = []
@@ -35,6 +36,8 @@ priv struct Folder {
 priv struct Aggregate {
     entries: Vec<UsageEntry> = []
     allocated: i64 = 0
+    members: Vec<Membership> = []
+    sharing_uncertain: bool = false
     bytes: i64 = 0
     newest: i64 = 0
     parts: Sizes = Sizes {}
@@ -44,6 +47,8 @@ priv struct Aggregate {
 priv fn combine(mut sum: Aggregate, part: Aggregate) {
     sum.bytes += part.bytes
     sum.allocated += part.allocated
+    sum.sharing_uncertain = sum.sharing_uncertain || part.sharing_uncertain
+    for member in part.members { sum.members.push(member.clone()) }
     for row in part.entries { sum.entries.push(row.clone()) }
     sum.newest = std.num.max(sum.newest, part.newest)
     sum.parts.node_modules += part.parts.node_modules
@@ -103,7 +108,8 @@ priv fn emit_item(mut output: Collector, path: str, meta: std.sys.Stat, rule: Ru
 priv fn collect_file(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str,
                      name: str, meta: std.sys.Stat, size: Charge, fd: i32) needs { BundleInfo, CloneInfo } fails { std.sys.IoError } {
     if output.mode is .Usage {
-        usage_file(mut sum, name, size, output.retain_children || path.is_empty(), meta.modified.ns, fd)
+        let retain = output.retain_children || path.is_empty()
+        usage_file(mut output.linked_files, mut sum, name, size, retain, meta, fd)
         return
     }
     let bytes = size.logical

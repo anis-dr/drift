@@ -21,6 +21,8 @@ priv fn style(ink: Ink) -> terminal.Style {
 priv struct Page {
     screen: terminal.Screen
     color: bool
+    pending: Vec<u8> = []
+    next: u64 = 0
     x: u64 = 0
     y: u64 = 0
 }

@@ -1,5 +1,7 @@
 namespace drift
 
+priv const ACCOUNTING_VERSION: u64 = 2
+
 priv fn cache_path(state: str, root: str) -> str {
     "$state/usage-${std.hash.fnv1a(root)}.json"
 }
@@ -18,22 +20,51 @@ priv fn load_tree(state: str, root: str) -> UsageTree needs { std.sys.Fs } fails
     let file = cache_path(state, root)
     let data = std.sys.Fs.read_regular_bounded_nofollow(file, 134217728)?
     let tree = std.json.decode<UsageTree>(data.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
+    if tree.accounting_version != ACCOUNTING_VERSION { fail std.sys.io(.Invalid, "Old usage accounting · use --refresh") }
     if tree.root != root || tree.folders.is_empty() || !tree.skipped.is_empty() ||
        !(try std.time.parse_rfc3339(tree.measured)).is_ok() { fail std.sys.io(.Invalid, file) }
     for folder in tree.folders {
         if !folder.path.is_empty() && (folder.path.starts_with("/") || std.path.normalize(folder.path) != folder.path ||
            folder.path.starts_with("../") || folder.path == "..") { fail std.sys.io(.Invalid, file) }
         let a = folder.allocated_bytes
+        let standalone: i64 = 0
+        let available: Map<str, i64> = Map.new()
         let n = folder.logical_bytes
         for item in folder.entries {
             if item.name.is_empty() || item.name.contains("/") || item.name == ".." || item.name == "." ||
                item.logical_bytes < 0 || item.logical_bytes > n || item.allocated_bytes < 0 || item.allocated_bytes > a {
                 fail std.sys.io(.Invalid, file)
             }
+            if item.standalone_allocated_bytes < item.allocated_bytes ||
+               item.standalone_allocated_bytes > std.i64.MAX - standalone || available.contains(item.name) {
+                fail std.sys.io(.Invalid, file)
+            }
+            standalone += item.standalone_allocated_bytes
+            available.insert(item.name.clone(), item.standalone_allocated_bytes)
             n -= item.logical_bytes
             a -= item.allocated_bytes
         }
         if a != 0 || n != 0 { fail std.sys.io(.Invalid, file) }
+        // Cached membership determines selection totals. Reject orphaned
+        // streams, impossible deductions or a disagreement with the rows.
+        for member in folder.members {
+            let left = available.remove(member.name) ?? -1
+            let stream = member.stream
+            if stream.id == 0 || stream.length < 0 || stream.allocated < 0 || stream.allocated > left {
+                fail std.sys.io(.Invalid, file)
+            }
+            available.insert(member.name.clone(), left - stream.allocated)
+        }
+        if folder.members.is_empty() {
+            if standalone != folder.allocated_bytes { fail std.sys.io(.Invalid, file) }
+        } else {
+            let checked = folder.clone()
+            checked.allocated_bytes = standalone
+            let _ = account_streams(mut checked, "")
+            for i in 0..folder.entries.len() {
+                if checked.entries[i].allocated_bytes != folder.entries[i].allocated_bytes { fail std.sys.io(.Invalid, file) }
+            }
+        }
     }
     if !tree.folders[tree.folders.len() - 1].path.is_empty() { fail std.sys.io(.Invalid, file) }
     let current = std.sys.Fs.lstat(root)?
@@ -45,11 +76,18 @@ priv fn load_tree(state: str, root: str) -> UsageTree needs { std.sys.Fs } fails
 priv fn old_downloads(mut listing: Listing, now: i64) {
     let entries = std.mem.take(mut listing.entries)
     listing.allocated_bytes = 0
+    listing.sharing_uncertain = false
+    let kept: Set<str> = Set.new()
     listing.logical_bytes = 0
     for item in entries {
         if item.directory || item.modified_ns <= 0 || item.modified_ns > now - 7776000000000000 { continue }
         listing.entries.push(item.clone())
-        listing.allocated_bytes += item.allocated_bytes
+        let _ = kept.insert(item.name.clone())
+        listing.sharing_uncertain = listing.sharing_uncertain || item.sharing_uncertain
+        listing.allocated_bytes += item.standalone_allocated_bytes
         listing.logical_bytes += item.logical_bytes
     }
+    let members = std.mem.take(mut listing.members)
+    listing.members = members.filter { m => kept.contains(m.name) }
+    let _ = account_streams(mut listing, "")
 }

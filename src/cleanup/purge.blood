@@ -81,27 +81,27 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
         tint(mut out, .Dim, if search { "Type to filter   Enter done   Esc clear" }
              else { "Space select   / search   e eligible   Enter review   q quit" })
         present(mut host, mut out)?
-        for key in keys(mut host, mut out, 0) {
-            if search {
-                if key == '\r' || key == 27 { search = false; if key == 27 { query = "" } }
-                else { edit_search(mut query, key) }
-                cursor = 0
-                continue
-            }
-            if key == 'q' || key == 27 { return [] }
-            if key == '/' { search = true; continue }
-            if key == 'e' { only = !only; cursor = 0; break }
-            if key == 'j' && cursor + 1 < visible_rows.len() { cursor += 1 }
-            if key == 'k' && cursor > 0 { cursor -= 1 }
-            if key == ' ' && cursor < visible_rows.len() {
-                let i = visible_rows[cursor]
-                if rows[i].plan.eligible && !selected.remove(i) { let _ = selected.insert(i) }
-            }
-            if key == '\r' && selected.len() > 0 {
-                let result: Vec<u64> = []
-                for i in selected.items_view() { result.push(i) }
-                return result
-            }
+        let .Some(key) = next_key(mut host, mut out) else { continue }
+        if key == CANCEL_KEY { return [] }
+        if search {
+            if key == '\r' || key == 27 { search = false; if key == 27 { query = "" } }
+            else { edit_search(mut query, key) }
+            cursor = 0
+            continue
+        }
+        if key == 'q' || key == 27 { return [] }
+        if key == '/' { search = true; continue }
+        if key == 'e' { only = !only; cursor = 0; continue }
+        if key == 'j' && cursor + 1 < visible_rows.len() { cursor += 1 }
+        if key == 'k' && cursor > 0 { cursor -= 1 }
+        if key == ' ' && cursor < visible_rows.len() {
+            let i = visible_rows[cursor]
+            if rows[i].plan.eligible && !selected.remove(i) { let _ = selected.insert(i) }
+        }
+        if key == '\r' && selected.len() > 0 {
+            let result: Vec<u64> = []
+            for i in selected.items_view() { result.push(i) }
+            return result
         }
     }
 }

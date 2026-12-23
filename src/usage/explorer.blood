@@ -1,14 +1,20 @@
 namespace drift
 
+priv struct Mark {
+    logical: i64
+    allocated: i64
+    streams: Vec<Stream> = []
+}
+
 priv struct Explorer {
     query: str = ""
     typing: bool = false
-    marked: Map<str, Charge> = Map.new()
+    marked: Map<str, Mark> = Map.new()
     detail: Vec<str> = []
     scroll: u64 = 0
 }
 
-priv fn toggle_entry(mut explorer: Explorer, path: str, entry: UsageEntry) {
+priv fn toggle_entry(mut explorer: Explorer, path: str, entry: UsageEntry, listing: Listing) {
     if !entry.complete || explorer.marked.remove(path).is_some() { return }
     // Maintain a non-overlapping set, even when marking a whole subtree
     // after marking individual descendants (or the other way round).
@@ -17,12 +23,24 @@ priv fn toggle_entry(mut explorer: Explorer, path: str, entry: UsageEntry) {
         if within(path, key) || within(key, path) { drop.push(key.clone()) }
     }
     for key in drop { let _ = explorer.marked.remove(key) }
-    explorer.marked.insert(path.clone(), Charge { logical: entry.logical_bytes, allocated: entry.allocated_bytes })
+    let mark = Mark { logical: entry.logical_bytes, allocated: entry.standalone_allocated_bytes }
+    for member in listing.members {
+        if member.name == entry.name { mark.streams.push(member.stream) }
+    }
+    explorer.marked.insert(path.clone(), mark)
 }
 
 priv fn chosen_size(explorer: Explorer, logical: bool) -> str {
     let sum: i64 = 0
-    explorer.marked.for_each { _, amount => sum += if logical { amount.logical } else { amount.allocated } }
+    let seen: Set<Stream> = Set.new()
+    explorer.marked.for_each { _, mark =>
+        sum += if logical { mark.logical } else { mark.allocated }
+        if !logical {
+            for stream in mark.streams {
+                if !seen.insert(stream) { sum -= stream.allocated }
+            }
+        }
+    }
     "${explorer.marked.len()} selected · ${readable(sum, false)} ${metric(logical)}"
 }
 

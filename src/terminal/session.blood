@@ -24,12 +24,29 @@ priv fn present(mut host: terminal.Host, mut page: Page) needs { terminal.HostSy
     if !host.show(mut page.screen, n) { fail std.sys.io_of(host.status(), "terminal") }
 }
 
+priv const CANCEL_KEY: u8 = 3
+
+// Recompute the current view before dispatching the next binding, even if
+// the terminal delivered a filter edit and its action in a single read.
+priv fn next_key(mut host: terminal.Host, mut page: Page) -> Option<u8>
+    needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    if page.next == page.pending.len() {
+        let input = keys(mut host, mut page, 0)
+        page.pending = input
+        page.next = 0
+    }
+    if page.pending.is_empty() { return .None }
+    let key = page.pending[page.next]
+    page.next += 1
+    .Some(key)
+}
+
 // Translate decoded key events to Drift bindings. Screen handles fragmented
 // escape sequences, paste, terminal responses and resize reports.
 priv fn keys(mut host: terminal.Host, mut page: Page, deadline: u64) -> Vec<u8> needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let buf: [u8; 4096] = [0; 4096]
     let n = host.read(page.screen.wait_deadline(deadline), mut buf)
-    if n < 0 { return ['q'] }
+    if n < 0 { return [CANCEL_KEY] }
     let result: Vec<u8> = []
     page.screen.keys_from_host(host)
     loop {
@@ -37,7 +54,7 @@ priv fn keys(mut host: terminal.Host, mut page: Page, deadline: u64) -> Vec<u8> 
         if event is .None { break }
         let .Key { code, mods, kind, .. } = event else { continue }
         if kind == terminal.KEY_RELEASE { continue }
-        if mods == terminal.MOD_CTRL && (code == 'c' || code == 'd') { return ['q'] }
+        if mods == terminal.MOD_CTRL && (code == 'c' || code == 'd') { return [CANCEL_KEY] }
         if mods != 0 { continue }
         if code == terminal.KEY_UP { result.push('k') }
         else if code == terminal.KEY_DOWN { result.push('j') }

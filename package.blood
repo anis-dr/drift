@@ -1,10 +1,10 @@
 Package {
     name: "drift"
-    version: "1.6.0"
+    version: "1.6.1"
     entry: "drift.main"
     deps: [Dep { name: "terminal", source: .Blood, caps: [.Env, .Tty], allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["renameatx_np", "drift_usage", "drift_name", "drift_executable", "drift_clone_refs", "drift_volume", "drift_bundle_id", "drift_registered_app"]
+        symbols: ["renameatx_np", "drift_usage", "drift_name", "drift_executable", "drift_clone_info", "drift_volume", "drift_bundle_id", "drift_registered_app"]
         macos: Link { c_sources: ["src/monitoring/macos.c", "src/platform/clone.c", "src/platform/volume.c", "src/platform/bundle.c"], frameworks: ["CoreFoundation", "CoreServices"] }
     }
 }

@@ -7,7 +7,7 @@ description: Investigate missing macOS disk space and explain growth with the lo
 
 Keep the investigation read-only. Use the installed `drift` executable, check
 `drift --version` and consult subcommand help if the local version differs
-from 1.6. If unavailable, explain the missing prerequisite. Do not install
+from 1.6.1. If unavailable, explain the missing prerequisite. Do not install
 software or change settings during an investigation.
 
 ## Establish the interval and scope
@@ -56,8 +56,12 @@ software or change settings during an investigation.
 Lead with what the evidence explains and what remains unknown. Give the
 measured interval, top paths, signed changes, likely owners and confidence.
 Use consistent units (1 GiB = 1,073,741,824 bytes). Keep volume use, allocated
-blocks and logical file lengths separate. Sparse files, hard links, clones
-and snapshots can make these differ. Never promise recoverable space.
+blocks and logical file lengths separate. Usage charges verified full clones
+once per listing. Use `allocated_bytes` for contributions and
+`standalone_allocated_bytes` for a single row. Never add standalone sizes
+across rows. Check `sharing_uncertain` for possible overlap. Sparse files,
+hard links and snapshots also affect comparisons. Never promise recoverable
+space. If an old cache needs refresh, use a live read within scope instead.
 
 If asked about cleanup, check `drift protect --list --json`. Use only
 `drift purge --root "$root" --json` or `drift clean "$relative" --root "$root" --json`

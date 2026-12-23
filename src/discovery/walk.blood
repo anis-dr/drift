@@ -15,6 +15,7 @@ priv struct Accounting {
 
 @derive(Copy)
 priv struct Charge {
+    linked: bool = false
     logical: i64 = 0
     allocated: i64 = 0
 }
@@ -30,9 +31,10 @@ priv struct WalkProgress {
 // visit names in byte order and charge shared bytes to the first path.
 priv fn charge(mut account: Accounting, raw: std.sys.CStat, st: std.sys.Stat, path: str)
     -> Charge fails { std.sys.IoError } {
-    if std.sys.stat_nlink(raw) > 1 {
+    let linked = std.sys.stat_nlink(raw) > 1
+    if linked {
         let id = FileKey { device: st.dev, inode: st.inode }
-        if !account.links.insert(id) { return Charge {} }
+        if !account.links.insert(id) { return Charge { linked } }
     }
     let n = st.len.to_i64()
     if n > account.remaining { fail std.sys.io(.Invalid, path) }
@@ -40,7 +42,7 @@ priv fn charge(mut account: Accounting, raw: std.sys.CStat, st: std.sys.Stat, pa
     if blocks < 0 || blocks > account.remaining_blocks_bytes / 512 { fail std.sys.io(.Invalid, path) }
     account.remaining -= n
     account.remaining_blocks_bytes -= blocks * 512
-    Charge { logical: n, allocated: blocks * 512 }
+    Charge { linked, logical: n, allocated: blocks * 512 }
 }
 
 priv struct Walk {

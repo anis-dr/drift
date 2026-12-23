@@ -67,7 +67,8 @@ priv fn capacity_status(root: str, state: str, record: bool, json: bool) -> u8
             for line in lines { put(mut out, fit(line, width)); newline(mut out) }
             tint(mut out, .Dim, "q quit")
             present(mut host, mut out)?
-            if keys(mut host, mut out, 0).contains('q') { break }
+            let input = keys(mut host, mut out, 0)
+            if input.contains(CANCEL_KEY) || input.contains('q') { break }
         }
     }?
     0

@@ -8,6 +8,7 @@ priv struct UsageReport {
     metric: str
     logical_bytes: i64
     allocated_bytes: i64
+    sharing_uncertain: bool
     recoverable_bytes: Option<i64> = .None
     complete: bool
     skipped: Vec<str>
@@ -30,7 +31,9 @@ priv fn percent(share: u64) -> str {
 priv fn usage_name(item: UsageEntry) -> str {
     let prefix = if item.complete { "" } else { "? " }
     let suffix = if item.directory { "/" } else { "" }
-    let clone = if item.clone_shared == .Some(true) { "  [clone]" } else { "" }
+    let clone = if item.clone_shared == .Some(true) { "  [clone]" }
+                else if item.standalone_allocated_bytes > item.allocated_bytes { "  [shared]" }
+                else if item.sharing_uncertain { "  [sharing?]" } else { "" }
     "$prefix${visible(item.name)}$suffix$clone"
 }
 
@@ -40,6 +43,8 @@ priv fn totals(listing: Listing) -> str {
 
 priv fn usage_text(tree: UsageTree, listing: Listing, logical: bool) -> str {
     let text = "drift usage  ${visible(tree.root)}\n${totals(listing)} · recoverable space unknown\n"
+    text.push("Full clones counted once per listing · partial sharing cannot be measured\n")
+    if listing.sharing_uncertain { text.push("Sharing uncertain · allocated sizes may overlap\n") }
     if tree.cached { text.push("Cached · ${tree.measured}\n") }
     let total = if logical { listing.logical_bytes } else { listing.allocated_bytes }
     text.push("\nAllocated    Logical      Share (${metric(logical)})\n")
@@ -83,7 +88,7 @@ priv fn usage(dir: str, logical: bool, json: bool, cache: CacheOptions, state: s
     if json {
         let report = UsageReport {
             root, measured: tree.measured.clone(), cached: tree.cached, metric: metric(logical), logical_bytes: listing.logical_bytes, allocated_bytes: listing.allocated_bytes
-            complete, skipped: tree.skipped, entries: listing.entries.clone()
+            sharing_uncertain: listing.sharing_uncertain, complete, skipped: tree.skipped, entries: listing.entries.clone()
         }
         std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
     } else { std.sys.Stdio.write_out(usage_text(tree, listing, logical))? }

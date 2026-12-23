@@ -200,7 +200,7 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, bac
         let max_scroll = storage_page(mut out, inv, tabs, indices, panel, width, height, color, background)
         present(mut host, mut out)?
         for key in keys(mut host, mut out, 0) {
-            if key == 'q' { return }
+            if key == CANCEL_KEY || key == 'q' { return }
             if key == '\t' {
                 panel = Panel { tab: (panel.tab + 1) % tabs.len() }
                 continue

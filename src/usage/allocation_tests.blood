@@ -1,0 +1,29 @@
+namespace drift
+
+test "clone discounts require a valid matching data stream and file observation" {
+    let size = Charge { logical: 8192, allocated: 4096 }
+    assert sharing([7, 8192, 4096, 32, 2, 1], 7, size).stream.is_some()
+    assert sharing([7, 8192, 4096, 0, 2, 1], 7, size).stream.is_none()
+    assert sharing([7, 8192, 4096, 32, 2, 0], 7, size).stream.is_none()
+    assert sharing([8, 8192, 4096, 32, 2, 1], 7, size).stream.is_none()
+    assert sharing([7, 4096, 4096, 32, 2, 1], 7, size).stream.is_none()
+    assert sharing([7, 8192, 8192, 32, 2, 1], 7, size).stream.is_none()
+    let partial = sharing([7, 8192, 4096, 32, 1, 1], 7, size)
+    assert partial.uncertain && partial.stream.is_none()
+    let unknown = sharing([0, 0, 0, 0, 0, 0], 7, size)
+    assert unknown.uncertain && unknown.shared.is_none() && unknown.stream.is_none()
+}
+
+test "only the data fork is shared and different stream IDs remain independent" {
+    let size = Charge { logical: 8192, allocated: 8192 }
+    let result = sharing([7, 8192, 4096, 32, 2, 1], 7, size)
+    let .Some(stream) = result.stream else { assert false; return }
+    let other = Stream { id: 33, length: 8192, allocated: 4096 }
+    let listing = Listing {
+        path: "", logical_bytes: 3 * 8192, allocated_bytes: 3 * 8192, entries: []
+        members: [Membership { name: "a", stream }, Membership { name: "b", stream },
+                  Membership { name: "c", stream: other }]
+    }
+    let _ = account_streams(mut listing, "")
+    assert listing.allocated_bytes == 3 * 8192 - 4096
+}
