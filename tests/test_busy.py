@@ -92,6 +92,9 @@ class BusyItem(unittest.TestCase):
 
     def setUp(self):
         test_storage.Storage.setUp(self)
+        # Only Drift loads the library. Apple's own tools refuse it where
+        # system protection is off, as on the CI machines.
+        self.plain = dict(self.env)
         install(self)
 
     def test_every_reviewed_kind_keeps_a_file_that_opens_after_every_check(self):
@@ -108,7 +111,7 @@ class BusyItem(unittest.TestCase):
             inside = self.make("app/.pytest_cache/late")
             inside.write_text("fixture")
             self.make("app/.gitignore").write_text(".pytest_cache/\n")
-            subprocess.run(["/usr/bin/git", "init", "-q", self.root / "app"], check=True, env=env)
+            subprocess.run(["/usr/bin/git", "init", "-q", self.root / "app"], check=True, env=self.plain)
             self.inventory()
             for target, file, kind, extra, text in (
                     ("Downloads/late.mov", alone, "personal", (), "only copy"),
