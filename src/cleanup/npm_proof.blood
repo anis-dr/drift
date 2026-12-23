@@ -10,6 +10,7 @@ priv struct Record {
 
 priv fn npm_record(dir: std.os.DirFd, name: str, device: u64, uid: u32) -> Record
     needs { std.os.Libc } fails { std.os.Errno, std.json.Bad } {
+    if dataless(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) { fail std.os.Errno { code: std.os.EINVAL } }
     let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK
     let key = std.bytes.Bytes.new()
     key.push_str(name)
@@ -17,7 +18,7 @@ priv fn npm_record(dir: std.os.DirFd, name: str, device: u64, uid: u32) -> Recor
     defer std.os.close_quiet(move fd)
     let raw = fd.fstat()?
     let st = std.sys.stat_meta(raw)
-    if !(st.kind is .File) || st.dev != device || std.sys.stat_uid(raw) != uid ||
+    if dataless(raw) || !(st.kind is .File) || st.dev != device || std.sys.stat_uid(raw) != uid ||
        std.sys.stat_nlink(raw) != 1 || st.len == 0 || st.len > 4194304 {
         fail std.os.Errno { code: std.os.EINVAL }
     }

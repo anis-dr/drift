@@ -1,0 +1,18 @@
+namespace drift
+
+priv fn expect_authority(i: u64) -> i64 {
+    // Only the original uninterrupted review may move this entry.
+    if i == 0 { 1 } else { 0 }
+}
+
+priv fn observe_authority(i: u64) -> i64 {
+    let request = BatchPlan { root: "/a", state: "/b", scanned: "first", review: 1 }
+    let latest = Inventory { root: "/a", timestamp: if bit(i, 1) { "second" } else { "first" } }
+    if bit(i, 2) { latest.detectors.push(Detector { owner: "owner", target: "file", suffix: "file", kind: "data", impact: "keep" }) }
+    let reply = if bit(i, 4) { "" } else { "TRASH 6\n" }
+    let confirmed = consent(!bit(i, 8), 6, if bit(i, 16) { 7 } else { 6 }, "TRASH 6", reply)
+    flag(current_review(request, latest) && move_allowed(confirmed, !bit(i, 32), !bit(i, 64)))
+}
+test "exhaustive locked review rejects stale scans and interrupted confirmation" {
+    assert prove_cases(.Authority, 128) == 129
+}

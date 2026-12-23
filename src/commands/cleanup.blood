@@ -11,14 +11,14 @@ priv fn plan_lines(plan: Preview) -> Vec<str> needs { std.sys.Env } {
 }
 
 priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash } fails { std.sys.IoError } {
+    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash } fails { std.sys.IoError } {
     for item in inv.findings {
         if options.target != .Some(item.path.clone()) { continue }
-        let plan = preview(inv.root, item, state)
+        let plan = preview(inv.root, item, state, inv.detectors)
         if options.output.json { std.sys.Stdio.write_out("${std.json.encode(plan)}\n")? }
         else { std.sys.Stdio.write_out("Cleanup preview\n${std.text.join(plan_lines(plan), "\n")}\n")? }
         if !options.apply { return 0 }
-        let batch = plan_moves(inv.root, state, [ReviewedMove { item: item.clone(), plan }])
+        let batch = plan_moves(inv, state, [ReviewedMove { item: item.clone(), plan }])
         let result = review_batch(move batch)?
         if !result.accepted { return 1 }
         if result.done == 0 {
@@ -33,7 +33,7 @@ priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
 }
 
 priv fn undo(state: str, history: bool, requested: Option<str>, apply: bool, json: bool)
-    -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash } fails { std.sys.IoError } {
+    -> u8 needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash } fails { std.sys.IoError } {
     let rows = transfers(state)?
     let .Some(batch) = select_batch(rows, requested) else {
         std.sys.Stdio.eprintln("Unknown batch ID. See drift clean history.")

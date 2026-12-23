@@ -16,6 +16,7 @@ priv fn scan_overview(root: str, state: str) -> Option<Journal>
     std.sys.Fs.make_dir_all(state)?
     if contains_state(state, root)? { fail std.sys.io(.Invalid, root) }
     let file = "$state/storage-${std.hash.fnv1a(root)}.json"
+    let detectors = saved_detectors(inventory_read(file, root)?)
     let exclude = std.sys.Fs.stat(state)?.file_id()
     let progress = WalkProgress { enabled: true }
     let at = std.sys.Clock.wall()
@@ -25,7 +26,7 @@ priv fn scan_overview(root: str, state: str) -> Option<Journal>
             let worker = fork {
                 defer { progress.done.store(true, .Release) }
                 let totals = RootTotals {}
-                discover(root, exclude, [], mut totals, progress, at)?
+                discover(root, exclude, detectors, mut totals, progress, at)?
             }
             let error: Option<std.sys.IoError> = .None
             while !progress.done.load(.Acquire) {
@@ -43,6 +44,9 @@ priv fn scan_overview(root: str, state: str) -> Option<Journal>
                 let inv = match move scanned { .Ok(value) => value, .Err(e) => fail e }
                 result = .Some(std.sys.Fs.with_lock("$file.lock", .Exclusive) {
                     let saved = inventory_read(file, root)?
+                    if std.json.encode(saved_detectors(saved)) != std.json.encode(detectors) {
+                        fail std.sys.io(.Invalid, "Detector settings changed. Scan again.")
+                    }
                     if saved is .Some(old) && (std.time.parse_rfc3339(old.latest.timestamp) ?? at).ns > at.ns {
                         fail std.sys.io(.Invalid, "A newer scan is already saved")
                     }
@@ -92,7 +96,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         if !roots.contains(root) { root = if roots.is_empty() { "" } else { roots[0].clone() } }
         let capacity: Option<Capacity> = if !root.is_empty() && (try read_capacity(root, state, false)) is .Ok(c) { .Some(c.clone()) } else { .None }
         let corrupt = false
-        let saved = inventory_read("$state/storage-${std.hash.fnv1a(root)}.json", root) catch { _ => { corrupt = true; .None } }
+        let saved = inventory_read("$state/storage-${std.hash.fnv1a(root)}.json", root) catch { std.sys.IoError { .. } => { corrupt = true; .None } }
         let summary: Option<Summary> = .None
         if saved is .Some(journal) { summary = .Some(summarize(journal.latest)) }
         let meter: Option<Reading> = .None

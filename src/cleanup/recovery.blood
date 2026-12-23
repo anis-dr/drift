@@ -34,7 +34,7 @@ priv fn restore_check(row: Transfer, perform: bool) -> str
     let contents = bin.open_dir_at_nofollow(src.after)?
     defer std.os.DirFd.close_quiet(move contents)
     let audit = Audit { uid, device: row.device }
-    let unchanged = audit_contents(contents, mut audit, prefs.protected)? && audit.digest == row.digest &&
+    let unchanged = audit_contents(contents, mut audit, prefs.protected, "")? && audit.digest == row.digest &&
                     audit.bytes == row.logical_bytes
     let reason = restore_block(protected, occupied, present, unchanged)
     if !reason.is_empty() { return reason }
@@ -50,7 +50,10 @@ priv fn restore_check(row: Transfer, perform: bool) -> str
 }
 
 priv fn restore_reason(row: Transfer, perform: bool) -> str
-    needs { std.sys.Fs, std.sys.Env, std.os.Libc, MacTrash } {
+    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.os.Libc, MacTrash } {
+    let prior = CatalogInfo.policy(1)
+    if prior < 0 { return "Cannot prevent cloud downloads" }
+    defer { let _ = CatalogInfo.policy(prior) }
     restore_check(row, perform) catch {
         std.sys.IoError { .. } | std.os.Errno { .. } | std.Malformed { .. } | NotFound { .. } => "Unavailable or changed"
     }
@@ -70,7 +73,7 @@ priv fn select_batch(rows: Vec<Transfer>, requested: Option<str>) -> Option<i64>
 }
 
 priv fn recovery_plan(rows: Vec<Transfer>, batch: i64, history: bool) -> Vec<Transfer>
-    needs { std.sys.Fs, std.sys.Env, std.os.Libc, MacTrash } {
+    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.os.Libc, MacTrash } {
     let selected: Vec<Transfer> = []
     for row in rows {
         if !history && (row.batch != batch || row.state == "restored") { continue }
@@ -103,7 +106,7 @@ priv fn restore_outcome(prior: str, success: bool) -> str
 // Record each restore separately. An interrupted intent needs another
 // preview and confirmation and is subject to the same live conflict checks.
 priv fn restore_one(state: str, batch: i64, item: Transfer, confirmed: bool) -> bool
-    needs { std.sys.Fs, std.sys.Env, std.os.Libc, MacTrash } fails { std.sys.IoError } {
+    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.os.Libc, MacTrash } fails { std.sys.IoError } {
     let current = transfers(state)?
     for i in 0..current.len() {
         if !restore_authorized(batch, current[i], item, confirmed) { continue }

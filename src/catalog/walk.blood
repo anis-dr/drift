@@ -1,6 +1,7 @@
 namespace drift
 
 priv shareable extern service CatalogInfo {
+    fn child_policy(value: i32) -> i32 = "drift_child_policy"
     fn policy(value: i32) -> i32 = "drift_catalog_policy"
     fn root(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "drift_catalog_root"
     fn zip(fd: i32, name: std.ffi.CStr, dev: u64, inode: u64, size: u64) -> i32 = "drift_catalog_zip"

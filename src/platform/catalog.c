@@ -16,6 +16,15 @@ int drift_catalog_policy(int policy) {
     return prior;
 }
 
+// Set the process default around child creation as well. Only the serial
+// cleanup path calls this, never a parallel scan worker.
+int drift_child_policy(int policy) {
+    int type = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES;
+    int prior = getiopolicy_np(type, IOPOL_SCOPE_PROCESS);
+    if (prior < 0 || setiopolicy_np(type, IOPOL_SCOPE_PROCESS, policy)) return -1;
+    return prior;
+}
+
 int drift_catalog_root(const char *path) {
     return open(path, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY);
 }

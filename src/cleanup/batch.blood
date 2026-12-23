@@ -12,6 +12,8 @@ priv struct BatchPlan {
     state: str
     review: i64
     root: str = ""
+    detectors: Vec<Detector> = []
+    scanned: str = ""
     moves: Vec<ReviewedMove> = []
     restore: Option<i64> = .None
     rows: Vec<Transfer> = []
@@ -23,8 +25,8 @@ priv struct BatchResult {
     outcomes: Vec<bool> = []
 }
 
-priv fn plan_moves(root: str, state: str, move moves: Vec<ReviewedMove>) -> BatchPlan needs { std.sys.Clock } {
-    BatchPlan { state: state.clone(), root: root.clone(), moves, review: std.sys.Clock.wall().ns }
+priv fn plan_moves(inv: Inventory, state: str, move moves: Vec<ReviewedMove>) -> BatchPlan needs { std.sys.Clock } {
+    BatchPlan { state: state.clone(), root: inv.root.clone(), detectors: inv.detectors.clone(), scanned: inv.timestamp.clone(), moves, review: std.sys.Clock.wall().ns }
 }
 
 priv fn ready_for_review(plan: BatchPlan) -> bool {
@@ -51,7 +53,7 @@ priv fn challenge(plan: BatchPlan, stamp: u64) -> str {
 }
 
 priv fn review_batch(move plan: BatchPlan) -> BatchResult
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash }
+    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash }
     fails { std.sys.IoError } {
     if !interactive() || !ready_for_review(plan) {
         std.sys.Stdio.eprintln("Requires an eligible item and interactive confirmation")
@@ -68,11 +70,29 @@ priv fn review_batch(move plan: BatchPlan) -> BatchResult
 
 // Consume the reviewed plan. No user input is read under either lock.
 priv fn apply_batch(move plan: BatchPlan, reviewed: u64, reply: str) -> BatchResult
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash }
+    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash }
     fails { std.sys.IoError } {
     let stamp = std.hash.fnv1a(std.json.encode(plan))
     let confirmed = consent(interactive(), reviewed, stamp, challenge(plan, stamp), reply)
     if !confirmed || !ready_for_review(plan) { return BatchResult {} }
+    if plan.restore.is_some() { return commit_batch(plan, confirmed)? }
+    let file = "${plan.state}/storage-${std.hash.fnv1a(plan.root)}.json"
+    std.sys.Fs.with_lock("$file.lock", .Exclusive) {
+        let .Some(saved) = inventory_read(file, plan.root)? else { return BatchResult {} }
+        if !current_review(plan, saved.latest) {
+            return BatchResult {}
+        }
+        commit_batch(plan, confirmed)?
+    }?
+}
+
+priv fn current_review(plan: BatchPlan, latest: Inventory) -> bool {
+    plan.scanned == latest.timestamp && std.json.encode(plan.detectors) == std.json.encode(latest.detectors)
+}
+
+priv fn commit_batch(plan: BatchPlan, confirmed: bool) -> BatchResult
+    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash }
+    fails { std.sys.IoError } {
     let state = plan.state
     std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
         let result = BatchResult { accepted: true }
@@ -87,7 +107,7 @@ priv fn apply_batch(move plan: BatchPlan, reviewed: u64, reply: str) -> BatchRes
             let ok = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
                 if plan.restore.is_some() { return restore_one(state, batch, plan.rows[i], confirmed)? }
                 let m = plan.moves[i]
-                let fresh = preview(plan.root, m.item, state)
+                let fresh = preview(plan.root, m.item, state, plan.detectors)
                 if !move_allowed(confirmed, fresh.eligible, same_preview(m.plan, fresh)) { return false }
                 journal_move(state, m.item, fresh, batch)?
             }?

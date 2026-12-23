@@ -84,7 +84,7 @@ priv fn configure()
 }
 
 priv fn undo_menu(state: str)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, MacTrash, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
+    needs { CatalogInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, MacTrash, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
     fails { std.sys.IoError } {
     let rows = transfers(state)?
     let choices: Vec<Choice> = []

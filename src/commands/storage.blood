@@ -3,7 +3,8 @@ namespace drift
 priv fn refresh(root: str, state: str, file: str, options: Discovery, mut totals: RootTotals) -> Journal
     needs { CatalogInfo, BundleInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let previous = inventory_read(file, root)?
-    let result = discover(root, std.sys.Fs.stat(state)?.file_id(), load_detectors(options.detectors ?? "")?, mut totals, WalkProgress {}, std.sys.Clock.wall())?
+    let detectors = if options.detectors is .Some(path) { load_detectors(path)? } else { saved_detectors(previous) }
+    let result = discover(root, std.sys.Fs.stat(state)?.file_id(), detectors, mut totals, WalkProgress {}, std.sys.Clock.wall())?
     if options.docker {
         let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
         result.docker = docker_lines(home) catch { std.sys.IoError { .. } =>

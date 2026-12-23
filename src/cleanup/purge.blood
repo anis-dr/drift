@@ -23,13 +23,13 @@ priv fn quiet_artifact(eligible: bool, newest: i64, now: i64, changed: bool) -> 
 }
 
 priv fn artifacts(inv: Inventory, state: str) -> Vec<Artifact>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock } {
+    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock } {
     let rows: Vec<Artifact> = []
     let now = std.sys.Clock.wall().ns
     for item in inv.findings {
         if item.rule.risk == PROTECT || item.rule.extension { continue }
         if !(item.rule.kind is .Build | .Dependencies) && !supported(item) { continue }
-        let plan = preview(inv.root, item, state)
+        let plan = preview(inv.root, item, state, inv.detectors)
         let parent = std.path.parent(item.path) ?? "."
         if item.path.ends_with("/cache") { parent = std.path.parent(parent) ?? "." }
         if parent.is_empty() { parent = "." }
@@ -147,7 +147,7 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
 }
 
 priv fn purge(inv: Inventory, state: str, json: bool) -> u8
-    needs { SearchText, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash, terminal.HostSys, std.os.ExitCleanup }
+    needs { CatalogInfo, SearchText, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash, terminal.HostSys, std.os.ExitCleanup }
     fails { std.sys.IoError } {
     let rows = artifacts(inv, state)
     if json { std.sys.Stdio.write_out("${std.json.encode(rows)}\n")?; return 0 }
@@ -179,7 +179,7 @@ priv fn purge(inv: Inventory, state: str, json: bool) -> u8
     }
     if moves.len() != selected.len() { return 1 }
     std.sys.Stdio.write_out("${selected.len()} directories · ${readable(total, false)} logical · Trash still occupies disk space.\n")?
-    let batch = plan_moves(inv.root, state, move moves)
+    let batch = plan_moves(inv, state, move moves)
     let result = review_batch(move batch)?
     if !result.accepted { return 1 }
     for j in 0..selected.len() {

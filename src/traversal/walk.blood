@@ -37,8 +37,9 @@ priv fn charge(mut account: Accounting, raw: std.sys.CStat, st: std.sys.Stat, pa
     if linked {
         let id = FileKey { device: st.dev, inode: st.inode }
         if !account.links.insert(id) { return Charge { linked } }
-        if account.track_set { account.linked_sizes.insert(id, st.len.to_i64()) }
     }
+    // Separate roots can reach the same single-link file through a firmlink.
+    if account.track_set { account.linked_sizes.insert(observed_key(st), st.len.to_i64()) }
     let n = st.len.to_i64()
     if n > account.remaining { fail std.sys.io(.Invalid, path) }
     let blocks = if account.track_blocks { std.sys.stat_blocks(raw) } else { 0 }

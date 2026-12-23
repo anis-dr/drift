@@ -29,6 +29,7 @@ priv struct Inventory {
     history: Vec<Summary> = []
     net_logical_bytes: Option<i64> = .None
     unlisted: Vec<str> = []
+    detectors: Vec<Detector> = []
     ruleset: u64 = 0
     logical_bytes: i64 = 0
     findings: Vec<Finding> = []
@@ -53,7 +54,7 @@ priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detect
         else { std.text.cmp(a.path, b.path) }
     }
     Inventory {
-        ruleset: std.hash.fnv1a("drift-2/${std.json.encode(detectors)}"), root: root.clone(), timestamp: std.time.format_rfc3339(at)
+        detectors: detectors.clone(), ruleset: std.hash.fnv1a("drift-2/${std.json.encode(detectors)}"), root: root.clone(), timestamp: std.time.format_rfc3339(at)
         logical_bytes: std.i64.MAX - walk.account.remaining, skipped: walk.skipped
         boundaries: walk.output.boundaries, findings: walk.output.findings
     }

@@ -186,7 +186,7 @@ priv fn flagged(inv: Inventory) -> Vec<u64> {
 }
 
 priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, background: Vec<str>, mut host: terminal.Host, mut out: Page)
-    needs { terminal.HostSys, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    needs { CatalogInfo, terminal.HostSys, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let inv = review_inventory(journal, since)?
     let indices = flagged(inv)
     let tabs = tabs_for(inv)
@@ -216,7 +216,7 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, bac
             let count = if panel.tab == 0 { inv.findings.len() } else { indices.len() }
             if key == 'p' && panel.tab < 2 && count > 0 {
                 let index = if panel.tab == 0 { panel.cursor } else { indices[panel.cursor] }
-                let plan = preview(inv.root, inv.findings[index], state)
+                let plan = preview(inv.root, inv.findings[index], state, inv.detectors)
                 panel.preview_lines = plan_lines(plan)
                 panel.offset = 0
             } else if !panel.preview_lines.is_empty() {
@@ -240,7 +240,7 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, state: str, bac
 }
 
 priv fn browse_storage(journal: Journal, since: u64, alerts: bool, state: str, periods: Vec<GrowthPeriod>)
-    needs { terminal.HostSys, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    needs { CatalogInfo, terminal.HostSys, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let background = if periods.is_empty() { [] } else { growth_lines(periods, true) }
     with_terminal() { mut host, mut out => storage_loop(journal, since, alerts, state, background, mut host, mut out)? }?
 }

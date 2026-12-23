@@ -45,3 +45,22 @@ priv fn extension_rule(rules: Vec<Detector>, value: str, directory: bool) -> Opt
     }
     result
 }
+
+priv fn saved_detectors(journal: Option<Journal>) -> Vec<Detector> {
+    if journal is .Some(prior) { return prior.latest.detectors.clone() }
+    []
+}
+
+priv fn restricted_child(rules: Vec<Detector>, path: str, directory: bool) -> bool {
+    if rules.is_empty() { return false }
+    extension_rule(rules, path, directory) is .Some(info) && info.risk == PROTECT
+}
+
+priv fn restrict_group(rule: Rule, restricted: bool) -> Rule {
+    let result = rule.clone()
+    if restricted {
+        result.risk = PROTECT
+        result.impact = "Contains protected data. Review in the owning application."
+    }
+    result
+}

@@ -35,6 +35,24 @@ class Review(unittest.TestCase):
         self.assertFalse(self.preview()["eligible"])
         self.assertFalse(list(self.trash.iterdir()))
 
+    def test_nested_protection_survives_rescans_and_invalidates_open_confirmation(self):
+        file = self.project()
+        rules = self.home / "detectors.json"
+        rules.write_text(json.dumps([dict(owner="Private", kind="data", target="file", suffix="file", impact="Keep")]))
+        self.assertEqual(self.confirm(during=lambda: self.inventory("--detectors", rules)), 1)
+        self.assertTrue(file.exists())
+        self.assertFalse(self.preview()["eligible"])
+        self.assertEqual(self.inventory()["findings"][0]["rule"]["risk"], "Protected")
+        view = Terminal(self, self.env, BINARY)
+        view()
+        view(b"\r", until="[Storage]")
+        view(b"q", until="Explore")
+        view(b"q")
+        self.assertFalse(self.preview()["eligible"])
+        rules.write_text("[]")
+        self.inventory("--detectors", rules)
+        self.assertTrue(self.preview()["eligible"])
+
     def test_expected_growth_remains_measured(self):
         self.make("quiet/a.log", 1)
         self.make("other/b.log", 1)

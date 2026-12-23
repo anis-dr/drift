@@ -60,7 +60,7 @@ priv fn input_codes(mut host: terminal.Host, mut page: Page, deadline: u64) -> V
             if visible(text) != text || text.is_empty() { return [CANCEL_KEY] }
             let at = off
             while at < end {
-                let d = std.bytes.decode_utf8_at(page.screen.rx.view_of(), at) catch { _ => return [CANCEL_KEY] }
+                let d = std.bytes.decode_utf8_at(page.screen.rx.view_of(), at) catch { std.Malformed { .. } => return [CANCEL_KEY] }
                 let code: u32 = d.c
                 if code >= 57344 && code <= 63743 { return [CANCEL_KEY] }
                 result.push(code)
