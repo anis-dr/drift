@@ -1,6 +1,6 @@
 # Drift
 
-Drift 1.5 is a native macOS terminal tool for finding what grew, which
+Drift 1.6 is a native macOS terminal tool for finding what grew, which
 project or tool might account for it, and what to check before removing it.
 The usage browser ranks files and directories by **allocated
 disk blocks** by default. Worktree comparisons and discovery history track
@@ -18,6 +18,26 @@ drift usage .          # Current directory
 drift usage Downloads  # Downloads under the current directory
 drift --help
 ```
+
+## Investigate with Codex or T3 Code
+
+The [Drift skill](skills/drift/SKILL.md) guides a read-only investigation.
+To make it available locally, link the skill directory from a stable checkout
+into your skills directory. Skip this step if it is already linked. Run from
+the repository root with Drift on PATH.
+
+```bash
+mkdir -p "$HOME/.codex/skills"
+dest="$HOME/.codex/skills/drift"
+if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+  ln -s "$PWD/skills/drift" "$dest"
+fi
+```
+
+In a new session, try “$drift Why did I lose 40 GB this week?” The skill
+checks available capacity records, background windows and manual history.
+It explains coverage gaps, separates current size from growth and limits
+cleanup advice to previews. Only you can confirm an action in the terminal.
 
 ## See what takes space now
 
@@ -193,6 +213,13 @@ drift watch --root . --interval 3 --samples 5 --processes --json
 | `drift daemon status` | Check service health and recent activity |
 | `drift daemon stop` | Disable monitoring and keep recorded history |
 | `drift watch` | Observe changes over three two-second intervals in the foreground |
+| `drift status` | Inspect volume usage, available space and the seven-day trend |
+| `drift downloads` | Inspect direct files at least 90 days old |
+| `drift protect PATH` | Prevent cleanup of a directory and overlapping paths |
+| `drift mute PATH` | Suppress expected growth alerts while retaining measurements |
+| `drift purge` | Review project artifacts together |
+| `drift clean history` | Inspect recent Trash moves and restore status |
+| `drift undo` | Preview the most recent outstanding batch |
 | `drift clean PATH` | Check one exact relative path from the latest discovery and show a preview |
 
 **Terminal controls** · Move with ↑/↓ or **j/k**, inspect or go back with
@@ -204,7 +231,8 @@ Blood generates help and completions from the same command definitions. Try
 `drift watch --help` or `drift --completions zsh` (also `bash` and `fish`).
 
 **Scripts** · Piping a report gives plain text. Add `--json` to `diff`,
-`usage`, `discover`, `storage`, `alerts`, `history`, `watch` or a cleanup preview.
+`usage`, `downloads`, `discover`, `storage`, `alerts`, `history`, `status`,
+`daemon status`, `watch`, protection and mute lists or a cleanup preview.
 Watch writes one object per interval. History JSON is an array of summaries.
 Use `storage --since N --json` or `alerts --since N --json` for per-path
 changes against N scans ago. The default is the immediately preceding scan.

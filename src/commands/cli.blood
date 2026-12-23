@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(cli.Command)
-@cli.Command(name: "drift", version: "drift 1.5.0",
+@cli.Command(name: "drift", version: "drift 1.6.0",
     about: "Run drift to browse disk usage in your home directory. No baseline required.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nWorktrees, scan and diff use ~/.t3/worktrees. Other commands start at home.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {

@@ -66,7 +66,7 @@ class DriftCLI(unittest.TestCase):
             self.assertIn(hint, watch)
         self.assertIn("[default: 3]", watch)
         self.assertIn("[default: 2]", watch)
-        self.assertEqual(self.cli("--version").strip(), "drift 1.5.0")
+        self.assertEqual(self.cli("--version").strip(), "drift 1.6.0")
         for shell in ("bash", "zsh", "fish"):
             script = self.cli("--completions", shell)
             for word in ("drift", "discover", "detectors", "clean", "apply", "watch", "worktrees", "usage", "logical", "daemon", "notify"):

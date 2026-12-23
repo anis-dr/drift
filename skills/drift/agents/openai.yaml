@@ -1,0 +1,4 @@
+interface:
+  display_name: "Drift"
+  short_description: "Investigate macOS disk growth using Drift"
+  default_prompt: "Use $drift to investigate where my Mac lost disk space this week."
