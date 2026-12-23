@@ -55,3 +55,25 @@ test "detector groups include installations beyond the visible path limit" {
     assert group.directories == 17 && group.logical_delta_bytes == 178257920
     assert std.text.join(growth_lines(log.periods, true), " ").contains("Node.js dependencies · +170 MiB across 17 folders")
 }
+
+test "mute changes preserve unrelated spikes and do not revive muted growth" {
+    let log = Timeline {}
+    let rule = Guard { path: "/sample/quiet", device: 1, inode: 2 }
+    let window = Contributors { muted: [rule.clone()] }
+    let index = DiskIndex { device: 1, exclude: .None }
+    let now = std.time.Timestamp { ns: 10 * PERIOD_NS }
+    index.changes.insert("quiet/pkg", 2 * LARGE)
+    assert !record_growth(mut log, mut window, "/sample", "start", now, index, 2 * LARGE)
+    assert !log.periods[0].alert && log.periods[0].logical_delta_bytes == .Some(2 * LARGE)
+    window.muted = []
+    index.changes = Map.new()
+    index.changes.insert("other", 1)
+    assert !record_growth(mut log, mut window, "/sample", "second", now, index, 1)
+    assert !log.periods[0].alert
+    index.changes.insert("other", LARGE)
+    assert record_growth(mut log, mut window, "/sample", "third", now, index, LARGE)
+    window.muted = [rule]
+    index.changes.insert("other", -LARGE)
+    assert !record_growth(mut log, mut window, "/sample", "fourth", now, index, -LARGE)
+    assert log.periods[0].alert
+}

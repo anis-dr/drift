@@ -93,6 +93,7 @@ priv fn record_growth(mut log: Timeline, mut window: Contributors, root: str, fr
     let net = delta
     let peak: i64 = 0
     let extend = false
+    let prior_alert = false
     if last > 0 && !index.rebuilding {
         let prior = log.periods[last - 1].clone()
         let end = std.time.parse_rfc3339(prior.to) ?? std.time.Timestamp { ns: 0 }
@@ -102,6 +103,7 @@ priv fn record_growth(mut log: Timeline, mut window: Contributors, root: str, fr
             net += prior.logical_delta_bytes ?? 0
             peak = prior.peak_growth_bytes
             extend = true
+            prior_alert = prior.alert
             let _ = log.periods.pop() ?? prior
         }
     }
@@ -141,7 +143,7 @@ priv fn record_growth(mut log: Timeline, mut window: Contributors, root: str, fr
     }
     groups.sort_by { a, b => std.text.cmp(a.owner, b.owner) }
     peak = std.num.max(peak, net)
-    let alert = window.unmuted >= LARGE || (extend && peak >= LARGE && window.muted.is_empty())
+    let alert = prior_alert || window.unmuted >= LARGE
     let evidence = if alert { "At least 100 MiB of measured logical growth" } else { "FSEvents · directory sizes remeasured" }
     if index.rebuilding { evidence.push(" · event gap, endpoints reconciled by full scan") }
     retain_period(mut log, GrowthPeriod {

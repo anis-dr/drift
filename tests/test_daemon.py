@@ -86,6 +86,24 @@ class Monitor(unittest.TestCase):
         self.assertFalse(self.status()["enabled"])
         self.assertFalse(list(self.agents.glob("*.plist")))
 
+    def test_muted_growth_is_measured_and_other_folders_still_alert(self):
+        quiet = self.root / "quiet"
+        quiet.mkdir()
+        self.cli("mute", quiet)
+        self.cli("daemon", "start", "--root", self.root)
+        self.ready()
+        with (quiet / "expected").open("wb") as out:
+            out.truncate(210 * MIB)
+        self.ready(lambda h: h["logical_bytes"] == 210 * MIB)
+        self.assertEqual(json.loads(self.cli("alerts", "--daemon", "--json")), [])
+        with (self.root / "unexpected").open("wb") as out:
+            out.truncate(130 * MIB)
+        self.ready(lambda h: h["logical_bytes"] == 340 * MIB)
+        self.stop()
+        rows = json.loads(self.cli("history", "--daemon", "--json"))
+        self.assertEqual(sum(r["logical_delta_bytes"] or 0 for r in rows), 340 * MIB)
+        self.assertTrue(json.loads(self.cli("alerts", "--daemon", "--json")))
+
     def test_home_growth_idle_restart_and_retained_evidence(self):
         self.cli("daemon", "start")
         initial = self.ready()

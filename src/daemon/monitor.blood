@@ -115,11 +115,8 @@ priv fn monitor_loop(job: Agent, state: str, mut h: MonitorHealth)
             }
         }
         if index.changes.len() > 0 || index.uncertain || index.rebuilding {
-            let rules = preferences()?
-            if std.json.encode(rules.muted) != std.json.encode(window.muted) {
-                window.unmuted = 0
-                window.muted = rules.muted.clone()
-            }
+            // Apply the current rules only to new changes in this window.
+            window.muted = preferences()?.muted
             send = record_growth(mut log, mut window, root, h.last_measurement, std.sys.Clock.wall(), index, index.bytes - before)
             save = true
         }
