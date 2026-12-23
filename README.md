@@ -55,6 +55,23 @@ Drift keeps the last two complete snapshots per root under
 History contains paths, category totals and UTC timestamps. The interactive
 view shows local time. Only `scan` writes history.
 
+## Source map
+
+Start in [src/main.blood](src/main.blood) for argument parsing and routing.
+All sources share one Blood package.
+
+| Directory | Responsibility |
+| --- | --- |
+| [commands](src/commands) | Storage commands and the independent cleanup policy |
+| [discovery](src/discovery) | Filesystem walk, metadata collectors, detectors and inventory |
+| [worktrees](src/worktrees) | T3 snapshots and change calculations |
+| [analysis](src/analysis) | History, behavior alerts and prevention advice |
+| [monitoring](src/monitoring) | Foreground sampling and the macOS process bridge |
+| [terminal](src/terminal) | Keyboard navigation, layouts and drill-down |
+| [tests](tests) | Black-box CLI and pseudo-terminal tests |
+
+Blood unit tests live next to the code they exercise.
+
 ## Check a change
 
 ```bash
@@ -63,7 +80,7 @@ blood test --engine native
 blood check
 blood lint
 blood build
-python3 test_cli.py -v
+python3 -m unittest discover -s tests -v
 ```
 
 The Python standard-library tests run the built executable against temporary

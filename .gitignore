@@ -8,3 +8,4 @@
 *.obj
 /drift
 __pycache__/
+.scratchpad/
