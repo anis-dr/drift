@@ -29,7 +29,7 @@ python3 tests/contracts.py
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 28 individually registered critical cases against the exported
+3. Run the 30 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests and [gate regressions](tests/test_verification.py).
@@ -189,6 +189,13 @@ metadata calls, checks each thread’s no-materialization policy and injects
 mount and online-only attributes. It also slows one branch while a terminal
 opens another, filters, marks, changes size metric, resizes and cancels.
 Independent cases cover replacement, eviction and live navigation.
+A delayed sibling fixture occupies every slot before a large child starts.
+It checks that both commands can divide the remaining work as capacity
+returns without double charging the prefix. The metadata test compares
+both commands against scalar traversal at 65,535, 65,536 and 65,537 files.
+It also supplies an underestimated directory length to force a mixture
+of retained observations and individual lookups. Directory length only
+guides reader choice. Real read and parse errors require a fresh cursor.
 The graph does not model task scheduling or concurrent filesystem changes.
 
 The accounting proof visits all 24 permutations and 16 subsets of four

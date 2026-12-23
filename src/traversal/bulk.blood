@@ -65,7 +65,7 @@ priv fn read_bulk(dir: std.os.DirFd, limit: u64) -> Option<BulkListing> needs { 
     let result = BulkListing {}
     loop {
         let count = BulkInfo.read(cursor.raw_fd(), mut buffer.slice_mut(0, bytes), mut rows.view_of_mut())
-        if count < 0 || count.to_u64() > limit - names.len() { return .None }
+        if count < 0 { return .None }
         if count == 0 { break }
         for i in 0..count.to_u64() {
             let row = rows[i]
@@ -75,7 +75,7 @@ priv fn read_bulk(dir: std.os.DirFd, limit: u64) -> Option<BulkListing> needs { 
                 1 => .File, 2 => .Dir, 3 => .Symlink, _ => .Other,
             }
             let slot: u64 = 0
-            if row.available != 0 {
+            if row.available != 0 && result.observations.len() < limit {
                 result.observations.push(bulk_file(row))
                 slot = result.observations.len()
             }
@@ -92,10 +92,16 @@ priv fn read_bulk(dir: std.os.DirFd, limit: u64) -> Option<BulkListing> needs { 
     .Some(move result)
 }
 
-priv fn bulk_entries(dir: std.os.DirFd, bulk: bool) -> BulkListing
+priv const BULK_LIMIT: u64 = 65536
+
+priv fn bulk_entries(dir: std.os.DirFd, bulk: bool, length: u64) -> BulkListing
     needs { BulkInfo, std.os.Libc } fails { std.os.Errno } {
-    // At most 65,536 observations and indices per open directory.
-    if bulk && read_bulk(dir, 65536) is .Some(listing) { return move listing }
+    // APFS reports roughly 32 bytes per directory entry. Use this only
+    // to choose a reader. If the hint underestimates, finish the name
+    // stream and look up overflow files individually after sorting.
+    if bulk && length <= (BULK_LIMIT + 2) * 32 && read_bulk(dir, BULK_LIMIT) is .Some(listing) {
+        return move listing
+    }
     // list_dir consumes the file offset. Preserve the pinned descriptor
     // for ordered hard-link replay even after a failed batch read.
     let cursor = dir.open_dir_at_nofollow(".")?

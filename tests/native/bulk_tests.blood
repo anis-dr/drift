@@ -7,7 +7,7 @@ test "bulk batches preserve sorted no-follow metadata, links and clone measureme
         let path = tmp.path()
         let dir = std.os.DirFd.open_dir_nofollow(path)?
         defer std.os.DirFd.close_quiet(move dir)
-        assert bulk_entries(dir, true)?.entries.is_empty()
+        assert bulk_entries(dir, true, 0)?.entries.is_empty()
         std.sys.Fs.make_dir_all("$path/folder")?
         std.sys.Fs.symlink("folder", "$path/symlink")?
         std.sys.write_text("$path/empty", "")?
@@ -15,13 +15,16 @@ test "bulk batches preserve sorted no-follow metadata, links and clone measureme
             std.sys.write_text("$path/long name across multiple batches $n", "file $n")?
         }
         dir.link_at_bytes("long name across multiple batches 5", dir, "alias", 0)?
-        // Refuse a partial listing after at least one full batch.
-        assert read_bulk(dir, 125).is_none()
-        let listing = bulk_entries(dir, true)?
+        // A small observation budget must preserve all names and slots.
+        let .Some(limited) = read_bulk(dir, 125) else { assert false; return }
+        assert limited.observations.len() == 125 && limited.slots.len() == 139
+        let listing = bulk_entries(dir, true, 0)?
         let expected = dir.list_dir()?
         expected.sort_by { a, b => std.text.cmp(a.name, b.name) }
         assert expected.len() == 139
-        assert listing.entries == expected
+        assert listing.entries == expected && limited.entries == expected
+        let wide = bulk_entries(dir, true, 32 * (BULK_LIMIT + 3))?
+        assert wide.entries == expected && wide.slots.is_empty()
         for i in 0..expected.len() {
             let entry = expected[i]
             let found = bulk_observation(listing, i)
@@ -31,6 +34,9 @@ test "bulk batches preserve sorted no-follow metadata, links and clone measureme
             }
             let .Some(raw) = found.raw else { assert false; return }
             let actual = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW)?
+            if bulk_observation(limited, i).raw is .Some(retained) {
+                assert std.sys.stat_meta(retained) == std.sys.stat_meta(actual)
+            }
             let meta = std.sys.stat_meta(actual)
             assert std.sys.stat_meta(raw) == meta
             assert std.sys.stat_blocks(raw) == std.sys.stat_blocks(actual)

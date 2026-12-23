@@ -26,6 +26,8 @@ REQUIRED = {
     "test_on_demand.OnDemand.test_depth_and_hard_link_replay",
     "test_on_demand.OnDemand.test_environment_order",
     "test_bulk.BulkUsage.test_apfs_and_per_entry_fallback",
+    "test_bulk.BulkUsage.test_observation_limit_preserves_complete_names_and_sizes",
+    "test_usage_workers.UsageWorkers.test_release_capacity_after_dominant_branch_starts",
     "test_bulk.BulkUsage.test_partial_batch_and_invalid_name_restart_on_an_untouched_cursor",
     "test_entry.Entry.test_claim_checks_replacement_survivor_and_failed_return",
     "test_usage_workers.UsageWorkers.test_partial_oracle_across_lanes",

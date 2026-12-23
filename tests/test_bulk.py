@@ -15,6 +15,7 @@ PROBE = r"""
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/attr.h>
@@ -35,7 +36,7 @@ struct header {
 };
 #pragma pack(pop)
 
-static int calls;
+static _Atomic int calls, file_stats;
 static int bulk(int fd, void *q, void *buf, size_t size, uint64_t options) {
     if (getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) != 1) abort();
     const char *mode = getenv("TEST_BULK");
@@ -57,12 +58,14 @@ static int bulk(int fd, void *q, void *buf, size_t size, uint64_t options) {
 }
 
 static int lookup(int fd, const char *name, struct stat *st, int flags) {
+    if (!strncmp(name, "item-", 5)) ++file_stats;
     if (!strncmp(name, "probe-", 6)) {
         if (!(flags & AT_SYMLINK_NOFOLLOW)) abort();
         fprintf(stderr, "stat %s\n", name);
         if (!strcmp(name, "probe-error")) { errno = EACCES; return -1; }
     }
     int rc = fstatat(fd, name, st, flags);
+    if (!rc && !strcmp(name, "wide") && !strcmp(getenv("TEST_BULK"), "underestimate")) st->st_size = 0;
     if (!rc && !strcmp(name, "cloud")) st->st_flags |= SF_DATALESS;
     if (!rc && !strcmp(name, "other-device")) ++st->st_dev;
     return rc;
@@ -73,7 +76,7 @@ static int clone_lookup(int fd, const char *name, void *q, void *buf, size_t siz
     return getattrlistat(fd, name, q, buf, size, options);
 }
 
-__attribute__((destructor)) static void report(void) { fprintf(stderr, "bulk %d\n", calls); }
+__attribute__((destructor)) static void report(void) { fprintf(stderr, "bulk %d\nstat-count %d\n", calls, file_stats); }
 __attribute__((used, section("__DATA,__interpose")))
 static const struct { void *replacement, *original; } hooks[] = {
     {(void *)bulk, (void *)getattrlistbulk}, {(void *)lookup, (void *)fstatat},
@@ -93,13 +96,13 @@ class BulkUsage(unittest.TestCase):
                        input=PROBE, env=build, text=True, check=True, timeout=30)
         self.env.update(DYLD_INSERT_LIBRARIES=str(lib), DRIFT_USAGE_WORKERS="1")
 
-    def report(self, mode, status=0):
+    def report(self, mode, status=0, command="usage"):
         env = dict(self.env, TEST_BULK=mode, DRIFT_METADATA="stat" if mode == "scalar" else "bulk")
-        result = subprocess.run([BINARY, "usage", "--json"], cwd=self.root, env=env,
+        result = subprocess.run([BINARY, command, "--json"], cwd=self.root, env=env,
                                 text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, status, result)
         report = json.loads(result.stdout)
-        report.pop("measured")
+        report.pop("measured" if command == "usage" else "timestamp")
         return report, result.stderr.splitlines()
 
     def test_apfs_and_per_entry_fallback(self):
@@ -132,3 +135,27 @@ class BulkUsage(unittest.TestCase):
             self.assertEqual(report, scalar)
             self.assertIn(f"bulk {calls}", after)
             self.assertCountEqual([s for s in after if "probe-" in s], [s for s in before if "probe-" in s])
+
+    def test_observation_limit_preserves_complete_names_and_sizes(self):
+        # Exercise the real cap, including a directory whose length hint is
+        # too small. The unretained suffix still needs no-follow lookups.
+        folder = self.root / "wide"
+        folder.mkdir()
+        cap = 65536
+        for i in range(cap - 1):
+            (folder / f"item-{i:05}").touch()
+        for n in (cap - 1, cap, cap + 1):
+            if n >= cap:
+                (folder / f"item-{n-1:05}").write_bytes(b"added")
+            for command in ("usage", "scan"):
+                with self.subTest(n=n, command=command):
+                    scalar, _ = self.report("scalar", command=command)
+                    self.assertTrue(scalar["complete"])
+                    self.assertEqual(scalar["logical_bytes"], (n - cap + 1) * 5)
+                    bulk, observed = self.report("bulk", command=command)
+                    self.assertEqual(bulk, scalar)
+                    self.assertIn(f"stat-count {n if n > cap else 0}", observed)
+                    if n > cap:
+                        mixed, observed = self.report("underestimate", command=command)
+                        self.assertEqual(mixed, scalar)
+                        self.assertIn("stat-count 1", observed)

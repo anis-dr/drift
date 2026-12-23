@@ -185,17 +185,20 @@ priv fn lane_error(inbox: std.sync.Mutex<Deliveries>, error: std.sys.IoError) {
 }
 
 priv fn run_level(dir: std.os.DirFd, meta: std.sys.Stat, path: str, folder: Folder, listing: BulkListing,
-                  plan: ScanPlan, shared: std.sync.Mutex<ScanState>, progress: WalkProgress, extra: u64, inbox: std.sync.Mutex<Deliveries>)
+                  plan: ScanPlan, shared: std.sync.Mutex<ScanState>, progress: WalkProgress, start: u64, extra: u64, inbox: std.sync.Mutex<Deliveries>)
     needs { BulkInfo, BundleInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc } {
-    let next = std.sync.Atomic.new(0u64)
+    let next = std.sync.Atomic.new(start)
+    let finished = std.sync.Atomic.new(0u64)
     let chunk = if listing.entries.len() < 128 || (listing.entries.any { e => e.kind is .Dir }) { 1u64 } else { 64u64 }
     let lanes: Vec<u64> = []
     for i in 0..(extra + 1) { lanes.push(i) }
-    std.tasks.par_for(lanes) { i =>
+    std.tasks.par_for(lanes) { _ =>
         scan_lane(dir, meta, path, folder, listing, plan, shared, progress, next, chunk, inbox) catch { e => {
             lane_error(inbox, e)
         } }
-        if i != 0 { let _ = progress.spare.fetch_add(1, .Release) }
+        // The last lane to finish retains the caller's slot. Lane zero
+        // may finish first while another lane is inside a large subtree.
+        if finished.fetch_add(1, .Relaxed) < extra { let _ = progress.spare.fetch_add(1, .Release) }
     }
 }
 
@@ -203,19 +206,30 @@ priv fn scan_folder(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
                     plan: ScanPlan, shared: std.sync.Mutex<ScanState>, progress: WalkProgress) -> Aggregate
     needs { BulkInfo, BundleInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
     let prior = walk.skipped.len()
-    let listing = bulk_entries(dir, plan.bulk) catch { e => { gap(mut walk, path, e); BulkListing {} } }
+    let listing = bulk_entries(dir, plan.bulk, meta.len) catch { e => { gap(mut walk, path, e); BulkListing {} } }
     let entries = listing.entries
     let folder = enter(walk.output, parent, path, name, entries, dir.raw_fd())
     let part = Aggregate {}
     let dirs = entries.any { e => e.kind is .Dir }
-    let extra = if entries.len() > 1 && (dirs || entries.len() >= 128) && (!progress.slow.load(.Relaxed) || dirs) {
-        reserve(progress, if progress.slow.load(.Relaxed) { 1 } else if dirs { std.num.min(6, entries.len() - 1) } else { std.num.min(7, entries.len() / 64) })
-    } else { 0u64 }
-    if extra == 0 {
-        scan_range(dir, meta, path, folder, listing, 0, entries.len(), plan, shared, progress, mut walk, mut part)?
-    } else {
-        let inbox = std.sync.Mutex.new(Deliveries {})
-        run_level(dir, meta, path, folder, listing, plan, shared, progress, extra, inbox)
+    // A sibling can return capacity after we enter this directory. Keep
+    // the measured prefix and split only the unvisited suffix in that case.
+    let start = 0u64
+    let extra = 0u64
+    while start < entries.len() && !progress.cancelled.load(.Relaxed) {
+        let left = entries.len() - start
+        let slow = progress.slow.load(.Relaxed)
+        let split = left > 1 && (dirs || (left >= 128 && !slow))
+        if split {
+            extra = reserve(progress, if slow { 1 } else if dirs { std.num.min(6, left - 1) } else { std.num.min(7, left / 64) })
+            if extra > 0 { break }
+        }
+        let count = if !split { left } else if dirs { 1u64 } else { 64u64 }
+        scan_range(dir, meta, path, folder, listing, start, start + count, plan, shared, progress, mut walk, mut part)?
+        start += count
+    }
+    if extra > 0 {
+        let inbox = std.sync.Mutex.new(Deliveries { sum: std.mem.replace(mut part, Aggregate {}) })
+        run_level(dir, meta, path, folder, listing, plan, shared, progress, start, extra, inbox)
         let results = std.sync.Mutex.into_inner(move inbox)
         if results.error is .Some(e) { fail e.clone() }
         if !merge_directories(mut walk.visited, results.directories) {
@@ -259,7 +273,7 @@ priv fn dispatch_usage(root: str, workers: Workers, progress: WalkProgress, inbo
     let raw = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }
     if dataless(raw) { fail std.sys.io(.Invalid, "Root is online only") }
     let meta = std.sys.stat_meta(raw)
-    let listing = bulk_entries(dir, workers.bulk) catch { e => {
+    let listing = bulk_entries(dir, workers.bulk, meta.len) catch { e => {
         let reason = std.sys.io_of(e.code, root)
         inbox.with { mut box => box.skipped.push(" (${std.text.show(reason.kind)})") }
         return
@@ -273,7 +287,7 @@ priv fn dispatch_usage(root: str, workers: Workers, progress: WalkProgress, inbo
     let shared = std.sync.Mutex.new(ScanState {})
     defer { let _ = std.sync.Mutex.into_inner(move shared) }
     let plan = ScanPlan { bulk: workers.bulk, mode: .Usage, adaptive: workers.adaptive }
-    run_level(dir, meta, "", Folder { scope: Scope {} }, listing, plan, shared, progress, extra, inbox)
+    run_level(dir, meta, "", Folder { scope: Scope {} }, listing, plan, shared, progress, 0, extra, inbox)
 }
 
 // Rebuild from standalone amounts, including rows already discounted in

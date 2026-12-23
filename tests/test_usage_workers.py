@@ -28,6 +28,7 @@ static int probe(int fd, const char *name, struct stat *s, int flags) {
         !(flags & AT_SYMLINK_NOFOLLOW)) abort();
     if (!strcmp(name, "fixture-move") && getenv("MOVE_FIXTURE") &&
         renameat(fd, "a", fd, "fixture-move/a")) abort();
+    if (!strncmp(name, "fixture-side-", 13)) usleep(3000);
     if (!strcmp(name, "fixture-mount")) ++s->st_dev;
     if (!strcmp(name, "fixture-cloud")) s->st_flags |= SF_DATALESS;
     if (!strncmp(name, "fixture-wait", 12)) {
@@ -89,6 +90,30 @@ class UsageWorkers(unittest.TestCase):
                 peak = int(run.stderr.split("peak=")[1].split()[0])
                 self.assertLessEqual(peak, workers)
                 self.assertGreaterEqual(peak, min(workers, 2, os.cpu_count()))
+
+    def test_release_capacity_after_dominant_branch_starts(self):
+        # All lanes are busy when the first child starts. The other lanes
+        # finish much sooner and must be able to join its remaining work.
+        wide = self.root / "nested"
+        wide.mkdir()
+        for i in range(70):
+            (wide / f"fixture-side-{i}").mkdir()
+        for i in range(32):
+            child = wide / "dominant" / f"child-{i:02}"
+            child.mkdir(parents=True)
+            (child / "fixture-wait").write_bytes(b"x" * (i + 1))
+        for command in ("scan", "usage"):
+            for workers in (2, 4):
+                with self.subTest(command=command, workers=workers):
+                    env = dict(self.env, REPORT_WORKERS="1", DRIFT_WORKERS=str(workers))
+                    run = subprocess.run([BINARY, command, "--json"], cwd=self.root, env=env,
+                                         text=True, capture_output=True, timeout=15, check=True)
+                    data = json.loads(run.stdout)
+                    self.assertEqual(data["logical_bytes"], sum(range(1, 33)))
+                    self.assertTrue(data["complete"])
+                    peak = int(run.stderr.split("peak=")[1].split()[0])
+                    self.assertGreaterEqual(peak, min(2, os.cpu_count()), run.stderr)
+                    self.assertLessEqual(peak, workers)
 
     def test_storage_live_inspection_cannot_preview_or_persist_a_cancelled_scan(self):
         self.slow_tree(200)
