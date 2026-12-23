@@ -1,37 +1,5 @@
 namespace drift
 
-@derive(Copy, std.Json)
-priv struct Sizes {
-    node_modules: i64 = 0
-    venv: i64 = 0
-    other: i64 = 0
-}
-
-priv fn total(s: Sizes) -> i64 { s.node_modules + s.venv + s.other }
-
-@derive(std.Json)
-priv struct Tree {
-    path: str
-    bytes: Sizes
-}
-
-@derive(std.Json)
-priv struct Snapshot {
-    timestamp: str
-    trees: Vec<Tree>
-}
-
-@derive(Copy, Eq)
-priv enum Bucket { Node, Python, Other }
-
-// Charge nested dependencies to the outer installation only.
-priv fn classify(parent: Bucket, name: str) -> Bucket {
-    if !(parent is .Other) { return parent }
-    if name == "node_modules" { return .Node }
-    if name == ".venv" { return .Python }
-    .Other
-}
-
 @derive(Copy, Eq, Hash)
 priv struct FileKey {
     device: u64
@@ -43,10 +11,6 @@ priv struct Accounting {
     remaining: i64 = std.i64.MAX
 }
 
-priv struct Scan {
-    trees: Vec<Tree> = []
-    accounting: Accounting
-}
 
 // Only multiply linked files need an entry in the identity set. Both scans
 // visit names in byte order and charge shared bytes to the first path.
@@ -62,51 +26,63 @@ priv fn charge(mut account: Accounting, raw: std.sys.CStat, st: std.sys.Stat, pa
     n
 }
 
-priv fn visit(dir: std.os.DirFd, path: str, depth: u64, bucket: Bucket,
-              mut scan: Scan, mut sizes: Sizes)
-    needs { std.os.Libc } fails { std.sys.IoError } {
-    let entries = dir.list_dir() catch { e => fail std.sys.io_of(e.code, path) }
-    // A stable traversal makes ownership of shared hard links reproducible.
-    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
-    for entry in entries {
-        let raw = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch {
-            e => fail std.sys.io_of(e.code, std.path.join(path, entry.name))
-        }
-        let st = std.sys.stat_meta(raw)
-        if st.kind is .File {
-            let n = charge(mut scan.accounting, raw, st, path)?
-            match bucket {
-                .Node => sizes.node_modules += n,
-                .Python => sizes.venv += n,
-                .Other => sizes.other += n,
-            }
-        } else if st.kind is .Dir {
-            let next = std.path.join(path, entry.name)
-            let child = dir.open_dir_at_nofollow(entry.name) catch {
-                e => fail std.sys.io_of(e.code, next)
-            }
-            defer std.os.DirFd.close_quiet(move child)
-            let category = classify(bucket, entry.name)
-            if depth < 2 && category is .Other {
-                let local = Sizes {}
-                visit(child, next, depth + 1, category, mut scan, mut local)?
-                if total(local) > 0 {
-                    scan.trees.push(Tree { path: next, bytes: local })
-                }
-            } else {
-                visit(child, next, depth + 1, category, mut scan, mut sizes)?
-            }
-        }
-    }
+
+priv struct Walk {
+    account: Accounting = Accounting { links: Set.new() }
+    strict: bool
+    exclude: Option<std.sys.FileId> = .None
+    skipped: Vec<str> = []
+    output: Collector
 }
 
-priv fn measure(root: str) -> Snapshot
-    needs { std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+priv fn gap(mut walk: Walk, path: str, error: std.os.Errno) fails { std.sys.IoError } {
+    let reason = std.sys.io_of(error.code, path)
+    if walk.strict { fail reason }
+    walk.skipped.push("$path (${std.text.show(reason.kind)})")
+}
+
+// The traversal owns all filesystem I/O. Collectors see sorted metadata,
+// uniquely charged file lengths and the coverage of each completed subtree.
+priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
+                 parent: Scope, mut walk: Walk) -> Aggregate
+    needs { std.os.Libc } fails { std.sys.IoError } {
+    let prior = walk.skipped.len()
+    let entries = dir.list_dir() catch { e => {
+        gap(mut walk, path, e)?
+        return Aggregate {}
+    } }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    let folder = enter(walk.output, parent, path, name, entries)
+    let result = Aggregate { newest: meta.modified.ns }
+    for entry in entries {
+        let raw = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => {
+            gap(mut walk, std.path.join(path, entry.name), e)?
+            continue
+        } }
+        let st = std.sys.stat_meta(raw)
+        if st.kind is .File {
+            let size = charge(mut walk.account, raw, st, path)?
+            collect_file(mut walk.output, folder, mut result, path, entry.name, st, size)
+            result.newest = std.num.max(result.newest, st.modified.ns)
+        } else if st.kind is .Dir {
+            if walk.exclude.is_some() && st.file_id() == walk.exclude { continue }
+            if excluded(walk.output, entry.name) { continue }
+            let next = std.path.join(path, entry.name)
+            let child = dir.open_dir_at_nofollow(entry.name) catch { e => {
+                gap(mut walk, next, e)?
+                continue
+            } }
+            defer std.os.DirFd.close_quiet(move child)
+            let part = walk_dir(child, next, entry.name, st, folder.scope, mut walk)?
+            combine(mut result, part)
+        }
+    }
+    leave(mut walk.output, folder, path, meta, move result, prior == walk.skipped.len())
+}
+
+priv fn traverse(root: str, mut walk: Walk) needs { std.os.Libc } fails { std.sys.IoError } {
     let dir = std.os.DirFd.open_dir_nofollow(root) catch { e => fail std.sys.io_of(e.code, root) }
     defer std.os.DirFd.close_quiet(move dir)
-    let scan = Scan { accounting: Accounting { links: Set.new() } }
-    let loose = Sizes {}
-    visit(dir, "", 0, .Other, mut scan, mut loose)?
-    if total(loose) > 0 { scan.trees.push(Tree { path: ".", bytes: loose }) }
-    Snapshot { timestamp: std.time.format_rfc3339(std.sys.Clock.wall()), trees: scan.trees }
+    let meta = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }
+    let _ = walk_dir(dir, "", "", std.sys.stat_meta(meta), Scope {}, mut walk)?
 }

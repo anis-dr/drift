@@ -7,26 +7,34 @@ priv const REVIEW: str = "Review"
 priv const PROTECT: str = "Protected"
 priv const UNKNOWN: str = "Unknown"
 
+@derive(Copy, Eq, std.Json)
+priv enum Kind { Cache, Build, Environment, Dependencies, Worktree, Log, Model, Archive, Data, File, Collection }
+
+@derive(Copy, Eq, std.Json)
+priv enum Grouping { Mixed, Store, Sealed }
+
 @derive(std.Json)
 priv struct Rule {
+    kind: Kind
+    grouping: Grouping = .Store
+    extension: bool = false
     owner: str
     risk: str
     evidence: str
     impact: str
-    candidate: bool = false
 }
 
-priv fn rule(owner: str, risk: str, why: str, impact: str) -> Rule {
-    Rule { owner: owner.clone(), risk: risk.clone(), evidence: why.clone(), impact: impact.clone() }
+priv fn rule(owner: str, kind: Kind, risk: str, why: str, impact: str) -> Rule {
+    Rule { kind, owner: owner.clone(), risk: risk.clone(), evidence: why.clone(), impact: impact.clone() }
 }
 
 priv fn managed(owner: str, marker: str) -> Rule {
-    rule(owner, REBUILD, "Recognized cache location · $marker",
+    rule(owner, .Cache, REBUILD, "Recognized cache location · $marker",
          "Use the owning tool. A rebuild or download may require time and network access.")
 }
 
 priv fn keep(owner: str, marker: str) -> Rule {
-    rule(owner, PROTECT, marker, "May contain unique user or application data. Keep and verify backups.")
+    rule(owner, .Data, PROTECT, marker, "May contain unique user or application data. Keep and verify backups.")
 }
 
 @derive(Copy)
@@ -65,45 +73,45 @@ priv fn markers(entries: Vec<std.sys.DirEntry>) -> Markers {
     m
 }
 
-priv fn dependency(owner: str, locked: bool, evidence: str) -> Rule {
+priv fn dependency(owner: str, kind: Kind, locked: bool, evidence: str) -> Rule {
     if !locked {
-        return rule(owner, REVIEW, "Incomplete project or lockfile evidence",
-                    "Local packages or unrecorded changes may be the only copy.")
+        return Rule { owner: owner.clone(), kind, grouping: .Sealed, risk: REVIEW,
+                      evidence: "Incomplete project or lockfile evidence",
+                      impact: "Local packages or unrecorded changes may be the only copy." }
     }
     Rule {
-        owner: owner.clone(), risk: INSTALL, evidence: evidence.clone()
+        owner: owner.clone(), kind, grouping: .Sealed, risk: INSTALL, evidence: evidence.clone()
         impact: "Reinstall dependencies before use. Local edits may be lost. Private packages may need access."
-        candidate: true
     }
 }
 
 priv fn directory_rule(path: str, name: str, here: Markers, parent: Markers, grand: Markers) -> Option<Rule> {
     let p = "/$path"
-    if here.conda { return .Some(rule("Conda environment", REVIEW, "conda-meta directory", "Check the environment export and local packages.")) }
-    if here.pyvenv || name == ".venv" {
-        return .Some(dependency("Python environment", name == ".venv" && here.pyvenv && parent.python && parent.uv_lock,
+    if here.conda { return .Some(rule("Conda environment", .Environment, REVIEW, "conda-meta directory", "Check the environment export and local packages.")) }
+    if here.pyvenv || classify(.Other, name) is .Python {
+        return .Some(dependency("Python environment", .Environment, name == ".venv" && here.pyvenv && parent.python && parent.uv_lock,
                                 "pyvenv.cfg, project manifest and uv.lock"))
     }
-    if name == "node_modules" {
-        return .Some(dependency("Node.js dependencies", parent.package && parent.node_lock,
+    if classify(.Other, name) is .Node {
+        return .Some(dependency("Node.js dependencies", .Dependencies, parent.package && parent.node_lock,
                                 "node_modules beside package.json and a lockfile"))
     }
     if name == "target" && parent.cargo {
-        return .Some(rule("Cargo builds", REVIEW, "target beside Cargo.toml", "Check for custom outputs before using Cargo clean."))
+        return .Some(rule("Cargo builds", .Build, REVIEW, "target beside Cargo.toml", "Check for custom outputs before using Cargo clean."))
     }
     if (p.ends_with("/.next/cache") || p.ends_with("/.turbo/cache")) && grand.package {
         let owner = if p.ends_with("/.next/cache") { "Next.js cache" } else { "Turborepo cache" }
         return .Some(Rule {
             owner, risk: REBUILD, evidence: "Project cache under package.json"
             impact: "The next build will regenerate cached output and may be slower."
-            candidate: true
+            kind: .Cache, grouping: .Sealed
         })
     }
     if name == ".pytest_cache" && here.cache_tag {
         return .Some(Rule {
             owner: "pytest cache", risk: REBUILD, evidence: ".pytest_cache with CACHEDIR.TAG"
             impact: "pytest will lose its last-failed and test selection history."
-            candidate: true
+            kind: .Cache, grouping: .Sealed
         })
     }
     if name == ".git" { return .Some(keep("Git history", ".git directory")) }
@@ -111,14 +119,14 @@ priv fn directory_rule(path: str, name: str, here: Markers, parent: Markers, gra
         return .Some(keep("Private data", name))
     }
     if p.ends_with("/.ollama/models") || p.ends_with("/huggingface/hub") || p.ends_with("/.lmstudio/models") {
-        return .Some(rule("AI models", REVIEW, path, "Check for custom weights and offline use before redownloading."))
+        return .Some(rule("AI models", .Model, REVIEW, path, "Check for custom weights and offline use before redownloading."))
     }
     if p.ends_with("/Library/Developer/Xcode/Archives") || name.ends_with(".xcarchive") {
         return .Some(keep("Xcode archives", name))
     }
     if name == "DerivedData" && p.contains("/Xcode/") { return .Some(managed("Xcode DerivedData", name)) }
     if p.ends_with("/CoreSimulator/Devices") || name.ends_with(".simruntime") || name.ends_with("DeviceSupport") {
-        return .Some(rule("Apple simulators and devices", REVIEW, name, "Device data may be unique. Review in Xcode."))
+        return .Some(rule("Apple simulators and devices", .Data, REVIEW, name, "Device data may be unique. Review in Xcode."))
     }
     if p.ends_with("/com.docker.docker/Data/vms") || p.ends_with("/docker/volumes") {
         return .Some(keep("Docker storage", "May include persistent volumes. Inspect in Docker Desktop."))
@@ -133,23 +141,23 @@ priv fn directory_rule(path: str, name: str, here: Markers, parent: Markers, gra
     if p.ends_with("/go/pkg/mod") { return .Some(managed("Go modules", name)) }
     if p.ends_with("/.gradle/caches") { return .Some(managed("Gradle cache", name)) }
     if p.ends_with("/.cache/uv") || p.ends_with("/Caches/uv") {
-        return .Some(rule("uv cache", REVIEW, "uv managed storage", "Use uv cache commands. Direct removal can break linked environments."))
+        return .Some(rule("uv cache", .Cache, REVIEW, "uv managed storage", "Use uv cache commands. Direct removal can break linked environments."))
     }
     if p.ends_with("/Caches/pip") || p.ends_with("/.cache/pip") { return .Some(managed("pip cache", name)) }
     if p.ends_with("/Caches/Homebrew") { return .Some(managed("Homebrew cache", name)) }
     if p.ends_with("/Caches/go-build") || p.ends_with("/.cache/go-build") { return .Some(managed("Go builds", name)) }
-    if name == "ms-playwright" { return .Some(rule("Playwright", REVIEW, name, "Browser binaries may be shared by several projects.")) }
+    if name == "ms-playwright" { return .Some(rule("Playwright", .Cache, REVIEW, name, "Browser binaries may be shared by several projects.")) }
     if p.ends_with("/Caches/JetBrains") || p.ends_with("/Code/Cache") || p.ends_with("/Cursor/Cache") {
-        return .Some(rule("IDE cache", REVIEW, path, "Use the IDE cache manager and preserve local history."))
+        return .Some(rule("IDE cache", .Cache, REVIEW, path, "Use the IDE cache manager and preserve local history."))
     }
     if name == ".next" || name == ".turbo" {
-        return .Some(rule("JavaScript builds", REVIEW, name, "Check build outputs and running development servers."))
+        return .Some(rule("JavaScript builds", .Build, REVIEW, name, "Check build outputs and running development servers."))
     }
     if p.ends_with("/.mcp") || name == "mcp-servers" || here.mcp {
         return .Some(keep("MCP workspace", "MCP directory or configuration present. Creator unverified."))
     }
     if p.contains("/worktrees/") && (here.git || path.split("/").len() == 4) {
-        return .Some(keep("Agent worktree", "Worktree path · check local commits and untracked files"))
+        return .Some(rule("Agent worktree", .Worktree, PROTECT, "Worktree path", "Check local commits and untracked files."))
     }
     if name == "Downloads" { return .Some(keep("Downloads", name)) }
     .None
@@ -164,11 +172,11 @@ priv fn file_rule(name: str) -> Rule {
     if lower.ends_with(".bak") || lower.ends_with(".backup") { return keep("Backup", name) }
     if lower.ends_with(".mov") || lower.ends_with(".mp4") || lower.ends_with(".mkv") { return keep("Video", name) }
     if lower.ends_with(".dmg") || lower.ends_with(".iso") || lower.ends_with(".pkg") {
-        return rule("Installer or disk image", REVIEW, name, "Check where to obtain another copy.")
+        return rule("Installer or disk image", .Archive, REVIEW, name, "Check where to obtain another copy.")
     }
     if lower.ends_with(".safetensors") || lower.ends_with(".gguf") {
-        return rule("Model weights", REVIEW, name, "Confirm these weights can be downloaded again.")
+        return rule("Model weights", .Model, REVIEW, name, "Confirm these weights can be downloaded again.")
     }
-    if lower.ends_with(".log") { return rule("Log", REVIEW, name, "Check the writer and retention settings.") }
-    rule("Large file", UNKNOWN, "Large logical size", "Identify the owner before taking action.")
+    if lower.ends_with(".log") { return rule("Log", .Log, REVIEW, name, "Check the writer and retention settings.") }
+    rule("Large file", .File, UNKNOWN, "Large logical size", "Identify the owner before taking action.")
 }

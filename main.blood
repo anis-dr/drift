@@ -91,6 +91,7 @@ priv struct Options {
     json: bool = false
     apply: bool = false
     docker: bool = false
+    detectors: str = ""
 }
 
 priv fn parse(args: Vec<str>) -> Option<Options> {
@@ -101,6 +102,9 @@ priv fn parse(args: Vec<str>) -> Option<Options> {
         i += 1
         if arg == "--root" && opt.root.is_empty() && i < args.len() && !args[i].is_empty() && !args[i].starts_with("-") {
             opt.root = args[i].clone()
+            i += 1
+        } else if arg == "--detectors" && opt.detectors.is_empty() && i < args.len() && !args[i].starts_with("-") {
+            opt.detectors = args[i].clone()
             i += 1
         } else if arg == "--json" && !opt.json { opt.json = true }
         else if arg == "--docker" && !opt.docker { opt.docker = true }
@@ -116,7 +120,7 @@ priv fn parse(args: Vec<str>) -> Option<Options> {
     }
     if opt.json && (opt.command.is_empty() || opt.command == "scan" || opt.apply) { return .None }
     if opt.apply && opt.command != "clean" { return .None }
-    if opt.docker && opt.command != "discover" { return .None }
+    if (opt.docker || !opt.detectors.is_empty()) && opt.command != "discover" { return .None }
     if opt.command == "clean" && opt.target.is_empty() { return .None }
     .Some(opt)
 }

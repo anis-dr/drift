@@ -72,7 +72,7 @@ class Storage(unittest.TestCase):
         flagged = json.loads(self.cli("alerts", "--json"))["findings"]
         self.assertEqual(len(flagged), 6)
         self.assertTrue(all("Burst" in f["alerts"][0] for f in flagged))
-        self.assertEqual(sum(f["mcp_context"] for f in flagged), 5)
+        self.assertEqual(sum(bool(f["context"]) for f in flagged), 5)
         self.assertEqual(sum(any("Repeated" in a for a in f["alerts"]) for f in flagged), 5)
         self.assertIn("creator unverified", self.cli("alerts"))
 
@@ -91,6 +91,40 @@ class Storage(unittest.TestCase):
         item = self.inventory()["findings"][0]
         self.assertIsNone(item["delta_bytes"])
         self.assertFalse(item["alerts"])
+
+    def test_detector_extension_and_independent_policy(self):
+        rules = self.home / "tools.json"
+        rules.write_text(json.dumps([
+            {"owner": "Demo compiler", "target": "directory", "suffix": ".compiler/objects",
+             "kind": "cache", "impact": "Check the compiler."},
+            {"owner": "Demo events", "target": "file", "suffix": ".trace",
+             "kind": "log", "impact": "Check trace retention."},
+        ]))
+        self.make("app/.compiler/objects/data", 160)
+        self.make("app/worker.trace", 1)
+        self.inventory("--detectors", rules)
+        self.make("app/worker.trace", 16)
+        current = self.inventory("--detectors", rules)
+        cache, log = current["findings"]
+        self.assertEqual(cache["rule"]["owner"], "Demo compiler")
+        self.assertEqual(cache["logical_bytes"], 160 * MIB)
+        self.assertTrue(log["rule"]["extension"])
+        self.assertIn("growth", log["alerts"][0])
+        self.assertIn("Check trace retention", self.cli("alerts"))
+        self.assertFalse(json.loads(self.cli("clean", cache["path"], "--json"))["eligible"])
+        self.cli("clean", cache["path"], "--apply", status=1)
+        self.assertTrue((self.root / cache["path"]).is_dir())
+
+    def test_nested_attribution_in_both_scan_modes(self):
+        self.cli("scan")
+        self.make("p/w/node_modules/dep/.venv/lib", 2)
+        self.make("p/w/.venv/sub/node_modules/file", 1)
+        self.cli("scan")
+        tree, = json.loads(self.cli("diff", "--json"))["changes"]
+        self.assertEqual(tree["delta"], {"node_modules": 2 * MIB, "venv": MIB, "other": 0})
+        items = self.inventory()["findings"]
+        self.assertEqual([(i["rule"]["kind"], i["logical_bytes"]) for i in items],
+                         [("Dependencies", 2 * MIB), ("Environment", MIB)])
 
     def project(self):
         self.target = "app/node_modules"

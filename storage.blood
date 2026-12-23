@@ -30,12 +30,12 @@ priv fn docker_lines(home: str) -> Vec<str> needs { std.sys.Process } fails { st
     lines
 }
 
-priv fn refresh(root: str, state: str, file: str, docker: bool) -> Inventory
+priv fn refresh(root: str, state: str, file: str, options: Options) -> Inventory
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let previous = inventory_read(file, root)?
-    let result = discover(root, std.sys.Fs.stat(state)?.file_id())?
+    let result = discover(root, std.sys.Fs.stat(state)?.file_id(), load_detectors(options.detectors)?)?
     annotate(mut result, previous, std.sys.Clock.wall().ns)
-    if docker {
+    if options.docker {
         let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
         result.docker = docker_lines(home) catch { std.sys.IoError { .. } =>
             ["Docker Desktop unavailable · check the local engine"]
@@ -50,10 +50,10 @@ priv fn describe(item: Finding) -> Vec<str> {
     if !item.complete { lines.push("Partial measurement · some entries could not be read") }
     if item.delta_bytes is .Some(delta) { lines.push("${readable(delta, true)} since the last inventory") }
     for alert in item.alerts { lines.push(visible(alert)) }
-    if item.mcp_context { lines.push("MCP context detected · creator unverified") }
+    if !item.context.is_empty() { lines.push(visible(item.context)) }
     lines.push(visible(item.rule.evidence))
     lines.push(visible(item.rule.impact))
-    if item.complete && item.rule.candidate {
+    if supported(item) {
         lines.push("Preview with drift clean PATH · Git and open-file checks required")
     } else {
         lines.push("No automated action")
@@ -104,7 +104,7 @@ priv fn storage(options: Options, root: str, state: str) -> u8
         }
         std.sys.Fs.make_dir_all(state)?
         if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Inspecting ${visible(root)} …") }
-        std.sys.Fs.with_lock("${file}.lock", .Exclusive) { refresh(root, state, file, options.docker)? }?
+        std.sys.Fs.with_lock("${file}.lock", .Exclusive) { refresh(root, state, file, options)? }?
     } else {
         let .Some(saved) = inventory_read(file, root)? else {
             std.sys.Stdio.eprintln("Run drift discover for ${visible(root)} first.")

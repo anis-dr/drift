@@ -15,7 +15,7 @@ priv struct Finding {
     delta_bytes: Option<i64> = .None
     alerts: Vec<str> = []
     complete: bool = true
-    mcp_context: bool = false
+    context: str = ""
 }
 
 @derive(std.Json)
@@ -29,136 +29,19 @@ priv struct Inventory {
     docker: Vec<str> = []
 }
 
-priv struct Survey {
-    inventory: Inventory
-    account: Accounting
-    state: Option<std.sys.FileId>
-}
 
-// Keep only direct residual bytes in an enclosing finding. Nested findings
-// own their own bytes, so adding items cannot count the same file twice.
-priv struct Contents {
-    device: u64 = 0
-    inode: u64 = 0
-    bytes: i64 = 0
-    newest: i64 = 0
-    packages: Vec<str> = []
-}
-
-@derive(Copy)
-priv struct Context {
-    parent: Markers = Markers {}
-    grand: Markers = Markers {}
-    opaque: bool = false
-    python: bool = false
-    mcp: bool = false
-    grouped: bool = false
-}
-
-priv fn skipped(mut survey: Survey, path: str, error: std.os.Errno) {
-    let reason = std.sys.io_of(error.code, path)
-    survey.inventory.skipped.push("$path (${std.text.show(reason.kind)})")
-}
-
-priv fn add_item(mut survey: Survey, path: str, rule: Rule, content: Contents, complete: bool, mcp: bool) {
-    let fingerprint = if content.packages.is_empty() { "" } else {
-        "${std.hash.fnv1a(std.json.encode(content.packages))}"
-    }
-    survey.inventory.findings.push(Finding {
-        path: path.clone(), rule: rule.clone(), logical_bytes: content.bytes
-        device: content.device, inode: content.inode, modified_ns: content.newest, fingerprint, complete, mcp_context: mcp
-    })
-}
-
-priv fn inspect_dir(dir: std.os.DirFd, name: str, path: str, meta: std.sys.Stat,
-                    context: Context, mut survey: Survey) -> Contents
-    needs { std.os.Libc } fails { std.sys.IoError } {
-    let prior = survey.inventory.skipped.len()
-    let entries = dir.list_dir() catch { e => {
-        skipped(mut survey, path, e)
-        return Contents {}
-    } }
-    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
-    let here = if context.opaque { Markers {} } else { markers(entries) }
-    let detected: Option<Rule> = if context.opaque || path.is_empty() { .None }
-        else { directory_rule(path, name, here, context.parent, context.grand) }
-    let python = context.python || here.pyvenv || name == ".venv"
-    let mcp = context.mcp || here.mcp || name == ".mcp" || name == "mcp-servers"
-    let opaque = context.opaque || python || name == "node_modules" || name == ".git" ||
-                 here.conda || name == ".ssh" || name == ".gnupg" || name.ends_with(".photoslibrary") ||
-                 (detected is .Some(d) && d.candidate)
-    // A large blob inside a known store belongs to that store. Mixed folders
-    // still expose individual large files, such as installers in Downloads.
-    let grouped = context.grouped || (detected.is_some() && name != "Downloads" &&
-        !mcp && !here.git && !path.contains("/worktrees/"))
-    let child_context = Context {
-        parent: here, grand: context.parent, opaque, python, mcp
-        grouped
-    }
-    let result = Contents { device: meta.dev, inode: meta.inode, newest: meta.modified.ns }
-    for entry in entries {
-        let raw = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => {
-            skipped(mut survey, std.path.join(path, entry.name), e)
-            continue
-        } }
-        let st = std.sys.stat_meta(raw)
-        if st.kind is .File {
-            let size = charge(mut survey.account, raw, st, path)?
-            if !opaque && !grouped && (size >= LARGE || (size >= LOG_LIMIT && entry.name.ends_with(".log"))) {
-                add_item(mut survey, std.path.join(path, entry.name), file_rule(entry.name),
-                         Contents { bytes: size, newest: st.modified.ns, device: st.dev, inode: st.inode }, true, mcp)
-            } else {
-                result.bytes += size
-            }
-            result.newest = std.num.max(result.newest, st.modified.ns)
-        } else if st.kind is .Dir {
-            if entry.name == ".Trash" || entry.name == ".Trashes" { continue }
-            if survey.state.is_some() && st.file_id() == survey.state { continue }
-            if python && name == "site-packages" && entry.name.ends_with(".dist-info") {
-                result.packages.push(entry.name.clone())
-            }
-            let next = std.path.join(path, entry.name)
-            let child = dir.open_dir_at_nofollow(entry.name) catch { e => {
-                skipped(mut survey, next, e)
-                continue
-            } }
-            defer std.os.DirFd.close_quiet(move child)
-            let part = inspect_dir(child, entry.name, next, st, child_context, mut survey)?
-            result.bytes += part.bytes
-            result.newest = std.num.max(result.newest, part.newest)
-            for package in part.packages { result.packages.push(package.clone()) }
-        }
-    }
-    let complete = prior == survey.inventory.skipped.len()
-    if detected is .Some(info) {
-        if result.bytes > 0 || !complete || python || name == "node_modules" {
-            add_item(mut survey, path, info, result, complete, mcp)
-        }
-        return Contents { newest: result.newest }
-    }
-    if !opaque && !grouped && !path.is_empty() && result.bytes >= LARGE {
-        add_item(mut survey, path, rule("Large directory", UNKNOWN, "Unattributed files",
-                 "Review individual files and backups."), result, complete, mcp)
-        return Contents { newest: result.newest }
-    }
-    result
-}
-
-priv fn discover(root: str, state: Option<std.sys.FileId>) -> Inventory
+priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detector>) -> Inventory
     needs { std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
-    let dir = std.os.DirFd.open_dir_nofollow(root) catch { e => fail std.sys.io_of(e.code, root) }
-    defer std.os.DirFd.close_quiet(move dir)
-    let survey = Survey {
-        inventory: Inventory { root: root.clone(), timestamp: std.time.format_rfc3339(std.sys.Clock.wall()) }
-        account: Accounting { links: Set.new() }, state
-    }
-    let meta = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }
-    let _ = inspect_dir(dir, "", "", std.sys.stat_meta(meta), Context {}, mut survey)?
-    survey.inventory.logical_bytes = std.i64.MAX - survey.account.remaining
-    survey.inventory.findings.sort_by { a, b =>
+    let walk = Walk { strict: false, exclude: state, output: Collector { mode: .Inventory, detectors: detectors.clone() } }
+    traverse(root, mut walk)?
+    walk.output.findings.sort_by { a, b =>
         if a.logical_bytes > b.logical_bytes { .Less }
         else if a.logical_bytes < b.logical_bytes { .Greater }
         else { std.text.cmp(a.path, b.path) }
     }
-    survey.inventory
+    Inventory {
+        root: root.clone(), timestamp: std.time.format_rfc3339(std.sys.Clock.wall())
+        logical_bytes: std.i64.MAX - walk.account.remaining, skipped: walk.skipped
+        findings: walk.output.findings
+    }
 }

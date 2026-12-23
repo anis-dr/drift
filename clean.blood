@@ -76,13 +76,36 @@ priv fn audit_contents(dir: std.os.DirFd, mut audit: Audit) -> bool
     true
 }
 
+// Independent allowlist. A rule, including a custom detector, can never
+// authorize a move. The live check additionally requires project evidence.
+priv fn supported(item: Finding) -> bool {
+    let p = "/${item.path}"
+    if !item.complete || item.rule.extension || !safe_relative(item.path) { return false }
+    if p.contains("/.cache/uv/") || p.contains("/Caches/uv/") || p.contains("/.Trash/") ||
+       p.contains("/.ssh/") || p.contains("/.gnupg/") || p.contains(".photoslibrary/") { return false }
+    if item.rule.risk == INSTALL {
+        return (p.ends_with("/node_modules") && item.rule.kind is .Dependencies) ||
+               (p.ends_with("/.venv") && item.rule.kind is .Environment)
+    }
+    return item.rule.risk == REBUILD && item.rule.kind is .Cache &&
+           (p.ends_with("/.next/cache") || p.ends_with("/.turbo/cache") || p.ends_with("/.pytest_cache"))
+}
+
+priv fn eligible_layout(name: str, here: Markers, parent: Markers, grand: Markers) -> bool {
+    if here.git || here.conda { return false }
+    if name == ".venv" { return here.pyvenv && parent.python && parent.uv_lock }
+    if name == "node_modules" { return parent.package && parent.node_lock }
+    if name == ".pytest_cache" { return here.cache_tag }
+    name == "cache" && grand.package
+}
+
 priv fn check_target(root: str, item: Finding, state: str) -> Preview
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc }
     fails { std.sys.IoError, std.os.Errno } {
     let path = item.path
     let target = std.path.join(root, path)
     let plan = Preview { target: target.clone(), logical_bytes: item.logical_bytes, reason: "Protected or unverified finding" }
-    if !item.rule.candidate || !item.complete || !safe_relative(path) { return plan }
+    if !supported(item) { return plan }
     let .Some(home) = std.sys.home_dir() else { return plan }
     let trash = std.path.join(std.sys.Fs.resolve(home)?, ".Trash")
     let uid = std.os.current_euid() ?? 0
@@ -109,7 +132,8 @@ priv fn check_target(root: str, item: Finding, state: str) -> Preview
     } })
     std.os.DirFd.close_quiet(move dir)
     let .Some(live) = directory_rule(path, name, here, parent_markers, grand_markers) else { return plan }
-    if !live.candidate || live.owner != item.rule.owner { return plan }
+    if !eligible_layout(name, here, parent_markers, grand_markers) ||
+       live.kind != item.rule.kind || live.risk != item.rule.risk { return plan }
     plan.consequence = live.impact.clone()
     let reason = git_and_idle(parent, name)?
     if !reason.is_empty() {

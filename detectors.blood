@@ -1,0 +1,193 @@
+namespace drift
+
+// A detector is data, never code or cleanup authorization. Extensions may
+// describe otherwise unknown paths, with no precedence over built-in rules.
+@derive(std.Json)
+priv struct Detector {
+    owner: str
+    suffix: str
+    target: str
+    kind: str
+    impact: str
+}
+
+priv fn load_detectors(path: str) -> Vec<Detector> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() { return [] }
+    let data = std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => fail std.sys.io(.Invalid, path),
+        e => fail e,
+    }
+    let rules = std.json.decode<Vec<Detector>>(data) catch { _ => fail std.sys.io(.Invalid, path) }
+    if rules.len() > 128 { fail std.sys.io(.Invalid, path) }
+    for d in rules {
+        if d.owner.is_empty() || d.impact.is_empty() || d.suffix.is_empty() ||
+           d.suffix.starts_with("/") || d.suffix.contains("..") ||
+           (d.target != "directory" && d.target != "file") ||
+           (d.kind != "cache" && d.kind != "log" && d.kind != "archive" && d.kind != "data") {
+            fail std.sys.io(.Invalid, path)
+        }
+    }
+    rules
+}
+
+priv fn extension_rule(rules: Vec<Detector>, value: str, directory: bool) -> Option<Rule> {
+    for d in rules {
+        if directory != (d.target == "directory") { continue }
+        let hit = if directory { value == d.suffix || value.ends_with("/${d.suffix}") }
+                  else { value.ends_with(d.suffix) }
+        if !hit { continue }
+        let kind: Kind = match d.kind { "cache" => .Cache, "log" => .Log, "archive" => .Archive, _ => .Data }
+        return .Some(Rule {
+            owner: d.owner.clone(), kind, extension: true, risk: if kind is .Data { PROTECT } else { REVIEW }
+            evidence: "Custom detector · ${d.suffix}", impact: d.impact.clone()
+        })
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+priv enum Mode { Worktrees, Inventory }
+
+priv struct Collector {
+    mode: Mode
+    detectors: Vec<Detector> = []
+    trees: Vec<Tree> = []
+    findings: Vec<Finding> = []
+}
+
+@derive(Copy)
+priv struct Scope {
+    depth: u64 = 0
+    bucket: Bucket = .Other
+    parent: Markers = Markers {}
+    grand: Markers = Markers {}
+    sealed: bool = false
+    environment: bool = false
+    mcp: bool = false
+    grouped: bool = false
+}
+
+priv struct Folder {
+    scope: Scope
+    detected: Option<Rule> = .None
+    signatures: Vec<str> = []
+}
+
+priv struct Aggregate {
+    bytes: i64 = 0
+    newest: i64 = 0
+    parts: Sizes = Sizes {}
+    signatures: Vec<str> = []
+}
+
+priv fn combine(mut sum: Aggregate, part: Aggregate) {
+    sum.bytes += part.bytes
+    sum.newest = std.num.max(sum.newest, part.newest)
+    sum.parts.node_modules += part.parts.node_modules
+    sum.parts.venv += part.parts.venv
+    sum.parts.other += part.parts.other
+    for sig in part.signatures { sum.signatures.push(sig.clone()) }
+}
+
+priv fn excluded(output: Collector, name: str) -> bool {
+    output.mode is .Inventory && (name == ".Trash" || name == ".Trashes")
+}
+
+priv fn enter(output: Collector, parent: Scope, path: str, name: str, entries: Vec<std.sys.DirEntry>) -> Folder {
+    if output.mode is .Worktrees {
+        return Folder { scope: Scope { depth: parent.depth + 1, bucket: classify(parent.bucket, name) } }
+    }
+    let scope = parent
+    let detected: Option<Rule> = .None
+    if !parent.sealed {
+        let here = markers(entries)
+        scope.parent = here
+        scope.grand = parent.parent
+        scope.mcp = parent.mcp || here.mcp || name == ".mcp" || name == "mcp-servers"
+        if !path.is_empty() {
+            detected = directory_rule(path, name, here, parent.parent, parent.grand)
+            if detected.is_none() { detected = extension_rule(output.detectors, path, true) }
+        }
+        if detected is .Some(info) {
+            let match_info = info.clone()
+            if name == "Downloads" || info.kind is .Worktree || here.mcp || name == ".mcp" || name == "mcp-servers" {
+                match_info.grouping = .Mixed
+            } else if here.conda || name == ".git" || name == ".ssh" || name == ".gnupg" || name.ends_with(".photoslibrary") {
+                match_info.grouping = .Sealed
+            }
+            scope.environment = match_info.kind is .Environment
+            scope.sealed = match_info.grouping is .Sealed
+            scope.grouped = parent.grouped || !(match_info.grouping is .Mixed)
+            detected = .Some(match_info)
+        }
+    }
+    let signatures: Vec<str> = []
+    if scope.environment && name == "site-packages" {
+        for entry in entries {
+            if entry.kind is .Dir && entry.name.ends_with(".dist-info") { signatures.push(entry.name.clone()) }
+        }
+    }
+    Folder { scope, detected, signatures }
+}
+
+priv fn emit_item(mut output: Collector, path: str, meta: std.sys.Stat, rule: Rule,
+                  content: Aggregate, complete: bool, scope: Scope) {
+    let fingerprint = if content.signatures.is_empty() { "" } else {
+        "${std.hash.fnv1a(std.json.encode(content.signatures))}"
+    }
+    output.findings.push(Finding {
+        path: path.clone(), rule: rule.clone(), logical_bytes: content.bytes
+        device: meta.dev, inode: meta.inode, modified_ns: content.newest, fingerprint, complete
+        context: if scope.mcp { "MCP context detected · creator unverified" } else { "" }
+    })
+}
+
+priv fn collect_file(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str,
+                     name: str, meta: std.sys.Stat, bytes: i64) {
+    if output.mode is .Worktrees {
+        match folder.scope.bucket {
+            .Node => sum.parts.node_modules += bytes,
+            .Python => sum.parts.venv += bytes,
+            .Other => sum.parts.other += bytes,
+        }
+        return
+    }
+    if !folder.scope.grouped && !folder.scope.sealed {
+        let custom = extension_rule(output.detectors, name, false)
+        if bytes >= LARGE || (bytes >= LOG_LIMIT && name.ends_with(".log")) || custom.is_some() {
+            let info = file_rule(name)
+            if info.kind is .File && custom is .Some(extra) { info = extra.clone() }
+            emit_item(mut output, std.path.join(path, name), meta, info,
+                      Aggregate { bytes, newest: meta.modified.ns }, true, folder.scope)
+            return
+        }
+    }
+    sum.bytes += bytes
+}
+
+// A nested finding consumes its own bytes. Only residual bytes bubble up.
+priv fn leave(mut output: Collector, folder: Folder, path: str, meta: std.sys.Stat,
+              move sum: Aggregate, complete: bool) -> Aggregate {
+    if output.mode is .Worktrees {
+        if folder.scope.depth <= 3 && folder.scope.bucket is .Other {
+            if total(sum.parts) > 0 {
+                output.trees.push(Tree { path: if path.is_empty() { "." } else { path.clone() }, bytes: sum.parts })
+            }
+            return Aggregate {}
+        }
+        return sum
+    }
+    for sig in folder.signatures { sum.signatures.push(sig.clone()) }
+    if folder.detected is .Some(info) {
+        if sum.bytes > 0 || !complete || info.kind is .Environment || info.kind is .Dependencies {
+            emit_item(mut output, path, meta, info, sum, complete, folder.scope)
+        }
+        return Aggregate { newest: sum.newest }
+    }
+    if !folder.scope.grouped && !path.is_empty() && sum.bytes >= LARGE {
+        let info = rule("Large directory", .Collection, UNKNOWN, "Unattributed files", "Review individual files and backups.")
+        emit_item(mut output, path, meta, info, sum, complete, folder.scope)
+        return Aggregate { newest: sum.newest }
+    }
+    sum
+}
