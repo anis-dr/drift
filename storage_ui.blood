@@ -62,7 +62,7 @@ priv struct Panel {
 }
 
 priv fn tabs_for(inv: Inventory) -> Vec<str> {
-    let tabs: Vec<str> = ["Storage", "Alerts"]
+    let tabs: Vec<str> = ["Storage", "Alerts", "History"]
     if !inv.docker.is_empty() { tabs.push("Docker") }
     if !inv.skipped.is_empty() { tabs.push("Skipped") }
     tabs
@@ -84,7 +84,11 @@ priv fn storage_page(inv: Inventory, tabs: Vec<str>, indices: Vec<u64>, panel: P
     out.push(" ")
     out.push(paint(color, if status == "partial" { "33" } else { MINT }, right))
     out.push("\r\n$rule\r\n")
+    if width < 48 {
+        out.push(paint(color, MINT, "[${title}]  ${panel.tab + 1}/${tabs.len()}"))
+    }
     for i in 0..tabs.len() {
+        if width < 48 { break }
         if i > 0 { out.push("  ") }
         if i == panel.tab {
             out.push(if color { paint(true, MINT, tabs[i]) } else { "[${tabs[i]}]" })
@@ -104,7 +108,9 @@ priv fn storage_page(inv: Inventory, tabs: Vec<str>, indices: Vec<u64>, panel: P
             lines.push("")
             for line in describe(item) { wrapped(mut lines, line, width) }
         } else {
-            if title == "Docker" {
+            if title == "History" {
+                for line in history_lines(inv) { wrapped(mut lines, line, width) }
+            } else if title == "Docker" {
                 lines.push("Docker · separate totals")
                 for line in inv.docker { wrapped(mut lines, visible(line), width) }
             } else {

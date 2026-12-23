@@ -92,6 +92,7 @@ priv struct Options {
     apply: bool = false
     docker: bool = false
     detectors: str = ""
+    since: u64 = 0
 }
 
 priv fn parse(args: Vec<str>) -> Option<Options> {
@@ -103,6 +104,10 @@ priv fn parse(args: Vec<str>) -> Option<Options> {
         if arg == "--root" && opt.root.is_empty() && i < args.len() && !args[i].is_empty() && !args[i].starts_with("-") {
             opt.root = args[i].clone()
             i += 1
+        } else if arg == "--since" && opt.since == 0 && i < args.len() {
+            opt.since = std.num.parse_u64(args[i]) ?? 0
+            if opt.since == 0 { return .None }
+            i += 1
         } else if arg == "--detectors" && opt.detectors.is_empty() && i < args.len() && !args[i].starts_with("-") {
             opt.detectors = args[i].clone()
             i += 1
@@ -113,12 +118,13 @@ priv fn parse(args: Vec<str>) -> Option<Options> {
             opt.target = arg.clone()
         } else if opt.command.is_empty() {
             match arg {
-                "scan" | "diff" | "discover" | "storage" | "alerts" | "clean" => opt.command = arg.clone(),
+                "scan" | "diff" | "discover" | "storage" | "alerts" | "clean" | "history" => opt.command = arg.clone(),
                 _ => return .None,
             }
         } else { return .None }
     }
     if opt.json && (opt.command.is_empty() || opt.command == "scan" || opt.apply) { return .None }
+    if opt.since > 0 && opt.command != "storage" && opt.command != "alerts" && opt.command != "history" { return .None }
     if opt.apply && opt.command != "clean" { return .None }
     if (opt.docker || !opt.detectors.is_empty()) && opt.command != "discover" { return .None }
     if opt.command == "clean" && opt.target.is_empty() { return .None }

@@ -126,6 +126,59 @@ class Storage(unittest.TestCase):
         self.assertEqual([(i["rule"]["kind"], i["logical_bytes"]) for i in items],
                          [("Dependencies", 2 * MIB), ("Environment", MIB)])
 
+    def test_mixed_environment_count_and_cli_parity(self):
+        self.inventory()
+        for i in range(3):
+            self.make(f"py/{i}/pyvenv.cfg", 1)
+        for i in range(2):
+            self.make(f"conda/{i}/conda-meta/info", 1)
+        inventory = self.inventory()
+        self.assertEqual(len(inventory["findings"]), 5)
+        text = self.cli("alerts")
+        for item in inventory["findings"]:
+            self.assertEqual(item["alerts"], ["Burst · 5 new environments since baseline"])
+        self.assertEqual(text.count("5 new environments"), 5)
+        self.assertNotIn("5 new Python", text)
+        self.assertNotIn("5 new Conda", text)
+
+    def test_history_growth_recurrence_and_threshold_gaps(self):
+        for value in (12, 25, 290, 40, 280, 270):
+            self.make("server.log", value)
+            result = self.inventory()
+            if value == 290:
+                self.assertIn("Sustained growth", str(result))
+        row, = result["findings"]
+        self.assertIn("Recurrence", str(row["alerts"]))
+        self.assertIn("Churn", str(row["alerts"]))
+        self.assertIn("rotation", row["diagnosis"]["prevention"])
+        earlier = json.loads(self.cli("storage", "--since", "5", "--json"))
+        self.assertEqual(earlier["net_logical_bytes"], 258 * MIB)
+        self.assertEqual(earlier["findings"][0]["delta_bytes"], 258 * MIB)
+        self.make("server.log", 1)
+        self.assertEqual(self.inventory()["unlisted"], ["server.log"])
+        self.make("server.log", 20)
+        row, = self.inventory()["findings"]
+        self.assertIsNone(row["delta_bytes"])
+        self.assertNotIn("Recurrence", str(row["alerts"]))
+        for _ in range(6):
+            self.inventory()
+        self.assertEqual(len(json.loads(self.cli("history", "--json"))), 12)
+        self.cli("storage", "--since", "12", status=1)
+
+    def test_accumulation_duplicates_and_stale_artifacts(self):
+        for i in range(3):
+            self.make(f"backups/{i}/notes.zip", 102)
+            self.make(f"tools/{i}/node_modules/test", 1)
+            result = self.inventory()
+        self.assertIn("Accumulation", str(result))
+        self.assertIn("Possible duplicate", str(result))
+        old = time.time() - 100 * 86400
+        path = self.root / "tools/0/node_modules"
+        os.utime(path / "test", (old, old))
+        os.utime(path, (old, old))
+        self.assertIn("Possibly abandoned", str(self.inventory()))
+        self.assertFalse(json.loads(self.cli("clean", "tools/0/node_modules", "--json"))["eligible"])
+
     def project(self):
         self.target = "app/node_modules"
         file = self.make("app/node_modules/pkg/file", 1)

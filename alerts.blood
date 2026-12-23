@@ -5,64 +5,136 @@ priv fn count_one(mut counts: Map<str, u64>, key: str) {
     counts.insert(key.clone(), old + 1)
 }
 
-// A missing path may just have crossed a reporting threshold. Only compare
-// like-for-like observations. Never treat an unreadable subtree as zero.
-priv fn annotate(mut current: Inventory, previous: Option<Inventory>, now: i64) {
-    let old: Map<str, i64> = Map.new()
-    let complete_before = false
-    if previous is .Some(past) {
-        current.previous = past.timestamp.clone()
-        complete_before = past.skipped.is_empty()
-        for item in past.findings {
-            if item.complete { old.insert(item.path.clone(), item.logical_bytes) }
-        }
-    }
-    let matches: Map<str, u64> = Map.new()
-    let fresh: Map<str, u64> = Map.new()
-    for item in current.findings {
-        if !item.complete { continue }
-        if !item.fingerprint.is_empty() { count_one(mut matches, item.fingerprint) }
-        if complete_before && !old.contains(item.path) && (item.rule.kind is .Environment || item.rule.kind is .Dependencies) {
-            count_one(mut fresh, std.json.encode(item.rule.kind))
-        }
-    }
-    for item in mut current.findings {
-        if !item.complete { continue }
-        if old.lookup(item.path) is .Some(before) {
-            let delta = item.logical_bytes - before
-            item.delta_bytes = .Some(delta)
-            if delta >= LARGE || (item.rule.kind is .Log && delta >= LOG_LIMIT) {
-                item.alerts.push("Rapid growth · ${readable(delta, true)} since previous inventory")
-            }
-        } else if complete_before {
-            let n = fresh.lookup(std.json.encode(item.rule.kind)) ?? 0
-            if n >= 5 { item.alerts.push("Burst · $n new ${item.rule.owner} paths since previous inventory") }
-            if item.logical_bytes >= LARGE { item.alerts.push("New large finding · previously unlisted") }
-        }
-        let copies = matches.lookup(item.fingerprint) ?? 0
-        if copies >= 3 {
-            item.alerts.push("Repeated environment · $copies matching sets of package names and versions")
-        }
-        if item.modified_ns > 0 && item.modified_ns < now - 7776000000000000 &&
-           (item.rule.kind is .Environment | .Dependencies | .Worktree | .Cache | .Build) {
-            item.alerts.push("Possibly abandoned · no recorded writes in 90 days")
-        }
+priv fn family(kind: Kind) -> str {
+    match kind {
+        .Environment => "environments",
+        .Dependencies => "dependency folders",
+        .Worktree => "worktrees",
+        .Build => "build directories",
+        .Cache => "caches",
+        .Log => "logs",
+        .Archive => "archives",
+        .Model => "model stores",
+        .Data => "data items",
+        .Collection => "directories",
+        .File => "files",
     }
 }
 
-priv fn inventory_read(file: str, root: str) -> Option<Inventory>
-    needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !std.sys.Fs.exists(file)? { return .None }
-    let data = std.sys.Fs.read_text(file) catch {
-        std.Malformed { .. } => fail std.sys.io(.Invalid, file),
-        e => fail e,
+priv fn resemblance(item: Finding) -> str {
+    if !item.fingerprint.is_empty() { return "packages/${item.fingerprint}" }
+    if item.rule.kind is .File | .Archive | .Model && item.logical_bytes >= LARGE {
+        let last = item.path.rsplit_once("/") catch { NotFound { .. } => return "" }
+        return "size/${item.logical_bytes}/${last.after}"
     }
-    let saved = std.json.decode<Inventory>(data) catch { _ => fail std.sys.io(.Invalid, file) }
-    if saved.root != root || saved.logical_bytes < 0 { fail std.sys.io(.Invalid, file) }
-    let remaining = saved.logical_bytes
-    for item in saved.findings {
-        if item.logical_bytes < 0 || item.logical_bytes > remaining { fail std.sys.io(.Invalid, file) }
-        remaining -= item.logical_bytes
+    ""
+}
+
+priv struct Index {
+    slots: Map<str, u64>
+    counts: Map<str, u64>
+}
+
+priv fn index_of(scan: Observation) -> Index {
+    let index = Index { slots: Map.new(), counts: Map.new() }
+    for i in 0..scan.points.len() {
+        let point = scan.points[i]
+        index.slots.insert(point.path.clone(), i)
+        count_one(mut index.counts, family(point.kind))
     }
-    .Some(saved)
+    index
+}
+
+// Never substitute zero for an unlisted path. The path may have crossed a
+// threshold, been regrouped, or fallen outside the accessible part of a walk.
+priv fn analyze(journal: Journal, since: u64) -> Inventory {
+    let result = journal.latest.clone()
+    let scans = journal.past
+    let indices: Vec<Index> = []
+    for scan in scans {
+        result.history.push(scan.summary.clone())
+        indices.push(index_of(scan))
+    }
+    result.history.push(summarize(result))
+    let n = scans.len()
+    let base = if since > 0 { n - since } else if n > 0 { n - 1 } else { 0 }
+    let comparable = n > 0 && scans[base].summary.skipped == 0 && result.skipped.is_empty()
+    if n > 0 { result.previous = scans[base].summary.timestamp.clone() }
+    if comparable { result.net_logical_bytes = .Some(result.logical_bytes - scans[base].summary.logical_bytes) }
+    let matches: Map<str, u64> = Map.new()
+    let fresh: Map<str, u64> = Map.new()
+    let counts: Map<str, u64> = Map.new()
+    let listed: Set<str> = Set.new()
+    for item in result.findings {
+        listed.insert(item.path.clone())
+        if !item.complete { continue }
+        let key = resemblance(item)
+        if !key.is_empty() { count_one(mut matches, key) }
+        count_one(mut counts, family(item.rule.kind))
+        if comparable && !indices[base].slots.contains(item.path) {
+            count_one(mut fresh, family(item.rule.kind))
+        }
+    }
+    if comparable {
+        for point in scans[base].points {
+            if !listed.contains(point.path) { result.unlisted.push(point.path.clone()) }
+        }
+    }
+    let now = std.time.parse_rfc3339(result.timestamp) ?? std.time.Timestamp { ns: 0 }
+    let full_tail = n >= 2 && result.skipped.is_empty() && scans[n - 1].summary.skipped == 0 && scans[n - 2].summary.skipped == 0
+    for item in mut result.findings {
+        let kind = item.rule.kind
+        let label = family(kind)
+        let writes: Vec<i64> = []
+        for i in 0..n {
+            if indices[i].slots.lookup(item.path) is .Some(slot) {
+                let point = scans[i].points[slot]
+                if point.kind == kind {
+                    item.observations.push(.Some(point.bytes))
+                    writes.push(point.modified_ns)
+                    continue
+                }
+            }
+            item.observations.push(.None)
+            writes.push(0)
+        }
+        if !item.complete {
+            item.observations.push(.None)
+            item.diagnosis.verification = "Incomplete coverage"
+            continue
+        }
+        item.observations.push(.Some(item.logical_bytes))
+        writes.push(item.modified_ns)
+        if n > 0 && item.observations[base] is .Some(before) {
+            let delta = item.logical_bytes - before
+            item.delta_bytes = .Some(delta)
+            if delta >= LARGE || (kind is .Log && delta >= LOG_LIMIT) {
+                item.alerts.push("Large growth · ${readable(delta, true)} over ${n - base} intervals")
+            }
+        } else if comparable && !indices[base].slots.contains(item.path) {
+            let added = fresh.lookup(label) ?? 0
+            if added >= 5 { item.alerts.push("Burst · $added new $label since baseline") }
+            if item.logical_bytes >= LARGE { item.alerts.push("New large finding · previously unlisted") }
+        }
+        if full_tail {
+            let a = indices[n - 2].counts.lookup(label) ?? 0
+            let b = indices[n - 1].counts.lookup(label) ?? 0
+            let c = counts.lookup(label) ?? 0
+            if a < b && b < c && c >= 3 {
+                item.alerts.push("Accumulation · $label increased from $a to $b to $c")
+            }
+        }
+        let copies = matches.lookup(resemblance(item)) ?? 0
+        if copies >= 3 && !item.fingerprint.is_empty() {
+            item.alerts.push("Repeated environment · $copies matching sets of package names and versions")
+        } else if copies >= 2 && item.fingerprint.is_empty() {
+            item.alerts.push("Possible duplicate · $copies equal names and lengths. Contents unverified.")
+        }
+        if item.modified_ns > 0 && now.ns > 7776000000000000 && item.modified_ns < now.ns - 7776000000000000 &&
+           (kind is .Environment | .Dependencies | .Worktree | .Cache | .Build) {
+            item.alerts.push("Possibly abandoned · no recorded writes in 90 days")
+        }
+        explain(mut item, writes, result.history, copies)
+    }
+    result
 }

@@ -16,6 +16,8 @@ priv struct Finding {
     alerts: Vec<str> = []
     complete: bool = true
     context: str = ""
+    observations: Vec<Option<i64>> = []
+    diagnosis: Diagnosis = Diagnosis {}
 }
 
 @derive(std.Json)
@@ -23,6 +25,10 @@ priv struct Inventory {
     root: str
     timestamp: str
     previous: str = ""
+    history: Vec<Summary> = []
+    net_logical_bytes: Option<i64> = .None
+    unlisted: Vec<str> = []
+    ruleset: u64 = 0
     logical_bytes: i64 = 0
     findings: Vec<Finding> = []
     skipped: Vec<str> = []
@@ -40,7 +46,7 @@ priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detect
         else { std.text.cmp(a.path, b.path) }
     }
     Inventory {
-        root: root.clone(), timestamp: std.time.format_rfc3339(std.sys.Clock.wall())
+        ruleset: std.hash.fnv1a(std.json.encode(detectors)), root: root.clone(), timestamp: std.time.format_rfc3339(std.sys.Clock.wall())
         logical_bytes: std.i64.MAX - walk.account.remaining, skipped: walk.skipped
         findings: walk.output.findings
     }

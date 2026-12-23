@@ -1,0 +1,127 @@
+namespace drift
+
+@derive(std.Json)
+priv struct Diagnosis {
+    explanation: str = ""
+    alternative: str = ""
+    prevention: str = ""
+    tradeoff: str = ""
+    verification: str = "Insufficient activity to assess improvement"
+}
+
+priv fn advice(kind: Kind, repeated: bool) -> Diagnosis {
+    match kind {
+        .Log => Diagnosis {
+            explanation: "A growing log can indicate an active or noisy writer."
+            alternative: "A one-time import or a rotated log may also change size."
+            prevention: "Inspect the writer and configure rotation with size and age limits."
+            tradeoff: "Shorter retention reduces diagnostic history."
+        },
+        .Environment | .Dependencies => Diagnosis {
+            explanation: if repeated { "Matching package metadata suggests repeated installations." }
+                         else { "Installed dependencies can accumulate across isolated projects." }
+            alternative: "Distinct platforms or intentionally isolated builds may need separate copies."
+            prevention: "Check the creator's environment reuse and lockfile policy. Retire obsolete worktrees after review."
+            tradeoff: "Sharing environments can weaken isolation. Package metadata cannot prove equivalent contents."
+        },
+        .Cache | .Build => Diagnosis {
+            explanation: "Incremental builds or downloads may be retaining generated artifacts."
+            alternative: "A dependency or toolchain upgrade can populate a new cache once."
+            prevention: "Inspect project references and set a retention or size limit in the owning tool."
+            tradeoff: "Eviction can slow builds and require network access."
+        },
+        .Worktree => Diagnosis {
+            explanation: "Isolated development worktrees can persist after a task finishes."
+            alternative: "A dormant branch may still contain unreleased work."
+            prevention: "Review Git status and worktree registration at task close."
+            tradeoff: "Removing local work can discard uncommitted changes."
+        },
+        .Model => Diagnosis {
+            explanation: "Local weights and multiple model versions can occupy substantial storage."
+            alternative: "A custom checkpoint may be unique."
+            prevention: "Review model versions and choose a retention policy in the model manager."
+            tradeoff: "Restoring a model can require a large download or retraining."
+        },
+        _ => Diagnosis {
+            explanation: "The scan identifies the location. The writer is unknown."
+            alternative: "A copy, a move or a new download can look like local growth."
+            prevention: "Check ownership, backups and the source application's retention settings."
+            tradeoff: "Removing an unverified item may lose the only copy."
+        },
+    }
+}
+
+priv fn instant(s: Summary) -> i64 {
+    let t = std.time.parse_rfc3339(s.timestamp) ?? std.time.Timestamp { ns: 0 }
+    t.ns
+}
+
+priv fn explain(mut item: Finding, writes: Vec<i64>, history: Vec<Summary>, copies: u64) {
+    let d = advice(item.rule.kind, copies >= 3 && !item.fingerprint.is_empty())
+    let n = item.observations.len()
+    let streak: u64 = 0
+    let reversals: u64 = 0
+    let last: i64 = 0
+    let low: i64 = 0
+    let high: i64 = 0
+    let fell = false
+    let active: u64 = 0
+    let peak_index: u64 = 0
+    let recurrent = false
+    for i in 0..n {
+        let .Some(value) = item.observations[i] else {
+            high = 0
+            streak = 0
+            reversals = 0
+            fell = false
+            last = 0
+            active = 0
+            recurrent = false
+            peak_index = i + 1
+            continue
+        }
+        if i == 0 || item.observations[i - 1].is_none() {
+            high = value
+            continue
+        }
+        let prev = item.observations[i - 1] ?? value
+        let diff = value - prev
+        if diff > 0 { streak += 1 } else { streak = 0 }
+        if (diff < 0 && last > 0) || (diff > 0 && last < 0) { reversals += 1 }
+        if diff != 0 { last = diff }
+        if value > high && !fell {
+            high = value
+            peak_index = i
+        }
+        if high > 0 && value <= high / 2 && !fell {
+            fell = true
+            low = value
+        } else if fell {
+            if writes[i] > writes[i - 1] || value != prev { active += 1 }
+            low = std.num.min(low, value)
+            if value >= high - high / 5 && value > low { recurrent = true }
+        }
+    }
+    if streak >= 2 {
+        item.alerts.push("Sustained growth · $streak consecutive increases")
+        let a = item.observations[n - 3] ?? 0
+        let b = item.observations[n - 2] ?? 0
+        let c = item.logical_bytes
+        let first = instant(history[n - 3])
+        let mid = instant(history[n - 2])
+        let end = instant(history[n - 1])
+        if first > 0 && mid > first && end > mid && c - b >= LARGE &&
+           (c - b).to_f64() * (mid - first).to_f64() >= 2.0 * (b - a).to_f64() * (end - mid).to_f64() {
+            item.alerts.push("Possible runaway growth · last interval added at least 100 MiB at twice the prior rate")
+        }
+    }
+    if reversals >= 2 { item.alerts.push("Churn · $reversals changes in growth direction") }
+    if recurrent {
+        item.alerts.push("Recurrence · size returned to at least 80% of the prior peak after halving")
+        d.verification = "Recurrence observed after a reduction. Check the creator before repeating cleanup."
+    } else if fell && active >= 2 && item.logical_bytes <= high / 2 && instant(history[peak_index]) > 0 &&
+              instant(history[n - 1]) - instant(history[peak_index]) >= 3600000000000 {
+        d.verification = "Observed improvement · at most half the peak after $active active intervals. Longer-term cause unverified."
+    }
+    item.diagnosis = d
+}
