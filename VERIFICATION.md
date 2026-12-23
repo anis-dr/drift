@@ -57,12 +57,13 @@ handler with the same ref input. Otherwise run once from the checkout.
 git config --local core.hooksPath .githooks
 ```
 
-This config applies to the clone and its linked worktrees. Each non-deletion
-update to `refs/heads/main` checks a temporary Git archive of the outgoing
-tip, even if HEAD or local edits differ. A missing tool, failed package
+This config applies to the clone and its linked worktrees. The hook checks a
+temporary Git archive of every distinct outgoing branch tip (`refs/heads/*`),
+even if HEAD or local edits differ. It skips deletions and non-branch refs.
+Two branches pointing at the same commit share one check within that push. A missing tool, failed package
 fetch or failed stage blocks that push. Git can bypass local hooks with
 `--no-verify`, a different hooks path or a checkout without the hook.
-Other clones need their own setup. Only the outgoing tip is verified.
+Other clones need their own setup. Only outgoing tips are verified.
 Neither runner can decide whether a human
 modeled every relevant hazard. Review the model and adapter together.
 

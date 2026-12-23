@@ -1,11 +1,18 @@
 #!/bin/sh
-# Verify the exact main tip Git is sending, even from a dirty worktree
+# Verify each distinct branch tip Git is sending, even from a dirty worktree
 # or when the source of the refspec is not HEAD.
 set -eu
+checked=""
 while read -r source oid destination previous; do
-    [ "$destination" = refs/heads/main ] || continue
+    case "$destination" in
+        refs/heads/*) ;;
+        *) continue ;;
+    esac
     [ "$source" != "(delete)" ] || continue
-    echo "Checking Drift release invariants for $oid" >&2
+    case " $checked " in
+        *" $oid "*) continue ;;
+    esac
+    echo "Checking Drift release invariants for $destination at $oid" >&2
     (
         dir=$(mktemp -d)
         trap 'rm -rf "$dir"' EXIT
@@ -14,4 +21,5 @@ while read -r source oid destination previous; do
         unset $(git rev-parse --local-env-vars)
         "$dir/scripts/verify-release"
     ) </dev/null
+    checked="$checked $oid"
 done

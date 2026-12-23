@@ -33,8 +33,9 @@ CLI and proof adapter. Keep `requires` for actual caller obligations and
 `ensures` for guarantees. Handle refusals on ordinary control paths.
 Run `python3 tests/contracts.py` when changing contract enforcement.
 
-Before pushing run `scripts/verify-release`. The hook runs it for the exact
-outgoing main tip and macOS CI runs it on pushes and pull requests. It
+Run `scripts/verify-release` before every branch push. The hook checks each
+distinct outgoing branch tip, skipping deletions. macOS CI runs the same
+gate on pushes and pull requests. It
 includes `scripts/verify-proofs` (31 uncached named checks), a new release
 build, the seeded 2,048-tree differential matrix and mandatory end-to-end
 cases. Require exact exploration and conformance with `.Proved` for every

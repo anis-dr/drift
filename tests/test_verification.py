@@ -75,7 +75,8 @@ class Verification(unittest.TestCase):
             git("init", "-q")
             gate = repo / "scripts" / "verify-release"
             gate.parent.mkdir()
-            gate.write_text('#!/bin/sh\ncat "$(dirname "$0")/../marker"\nexit 13\n')
+            gate.write_text('#!/bin/sh\nvalue=$(cat "$(dirname "$0")/../marker")\n'
+                            'echo "$value"\n[ "$value" != outgoing ] || exit 13\n')
             gate.chmod(0o755)
             marker = repo / "marker"
             marker.write_text("outgoing")
@@ -85,8 +86,24 @@ class Verification(unittest.TestCase):
             marker.write_text("head")
             git("commit", "-qam", "other")
             marker.write_text("dirty")
-            run = subprocess.run([ROOT / ".githooks/pre-push"], cwd=repo, env=env, text=True,
-                                 input=f"HEAD {outgoing} refs/heads/main {'0'*40}\n", capture_output=True)
-            self.assertEqual(run.stdout, "outgoing", run)
-            self.assertEqual(run.returncode, 13)
+            head = git("rev-parse", "HEAD")
+            zero = "0" * 40
+
+            def push(*updates):
+                return subprocess.run([ROOT / ".githooks/pre-push"], cwd=repo, env=env, text=True,
+                                      input="".join(line + "\n" for line in updates), capture_output=True)
+
+            for branch in ("main", "feature/check"):
+                run = push(f"HEAD {outgoing} refs/heads/{branch} {zero}")
+                self.assertEqual(run.stdout, "outgoing\n", run)
+                self.assertEqual(run.returncode, 13)
+            skipped = push(f"(delete) {zero} refs/heads/old {head}",
+                           f"refs/tags/test {outgoing} refs/tags/test {zero}")
+            self.assertEqual(skipped.returncode, 0, skipped)
+            self.assertEqual(skipped.stdout, "")
+            combined = push(f"HEAD {head} refs/heads/topic {zero}",
+                            f"HEAD {head} refs/heads/second {zero}",
+                            f"HEAD {outgoing} refs/heads/other {head}")
+            self.assertEqual(combined.stdout, "head\noutgoing\n", combined)
+            self.assertEqual(combined.returncode, 13)
             self.assertEqual(marker.read_text(), "dirty")
