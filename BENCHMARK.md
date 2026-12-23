@@ -1,22 +1,22 @@
 # Drift 3.3 on-demand benchmarks
 
-On this Mac the 10-million-entry tree took **29.12 s** to finish in
-Storage and **30.69 s** in Explore. The first usable rows arrived in
-**0.32 s** and **0.14 s** respectively. The earlier Drift build took
-187.08 s and 134.84 s to finish. Mole Analyze took 56.96 s on Explore's
+On this Mac the 10-million-entry tree took **26.53 s** to finish in
+Storage and **25.61 s** in Explore. The first usable rows arrived in
+**0.26 s** and **0.12 s** respectively. The earlier Drift build took
+130.62 s and 126.80 s to finish. Mole Analyze took 52.46 s on Explore's
 workload. These large-tree results are single observations.
 
 The gains cost memory. Peak resident memory on the large Storage TUI rose
-from 9.53 to 44.17 MiB. Explore used 23.06 MiB versus 18.30 MiB before.
-Both used more process CPU in these terminal runs. Two workloads also
-show slower results with the default settings. The worker and flat-folder
-comparisons below isolate those cases.
+from 9.41 to 39.16 MiB. Explore used 23.23 MiB versus 17.53 MiB before.
+Both used more process CPU in these terminal runs. On the smaller
+mixed tree the defaults traded some throughput for less CPU. The tiny
+sharing fixture also shows the cost of the Storage repaint interval.
 
 ## Environment and evidence
 
 Measured 23 December 2026 on macOS 27.0.1, arm64, 10 logical cores, APFS,
 140 columns × 32 rows, Blood 0.0.19 release builds. One-minute system load
-at launch ranged from 6.1 to 56.4. The benchmark commands ran sequentially.
+at launch ranged from 4.3 to 26.9. The benchmark commands ran sequentially.
 The machine was shared and worker counts adapt to load. Variability is
 especially visible between repeat scans. Do not extrapolate ratios across
 layouts or treat a single run as a speed guarantee.
@@ -24,7 +24,7 @@ layouts or treat a single run as a speed guarantee.
 | Executable | SHA-256 |
 | --- | --- |
 | Drift 3.0.0, 5131fa7 | `f582999bd389913843457a4dc04d7bbe1c400cecead8d894da935cc6b7b84685` |
-| Drift 3.3.0, production source at 695c4cb | `2acaa1ea09e7180fe65a2ab169f02cdf0ae1cfc581c3fc40879a3841f9f4dec5` |
+| Drift 3.3.0, production source at b525bf6 | `b27c7405871b74521ac5c3cba238b0be6c75bfcabfb61147dd661c595a5dd370` |
 | Mole 1.74.0, analyze-go | `5cc3b65b30ff41930eb3f6736dad71e427fad424da2713496a93e1e10f7bf042` |
 
 Seven reports cover 310 measured program launches including 20 warmups.
@@ -46,41 +46,41 @@ classification pass. Repeated trials rotate the launch order.
 
 | Work | Build | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON | Quit ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| scan | 3.0 | 1.564 (1.473–1.655) | 1.564 (1.473–1.655) | 1.462 (1.446–1.479) | 1.38 / 1.31 | 9.26 / 8.78 | 1.6 |
-| scan | 3.3 | 0.310 (0.249–0.371) | 0.732 (0.673–0.791) | 0.664 (0.664–0.664) | 2.78 / 2.74 | 13.34 / 12.62 | 1.0 |
-| usage | 3.0 | 0.222 (0.178–0.267) | 0.749 (0.716–0.782) | 0.615 (0.546–0.683) | 3.64 / 3.33 | 26.56 / 11.27 | 6.4 |
-| usage | 3.3 | 0.219 (0.206–0.233) | 1.202 (0.885–1.518) | 1.035 (1.017–1.054) | 2.44 / 2.47 | 25.02 / 10.68 | 4.6 |
-| usage | Mole | 1.526 (1.408–1.643) | 1.761 (1.662–1.859) | 0.981 (0.896–1.065) | 7.18 / 4.23 | 24.66 / 20.63 | 20.0 |
+| scan | 3.0 | 1.681 (1.540–1.823) | 1.681 (1.540–1.823) | 1.649 (1.545–1.754) | 1.49 / 1.46 | 9.21 / 8.81 | 2.3 |
+| scan | 3.3 | 0.369 (0.369–0.369) | 0.700 (0.670–0.730) | 0.772 (0.695–0.850) | 2.31 / 2.53 | 11.71 / 11.34 | 2.4 |
+| usage | 3.0 | 0.221 (0.153–0.290) | 0.754 (0.564–0.944) | 0.619 (0.528–0.711) | 3.87 / 3.75 | 26.26 / 11.43 | 3.6 |
+| usage | 3.3 | 0.166 (0.153–0.180) | 0.638 (0.564–0.712) | 0.673 (0.663–0.683) | 3.46 / 2.33 | 26.76 / 10.85 | 3.2 |
+| usage | Mole | 1.114 (0.864–1.365) | 1.374 (1.048–1.700) | 0.951 (0.888–1.015) | 7.10 / 4.96 | 26.48 / 19.13 | 19.6 |
 
 ### 1 million entries · one trial
 
 | Work | Build | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON | Quit ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| scan | 3.0 | 8.483 | 8.483 | 15.385 | 7.17 / 8.48 | 8.83 / 8.28 | 2.2 |
-| scan | 3.3 | 0.083 | 2.548 | 2.273 | 9.75 / 8.62 | 15.59 / 14.61 | 1.1 |
-| usage | 3.0 | 0.078 | 16.169 | 8.209 | 9.75 / 7.52 | 11.89 / 10.78 | 1.0 |
-| usage | 3.3 | 0.070 | 2.330 | 2.610 | 9.66 / 10.79 | 18.20 / 14.94 | 2.4 |
-| usage | Mole | 5.481 | 5.481 | 5.379 | 37.47 / 29.94 | 24.33 / 22.66 | 17.8 |
+| scan | 3.0 | 7.192 | 7.192 | 6.712 | 6.97 / 6.52 | 8.78 / 8.31 | 0.8 |
+| scan | 3.3 | 0.079 | 1.703 | 1.676 | 3.70 / 3.47 | 14.91 / 14.17 | 2.6 |
+| usage | 3.0 | 0.071 | 6.710 | 6.363 | 7.91 / 6.54 | 11.69 / 10.52 | 2.6 |
+| usage | 3.3 | 0.044 | 1.946 | 1.936 | 13.35 / 13.19 | 16.73 / 16.03 | 2.7 |
+| usage | Mole | 5.448 | 5.448 | 4.682 | 37.93 / 31.32 | 24.88 / 22.83 | 20.0 |
 
 ### 10 million entries · one trial
 
 | Work | Build | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON | Quit ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| scan | 3.0 | 187.080 | 187.080 | 176.506 | 87.18 / 89.45 | 9.53 / 9.27 | 1.0 |
-| scan | 3.3 | 0.323 | 29.120 | 33.932 | 108.79 / 43.11 | 44.17 / 25.69 | 2.7 |
-| usage | 3.0 | 1.616 | 134.837 | 146.393 | 94.60 / 97.24 | 18.30 / 15.50 | 2.8 |
-| usage | 3.3 | 0.143 | 30.693 | 32.492 | 129.97 / 41.37 | 23.06 / 17.44 | 2.5 |
-| usage | Mole | 56.964 | 56.964 | 49.157 | 355.33 / 326.00 | 42.23 / 40.83 | 12.9 |
+| scan | 3.0 | 130.620 | 130.620 | 130.206 | 81.67 / 81.21 | 9.41 / 9.00 | 2.3 |
+| scan | 3.3 | 0.261 | 26.533 | 26.610 | 113.26 / 113.52 | 39.16 / 37.80 | 2.8 |
+| usage | 3.0 | 1.530 | 126.795 | 128.164 | 89.66 / 93.41 | 17.53 / 13.89 | 2.7 |
+| usage | 3.3 | 0.120 | 25.613 | 25.719 | 110.52 / 111.02 | 23.23 / 20.36 | 3.1 |
+| usage | Mole | 52.465 | 52.465 | 48.843 | 360.11 / 321.77 | 42.22 / 40.44 | 15.0 |
 
 ### 100,000 direct files · one trial
 
 | Work | Build | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON | Quit ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| scan | 3.0 | — | 0.250 | 0.277 | 0.23 / 0.24 | 13.09 / 11.95 | 2.0 |
-| scan | 3.3 | — | 0.309 | 0.251 | 0.61 / 0.56 | 29.27 / 28.34 | 1.0 |
-| usage | 3.0 | 0.082 | 0.188 | 0.219 | 0.84 / 0.90 | 29.66 / 80.27 | 1.3 |
-| usage | 3.3 | 0.154 | 0.254 | 0.264 | 0.58 / 0.54 | 47.05 / 86.84 | 2.5 |
-| usage | Mole | 0.531 | 0.531 | 0.501 | 1.54 / 0.74 | 85.20 / 174.25 | 18.3 |
+| scan | 3.0 | — | 0.260 | 0.260 | 0.24 / 0.23 | 13.12 / 11.98 | 0.7 |
+| scan | 3.3 | — | 0.195 | 0.170 | 0.85 / 0.89 | 13.86 / 12.66 | 2.5 |
+| usage | 3.0 | 0.083 | 0.187 | 0.223 | 0.84 / 0.88 | 29.70 / 79.98 | 2.7 |
+| usage | 3.3 | 0.084 | 0.192 | 0.200 | 0.92 / 0.93 | 46.14 / 79.58 | 3.4 |
+| usage | Mole | 0.597 | 0.597 | 0.514 | 1.57 / 0.72 | 86.06 / 158.94 | 19.7 |
 
 ### Shared allocation · two trials
 
@@ -92,35 +92,35 @@ these timings.
 
 | Work | Build | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON | Quit ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| scan | 3.0 | 0.021 (0.018–0.024) | 0.021 (0.018–0.024) | 0.021 (0.021–0.022) | 0.01 / 0.01 | 8.45 / 7.90 | 1.3 |
-| scan | 3.3 | 0.069 (0.067–0.071) | 0.069 (0.067–0.071) | 0.012 (0.010–0.014) | 0.01 / 0.01 | 8.98 / 8.27 | 1.4 |
-| usage | 3.0 | 0.033 (0.032–0.034) | 0.033 (0.032–0.034) | 0.010 (0.009–0.011) | 0.01 / 0.01 | 9.78 / 9.05 | 1.4 |
-| usage | 3.3 | 0.036 (0.033–0.039) | 0.036 (0.033–0.039) | 0.009 (0.009–0.010) | 0.01 / 0.01 | 8.88 / 8.27 | 1.4 |
+| scan | 3.0 | 0.020 (0.019–0.021) | 0.020 (0.019–0.021) | 0.026 (0.021–0.030) | 0.01 / 0.01 | 8.48 / 7.92 | 0.7 |
+| scan | 3.3 | 0.069 (0.069–0.070) | 0.069 (0.069–0.070) | 0.011 (0.011–0.011) | 0.01 / 0.01 | 8.96 / 8.29 | 2.4 |
+| usage | 3.0 | 0.035 (0.033–0.037) | 0.035 (0.033–0.037) | 0.010 (0.009–0.011) | 0.01 / 0.01 | 9.73 / 9.04 | 2.5 |
+| usage | 3.3 | 0.033 (0.033–0.033) | 0.033 (0.033–0.033) | 0.011 (0.009–0.012) | 0.01 / 0.01 | 8.80 / 8.20 | 2.7 |
 
 ## Repeat scans
 
 Times below are to completion. Each series used the trial count above.
 The two 1M Drift builds both repeated the scan. Only the new build repeated
 the 10M, original and direct layouts. The 10M Storage JSON repeats used
-41.14 and 42.06 MiB peak RSS and 43.3 and 45.9 CPU seconds. No work was
+40.0 and 42.5 MiB peak RSS and 45.5 and 47.7 CPU seconds. No work was
 reused between scans.
 
 | Fixture | Build | Work | Unchanged TUI (s) | Changed TUI (s) | Unchanged JSON (s) | Changed JSON (s) |
 | --- | --- | --- | --- | --- | --- | --- |
-| original | 3.3 | scan | 0.706 (0.670–0.743) | 0.610 (0.610–0.610) | 0.599 (0.596–0.602) | 0.590 (0.584–0.595) |
-| original | 3.3 | usage | 0.893 (0.734–1.052) | 0.854 (0.781–0.926) | 0.876 (0.839–0.913) | 0.796 (0.701–0.891) |
-| 1m | 3.0 | scan | 16.189 | 16.097 | 16.031 | 15.890 |
-| 1m | 3.0 | usage | 15.729 | 16.289 | 15.420 | 15.383 |
-| 1m | 3.3 | scan | 1.812 | 1.813 | 2.365 | 2.361 |
-| 1m | 3.3 | usage | 2.108 | 2.129 | 2.121 | 2.195 |
-| 10m | 3.3 | scan | 46.530 | 54.661 | 44.713 | 44.538 |
-| 10m | 3.3 | usage | 34.559 | 26.459 | 25.225 | 25.844 |
-| direct | 3.3 | scan | 0.254 | 0.249 | 0.237 | 0.246 |
-| direct | 3.3 | usage | 0.254 | 0.255 | 0.272 | 0.272 |
-| sharing | 3.0 | scan | 0.025 (0.024–0.025) | — | 0.022 (0.020–0.023) | — |
-| sharing | 3.0 | usage | 0.032 (0.032–0.032) | — | 0.012 (0.008–0.015) | — |
-| sharing | 3.3 | scan | 0.068 (0.068–0.068) | — | 0.011 (0.010–0.012) | — |
-| sharing | 3.3 | usage | 0.034 (0.034–0.034) | — | 0.010 (0.009–0.010) | — |
+| original | 3.3 | scan | 0.669 (0.669–0.670) | 0.700 (0.669–0.731) | 0.674 (0.639–0.710) | 0.739 (0.729–0.750) |
+| original | 3.3 | usage | 0.613 (0.540–0.686) | 0.613 (0.491–0.734) | 0.637 (0.608–0.667) | 0.624 (0.622–0.627) |
+| 1m | 3.0 | scan | 7.209 | 7.070 | 7.133 | 7.221 |
+| 1m | 3.0 | usage | 6.696 | 7.136 | 6.595 | 6.908 |
+| 1m | 3.3 | scan | 1.692 | 1.631 | 1.622 | 1.602 |
+| 1m | 3.3 | usage | 2.074 | 1.912 | 2.036 | 1.473 |
+| 10m | 3.3 | scan | 43.393 | 43.518 | 43.346 | 44.068 |
+| 10m | 3.3 | usage | 24.908 | 24.415 | 25.004 | 24.652 |
+| direct | 3.3 | scan | 0.188 | 0.196 | 0.182 | 0.175 |
+| direct | 3.3 | usage | 0.199 | 0.220 | 0.206 | 0.214 |
+| sharing | 3.0 | scan | 0.020 (0.018–0.021) | — | 0.025 (0.021–0.030) | — |
+| sharing | 3.0 | usage | 0.035 (0.034–0.035) | — | 0.011 (0.011–0.011) | — |
+| sharing | 3.3 | scan | 0.069 (0.068–0.069) | — | 0.010 (0.009–0.012) | — |
+| sharing | 3.3 | usage | 0.036 (0.033–0.039) | — | 0.010 (0.010–0.010) | — |
 
 ## Explore worker comparison
 
@@ -129,46 +129,49 @@ warmup per mode and build. The six Drift configurations also opened the
 archives folder in separate terminal launches. The worker suffix gives
 the requested upper bound. The pool and available work can reduce it.
 
-The default took 0.987 s for the full page versus 1.050 s before, but
-JSON took 1.104 s versus 0.794 s. In the two-trial series above, even
-the full page was slower. Worker limits and launch load matter. During
-all five default JSON trials the one-minute load exceeded twice the core
-count, so the scheduler selected a cap of two. The default spent 1.99
-CPU seconds versus 4.94 previously. With `DRIFT_WORKERS=8`, JSON took
-0.587 s and used 3.42 CPU seconds. This option favors throughput at the
-expense of other work on this machine. These observations do not isolate
-other processes or guarantee that eight workers are best elsewhere.
+The default took 1.109 s for the full page versus 0.872 s before and
+0.741 s for JSON versus 0.593 s. The two-trial series above had a faster
+page but also slower JSON. Load exceeded twice the core count for four
+of five default terminal trials, which limits the scheduler to two workers.
+The terminal used 2.09 CPU seconds versus 4.70 before. With
+`DRIFT_WORKERS=8`, the page took 0.636 s and used 3.43 CPU seconds.
+The explicit override favors throughput at the expense of other work on
+this machine. These results do not guarantee that eight workers are best
+elsewhere.
 
 | Build | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON | Drill ms | Drill RSS MiB |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 3.0 | 0.298 (0.250–0.344) | 1.050 (0.854–1.143) | 0.794 (0.735–1.218) | 4.82 / 4.94 | 26.11 / 11.34 | 2.4 (2.3–2.6) | 26.5 |
-| 3.3 | 0.295 (0.167–0.455) | 0.987 (0.899–1.442) | 1.104 (0.951–2.120) | 2.80 / 1.99 | 24.86 / 9.95 | 2.4 (2.4–2.5) | 24.9 |
-| drift-1 | 0.491 (0.466–0.730) | 2.320 (2.151–3.626) | 1.770 (1.730–2.018) | 2.04 / 1.63 | 23.84 / 9.11 | 2.5 (2.4–2.6) | 23.8 |
-| drift-2 | 0.376 (0.370–0.394) | 1.381 (1.284–1.485) | 1.041 (0.911–1.310) | 2.46 / 1.91 | 24.73 / 9.86 | 2.4 (2.3–2.5) | 24.6 |
-| drift-4 | 0.260 (0.177–0.276) | 1.024 (1.007–1.261) | 0.830 (0.719–1.104) | 2.94 / 2.45 | 24.75 / 10.73 | 2.4 (2.3–2.5) | 25.0 |
-| drift-8 | 0.182 (0.130–0.243) | 0.829 (0.726–1.125) | 0.587 (0.495–0.770) | 3.76 / 3.42 | 26.05 / 11.92 | 2.4 (2.4–2.6) | 25.9 |
-| Mole | 1.136 (0.914–1.686) | 1.399 (1.281–1.869) | 1.177 (0.973–1.331) | 7.45 / 5.32 | 25.98 / 19.64 | — | — |
+| 3.0 | 0.254 (0.224–0.268) | 0.872 (0.781–0.907) | 0.593 (0.572–0.674) | 4.70 / 3.85 | 26.19 / 11.28 | 2.4 (2.4–2.5) | 26.2 |
+| 3.3 | 0.297 (0.242–0.315) | 1.109 (0.796–1.249) | 0.741 (0.718–1.014) | 2.09 / 2.55 | 24.66 / 10.52 | 2.5 (2.4–2.6) | 25.4 |
+| drift-1 | 0.394 (0.392–0.426) | 1.788 (1.741–1.917) | 1.748 (1.720–1.962) | 1.68 / 1.63 | 23.58 / 9.16 | 2.5 (2.4–2.5) | 23.6 |
+| drift-2 | 0.273 (0.252–0.321) | 1.019 (0.999–1.116) | 1.039 (0.996–1.101) | 1.87 / 1.90 | 24.83 / 10.00 | 2.4 (2.4–2.5) | 25.1 |
+| drift-4 | 0.225 (0.224–0.228) | 0.735 (0.731–0.780) | 0.721 (0.703–0.774) | 2.55 / 2.53 | 25.23 / 10.75 | 2.4 (2.4–2.5) | 25.6 |
+| drift-8 | 0.153 (0.105–0.179) | 0.636 (0.515–0.689) | 0.577 (0.504–0.690) | 3.43 / 3.41 | 26.81 / 11.94 | 2.4 (2.4–2.6) | 26.5 |
+| Mole | 1.064 (0.964–1.330) | 1.348 (1.249–1.498) | 0.949 (0.940–1.077) | 8.08 / 4.93 | 24.58 / 19.17 | — | — |
 
-## Why a flat directory can be slower
+## Flat directory reader choice
 
-Five additional interleaved trials used the identical 3.3 executable
-with its default metadata reader and with `DRIFT_METADATA=stat`. In this
-layout the bulk reader reaches its 65,536-entry bound, discards its
-partial enumeration and restarts with a fresh cursor. That protects
-coverage when the fast path cannot finish. It costs an extra directory
-pass and temporary memory. For this shape, forcing per-entry reads cut
-Explore completion from 290 to 214 ms and peak RSS from 52.78 to 44.52 MiB.
-The older build still used less memory. Storage has no matching findings
-in this tree, so it shows a verified empty page.
+An earlier candidate discarded a partial bulk read of a 100,000-file
+directory and started over. It took 290 ms to finish Explore versus
+214 ms forcing per-entry reads on that build. The corrected reader uses
+directory length as an APFS hint to choose per-entry reads up front on
+very wide folders. A low estimate caps retained observations at 65,536
+and keeps reading names. Later files use no-follow lookups. Only a failed
+bulk read or invalid response requires restarting on a fresh cursor.
+
+Five interleaved trials on the corrected build measured 183 ms by default
+and 184 ms forcing `DRIFT_METADATA=stat`. Peak terminal memory still
+exceeded 3.0 by 14.55 MiB. Storage has no matching findings in this tree,
+so it shows a verified empty page.
 
 | Work | Build | First row (s) | Full page (s) | JSON (s) | Peak MiB, TUI / JSON |
 | --- | --- | --- | --- | --- | --- |
-| scan | 3.0 | — | 0.252 (0.243–0.264) | 0.261 (0.252–0.279) | 12.38 / 12.70 |
-| scan | 3.3 | — | 0.310 (0.253–0.375) | 0.261 (0.241–0.275) | 28.78 / 27.59 |
-| scan | 3.3 stat | — | 0.193 (0.190–0.256) | 0.185 (0.151–0.198) | 13.52 / 12.36 |
-| usage | 3.0 | 0.085 (0.083–0.086) | 0.216 (0.214–0.248) | 0.257 (0.237–0.273) | 29.64 / 80.33 |
-| usage | 3.3 | 0.159 (0.155–0.192) | 0.290 (0.284–0.326) | 0.319 (0.296–0.324) | 52.78 / 87.08 |
-| usage | 3.3 stat | 0.085 (0.082–0.116) | 0.214 (0.186–0.234) | 0.236 (0.210–0.250) | 44.52 / 79.77 |
+| scan | 3.0 | — | 0.249 (0.243–0.253) | 0.252 (0.242–0.267) | 12.33 / 11.95 |
+| scan | 3.3 | — | 0.193 (0.189–0.195) | 0.165 (0.157–0.184) | 12.89 / 12.27 |
+| scan | 3.3 stat | — | 0.190 (0.189–0.193) | 0.172 (0.166–0.186) | 12.80 / 12.25 |
+| usage | 3.0 | 0.083 (0.082–0.084) | 0.187 (0.187–0.188) | 0.212 (0.207–0.218) | 28.59 / 79.58 |
+| usage | 3.3 | 0.081 (0.081–0.084) | 0.183 (0.183–0.186) | 0.195 (0.195–0.208) | 43.14 / 78.97 |
+| usage | 3.3 stat | 0.082 (0.081–0.094) | 0.184 (0.182–0.195) | 0.194 (0.181–0.207) | 40.81 / 78.92 |
 
 ## Reproduce the runs
 
@@ -210,7 +213,7 @@ For the two large runs here we prepared the same layouts separately with
 That mode retains the tree. Reuse only a private fixture created by this
 harness. Ten million directory entries can take substantial time and
 metadata space even when most files are empty. The harness keeps an
-8 GiB reserve. The large run started with about 121 GiB available.
+8 GiB reserve. The large run started with about 119 GiB available.
 
 ### Reading the measurements
 
