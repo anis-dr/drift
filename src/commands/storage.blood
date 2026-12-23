@@ -3,7 +3,7 @@ namespace drift
 priv fn refresh(root: str, state: str, file: str, options: Discovery, mut totals: RootTotals) -> Journal
     needs { BundleInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let previous = inventory_read(file, root)?
-    let result = discover(root, std.sys.Fs.stat(state)?.file_id(), load_detectors(options.detectors ?? "")?, mut totals)?
+    let result = discover(root, std.sys.Fs.stat(state)?.file_id(), load_detectors(options.detectors ?? "")?, mut totals, WalkProgress {}, std.sys.Clock.wall())?
     if options.docker {
         let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
         result.docker = docker_lines(home) catch { std.sys.IoError { .. } =>
@@ -50,7 +50,7 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
         std.sys.Fs.with_lock("${file}.lock", .Exclusive) { refresh(root, state, file, discovery, mut totals)? }?
     } else {
         let .Some(saved) = inventory_read(file, root)? else {
-            std.sys.Stdio.eprintln("Run drift discover for ${visible(root)} first.")
+            std.sys.Stdio.eprintln("Run drift scan for ${visible(root)} first.")
             return 1
         }
         saved
@@ -60,7 +60,10 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
             let inv = review_inventory(journal, 0)?
             return purge(inv, state, output.json)?
         },
-        .Clean { request } => return clean(journal.latest, request, state)?,
+        .Clean { request } => {
+            if request.target.is_none() { return purge(review_inventory(journal, 0)?, state, request.output.json)? }
+            return clean(journal.latest, request, state)?
+        },
         .Discover { output, .. } => (0u64, output.json),
         .Storage { comparison, output } | .Alerts { comparison, output, .. } | .History { comparison, output, .. } =>
             (comparison.since ?? 0, output.json),

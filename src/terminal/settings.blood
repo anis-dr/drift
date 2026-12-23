@@ -1,0 +1,120 @@
+namespace drift
+
+priv struct HomeLocations {
+    available: Vec<str> = []
+    unavailable: Vec<str> = []
+}
+
+priv fn location_available(entry: Guard) -> bool needs { std.sys.Fs } {
+    let .Ok(now) = try location(entry.path) else { return false }
+    now.path == entry.path && guarded_identity(entry, now.device, now.inode)
+}
+
+priv fn home_locations(fallback: str, defaults: bool) -> HomeLocations
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let result = HomeLocations {}
+    let saved = preferences()?
+    if !defaults || saved.locations.is_empty() {
+        if !(std.sys.Fs.lstat(fallback)?.kind is .Dir) { fail std.sys.io(.NotDir, fallback) }
+        result.available.push(location(fallback)?.path.clone())
+    } else {
+        for entry in saved.locations {
+            if location_available(entry) { result.available.push(entry.path.clone()) }
+            else { result.unavailable.push(entry.path.clone()) }
+        }
+    }
+    result
+}
+
+priv fn path_input(title: str) -> Option<str>
+    needs { std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    let path = ""
+    let result: Option<str> = .None
+    with_terminal() { mut host, mut out =>
+        loop {
+            begin_page(mut out)
+            let w = out.screen.cols.to_u64()
+            tint(mut out, .Mint, title)
+            divider(mut out, w)
+            put(mut out, fit("Directory  $path▏", w))
+            newline(mut out)
+            tint(mut out, .Dim, "Enter save   Esc cancel")
+            present(mut host, mut out)?
+            let .Some(key) = next_key(mut host, mut out, true) else { continue }
+            if key == 27 || key == CANCEL_KEY { break }
+            if key == '\r' {
+                if !path.is_empty() { result = .Some(path.clone()) }
+                break
+            }
+            if key == terminal.KEY_BACKSPACE && !path.is_empty() {
+                path = path[0..std.text.prev_grapheme(path, path.len())].clone()
+            } else if key >= 32 && key < 57344 && key != 127 && path.len() < 4096 {
+                std.text.push_char(mut path, std.text.Char(key))
+            }
+        }
+    }?
+    result
+}
+
+priv fn configure()
+    needs { std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    loop {
+        let prefs = preferences()?
+        let choices: Vec<Choice> = [option("Add location", "First saved location replaces Home"),
+            option("Protect directory", "Block cleanup for overlapping paths"),
+            option("Mute directory", "Keep measuring without alerting")]
+        for item in prefs.locations {
+            choices.push(option(item.path, if location_available(item) { "Location" } else { "Unavailable · check drive or identity" }))
+        }
+        for item in prefs.protected { choices.push(option(item.path, "Protected")) }
+        for item in prefs.muted { choices.push(option(item.path, "Muted")) }
+        let .Some(i) = choose("Settings", "Select a saved rule to remove it · no locations means Home", choices, 0, .None)? else { return }
+        let removing = i >= 3
+        let path = choices[i].label.clone()
+        if removing {
+            if choose("Remove this setting?", visible(path), [option("Cancel", ""), option("Remove", choices[i].hint)], 0, .None)? != .Some(1) { continue }
+        } else {
+            let .Some(value) = path_input(path)? else { continue }
+            path = value.clone()
+        }
+        let _ = try {
+            if i == 0 || (removing && i < 3 + prefs.locations.len()) {
+                edit_locations(LocationOptions { add: if removing { .None } else { .Some(path.clone()) },
+                    remove: if removing { .Some(path.clone()) } else { .None } })?
+            } else { edit_guard(path, i == 2 || i >= 3 + prefs.locations.len() + prefs.protected.len(), removing)? }
+            true
+        } catch { e => { read_panel("Setting unchanged", [visible(e.path), std.text.show(e.kind)])?; false } }
+    }
+}
+
+priv fn undo_menu(state: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, MacTrash, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
+    fails { std.sys.IoError } {
+    let rows = transfers(state)?
+    let choices: Vec<Choice> = []
+    let batches: Vec<i64> = []
+    for i in 0..rows.len() {
+        let row = rows[rows.len() - 1 - i]
+        if !batches.contains(row.batch) {
+            batches.push(row.batch)
+            choices.push(option(stamp(std.time.format_rfc3339(std.time.Timestamp { ns: row.batch }), "%Y-%m-%d %H:%M"), "Batch ${row.batch}"))
+        }
+    }
+    let .Some(index) = choose("Undo", "Select a batch to check each original path", choices, 0, .None)? else { return }
+    let id = batches[index]
+    let selected = recovery_plan(rows, id, false)
+    let lines: Vec<str> = []
+    let ready = false
+    for item in selected {
+        if item.available { ready = true }
+        let reason = if item.available { "Ready" } else { item.reason.clone() }
+        lines.push("$reason · ${item.original}")
+    }
+    if lines.is_empty() { lines.push("Already restored") }
+    read_panel("Restore preview · $id", lines)?
+    if !ready { return }
+    if choose("Restore available items?", "No overwrite · typed confirmation required", [option("Cancel", ""), option("Continue", "Review and type RESTORE $id")], 0, .None)? == .Some(1) {
+        let code = undo(state, false, .Some("$id"), true, false)?
+        read_panel("Restore", [if code == 0 { "Restored" } else if code == 2 { "Partial restore · review conflicts" } else { "No restore confirmed" }])?
+    }
+}

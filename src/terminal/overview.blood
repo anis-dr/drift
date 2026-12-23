@@ -1,0 +1,149 @@
+namespace drift
+
+@derive(std.Json)
+priv struct Overview {
+    locations: Vec<str>
+    unavailable: Vec<str>
+    capacity: Option<Capacity>
+    last_scan: Option<Summary>
+    sections: Vec<str>
+}
+
+priv fn scan_overview(root: str, state: str) -> Option<Journal>
+    needs { BundleInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
+    fails { std.sys.IoError } {
+    if !(std.sys.Fs.lstat(root)?.kind is .Dir) { fail std.sys.io(.NotDir, root) }
+    std.sys.Fs.make_dir_all(state)?
+    if contains_state(state, root)? { fail std.sys.io(.Invalid, root) }
+    let file = "$state/storage-${std.hash.fnv1a(root)}.json"
+    let exclude = std.sys.Fs.stat(state)?.file_id()
+    let progress = WalkProgress { enabled: true }
+    let at = std.sys.Clock.wall()
+    let result: Option<Journal> = .None
+    with_terminal() { mut host, mut out =>
+        scope {
+            let worker = fork {
+                defer { progress.done.store(true, .Release) }
+                let totals = RootTotals {}
+                discover(root, exclude, [], mut totals, progress, at)?
+            }
+            let error: Option<std.sys.IoError> = .None
+            while !progress.done.load(.Acquire) {
+                scanning(mut out, visible(root), progress.visited.load(.Relaxed))
+                present(mut host, mut out) catch { e => { error = .Some(e); progress.cancelled.store(true, .Relaxed); break } }
+                let input = keys(mut host, mut out, host.now() + 60000000)
+                if input.contains('q') || input.contains(27) || input.contains(CANCEL_KEY) {
+                    progress.cancelled.store(true, .Relaxed)
+                    break
+                }
+            }
+            let scanned = std.tasks.Task.join(move worker)
+            if error is .Some(e) { fail e.clone() }
+            if !progress.cancelled.load(.Relaxed) {
+                let inv = match move scanned { .Ok(value) => value, .Err(e) => fail e }
+                result = .Some(std.sys.Fs.with_lock("$file.lock", .Exclusive) {
+                    let saved = inventory_read(file, root)?
+                    if saved is .Some(old) && (std.time.parse_rfc3339(old.latest.timestamp) ?? at).ns > at.ns {
+                        fail std.sys.io(.Invalid, "A newer scan is already saved")
+                    }
+                    let journal = append_scan(saved, inv.clone())
+                    std.sys.write_text(file, std.json.encode(journal))?
+                    journal
+                }?)
+            }
+        }
+    }?
+    result
+}
+
+priv fn choose_root(roots: Vec<str>) -> Option<str>
+    needs { std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    if roots.len() == 1 { return .Some(roots[0].clone()) }
+    let labels: Vec<Choice> = []
+    for root in roots { labels.push(option(root, "")) }
+    let .Some(i) = choose("Choose a location", "Open one saved location", labels, 0, .None)? else { return .None }
+    .Some(roots[i].clone())
+}
+
+priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
+    needs { SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash }
+    fails { std.sys.IoError } {
+    let sections: Vec<Choice> = [
+        option("Scan", "Measure a location and save a baseline"),
+        option("Explore", "Browse folders by size"),
+        option("Clean Up", "Review projects before moving anything"),
+        option("Downloads", "Review older downloads"),
+        option("History", "Compare scans and review Trash moves"),
+        option("Undo", "Review a Trash batch and restore it"),
+        option("Settings", "Locations, protection and muted paths"),
+    ]
+    let cursor: u64 = 0
+    let root = ""
+    let live = CacheOptions { cached: false, refresh: false, invalidate: false }
+    loop {
+        let locations = home_locations(fallback, defaults)?
+        let roots = locations.available
+        if !roots.contains(root) { root = if roots.is_empty() { "" } else { roots[0].clone() } }
+        let capacity: Option<Capacity> = if !root.is_empty() && (try read_capacity(root, state, false)) is .Ok(c) { .Some(c.clone()) } else { .None }
+        let saved = inventory_read("$state/storage-${std.hash.fnv1a(root)}.json", root)?
+        let summary: Option<Summary> = .None
+        if saved is .Some(journal) { summary = .Some(summarize(journal.latest)) }
+        let meter: Option<Reading> = .None
+        let title = "Storage · capacity unavailable"
+        if capacity is .Some(report) {
+            let v = report.current
+            meter = .Some(v)
+            title = "${readable(v.available_bytes, false)} available  ·  ${readable(v.capacity_bytes, false)} total"
+        }
+        let label = if summary is .Some(s) { "${s.timestamp} · ${s.skipped} skipped" } else { "No scan yet" }
+        let context = if locations.unavailable.is_empty() { "${short_root(root)}   ·   $label" }
+                      else { "${locations.unavailable.len()} unavailable · review Settings · ${short_root(root)}" }
+        if json || !interactive() {
+            let labels: Vec<str> = []
+            for section in sections { labels.push(section.label.clone()) }
+            let data = Overview { locations: roots.clone(), unavailable: locations.unavailable.clone(), capacity, last_scan: summary, sections: labels }
+            let body = if json { std.json.encode(data) } else { "drift   $title\n$context\n${std.text.join(data.sections, "  ·  ")}\nRun drift scan to measure storage." }
+            std.sys.Stdio.write_out("$body\n")?
+            return 0
+        }
+        let .Some(i) = choose(title, context, sections, cursor, meter)? else { return 0 }
+        cursor = i
+        let section = sections[i].label
+        if section == "Settings" { configure()?; continue }
+        if section == "Undo" { undo_menu(state)?; continue }
+        if roots.is_empty() { read_panel(section, ["No saved location is available. Review Settings."])?; continue }
+        let .Some(selected) = choose_root(roots)? else { continue }
+        root = std.sys.Fs.resolve(selected)?
+        let _ = try {
+            match section {
+                "Scan" => {
+                    if scan_overview(root, state)? is .Some(journal) { browse_storage(journal, 0, false, state, [])? }
+                },
+                "Explore" => { let _ = usage(root, false, false, live, state, false)? },
+                "Clean Up" => {
+                    let saved = inventory_read("$state/storage-${std.hash.fnv1a(root)}.json", root)?
+                    if saved is .Some(journal) { let _ = purge(review_inventory(journal, 0)?, state, false)? }
+                    else { read_panel(section, ["Scan this location first. Nothing has been moved."])? }
+                },
+                "Downloads" => {
+                    let dir = if defaults { std.path.join(root, "Downloads") } else { root.clone() }
+                    let _ = usage(dir, false, false, live, state, false)?
+                },
+                "History" => {
+                    let lines: Vec<str> = []
+                    if inventory_read("$state/storage-${std.hash.fnv1a(root)}.json", root)? is .Some(journal) {
+                        lines = history_lines(review_inventory(journal, 0)?)
+                    } else { lines.push("No saved scan for this location.") }
+                    for line in growth_lines(periods_for("$state/monitor", root, false)?, false) { lines.push(line.clone()) }
+                    lines.push("Cleanup history · use drift undo to preview a restore")
+                    for row in transfers(state)? {
+                        if within(row.original, root) { lines.push("${row.batch}  ${row.state}  ${row.original}") }
+                    }
+                    read_panel(section, lines)?
+                },
+                _ => (),
+            }
+            true
+        } catch { e => { read_panel("Could not open $section", [visible(e.path), std.text.show(e.kind)])?; false } }
+    }
+}

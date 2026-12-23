@@ -30,7 +30,7 @@ class Terminal:
                 if keys == b"q":
                     return ""
                 raise AssertionError(capture.stderr)
-            if keys != b"q" and capture.stdout != self.last and until in capture.stdout:
+            if (keys != b"q" or until != "q quit") and capture.stdout != self.last and until in capture.stdout:
                 self.last = capture.stdout
                 return self.last
             time.sleep(0.02)

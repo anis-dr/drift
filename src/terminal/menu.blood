@@ -1,0 +1,90 @@
+namespace drift
+
+priv struct Choice {
+    label: str
+    hint: str = ""
+}
+
+priv fn option(label: str, hint: str) -> Choice { Choice { label: label.clone(), hint: hint.clone() } }
+
+// One keyboard convention for navigation, review lists and short reports.
+priv fn choose(title: str, context: str, entries: Vec<Choice>, start: u64, volume: Option<Reading>) -> Option<u64>
+    needs { std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    let result: Option<u64> = .None
+    let cursor = if start < entries.len() { start } else { 0 }
+    with_terminal() { mut host, mut out =>
+        loop {
+            begin_page(mut out)
+            let w = std.num.min(106, out.screen.cols.to_u64())
+            let h = out.screen.rows.to_u64()
+            if w < 32 || h < 9 { put(mut out, "Enlarge terminal · q quit") }
+            else {
+                tint(mut out, .Mint, " ≋ drift   ")
+                tint(mut out, .Bold, fit(title, w - 11))
+                newline(mut out)
+                if volume is .Some(v) {
+                    let n = portion(v.used_bytes, v.capacity_bytes) * (w - 2) / 1000
+                    put(mut out, " ")
+                    tint(mut out, .Blue, std.text.repeat("━", n))
+                    tint(mut out, .Rule, std.text.repeat("━", w - 2 - n))
+                    newline(mut out)
+                }
+                tint(mut out, .Dim, fit(" $context", w))
+                divider(mut out, w)
+                let room = h - 8
+                let top = if cursor < room { 0 } else { cursor + 1 - room }
+                if entries.is_empty() { tint(mut out, .Dim, " No matching items"); newline(mut out) }
+                for i in top..std.num.min(top + room, entries.len()) {
+                    let row = entries[i]
+                    let selected = i == cursor
+                    tint(mut out, .Mint, if selected { " › " } else { "   " })
+                    let wide = w >= 68 && !row.hint.is_empty()
+                    let label = if wide { std.num.min(38, w / 2) } else { w - 4 }
+                    tint(mut out, if selected { .Mint } else { .Bold }, fit(visible(row.label), label))
+                    if wide { tint(mut out, if selected { .Plain } else { .Dim }, fit(visible(row.hint), w - label - 4)) }
+                    newline(mut out)
+                }
+                out.y = h - 3
+                if cursor < entries.len() && w < 68 { tint(mut out, .Dim, fit(visible(entries[cursor].hint), w)) }
+                newline(mut out)
+                tint(mut out, .Dim, if w >= 51 { " ↑↓ move   Enter open   Esc back   q quit" } else { " ↑↓ move  Enter open  q quit" })
+                if entries.len() > room && w > 60 { tint(mut out, .Blue, "   ${cursor + 1}/${entries.len()}") }
+            }
+            present(mut host, mut out)?
+            let .Some(key) = next_key(mut host, mut out, false) else { continue }
+            if key == 'q' || key == 27 || key == CANCEL_KEY || key == terminal.KEY_BACKSPACE { break }
+            if key == 'k' && cursor > 0 { cursor -= 1 }
+            if key == 'j' && cursor + 1 < entries.len() { cursor += 1 }
+            if key == 'g' { cursor = 0 }
+            if key == 'G' && !entries.is_empty() { cursor = entries.len() - 1 }
+            if key == '\r' && cursor < entries.len() && w >= 32 && h >= 9 { result = .Some(cursor); break }
+        }
+    }?
+    result
+}
+
+priv fn read_panel(title: str, lines: Vec<str>)
+    needs { std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    let scroll: u64 = 0
+    with_terminal() { mut host, mut out =>
+        loop {
+            begin_page(mut out)
+            let width = std.num.max(1, out.screen.cols.to_u64())
+            let height = std.num.max(6, out.screen.rows.to_u64())
+            let rows: Vec<str> = []
+            for line in lines { wrapped(mut rows, visible(line), width) }
+            tint(mut out, .Mint, fit(title, width))
+            divider(mut out, width)
+            let room = height - 5
+            let limit = if rows.len() > room { rows.len() - room } else { 0 }
+            scroll = std.num.min(scroll, limit)
+            for i in scroll..std.num.min(scroll + room, rows.len()) { put(mut out, rows[i]); newline(mut out) }
+            tint(mut out, .Dim, "↑↓ scroll   Enter back   q quit")
+            present(mut host, mut out)?
+            let .Some(key) = next_key(mut host, mut out, false) else { continue }
+            if key == 'q' || key == 27 || key == CANCEL_KEY || key == '\r' || key == terminal.KEY_BACKSPACE { break }
+            if key == 'k' && scroll > 0 { scroll -= 1 }
+            if key == 'j' && scroll < limit { scroll += 1 }
+        }
+    }?
+}

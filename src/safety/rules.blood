@@ -43,6 +43,27 @@ priv fn guarded(target: str, rules: Vec<Guard>) -> bool needs { std.sys.Fs } fai
     false
 }
 
+priv fn edit_guard(path: str, mute: bool, remove: bool)
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let canonical = std.sys.pal_watch_darwin_canonical(path) ?? std.sys.Fs.resolve(path)?
+    let _ = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+        let prefs = preferences()?
+        let group = if mute { prefs.muted.clone() } else { prefs.protected.clone() }
+        let filtered = group.filter { item => item.path != canonical }
+        if remove && group.len() == filtered.len() { fail std.sys.io(.Invalid, "No exact rule found") }
+        if !remove {
+            let st = std.sys.Fs.stat(canonical)?
+            if !(st.kind is .Dir) { fail std.sys.io(.Invalid, canonical) }
+            filtered.push(Guard { path: canonical.clone(), device: st.dev, inode: st.inode })
+        }
+        if mute { prefs.muted = filtered } else { prefs.protected = filtered }
+        let body = std.json.encode(prefs)
+        if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
+        std.sys.write_text("${settings_dir()?}/rules.json", body)?
+        true
+    }?
+}
+
 priv fn change_rules(request: RuleRequest, mute: bool) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if request.list == request.path.is_some() || (request.list && request.remove) || request.path == .Some("") {
@@ -51,24 +72,7 @@ priv fn change_rules(request: RuleRequest, mute: bool) -> u8
     }
     if !request.list {
         let path = request.path ?? ""
-        let canonical = std.sys.pal_watch_darwin_canonical(path) ?? std.sys.Fs.resolve(path)?
-        let saved = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
-            let prefs = preferences()?
-            let group = if mute { prefs.muted.clone() } else { prefs.protected.clone() }
-            let filtered = group.filter { item => item.path != canonical }
-            if request.remove && group.len() == filtered.len() { fail std.sys.io(.Invalid, "No exact rule found") }
-            if !request.remove {
-                let st = std.sys.Fs.stat(canonical)?
-                if !(st.kind is .Dir) { fail std.sys.io(.Invalid, canonical) }
-                filtered.push(Guard { path: canonical.clone(), device: st.dev, inode: st.inode })
-            }
-            if mute { prefs.muted = filtered } else { prefs.protected = filtered }
-            let body = std.json.encode(prefs)
-            if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
-            std.sys.write_text("${settings_dir()?}/rules.json", body)?
-            true
-        }?
-        if !saved { return 1 }
+        edit_guard(path, mute, request.remove)?
     }
     let prefs = preferences()?
     let group = if mute { prefs.muted.clone() } else { prefs.protected.clone() }

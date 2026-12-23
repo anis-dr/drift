@@ -2,7 +2,7 @@ namespace drift
 
 @derive(cli.Command)
 @cli.Command(name: "drift", version: "drift 1.8.0",
-    about: "Run drift to browse disk usage in your home directory. No baseline required.",
+    about: "Start with your home directory or saved locations. Run drift for a guided overview.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nScan uses saved locations or home. Snapshot and diff compare worktrees.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
     @cli.Command(value_name: "DIR", complete: "dirs", help: "Choose a directory, overriding DRIFT_ROOT and command defaults")
@@ -13,7 +13,7 @@ priv struct Invocation {
 @derive(cli.Command)
 priv enum Action {
     @cli.Command(root: true)
-    Browse,
+    Browse { output: Output },
     @cli.Command(help: "Show locations, protections and mutes. Add or remove one location")
     Settings { change: LocationOptions, output: Output },
     @cli.Command(help: "Browse changes between the last two worktree scans")
@@ -67,7 +67,7 @@ priv enum Action {
         apply: bool,
         output: Output,
     },
-    @cli.Command(help: "Preview one directory or show clean history. Applying requires typed terminal confirmation.")
+    @cli.Command(help: "Review project cleanup, preview one directory or show clean history. Applying requires typed confirmation.")
     Clean { request: Cleanup },
 }
 
@@ -116,7 +116,7 @@ priv struct RuleRequest {
 @derive(cli.Command)
 priv struct Cleanup {
     @cli.Command(positional: true, value_name: "PATH", help: "Exact relative path from the latest discovery", complete: "none")
-    target: str,
+    target: Option<str>,
     @cli.Command(conflicts: "json", help: "Recheck and move an eligible directory to Trash")
     apply: bool,
     output: Output,
@@ -181,6 +181,7 @@ priv fn command_first(spec: cli.Spec, mut args: Vec<std.bytes.Bytes>) {
 priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
     let spec = cli.describe<Invocation>("")
     let args = std.os.args_bytes()
+    command_first(spec, mut args)
     let m = cli.matches_bytes(spec.clone(), args.view_of()) catch { usage => {
         if usage.kind is .Error { err } && err is .UnknownFlag { cmd, .. } && cmd == cli.ROOT_CMD {
             command_first(spec, mut args)
@@ -227,8 +228,9 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
             }
         },
         .Clean { request } => {
-            if request.target.is_empty() || request.target.starts_with("-") {
-                fail cli.invalid(m, cmd, "target", request.target, "an exact relative finding path", "")
+            if request.target.is_none() && request.apply { fail cli.refuse("error: choose an exact path before --apply") }
+            if request.target is .Some(target) && (target.is_empty() || target.starts_with("-")) {
+                fail cli.invalid(m, cmd, "target", target, "an exact relative finding path", "")
             }
         },
         .Storage { comparison, .. } | .Alerts { comparison, .. } | .History { comparison, .. } => {

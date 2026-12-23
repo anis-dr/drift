@@ -38,22 +38,22 @@ priv struct Inventory {
 }
 
 
-priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detector>, mut totals: RootTotals) -> Inventory
-    needs { BundleInfo, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detector>, mut totals: RootTotals, progress: WalkProgress, at: std.time.Timestamp) -> Inventory
+    needs { BundleInfo, std.os.Libc } fails { std.sys.IoError } {
     let walk = Walk { strict: false, one_volume: true, exclude: state, output: Collector { mode: .Inventory, detectors: detectors.clone() } }
     walk.account.track_set = totals.combine
-    provide { InventoryFiles } { traverse(root, mut walk)? }
+    provide { InventoryFiles } { measured_walk(root, mut walk, progress)? }
     if totals.combine { combine_root(mut totals, walk.account)? }
     let partial = !walk.skipped.is_empty()
     let apps = walk.output.apps.clone()
-    review_evidence(mut walk.output.findings, apps, std.sys.Clock.wall().ns, partial)
+    review_evidence(mut walk.output.findings, apps, at.ns, partial)
     walk.output.findings.sort_by { a, b =>
         if a.logical_bytes > b.logical_bytes { .Less }
         else if a.logical_bytes < b.logical_bytes { .Greater }
         else { std.text.cmp(a.path, b.path) }
     }
     Inventory {
-        ruleset: std.hash.fnv1a("drift-2/${std.json.encode(detectors)}"), root: root.clone(), timestamp: std.time.format_rfc3339(std.sys.Clock.wall())
+        ruleset: std.hash.fnv1a("drift-2/${std.json.encode(detectors)}"), root: root.clone(), timestamp: std.time.format_rfc3339(at)
         logical_bytes: std.i64.MAX - walk.account.remaining, skipped: walk.skipped
         boundaries: walk.output.boundaries, findings: walk.output.findings
     }

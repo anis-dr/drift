@@ -101,14 +101,15 @@ class Usage(unittest.TestCase):
         del self.env["DRIFT_ROOT"]
         self.populate()
         plain = self.cli()
-        self.assertEqual(plain, self.run_usage())
-        self.assertIn(f"drift usage  {self.home}\n", plain)
-        self.assertIn("sample/", plain)
+        self.assertIn("Explore", plain)
+        self.assertIn("No scan yet", plain)
         self.assertNotIn("\x1b", plain)
         self.assertEqual(json.loads(self.run_usage("--json"))["root"], str(self.home))
         view = Terminal(self, self.env, BINARY)
-        self.assertIn("› sample/", view())
+        self.assertIn("Explore", view())
+        self.assertIn("› sample/", view(b"j\r", until="› sample/"))
         self.assertIn("› data/", view(b"\r"))
+        view(b"q", until="Explore")
         view(b"q")
         self.assertFalse(self.state.exists())
 
@@ -116,8 +117,8 @@ class Usage(unittest.TestCase):
         (self.root / "Downloads").mkdir()
         (self.home / "Downloads").mkdir()
         self.env["DRIFT_ROOT"] = str(self.home / "Downloads")
-        self.assertEqual(self.cli(), self.run_usage(self.home / "Downloads"))
-        self.assertEqual(self.cli("--root", "."), self.run_usage(self.root))
+        self.assertEqual(json.loads(self.cli("--json"))["locations"], [str(self.home / "Downloads")])
+        self.assertEqual(json.loads(self.cli("--root", ".", "--json"))["locations"], [str(self.root)])
         self.assertEqual(self.run_usage("--root", "Downloads"), self.run_usage(self.root / "Downloads"))
         for override in (True, False):
             if not override:
@@ -159,6 +160,7 @@ class Usage(unittest.TestCase):
         self.assertIn("› data/", parent)
         self.assertIn("LOGICAL   ALLOCATED", parent)
         self.assertIn("data/", view.resize(40, 15, "data/"))
+        view(b"q", until="Explore")
         view(b"q")
         self.assertFalse(self.state.exists())
 

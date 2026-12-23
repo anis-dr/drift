@@ -13,7 +13,7 @@ priv fn plan_lines(plan: Preview) -> Vec<str> needs { std.sys.Env } {
 priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash } fails { std.sys.IoError } {
     for item in inv.findings {
-        if item.path != options.target { continue }
+        if options.target != .Some(item.path.clone()) { continue }
         let plan = preview(inv.root, item, state)
         if options.output.json { std.sys.Stdio.write_out("${std.json.encode(plan)}\n")? }
         else { std.sys.Stdio.write_out("Cleanup preview\n${std.text.join(plan_lines(plan), "\n")}\n")? }
@@ -25,7 +25,7 @@ priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
             std.sys.Stdio.eprintln("Target or eligibility changed. Run discovery again.")
             return 1
         }
-        std.sys.Stdio.write_out("Moved to Trash. Run drift discover to refresh the inventory.\n")?
+        std.sys.Stdio.write_out("Moved to Trash. Run drift scan to refresh the inventory.\n")?
         return 0
     }
     std.sys.Stdio.eprintln("Use an exact relative path from the latest inventory")

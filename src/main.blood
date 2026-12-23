@@ -36,7 +36,9 @@ priv fn run(options: Invocation) -> u8
     }
     let state = std.sys.Fs.resolve(state_arg)?
     let live = CacheOptions { cached: false, refresh: false, invalidate: false }
-    if command is .Browse { return usage(root_arg, false, false, live, state, false)? }
+    if command is .Browse { output } {
+        return overview(root_arg, state, output.json, default_root)?
+    }
     if command is .Usage { logical, output, cache, .. } { return usage(root_arg, logical, output.json, cache, state, false)? }
     if command is .Downloads { output } {
         if default_root { root_arg = std.path.join(root_arg, "Downloads") }
@@ -44,7 +46,7 @@ priv fn run(options: Invocation) -> u8
     }
     if command is .Status { record, output } { return capacity_status(root_arg, state, record, output.json)? }
     if command is .Undo { batch, apply, output } { return undo(state, false, batch, apply, output.json)? }
-    if command is .Clean { request } && request.target == "history" {
+    if command is .Clean { request } && request.target == .Some("history") {
         if request.apply { return 1 }
         return undo(state, true, .None, false, request.output.json)?
     }
