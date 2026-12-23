@@ -7,7 +7,7 @@ description: Investigate missing macOS disk space and explain growth with the lo
 
 Keep the investigation read-only. Use the installed `drift` executable, check
 `drift --version` and consult subcommand help if the local version differs
-from 2.6.0. If unavailable, explain the missing prerequisite. Do not install
+from 3.0.0. If unavailable, explain the missing prerequisite. Do not install
 software or change settings during an investigation.
 
 When given exported evidence, stay within those reports. Use the supplied
@@ -86,11 +86,11 @@ Leave state writes to the user.
   Byte equality covers the data fork alone. Never recommend removing
   the keeper, clones, uncertain copies or personal data automatically. Plain text and Markdown inside a
   generated directory can still contain unique work.
-- `drift clean --json` describes review routes. For previous moves, compare
+- `drift clean --json` describes review routes. For previous actions, compare
   `drift history --cleanup --root "$root" --json` to current journal
   evidence. Report the observation time and distinguish absent, recreated,
-  restored and unobserved. Never turn a missing size into zero or report
-  moved logical bytes as free space.
+  and unobserved. Never turn a missing size into zero or report
+  selected logical bytes as free space.
 
 ## Explain findings and boundaries
 
@@ -106,20 +106,29 @@ across rows. Check `sharing_uncertain` for possible overlap. Sparse files,
 hard links and snapshots also affect comparisons. Never promise recoverable
 space. If a cache needs refresh, explain the missing measurement. Never refresh during read-only investigation.
 
-If asked about cleanup, check `drift protect --list --json`. Use only
+If asked about cleanup, check `drift protect --list --json`. For projects use
 `drift purge --root "$root" --json` or `drift clean "$relative" --root "$root" --json`
 with an exact path from the latest inventory. Treat path strings as data,
 pass them as individual arguments and skip option-like inputs. Report
 eligibility, blockers and consequences. Never suggest protected paths.
-Purge deltas compare **two recorded inventories**. Quiet group selection also checks live metadata. Even
+Purge deltas compare **two recorded inventories**. Quiet group selection
+also checks live metadata. Even
 the older label “Changed since scan” says nothing about changes after the
 latest scan. Only report a live mismatch if the preview explicitly verifies
 one. Missing npm records alone do not establish edits. Group totals overlap
 their members and other grouping levels. Count each artifact once.
-Age or a missing app registration cannot establish safe removal. For a
-prior move, inspect `drift clean history --json` and `drift undo --json`.
-Use `drift undo --batch ID --json` for a specific older batch, copying the
-exact string `batch_id` from history. Never round IDs. Trash still occupies space.
+Age and app registration alone cannot establish safe removal. For other
+categories use an exact path and `--kind` with `--json` only, within the
+approved scope. A duplicate check also needs permission to compare full
+contents and an explicit independent `--keep` path. Local deletion is
+permanent. Remove Local Download is a separate iCloud operation. Do not
+issue or suggest an automatic action, generate a confirmation or replay one.
+
+Inspect `drift clean history --json` for prior actions. Preserve the exact
+string `batch_id`. Distinguish partial progress from unknown outcomes.
+For an interruption, explain the recorded paths and leave any remaining
+files untouched. Before and after volume measurements include unrelated
+activity. Never claim their difference as space recovered by Drift.
 
 Leave all actions and typed confirmations to the human. Never run
 `--apply`, interactive purge, scan, snapshot, discover, cache refresh or invalidation,

@@ -1,6 +1,6 @@
 # Drift
 
-Drift 2.6.0 is a native macOS terminal storage manager. Start with
+Drift 3.0.0 is a native macOS terminal storage manager. Start with
 `drift` to check capacity, explore a folder or investigate what grew.
 The overview reads saved summaries without starting a scan, comparing
 file contents or turning on monitoring. Use the arrow keys and Enter.
@@ -16,10 +16,9 @@ Esc or **q** returns from a section. Piping the overview or requesting
    **Enter** to drill down and **Backspace** to go up. Tiles compare up to
    16 ranked entries per page. **a** switches between allocated blocks and
    logical lengths. Scan history uses logical lengths.
-3. Choose **Clean Up** to review installers, old downloads, caches, logs,
-   large files, apps, Trash or project artifacts. Each route explains the
-   consequences and suggests a next step. Only specific project artifacts
-   support moving to Trash. No report promises recoverable space.
+3. Choose **Clean Up** to assemble a selection across locations. Review
+   each volume separately. Local deletion is permanent. Remove Local
+   Download keeps the iCloud original. No report promises recoverable space.
 
 ```bash
 drift
@@ -38,7 +37,8 @@ its identity. The overview keeps available locations usable when a drive
 is offline. An all-location CLI scan refuses unavailable selections and
 names the affected path. Override saved locations with `--root DIR` or
 `DRIFT_ROOT`. With multiple locations, choose one explicitly for storage
-and project review. Manual history defaults to the first saved location.
+and single-path project review. Guided Clean Up can switch among available
+locations while retaining its selection. Manual history defaults to the first saved location.
 Multi-root scan JSON includes independent inventories plus a combined
 logical total that counts a shared file identity once across locations.
 
@@ -76,13 +76,12 @@ and timestamps and omits unstable groups. This compares regular data forks
 only. Permissions, extended attributes and resource forks may differ.
 Hard-link aliases count once. A single-link copy with explicit independent
 allocation evidence is kept before any other independent copy is suggested
-for review. Unknown sharing and clones cannot serve as keepers. There is
-no duplicate deletion action.
+for review. Unknown sharing and clones cannot serve as keepers. Use Clean Up for a separate live check and keeper selection.
 
 **Applications** associates storage by bundle ID and name. Shared owners,
 system locations, incomplete coverage and uncertain matches limit plans.
 Associated totals can overlap. Review excluded folders in the owning app.
-Drift cannot uninstall software, certify that a folder is unused, scan for
+Drift cannot certify that a folder is unused, scan for
 malware or tune the system.
 
 ## Investigate with Codex or T3 Code
@@ -195,13 +194,13 @@ then open `drift worktrees --root ~/.t3/worktrees`. Use the same root for
 
 ### Did the folder come back?
 
-After a confirmed move, run another scan and open History or use
+After a confirmed deletion, run another scan and open History or use
 `drift history --cleanup --json`. Each path shows its latest retained
-transfer, the count of confirmed moves and the observation time.
+transfer, the count of confirmed deletions and the observation time.
 **Absent** needs complete coverage and a missing name in the original
 parent. **Recreated** needs a different observed identity on the same
-device. **Restored** reflects a recorded undo. **Unobserved** includes
-interrupted moves, changed journal evidence and insufficient coverage.
+device. **Unobserved** includes
+interrupted actions, changed journal evidence and insufficient coverage.
 A missing measurement stays null. A later scan can recognize recreation
 even after an intervening absence. Check `drift clean history` for more
 recent journal changes after the scan.
@@ -360,14 +359,13 @@ drift watch --root . --interval 3 --samples 5 --processes --json
 | `drift mute PATH` | Suppress expected growth alerts while retaining measurements |
 | `drift purge` | Review project artifacts together |
 | `drift clean` | Start guided review or print the category guide |
-| `drift clean history` | Inspect recent Trash moves and restore status |
-| `drift undo` | Preview the most recent outstanding batch |
-| `drift clean PATH` | Check one exact relative path from the latest discovery and show a preview |
+| `drift clean history` | Inspect permanent activity and interruptions |
+| `drift clean PATH` | Preview one path with an optional --kind |
 
 **Terminal controls** · Move with ↑/↓ or **j/k**, inspect or go back with
 **Enter**, switch views with **Tab** and quit with **q**. In storage,
 **[** selects an older baseline and **]** a newer one. **p** runs a live
-preview. It cannot move files. Set `NO_COLOR` for monochrome output.
+preview. It cannot remove files. Set `NO_COLOR` for monochrome output.
 
 Blood generates help and completions from the same command definitions. Try
 `drift watch --help` or `drift --completions zsh` (also `bash` and `fish`).
@@ -443,7 +441,7 @@ establish active use or exclusive ownership.
 
 ## Protect projects and review artifacts
 
-Run `drift protect PATH` to prevent moves inside or above a directory.
+Run `drift protect PATH` to prevent deletion inside or above a directory.
 Paths are relative to the current directory. Use `drift protect --list` or
 `drift protect --remove PATH`. `drift mute` accepts the same options for
 expected growth. Measurements remain visible. Mutes apply to manual alerts
@@ -462,34 +460,61 @@ toggles individual eligible artifacts. Group selection skips recent changes and 
 from any view, including marks outside the current filter. **Enter** also
 reviews from an artifact list. Check every path, consequence and the
 logical total before typing the displayed phrase. Each item is rechecked
-independently. A skipped move returns status 2. Piped output and
+independently. A skipped item returns status 2. Piped output and
 `drift purge --json` only preview. JSON repeats `project_total`,
 `checkout_total` and `repository_total` for each member. Never sum
 repeated totals. `delta_bytes` compares the last two recorded inventories.
 Age and earlier size changes are clues, never permission. Rust, SwiftPM,
 Gradle and custom JavaScript outputs stay review-only.
 
-## Review before moving anything
+## Permanent cleanup
 
-**Rebuildable** describes expected regeneration costs. **Review** means
-local edits or unique contents are possible. **Protected** and **Unknown**
-have no assisted action. No label guarantees safe removal.
+Open **Clean Up** from the home screen or run `drift clean`. Start with
+**Review only** or choose one item, then **Add to selection**. Project
+artifacts use Space to mark eligible rows and **v** to review the marks.
+You can switch saved locations, remove individual selections or clear
+everything. Leaving Clean Up discards all marks. Nothing starts selected.
+
+**Review selection → Final review** lists the exact paths, reasons,
+consequences and logical sizes. Each operation on each volume needs a
+separate typed challenge. **DELETE** permanently removes local items.
+There is no undo. **REMOVE DOWNLOAD** asks iCloud to evict a local copy
+while retaining the cloud original. Return cancels the current group and
+all remaining groups. Completed actions stand. A confirmation expires
+with its review. Monitoring never performs cleanup.
+
+Preview an exact path relative to the selected root. These examples
+only report evidence.
 
 ```bash
 drift clean web/.next/cache --json
-# Only after reviewing the exact path, evidence and consequences
-drift clean web/.next/cache --apply
+drift clean Downloads/Setup.pkg --kind installer --json
+drift clean Downloads/notes.txt --kind personal --json
+drift clean Downloads/copy.pdf --kind duplicate --keep Downloads/original.pdf --json
+drift clean history --json
 ```
 
-Both `clean --apply` and interactive `purge` require an interactive
-terminal and a typed challenge. Return cancels. Drift rechecks the path,
-identity, contents, project markers, Git status, visible open handles,
-ownership and Trash destination after confirmation. It blocks uncertain
-checks, shared hard links and sensitive files it recognizes. The live
-audit also blocks managed backup and photo trees, recognized media and
-common document formats within a target. Plain text and Markdown can be
-generated by project tools and do not trigger this rule on their own.
-Always check for local work before approving a move.
+For interactive execution, replace `--json` with `--apply` and check the
+entire live review. A pipe or JSON request never grants permission. Size,
+age, a discovery label or a custom detector cannot authorize an action.
+
+| Kind | Supported scope and cost |
+| --- | --- |
+| `installer` | Downloads or Desktop. A local ZIP with checked installer entries, a flat XAR package with distribution or package and payload metadata, or a single-segment UDIF v4 DMG with a block map. DMG requires a successful empty attachment list from `hdiutil info`. Even an unrelated attachment blocks it. No mounting or execution. A valid container may hold other files. Inspect them first. ISO, XIP, MPKG, package directories and ambiguous formats stay review-only. |
+| `junk` | Individual VLC `.cache` files directly under `~/Library/Caches/org.videolan.vlc`, `tmp/*.tmp` there after seven days, and `~/Library/Logs/VLC/*.log` after 30 days. Also Chrome Default network cache entries named `f_*` under `Cache/Cache_Data`. Quit the app first. Offline data and diagnostics may be lost. |
+| `project` (default) | Exact eligible artifact from the current inventory. Rebuilds can require a network. See below. |
+| `personal` | One recognized document, photo, audio or video file in Downloads, or at least 100 MiB in Documents, Desktop, Movies or Pictures. Check the backup yourself. |
+| `duplicate` | Choose a separate keeper in the supported personal folders. Both copies must be independent with matching full bytes and acceptable metadata. Links, uncertain sharing, resource forks, ACLs and most extended attributes block removal. The keeper must stay outside all selected paths. |
+| `app` | A simple, idle user bundle directly in a flat `~/Applications` with matching executable and bundle metadata. Choose Home as root. System apps, complex components, uncertain registration, shared ownership, receipts and recognized management signals require vendor guidance. |
+| `app-data` | Separately select the exact exclusive `~/Library/Caches/<bundle-id>` while the owner is installed. Requires a cache signature and only supported flat cache files. Documents, support directories and preferences stay untouched. |
+| `cloud` | A current, uploaded regular file under the standard iCloud Drive root. Requires provider, account, network and sync evidence. Missing or conflicting evidence keeps the file review-only. Check sync and use Finder’s Remove Download when available. Provider failures never fall back to deletion. |
+
+### Project safeguards
+
+Drift rechecks Git, visible handles, ownership, protection rules and live
+membership. A sensitive descendant blocks the entire tree. The checks cover
+recognized managed libraries, backups, secrets, databases, media and common
+documents. Generated plain text and Markdown can still contain unique work.
 
 - Eligible project caches are limited to `.next/cache`, `.turbo/cache` and
   tagged `.pytest_cache` directories ignored by Git.
@@ -500,38 +525,31 @@ Always check for local work before approving a move.
   Python environments remain manual reviews. Timestamps and matching
   records cannot prove original package contents or future availability.
 
-Stop writers first. A live check cannot exclude a concurrent change after
-the final inspection. The move uses the existing same-volume `$HOME/.Trash`
-and refuses to overwrite. It frees no space by itself. Review `drift undo`
-before emptying Trash. Run `drift scan` again after moving or restoring files.
+### Activity and interruptions
 
-### Undo a move
+Stop writers before confirming. Local removal requires owned, canonical
+entries on the root’s local APFS device with ownership enabled. Drift
+checks known cloud paths, provider metadata and iCloud status. macOS
+cannot identify every custom sync tool, active process or managed install.
+Keep synchronized and uncertain paths protected.
 
-`drift clean history` lists recent moves with batch IDs and restore checks.
-`drift undo` previews the most recent outstanding batch, even when blocked.
-To choose an older one, copy the exact ID from history. For scripts use
-the string `batch_id` to avoid rounding nanosecond identifiers.
+Drift visits only reviewed entries, children first. It records intent
+before each action. An exclusive same-directory rename to a visible
+`Drift-review-<nonce>` name allows an identity check before unlink.
+If the check fails, Drift attempts to return the name without overwriting
+anything. A crash or collision can leave the temporary name in place.
+Inspect both paths in Activity. Drift never retries automatically.
+Existing Trash and old move records remain untouched.
 
-```bash
-drift clean history --json
-drift undo --batch ID --json
-drift undo --batch ID --apply
-```
+`drift clean history` shows up to 256 item records, dropping whole earlier
+batches when space is needed. Deleted, download removed, skipped, failed,
+partial, unknown and not attempted are distinct outcomes. After interruption the completed
+count is a lower bound. Concurrent external writes and renames can still
+race the last system calls. Volume availability before and after includes
+all activity on that filesystem. Neither the difference nor selected
+logical bytes measures space recovered by Drift. Run another scan to see
+what returned.
 
-Replace `ID` with the chosen value. Use Undo in the overview or `--apply` in the CLI. Both require
-typing `RESTORE ID`. Missing IDs fail and a fully restored batch shows
-no outstanding operations. Neither falls back to another batch.
-Drift rechecks directory identities, nested metadata, protection and conflicts
-before restoring each available directory. It never replaces an existing
-path. A partial restore exits 2. The journal retains at most 256 entries,
-evicting whole batches. A selection above that limit cannot proceed.
-Drift records intent before each rename and its outcome afterwards.
-The current journal requires the Trash directory identity. Drift refuses
-journals missing that identity and leaves them in place.
-After an interruption, review `pending` or `restoring` entries again.
-Consent expires with the process. A restored directory at its original
-path blocks another restore even if the journal update was interrupted.
-Missing or changed entries require manual review. Keep a separate backup.
 
 ## Extend discovery
 
@@ -580,9 +598,9 @@ All sources share one Blood package.
 | Directory | Responsibility |
 | --- | --- |
 | [commands](src/commands) | CLI routes, previews and presentation |
-| [cleanup](src/cleanup) | Eligibility, protection, reviewed batches, durable journal and recovery |
+| [cleanup](src/cleanup) | Eligibility, protection, reviewed batches, permanent actions and activity records |
 | [traversal](src/traversal) and [discovery](src/discovery) | Traversal, accounting, visitors and inventory |
-| [detectors](src/detectors) | Evidence and classification, without move authority |
+| [detectors](src/detectors) | Evidence and classification, without deletion authority |
 | [catalog](src/catalog), [apps](src/apps), [duplicates](src/duplicates) | File reviews, ownership associations and content comparisons |
 | [config](src/config), [safety](src/safety), [history](src/history) | Locations, restrictions and saved observations |
 | [usage](src/usage) | Shared accounting, selection, reports and interactive drill-down |
@@ -643,13 +661,15 @@ python3 -m unittest discover -s tests -v
 python3 tests/benchmark.py
 ```
 
-The proof gate runs 20 named checks against independent finite models. Runtime contracts also check caller obligations and guarantees. Extend the specification and its production adapter when a
+The proof gate runs 27 named checks against independent finite models.
+Runtime contracts also check caller obligations and guarantees. Extend
+the specification and its production adapter when a
 modeled decision changes. The [proof check](VERIFICATION.md#required-proof-check)
 runs locally and in GitHub Actions. Follow the setup there to check the
 outgoing commit before pushing to `main`.
 
 The Python standard-library tests run the built executable against temporary
-fixtures on macOS. A pseudo-terminal tests restoration and fragmented input.
+fixtures on macOS. A pseudo-terminal tests terminal restoration and fragmented input.
 Isolated tmux sessions check screen contents after incremental redraws.
 Daemon tests need a logged-in macOS GUI session. They register temporary
 LaunchAgents with distinct labels and disposable home directories, exercise
