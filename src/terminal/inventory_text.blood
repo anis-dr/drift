@@ -41,6 +41,7 @@ priv fn print_inventory(inv: Inventory, json: bool, alerts_only: bool)
     }
     let out = "drift  ${visible(inv.root)}  ${visible(inv.timestamp)}\n"
     out.push("${readable(inv.logical_bytes, false)} logical · recoverable space unknown\n")
+    if !alerts_only { for line in effect_lines(inv) { out.push("$line\n") } }
     let count: u64 = 0
     for item in inv.findings {
         if alerts_only && item.alerts.is_empty() { continue }
@@ -63,6 +64,7 @@ priv fn print_inventory(inv: Inventory, json: bool, alerts_only: bool)
 
 priv fn history_lines(inv: Inventory) -> Vec<str> {
     let lines: Vec<str> = []
+    for line in effect_lines(inv) { lines.push(line.clone()) }
     for i in 0..inv.history.len() {
         let sample = inv.history[i]
         let ago = inv.history.len() - i - 1

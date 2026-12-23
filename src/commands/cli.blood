@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(cli.Command)
-@cli.Command(name: "drift", version: "drift 1.8.0",
+@cli.Command(name: "drift", version: "drift 2.6.0",
     about: "Start with your home directory or saved locations. Run drift for a guided overview.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nScan uses saved locations or home. Snapshot and diff compare worktrees.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
@@ -68,7 +68,11 @@ priv enum Action {
     @cli.Command(help: "Review anomalies from discovery or background monitoring")
     Alerts { comparison: Comparison, source: BackgroundSource, output: Output },
     @cli.Command(help: "Review scan history or background growth windows")
-    History { comparison: Comparison, source: BackgroundSource, output: Output },
+    History {
+        @cli.Command(conflicts: "daemon", help: "Show results of retained Trash moves as of the latest scan")
+        cleanup: bool,
+        comparison: Comparison, source: BackgroundSource, output: Output,
+    },
     @cli.Command(help: "Sample home in the foreground. Ctrl-C stops early.\nLimit of 250,000 files. Try drift watch --root . to narrow the scan.\nJSON emits one object per interval. Writers require --processes.")
     Watch { sampling: Sampling, output: Output },
     @cli.Command(help: "Protect a directory and overlapping paths from all cleanup")
@@ -264,6 +268,9 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
             let background = match invocation.action {
                 .Alerts { source, .. } | .History { source, .. } => source.daemon,
                 _ => false,
+            }
+            if comparison.since.is_some() && invocation.action is .History { cleanup: true, .. } {
+                fail cli.refuse("error: cleanup observations refer to the latest scan")
             }
             if background && comparison.since.is_some() { fail cli.refuse("error: --since compares manual scans only") }
         },

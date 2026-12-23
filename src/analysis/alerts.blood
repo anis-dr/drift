@@ -65,6 +65,10 @@ priv fn analyze(journal: Journal, since: u64, muted: Vec<Guard>) -> Inventory {
     let matches: Map<str, u64> = Map.new()
     let fresh: Map<str, u64> = Map.new()
     let counts: Map<str, u64> = Map.new()
+    let recreated: Set<str> = Set.new()
+    for row in result.cleanup {
+        if row.observation == "recreated" { let _ = recreated.insert(row.path.clone()) }
+    }
     let listed: Set<str> = Set.new()
     for item in result.findings {
         listed.insert(item.path.clone())
@@ -128,6 +132,9 @@ priv fn analyze(journal: Journal, since: u64, muted: Vec<Guard>) -> Inventory {
         }
         let copies = matches.lookup(resemblance(item)) ?? 0
         explain(mut item, writes, result.history, copies)
+        if !recreated.is_empty() && recreated.contains(std.path.join(result.root, item.path)) {
+            item.alerts.push("Recreated since the last confirmed Trash move · check which tool rebuilds it")
+        }
         // Only the alerts derived from size history are subject to a mute.
         // Independent review evidence is added afterwards.
         if muted_path(std.path.join(result.root, item.path), muted) { item.alerts = [] }

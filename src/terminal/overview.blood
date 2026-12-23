@@ -26,7 +26,7 @@ priv fn scan_overview(root: str, state: str) -> Option<Journal>
             let worker = fork {
                 defer { progress.done.store(true, .Release) }
                 let totals = RootTotals {}
-                discover(root, exclude, detectors, mut totals, progress, at)?
+                discover(root, state, exclude, detectors, mut totals, progress, at)?
             }
             let error: Option<std.sys.IoError> = .None
             while !progress.done.load(.Acquire) {

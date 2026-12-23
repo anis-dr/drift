@@ -5,6 +5,21 @@ priv shareable extern service BundleInfo {
     fn identifier(fd: i32, mut out: [u8]) -> i32 = "drift_bundle_id"
 }
 
+@derive(Copy)
+priv struct OwnershipCheck {
+    coverage: bool
+    complete: bool
+    old: bool
+    matched: bool
+    managed: bool
+    registered: i32
+}
+
+priv fn leftover_hint(check: OwnershipCheck) -> bool
+    ensures { hint => !hint || (check.coverage && check.complete && check.registered == 0) } {
+    check.coverage && check.complete && check.old && !check.matched && !check.managed && check.registered == 0
+}
+
 priv fn app_metadata(mut apps: Map<str, str>, path: str, fd: i32) needs { BundleInfo } {
     if !path.ends_with(".app/Contents") || !"/$path".contains("/Applications/") { return }
     let bundle = path[0..path.len() - 9]
@@ -76,7 +91,8 @@ priv fn review_evidence(mut findings: Vec<Finding>, apps: Map<str, str>, now: i6
                     item.rule.evidence = "Matching application registered with macOS · $name"
                 } else if key.starts_with("com.apple.") {
                     item.rule.evidence = "System-managed identifier · $name"
-                } else if registered == 0 && !partial && item.complete && old {
+                } else if leftover_hint(OwnershipCheck { coverage: !partial, complete: item.complete,
+                        old, matched: apps.contains(key), managed: app_system_id(key), registered }) {
                     item.rule.evidence = "Possible orphan · no matching bundle in scan or macOS registry · unchanged over 90 days. Unregistered app possible."
                 } else { item.rule.evidence = "Owner uncertain · no verified match. Installation elsewhere possible." }
             }

@@ -51,7 +51,7 @@ class DriftCLI(unittest.TestCase):
 
     def test_generated_help_version_and_completions(self):
         help_text = self.cli("--help")
-        for verb in ("watch", "daemon", "history", "storage", "alerts", "discover", "clean", "scan", "snapshot", "diff", "worktrees", "usage"):
+        for verb in ("monitor", "media", "apps", "duplicates", "files", "settings", "junk", "installers", "watch", "daemon", "history", "storage", "alerts", "discover", "clean", "scan", "snapshot", "diff", "worktrees", "usage"):
             self.assertRegex(help_text, rf"(?m)^  {verb} +")
             page = self.cli(verb, "-h")
             self.assertIn(f"Usage: drift {verb}", page)
@@ -66,7 +66,7 @@ class DriftCLI(unittest.TestCase):
             self.assertIn(hint, watch)
         self.assertIn("[default: 3]", watch)
         self.assertIn("[default: 2]", watch)
-        self.assertEqual(self.cli("--version").strip(), "drift 1.8.0")
+        self.assertEqual(self.cli("--version").strip(), "drift 2.6.0")
         for shell in ("bash", "zsh", "fish"):
             script = self.cli("--completions", shell)
             for word in ("drift", "discover", "detectors", "clean", "apply", "watch", "worktrees", "usage", "logical", "daemon", "notify"):

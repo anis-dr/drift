@@ -221,6 +221,39 @@ class Review(unittest.TestCase):
         self.assertEqual((conflict / "keep").read_text(), "preserve")
         self.assertTrue((Path(plans[1]["original"]) / "CACHEDIR.TAG").is_file())
 
+    def test_follow_up_after_gap_recreation_and_restore(self):
+        file = self.project()
+        self.assertEqual(self.confirm(), 0)
+        unreadable = self.root / "unreadable"
+        unreadable.mkdir()
+        unreadable.chmod(0)
+        try:
+            if os.getuid() != 0:
+                row, = self.inventory(status=2)["cleanup"]
+                self.assertEqual(row["observation"], "unobserved")
+                self.assertIsNone(row["current_logical_bytes"])
+        finally:
+            unreadable.chmod(0o700)
+        row, = self.inventory()["cleanup"]
+        self.assertEqual(row["observation"], "absent")
+        self.assertIsNone(row["current_logical_bytes"])
+        self.assertGreater(row["moved_logical_bytes"], 0)
+        file = self.project()
+        effect, = json.loads(self.cli("history", "--cleanup", "--json"))
+        self.assertEqual(effect["observation"], "recreated")
+        self.assertIsNone(effect["recoverable_bytes"])
+        self.assertIn("Recreated", self.cli("alerts", "--json"))
+        self.assertEqual(self.confirm(), 0)
+        view = Terminal(self, self.env, BINARY, "undo", "--apply")
+        phrase = re.search(r"Type (RESTORE \d+)", view(until="to confirm")).group(1)
+        subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
+        view(b"q")
+        self.assertTrue(file.exists())
+        row, = self.inventory()["cleanup"]
+        self.assertEqual(row["observation"], "restored")
+        self.assertEqual(row["confirmed_moves"], 2)
+        self.assertNotIn("Recreated", self.cli("alerts", "--json"))
+
     def test_restore_pending_after_interrupted_move_and_repeat(self):
         self.project()
         self.assertEqual(self.confirm(), 0)

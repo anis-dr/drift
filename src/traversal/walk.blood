@@ -50,6 +50,7 @@ priv fn charge(mut account: Accounting, raw: std.sys.CStat, st: std.sys.Stat, pa
 }
 
 priv struct Walk {
+    follow: FollowUp = FollowUp {}
     visited: Set<FileKey> = Set.new()
     account: Accounting = Accounting { links: Set.new() }
     strict: bool
@@ -76,6 +77,7 @@ priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
         []
     } }
     entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    if prior == walk.skipped.len() { observe_parent(mut walk.follow, observed_key(meta), path, dir) }
     let folder = enter(walk.output, parent, path, name, entries)
     let result = Aggregate { newest: meta.modified.ns }
     for entry in entries {

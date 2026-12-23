@@ -126,7 +126,9 @@ priv fn associate_apps(mut report: AppsReport, now: i64) needs { BundleInfo } {
             remaining -= 1
             let registered = BundleInfo.registered(item.key)
             if registered == 1 { item.evidence = "Registered with macOS" }
-            if registered == 0 {
+            if leftover_hint(OwnershipCheck { coverage: report.complete, complete: item.complete,
+                old: item.modified_ns > 0 && item.modified_ns < now - 90 * DAY, matched: !owners.is_empty(),
+                managed: !storage_boundary(item, true).is_empty(), registered }) {
                 item.possible_leftover = true
                 item.evidence = "No scanned or registered app · unchanged over 90 days · installation elsewhere possible"
             }

@@ -4,7 +4,7 @@ priv fn refresh(root: str, state: str, file: str, options: Discovery, mut totals
     needs { CatalogInfo, BundleInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let previous = inventory_read(file, root)?
     let detectors = if options.detectors is .Some(path) { load_detectors(path)? } else { saved_detectors(previous) }
-    let result = discover(root, std.sys.Fs.stat(state)?.file_id(), detectors, mut totals, WalkProgress {}, std.sys.Clock.wall())?
+    let result = discover(root, state, std.sys.Fs.stat(state)?.file_id(), detectors, mut totals, WalkProgress {}, std.sys.Clock.wall())?
     if options.docker {
         let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
         result.docker = docker_lines(home) catch { std.sys.IoError { .. } =>
@@ -23,8 +23,17 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
     // An explicit monitor request never depends on the manual journal.
     // When both exist, preserve the original manual JSON and scan offsets.
     let periods: Vec<GrowthPeriod> = []
+    if command is .History { cleanup: true, output, .. } {
+        let .Some(journal) = inventory_read(file, root)? else { fail std.sys.io(.Invalid, "Run drift scan first") }
+        let lines = effect_lines(journal.latest)
+        let body = if output.json { std.json.encode(journal.latest.cleanup) }
+                   else if lines.is_empty() { "No cleanup observed. Scan again after a Trash move." }
+                   else { std.text.join(lines, "\n") }
+        std.sys.Stdio.write_out("$body\n")?
+        return 0
+    }
     match command {
-        .Alerts { source, comparison, output } | .History { source, comparison, output } => {
+        .Alerts { source, comparison, output } | .History { source, comparison, output, .. } => {
             let manual = !source.daemon && std.sys.Fs.exists(file)?
             if comparison.since.is_none() && (!manual || !output.json) {
                 periods = periods_for("$state/monitor", root, default_root) catch { e => {

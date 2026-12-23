@@ -10,6 +10,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "drift.exhaustive application hints require complete scans and absence evidence",
+    "drift.exhaustive competing reviews serialize through crashes and rule changes",
+    "drift.exhaustive cleanup observations require confirmed moves and complete evidence",
     "drift.exhaustive incremental monitor index agrees with fresh scans",
     "drift.exhaustive locked review rejects stale scans and interrupted confirmation",
     "drift.exhaustive duplicate review preserves a verified independent copy",

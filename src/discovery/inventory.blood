@@ -29,6 +29,7 @@ priv struct Inventory {
     history: Vec<Summary> = []
     net_logical_bytes: Option<i64> = .None
     unlisted: Vec<str> = []
+    cleanup: Vec<CleanupEffect> = []
     detectors: Vec<Detector> = []
     ruleset: u64 = 0
     logical_bytes: i64 = 0
@@ -39,9 +40,10 @@ priv struct Inventory {
 }
 
 
-priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detector>, mut totals: RootTotals, progress: WalkProgress, at: std.time.Timestamp) -> Inventory
-    needs { CatalogInfo, BundleInfo, std.os.Libc } fails { std.sys.IoError } {
-    let walk = Walk { strict: false, one_volume: true, exclude: state, output: Collector { mode: .Inventory, detectors: detectors.clone() } }
+priv fn discover(root: str, directory: str, state: Option<std.sys.FileId>, detectors: Vec<Detector>, mut totals: RootTotals, progress: WalkProgress, at: std.time.Timestamp) -> Inventory
+    needs { CatalogInfo, BundleInfo, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let rows = transfers(directory)?
+    let walk = Walk { follow: follow_up(root, rows), strict: false, one_volume: true, exclude: state, output: Collector { mode: .Inventory, detectors: detectors.clone() } }
     walk.account.track_set = totals.combine
     provide { InventoryFiles } { measured_walk(root, mut walk, progress)? }
     if totals.combine { combine_root(mut totals, walk.account)? }
@@ -53,9 +55,11 @@ priv fn discover(root: str, state: Option<std.sys.FileId>, detectors: Vec<Detect
         else if a.logical_bytes < b.logical_bytes { .Greater }
         else { std.text.cmp(a.path, b.path) }
     }
-    Inventory {
+    let result = Inventory {
         detectors: detectors.clone(), ruleset: std.hash.fnv1a("drift-2/${std.json.encode(detectors)}"), root: root.clone(), timestamp: std.time.format_rfc3339(at)
         logical_bytes: std.i64.MAX - walk.account.remaining, skipped: walk.skipped
         boundaries: walk.output.boundaries, findings: walk.output.findings
     }
+    result.cleanup = cleanup_effects(result, walk.follow, transfers(directory)?, at.ns)
+    result
 }

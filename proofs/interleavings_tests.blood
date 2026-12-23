@@ -1,0 +1,111 @@
+namespace drift
+
+// Two clients target one directory. Each may hold no review, a current
+// review, a confirmed review, a stale review or a stale confirmation.
+// A critical section cannot interleave with another commit or rule edit.
+// Interruption can leave a durable intent before or after the rename.
+@derive(Copy, std.Eq, std.Hash)
+priv struct Race {
+    left: u64 = 0
+    right: u64 = 0
+    journal: u64 = 0
+    blocked: bool = false
+}
+
+@derive(Copy)
+priv struct RaceModel {}
+
+impl verify.Model<Race, u64> for RaceModel {
+    fn init(_m: Self, mut out: Vec<Race>) { out.push(Race {}) }
+    fn actions(_m: Self, _s: Race, mut out: Vec<u64>) { for i in 0..13 { out.push(i) } }
+    fn step(_m: Self, s: Race, a: u64) -> Option<Race> {
+        let next = s
+        if a == 10 { next.blocked = !s.blocked }
+        else if a == 11 {
+            let superseded: Vec<u64> = [0, 3, 4, 3, 4]
+            next.left = superseded[s.left]
+            next.right = superseded[s.right]
+        } else if a == 12 { next.left = 0; next.right = 0 }
+        else {
+            let client = if a < 5 { s.left } else { s.right }
+            let ready = !s.blocked && s.journal < 2
+            let confirm: Vec<u64> = [0, 2, 2, 4, 4]
+            let slot: u64 = match a % 5 {
+                0 => if ready { 1 } else { 0 },
+                1 => confirm[client],
+                2 => 0,
+                _ => client,
+            }
+            if a < 5 { next.left = slot } else { next.right = slot }
+            if client == 2 && ready && a % 5 >= 2 {
+                if a % 5 == 2 { next.journal = 3 }
+                else { next.journal = a % 5 - 2; next.left = 0; next.right = 0 }
+            }
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<u64> for RaceModel {
+    fn action_name(_m: Self, a: u64) -> str { "review event $a" }
+}
+
+@derive(Copy)
+priv struct RaceAdapter {
+    state: Race = Race {}
+    ignore_rescan: bool = false
+}
+
+impl verify.Sut<Race, u64> for RaceAdapter {
+    fn reset(mut sut: Self) { sut.state = Race {} }
+    fn observe(sut: Self) -> Race { sut.state }
+    fn apply(mut sut: Self, a: u64) fails { verify.Refused } {
+        let s = sut.state
+        if a == 12 { sut.state = Race { journal: s.journal, blocked: s.blocked }; return }
+        if a == 10 { sut.state.blocked = !s.blocked; return }
+        if a == 11 {
+            if s.left > 0 && s.left < 3 { sut.state.left += 2 }
+            if s.right > 0 && s.right < 3 { sut.state.right += 2 }
+            return
+        }
+        let slot = if a >= 5 { s.right } else { s.left }
+        let prior = Preview { target: "/root/cache", reason: "", eligible: true, stamp: 1 }
+        let fresh = prior.clone()
+        fresh.eligible = !s.blocked
+        if s.journal >= 2 { fresh.stamp = 2 }
+        let event = a % 5
+        if event == 0 { slot = if fresh.eligible && s.journal < 2 { 1 } else { 0 } }
+        else if event == 1 {
+            if slot % 2 == 1 && consent(true, 9, 9, "TRASH 9", "TRASH 9\n") { slot += 1 }
+        } else {
+            let plan = BatchPlan { state: "/state", review: 1, scanned: "initial" }
+            let live = Inventory { root: "/root", timestamp: if slot > 2 { "changed" } else { "initial" } }
+            let current = sut.ignore_rescan || current_review(plan, live)
+            let allowed = current && move_allowed(slot == 2 || slot == 4, fresh.eligible, same_preview(prior, fresh))
+            if event == 2 {
+                slot = 0
+                if allowed { sut.state.journal = 3 }
+            } else if allowed {
+                sut.state = Race { journal: if event == 3 { 1 } else { 2 }, blocked: s.blocked }
+                return
+            }
+        }
+        if a >= 5 { sut.state.right = slot } else { sut.state.left = slot }
+    }
+}
+
+test "exhaustive competing reviews serialize through crashes and rule changes" {
+    let sp = verify.spec<RaceModel, Race, u64>(RaceModel {})
+    let graph = sp.try_explore(.{ name: "competing reviews", deadlock: true })
+    graph.verdict.assert_proved()
+    let sut = RaceAdapter {}
+    let proof = sp.try_conform(graph.space, mut sut, .{ name: "competing reviews" })
+    proof.assert_proved()
+    assert graph.space.states_len() == 120 && graph.space.generated_edges() == 1560
+    let broken = RaceAdapter { ignore_rescan: true }
+    let rejected = sp.try_conform(graph.space, mut broken, .{ name: "stale approval" })
+    assert match rejected {
+        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 4 && steps.contains(11),
+        _ => false,
+    }
+}

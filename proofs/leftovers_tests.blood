@@ -1,0 +1,16 @@
+namespace drift
+
+priv fn expect_leftovers(i: u64) -> i64 {
+    // Only the wholly clear record with an explicit registry miss qualifies.
+    flag(i == 0)
+}
+
+priv fn observe_leftovers(i: u64) -> i64 {
+    let results: Vec<i32> = [0, 1, -1]
+    let check = OwnershipCheck { coverage: !bit(i, 1), complete: !bit(i, 2), old: !bit(i, 4),
+        matched: bit(i, 8), managed: bit(i, 16), registered: results[i / 32] }
+    flag(leftover_hint(check))
+}
+test "exhaustive application hints require complete scans and absence evidence" {
+    assert prove_cases(.Leftovers, 96) == 97
+}
