@@ -22,7 +22,7 @@ priv fn quiet_artifact(eligible: bool, newest: i64, now: i64) -> bool
 }
 
 priv fn artifacts(inv: Inventory, state: str) -> Vec<Artifact>
-    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
     let rows: Vec<Artifact> = []
     let now = std.sys.Clock.wall().ns
     for item in inv.findings {
@@ -143,7 +143,7 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
 }
 
 priv fn purge(inv: Inventory, state: str, json: bool) -> u8
-    needs { CatalogInfo, SearchText, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, terminal.HostSys, std.os.ExitCleanup }
+    needs { ActivityInfo, CatalogInfo, SearchText, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, terminal.HostSys, std.os.ExitCleanup }
     fails { std.sys.IoError } {
     let rows = artifacts(inv, state)
     if json { std.sys.Stdio.write_out("${std.json.encode(rows)}\n")?; return 0 }
@@ -178,10 +178,11 @@ priv fn purge(inv: Inventory, state: str, json: bool) -> u8
     let batch = plan_items(inv, state, move items)
     let result = review_batch(move batch)?
     if !result.accepted {
+        if !result.reason.is_empty() { std.sys.Stdio.eprintln(result.reason) }
         return 1
     }
     let outcomes = activity_lines(result.outcomes)
     let summary = "Deleted ${result.done} of ${selected.len()} directories"
     std.sys.Stdio.write_out("${std.text.join(outcomes, "\n")}\n$summary\n")?
-    if result.done == selected.len() { 0 } else { 2 }
+    outcome_code(record_states(result.outcomes))
 }

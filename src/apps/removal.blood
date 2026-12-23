@@ -72,7 +72,7 @@ priv fn removal_unmanaged(root: str, app: InstalledApp) -> bool
 
 priv fn removal_idle(path: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
     let open = tool_output("/usr/sbin/lsof", ["-nP", "-Fp", "+D", path.clone()], ["PATH=/usr/bin:/bin"], "/")?
-    open.status == .Code(1) && open.stdout.is_empty()
+    open.status == .Code(1) && open.stdout.is_empty() && open.stderr.is_empty()
 }
 
 priv fn check_app_removal(root: str, state: str, path: str) -> str

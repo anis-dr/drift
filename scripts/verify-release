@@ -97,9 +97,21 @@ REQUIRED = {
     "test_optimize.Optimize.test_uncertain_or_unsafe_state_is_never_ready",
     "test_optimize.Optimize.test_rules_cover_every_file_a_task_may_change",
     "test_optimize.Optimize.test_rules_added_while_waiting_stop_each_task",
-    "test_optimize.Optimize.test_a_half_removed_window_state_is_a_failure",
     "test_optimize.Optimize.test_network_repair_and_unlisted_deletions_are_left_to_the_user",
     "test_optimize.Optimize.test_a_task_can_be_excluded_by_name",
+    "test_optimize.Optimize.test_evidence_lost_after_review_is_reported_as_unknown",
+    "test_optimize.Optimize.test_a_job_and_a_task_with_similar_names_stay_apart",
+    "test_optimize.Optimize.test_folders_that_cannot_be_read_are_never_healthy",
+    "test_permanent.Permanent.test_a_file_opened_during_removal_stops_the_rest",
+    "test_guards.Guards.test_a_confirmed_run_removes_listed_caches_and_nothing_else",
+    "test_guards.Guards.test_private_content_refuses_the_whole_location",
+    "test_guards.Guards.test_a_container_belongs_to_the_app_that_macos_recorded",
+    "test_guards.Guards.test_older_kinds_obey_the_same_exclusions_and_age",
+    "test_guards.Guards.test_every_kind_obeys_a_saved_location",
+    "test_guards.Guards.test_settings_that_cannot_be_read_stop_everything",
+    "test_guards.Guards.test_a_tool_inside_an_interpreter_counts_as_running",
+    "test_guards.Guards.test_a_program_that_was_replaced_while_running_is_still_known",
+    "test_guards.Guards.test_processes_that_come_and_go_do_not_hide_the_others",
 }
 
 

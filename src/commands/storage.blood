@@ -36,7 +36,7 @@ priv fn project_inventory(root: str, state: str) -> Inventory
 }
 
 priv fn storage(command: Action, root: str, state: str) -> u8
-    needs { BulkInfo, CatalogInfo, SearchText, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, CloneInfo }
+    needs { ActivityInfo, BulkInfo, CatalogInfo, SearchText, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, CloneInfo }
     fails { std.sys.IoError } {
     if command is .Clean { request } {
         let inv = if (request.kind ?? "project") == "project" {

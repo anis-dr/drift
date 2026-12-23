@@ -187,7 +187,7 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, panel: Panel
 }
 
 priv fn storage_loop(inventory: Inventory, logical: bool, state: str, focus: StorageFocus, mut host: terminal.Host, mut out: Page)
-    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
+    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
     let inv = inventory.clone()
     let use_logical = logical
     rank_inventory(mut inv, use_logical)
@@ -243,6 +243,6 @@ priv fn storage_loop(inventory: Inventory, logical: bool, state: str, focus: Sto
 }
 
 priv fn browse_storage(inventory: Inventory, logical: bool, state: str, focus: StorageFocus)
-    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
+    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
     with_terminal() { mut host, mut out => storage_loop(inventory, logical, state, focus, mut host, mut out)? }?
 }

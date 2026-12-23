@@ -14,6 +14,11 @@ priv fn activity_lines(rows: Vec<ActivityRecord>) -> Vec<str> {
         let date = std.time.format_rfc3339(std.time.Timestamp { ns: row.batch })
         lines.push("$date · ${visible(row.batch_id)} · ${visible(row.action)} · ${visible(row.state)} · ${row.completed_entries}/${row.reviewed_entries} entries")
         lines.push("${visible(row.original)} · ${row.logical_bytes} logical bytes selected")
+        let rest: Vec<str> = []
+        for (n, word) in [(row.partial, "partly removed"), (row.failed, "refused"), (row.kept, "kept"), (row.unconfirmed, "unconfirmed"), (row.waiting, "not started")] {
+            if n > 0 { rest.push("$n $word") }
+        }
+        if !rest.is_empty() { lines.push(std.text.join(rest, " · ")) }
         if !row.reason.is_empty() { lines.push(visible(row.reason)) }
         if row.before_available_bytes is .Some(a) && row.after_available_bytes is .Some(b) {
             lines.push("Volume ${row.device} available  $a → $b B · includes other activity")
@@ -52,7 +57,7 @@ priv fn refusal(options: Cleanup, reason: str) -> u8 needs { std.sys.Stdio } fai
 }
 
 priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
-    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
     let kind = options.kind ?? "project"
     let .Some(item) = selected_item(inv, options.target ?? "", kind) else {
         return refusal(options, "Use an exact relative finding path or specify --kind")?
@@ -70,20 +75,19 @@ priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
             if ready_for_review(batch) { plan.confirmation = .Some(approval_phrase(batch)) }
             else if plan.eligible { plan.eligible = false; plan.reason = "Cannot establish exact review scope" }
             std.sys.Stdio.write_out("${std.json.encode(plan)}\n")?
-            return 0
+            return if plan.unknown { 2 } else { 0 }
         }
         let result = apply_scoped(move batch, options.confirm ?? "")?
         std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
-        if result.done == 1 { return 0 }
-        return if !result.outcomes.is_empty() && result.outcomes[0].state == "partial" { 2 } else { 1 }
+        return if result.accepted { outcome_code(record_states(result.outcomes)) } else { 1 }
     }
     if !options.apply || !plan.eligible {
         std.sys.Stdio.write_out("Cleanup preview\n${std.text.join(plan_lines(plan), "\n")}\n")?
-        return if options.apply { 1 } else { 0 }
+        return if options.apply { 1 } else if plan.unknown { 2 } else { 0 }
     }
     let batch = plan_items(inv, state, [ReviewedItem { item: item.clone(), plan }])
     let result = review_batch(move batch)?
-    if !result.accepted { std.sys.Stdio.eprintln("Cancelled or stale review"); return 1 }
+    if !result.accepted { std.sys.Stdio.eprintln(if result.reason.is_empty() { "Cancelled or stale review" } else { result.reason.clone() }); return 1 }
     std.sys.Stdio.write_out("${std.text.join(activity_lines(result.outcomes), "\n")}\n")?
-    if result.done == 1 { 0 } else if result.outcomes[0].state == "partial" { 2 } else { 1 }
+    outcome_code(record_states(result.outcomes))
 }

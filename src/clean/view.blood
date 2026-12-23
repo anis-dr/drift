@@ -20,28 +20,39 @@ priv fn print_job(mut ui: Inline, item: CleanJob, report: JobReport) needs { std
         row_line(mut ui, .Green, "✓", item.label,
             "${plural(report.ready.len(), "item", "items")}, ${size_text(ui, total_allocated(report.ready))}${if item.admin { hue(ui, .Gray, " · needs administrator access") } else { "" }}")?
     }
-    let skipped = report.skipped.clone()
-    if skipped.is_empty() { return }
-    let late = skipped.filter { row => row.reason == LATE }
+    let late = report.skipped.filter { row => row.reason == LATE }
+    let unsure = report.skipped.filter { row => row.unknown && row.reason != LATE }
+    let rest = report.skipped.filter { row => !row.unknown }
     if !late.is_empty() {
         row_line(mut ui, .Yellow, "◎", item.label,
             hue(ui, .Gray, "time limit reached, skipped ${plural(late.len(), "slow folder", "slow folders")}"))?
     }
-    let rest = skipped.filter { row => row.reason != LATE }
+    if !unsure.is_empty() {
+        row_line(mut ui, .Yellow, "◎", item.label, hue(ui, .Gray, "not checked ${plural(unsure.len(), "item", "items")}, ${reason_counts(unsure)}"))?
+    }
     if !rest.is_empty() {
         row_line(mut ui, .Gray, "◎", item.label, hue(ui, .Gray, "skipped ${plural(rest.len(), "item", "items")}, ${reason_counts(rest)}"))?
     }
 }
 
+// Each item appears in one line only: removed, partly removed or refused,
+// unconfirmed, or kept.
 priv fn print_removed(mut ui: Inline, label: str, job: SweepJobResult) needs { std.sys.Stdio } fails { std.sys.IoError } {
     begin_section(mut ui, "Cleaning")
-    if job.done > 0 || job.allocated_bytes > 0 {
-        let note = if job.done == 0 { "partly removed, ${size_text(ui, job.allocated_bytes)}" }
-                   else { "${plural(job.done, "item", "items")}, ${size_text(ui, job.allocated_bytes)}" }
-        row_line(mut ui, if job.done == job.count { .Green } else { .Yellow }, if job.done == job.count { "✓" } else { "◎" }, label, note)?
+    let n = job.counts
+    if n.removed > 0 {
+        let whole = n.removed == job.count
+        row_line(mut ui, if whole { .Green } else { .Yellow }, if whole { "✓" } else { "◎" }, label,
+            "${plural(n.removed, "item", "items")}, ${size_text(ui, job.allocated_bytes)}")?
     }
-    if !job.skipped.is_empty() {
-        row_line(mut ui, .Gray, "◎", label, hue(ui, .Gray, "kept ${plural(job.skipped.len(), "item", "items")}, ${reason_counts(job.skipped)}"))?
+    if !job.failed.is_empty() {
+        let size = if n.removed == 0 && job.allocated_bytes > 0 { "${size_text(ui, job.allocated_bytes)}, " } else { "" }
+        let what = if n.partial == 0 { "refused" } else if n.failed == 0 { "partly removed" } else { "partly removed or refused" }
+        row_line(mut ui, .Yellow, "◎", label, "$what ${plural(job.failed.len(), "item", "items")}, $size${hue(ui, .Gray, reason_counts(job.failed))}")?
+    }
+    if n.unknown > 0 { row_line(mut ui, .Yellow, "◎", label, "${plural(n.unknown, "item", "items")} could not be confirmed")? }
+    if !job.kept.is_empty() {
+        row_line(mut ui, .Gray, "◎", label, hue(ui, .Gray, "kept ${plural(job.kept.len(), "item", "items")}, ${reason_counts(job.kept)}"))?
     }
 }
 
@@ -60,7 +71,7 @@ priv fn clean_header(mut ui: Inline, ctx: CacheContext, dry_run: bool) needs { V
     let free = free_bytes(ctx.home)
     say(mut ui, "${hue(ui, .Blue, "⚙")} ${if ctx.root == ctx.home { "Home" } else { visible(ctx.root) }} | Free space: ${if free is .Some(n) { hue(ui, .Green, compact(n)) } else { "unknown" }}")?
     let own = ctx.prefs.excluded.len() + ctx.prefs.protected.len()
-    say(mut ui, "${hue(ui, .Blue, "⚙")} Protections: ${protected_names().len()} built in${if own > 0 { ", $own of yours" } else { "" }}")?
+    say(mut ui, "${hue(ui, .Blue, "⚙")} Protections: ${protected_names().len() + personal_kinds().len()} built in${if own > 0 { ", $own of yours" } else { "" }}")?
 }
 
 // Large items that Clean never removes. Each points at the tool that owns it.
@@ -77,5 +88,6 @@ priv fn review_hints(mut ui: Inline, home: str) needs { std.sys.Fs, std.sys.Stdi
     if (try std.sys.Fs.list("$home/Library/Developer/Xcode/Archives")) is .Ok(names) {
         if !names.is_empty() { row_line(mut ui, .Blue, "⊙", "Xcode archives", hue(ui, .Gray, "manage in Xcode Organizer"))? }
     }
+    row_line(mut ui, .Blue, "⊙", "Other app caches and logs", hue(ui, .Gray, "drift analyze"))?
     row_line(mut ui, .Blue, "⊙", "Projects, installers and personal files", hue(ui, .Gray, "drift review"))?
 }

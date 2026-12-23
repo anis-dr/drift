@@ -25,9 +25,8 @@ priv fn system_scope(home: str, whole: bool) -> SystemScope needs { ActivityInfo
 priv fn system_jobs(place: SystemScope) -> Vec<CleanJob> {
     if !place.available { return [] }
     let rows: Vec<CleanJob> = [
-        CleanJob { section: "System", label: "System crash reports", days: 7, paths: ["${place.prefix}/Library/Logs/DiagnosticReports"] },
-        CleanJob { section: "System", label: "Rotated system logs", days: 7, paths: ["${place.prefix}/private/var/log"] },
-        CleanJob { section: "System", label: "Shared temporary files", owner: "*", days: 30, paths: ["${place.prefix}/Library/Caches"] },
+        CleanJob { section: "System", label: "System crash reports", owner: NOBODY, days: 7, paths: ["${place.prefix}/Library/Logs/DiagnosticReports"] },
+        CleanJob { section: "System", label: "Rotated system logs", owner: NOBODY, days: 7, paths: ["${place.prefix}/private/var/log"] },
     ]
     for item in mut rows { item.admin = true }
     rows
@@ -46,7 +45,6 @@ priv fn system_name(label: str, name: str) -> bool {
     match label {
         "System crash reports" => ext == "ips" || ext == "crash" || ext == "diag" || ext == "panic" || ext == "spin" || ext == "hang",
         "Rotated system logs" => ext == "gz" || ext == "bz2" || ext == "old" || lower.ends_with(".log.0") || lower.ends_with(".log.1"),
-        "Shared temporary files" => ext == "tmp" || ext == "log" || ext == "cache",
         _ => false,
     }
 }
@@ -66,51 +64,56 @@ priv fn system_job(jobs: Vec<CleanJob>, path: str) -> Option<u64> {
 // it. Every fact is established again right before the removal.
 priv fn system_facts(ctx: CacheContext, mut row: CacheTarget) -> CacheFacts
     needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
-    let facts = CacheFacts {}
+    let facts = CacheFacts { listed: .No }
     let .Some(index) = system_job(ctx.jobs, row.relative) else { return facts }
     let item = ctx.jobs[index]
     row.job = job_id(item)
     row.section = item.section.clone()
     row.admin = true
-    facts.listed = true
+    facts.listed = .Yes
+    facts.unprotected = .No
     let path = row.relative
     let name = app_leaf(path)
     let folder = item.paths[0]
-    if overlaps(path, ctx.state) || overlaps(path, ctx.settings) || (broad(item) && !protected_name(name).is_empty()) ||
-       guarded(path, ctx.prefs.protected)? { return facts }
-    if std.sys.Fs.resolve(folder)? != folder { facts.unprotected = true; facts.included = true; return facts }
-    let dir = std.os.DirFd.open_dir_nofollow(folder)?
-    defer std.os.DirFd.close_quiet(move dir)
-    let above = dir.borrow().fstat()?
-    let base = std.sys.stat_meta(above)
-    let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
-    let st = std.sys.stat_meta(raw)
-    for rule in ctx.prefs.protected {
-        if guarded_identity(rule, st.dev, st.inode) || guarded_identity(rule, base.dev, base.inode) { return facts }
+    if overlaps(path, ctx.state) || overlaps(path, ctx.settings) || guarded(path, ctx.prefs.protected)? { return facts }
+    let real = std.sys.Fs.resolve(folder)? == folder
+    if real {
+        let dir = std.os.DirFd.open_dir_nofollow(folder)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let above = dir.borrow().fstat()?
+        let base = std.sys.stat_meta(above)
+        let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        let st = std.sys.stat_meta(raw)
+        for rule in ctx.prefs.protected {
+            if guarded_identity(rule, st.dev, st.inode) || guarded_identity(rule, base.dev, base.inode) { return facts }
+        }
+        facts.unprotected = .Yes
+        facts.included = known(!excluded_by_user(ctx.prefs.excluded, "job:${row.job}", path, ctx.home, []))
+        row.device = st.dev
+        row.inode = st.inode
+        row.parent = base.inode
+        facts.owned = known(std.sys.stat_uid(above) == ctx.place.owner && std.sys.stat_uid(raw) == ctx.place.owner &&
+            st.kind is .File && st.dev == base.dev && std.sys.stat_nlink(raw) == 1)
+        if !(facts.included is .Yes) || !(facts.owned is .Yes) { return facts }
+        facts.identified = .Yes
+        facts.idle = owner_idle(item.owner)
+        // This user's processes only. sweep_system asks about all of them
+        // with administrator access before anything is removed.
+        facts.closed = both(idle_state(ActivityInfo.path(path)), idle_state(ActivityInfo.file(st.dev, st.inode)))
+        facts.contained = known(personal_name(name, false).is_empty() && !locked_file(raw) && !dataless(raw))
+        facts.complete = if st.len <= 4611686018427387904 { Known.Yes } else { Known.Unknown }
+        row.entries = 1
+        row.logical_bytes = if facts.complete is .Yes { st.len.to_i64() } else { 0 }
+        row.allocated_bytes = exclusive_blocks(dir, name, st, std.sys.stat_blocks(raw) * 512, 1)
+        row.newest_ns = st.modified.ns
+        row.changed_ns = st.changed.ns
+        row.digest = std.hash.fnv1a("$name/${st.inode}/${st.changed.ns}/${st.modified.ns}/${st.len}")
+        facts.aged = known(std.sys.Clock.wall().ns - st.modified.ns >= std.num.max(item.days * DAY, RECENT))
+        return facts
     }
-    facts.unprotected = true
-    if excluded_cache(ctx.prefs.excluded, row.job, path) { return facts }
-    facts.included = true
-    row.device = st.dev
-    row.inode = st.inode
-    row.parent = base.inode
-    facts.owned = std.sys.stat_uid(above) == ctx.place.owner && std.sys.stat_uid(raw) == ctx.place.owner &&
-        st.kind is .File && st.dev == base.dev && std.sys.stat_nlink(raw) == 1
-    if !facts.owned { return facts }
-    let open = ActivityInfo.path(path)
-    let held = ActivityInfo.file(st.dev, st.inode)
-    facts.known = open >= 0 && held >= 0
-    facts.idle = true
-    facts.closed = open == 0 && held == 0
-    facts.contained = !cache_forbidden(name) && !locked_file(raw)
-    facts.complete = !dataless(raw) && st.len <= 4611686018427387904
-    row.entries = 1
-    row.logical_bytes = if facts.complete { st.len.to_i64() } else { 0 }
-    row.allocated_bytes = exclusive_blocks(dir, name, st, std.sys.stat_blocks(raw) * 512, 1)
-    row.newest_ns = st.modified.ns
-    row.changed_ns = st.changed.ns
-    row.digest = std.hash.fnv1a("$name/${st.inode}/${st.changed.ns}/${st.modified.ns}/${st.len}")
-    facts.aged = std.sys.Clock.wall().ns - st.modified.ns >= std.num.max(item.days * DAY, RECENT)
+    facts.unprotected = .Yes
+    facts.included = .Yes
+    facts.owned = .No
     facts
 }
 
@@ -118,10 +121,12 @@ priv fn review_system(ctx: CacheContext, path: str) -> CacheTarget
     needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let row = CacheTarget { relative: path.clone() }
     let facts = system_facts(ctx, mut row) catch {
-        std.os.Errno { code } => { row.reason = if code == 1 || code == 13 { DENIED } else { CHANGED }; return row },
-        e => { row.reason = if e.kind is .Denied { DENIED } else { CHANGED }; return row },
+        std.os.Errno { code } => { row.reason = if code == 1 || code == 13 { DENIED } else { CHANGED }; row.unknown = true; return row },
+        e => { row.reason = if e.kind is .Denied { DENIED } else { CHANGED }; row.unknown = true; return row },
     }
-    row.reason = cache_refusal(facts)
+    let refusal = cache_refusal(facts)
+    row.reason = refusal.reason.clone()
+    row.unknown = refusal.unknown
     row.eligible = row.reason.is_empty()
     row
 }
@@ -141,7 +146,7 @@ priv fn scan_system(ctx: CacheContext, control: SweepControl, index: u64, feed: 
         defer std.os.DirFd.close_quiet(move dir)
         dir.list_dir()?
     } catch { std.os.Errno { code } => {
-        if code != 2 { report.skipped.push(SkippedCache { relative: folder.clone(), reason: if code == 1 || code == 13 { DENIED } else { UNCHECKED } }) }
+        if code != 2 { report.skipped.push(SkippedCache { relative: folder.clone(), unknown: true, reason: if code == 1 || code == 13 { DENIED } else { UNCHECKED } }) }
         return report
     } }
     names.sort_by { a, b => std.text.cmp(a.name, b.name) }
@@ -150,9 +155,9 @@ priv fn scan_system(ctx: CacheContext, control: SweepControl, index: u64, feed: 
         if control.cancelled.load(.Relaxed) { break }
         if !system_name(item.label, entry.name) { continue }
         let stop = if report.ready.len() >= SYSTEM_LIMIT { FULL } else if std.sys.Clock.now() > deadline { LATE } else { "" }
-        if !stop.is_empty() { report.skipped.push(SkippedCache { relative: folder.clone(), reason: stop }); break }
+        if !stop.is_empty() { report.skipped.push(SkippedCache { relative: folder.clone(), reason: stop, unknown: true }); break }
         let row = review_system(ctx, "$folder/${entry.name}")
-        if row.eligible { report.ready.push(row) } else { report.skipped.push(SkippedCache { relative: row.relative.clone(), reason: row.reason.clone() }) }
+        if row.eligible { report.ready.push(row) } else { report.skipped.push(SkippedCache { relative: row.relative.clone(), reason: row.reason.clone(), unknown: row.unknown }) }
     }
     sort_targets(mut report.ready)
     report
@@ -202,6 +207,22 @@ priv fn sweep_authorized(confirmed: bool, admin: bool, granted: bool) -> bool
     confirmed && (!admin || granted)
 }
 
+// Which reviewed files any process on this Mac holds open. lsof ends with 1
+// when at least one of them is closed, and with nothing at all when every one
+// is. Any other text means that it could not look at everything.
+priv fn held_files(run: ToolRun, paths: Vec<str>) -> Vec<Known> {
+    let sure = run.ran && !run.late && (run.code == 0 || run.code == 1) && (run.code == 1 || !run.text.is_empty())
+    let open: Set<str> = Set.new()
+    for line in run.text.split("\n") {
+        if line.is_empty() { continue }
+        if line.starts_with("n/") { let _ = open.insert(line[1..line.len()].clone()) }
+        else if !line.starts_with("p") && !line.starts_with("f") { sure = false }
+    }
+    let rows: Vec<Known> = []
+    for path in paths { rows.push(if open.contains(path) { Known.No } else if sure { Known.Yes } else { Known.Unknown }) }
+    rows
+}
+
 // All rows belong to one job and so to one folder. The guard lock is held.
 priv fn sweep_system(ctx: CacheContext, prior: Vec<CacheTarget>, authorized: bool, control: SweepControl) -> Vec<SweptTarget>
     needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
@@ -209,18 +230,27 @@ priv fn sweep_system(ctx: CacheContext, prior: Vec<CacheTarget>, authorized: boo
     let last: i64 = 0
     for row in prior { done.push(SweptTarget {}); last = std.num.max(last, row.changed_ns) }
     if control.cancelled.load(.Relaxed) { return done }
-    if !authorized { for one in mut done { one.reason = NO_ADMIN }; return done }
+    if !authorized { for one in mut done { one.end = .Kept; one.reason = NO_ADMIN }; return done }
     // Change times are compared in whole seconds. Wait until a new change
     // cannot share a second with a reviewed one.
     let ready = second_after(last) + 1000000000 - std.sys.Clock.wall().ns
     if ready > 0 { std.sys.Clock.sleep(std.time.millis(std.num.min(2000, ready / 1000000 + 1))) }
+    let paths: Vec<str> = []
+    for row in prior { paths.push(row.relative.clone()) }
+    let look = ToolCall { program: "/usr/sbin/lsof", args: with_paths(["-nP", "-Fn", "--"], paths), admin: true }
+    let held = held_files(run_tool(ctx.place, look), paths)
     let _ = ActivityInfo.refresh()
     let chosen: Vec<CacheTarget> = []
     let at: Vec<u64> = []
     for i in 0..prior.len() {
         let fresh = review_system(ctx, prior[i].relative)
+        if fresh.eligible && !(held[i] is .Yes) {
+            fresh.eligible = false
+            fresh.unknown = held[i] is .Unknown
+            fresh.reason = if fresh.unknown { UNKNOWN_FILES } else { "in use" }
+        }
         if action_allowed(authorized, fresh.eligible, same_cache(prior[i], fresh)) { chosen.push(fresh); at.push(i) }
-        else { done[i].reason = if fresh.eligible { "changed since the scan" } else { fresh.reason.clone() } }
+        else { done[i] = kept_target(fresh) }
     }
     if chosen.is_empty() || control.cancelled.load(.Relaxed) { return done }
     let call = ToolCall { program: "/usr/bin/find", args: system_arguments(ctx.place, std.path.parent(chosen[0].relative) ?? "", chosen), admin: true }
@@ -234,12 +264,10 @@ priv fn sweep_system(ctx: CacheContext, prior: Vec<CacheTarget>, authorized: boo
             .Err(e) => if e.kind is .NotFound { Option.Some(false) } else { Option.None },
         }
         let end = if present is .Some(here) { system_end(run, printed.contains(path), run.text.contains("unlink($path)"), here) } else { SystemEnd.Uncertain }
-        match end {
-            .Removed => {
-                done[at[i]] = SweptTarget { done: true, touched: true, entries: 1, allocated_bytes: chosen[i].allocated_bytes, logical_bytes: chosen[i].logical_bytes }
-            },
-            .Kept => { done[at[i]].reason = if present == .Some(true) { "macOS refused to remove it" } else { "gone before removal" } },
-            .Uncertain => { done[at[i]].certain = false; done[at[i]].reason = "removal could not be confirmed" },
+        done[at[i]] = match end {
+            .Removed => SweptTarget { end: .Removed, entries: 1, allocated_bytes: chosen[i].allocated_bytes, logical_bytes: chosen[i].logical_bytes },
+            .Kept => if present == .Some(true) { SweptTarget { end: .Failed, reason: "macOS refused to remove it" } } else { SweptTarget { end: .Kept, reason: "gone before removal" } },
+            .Uncertain => SweptTarget { end: .Unknown, reason: "removal could not be confirmed" },
         }
     }
     done

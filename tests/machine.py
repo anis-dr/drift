@@ -1,6 +1,7 @@
 """A disposable home and a stand-in Mac. DRIFT_SYSTEM_ROOT sends every system
 program and shared folder to this directory, so no test can reach the host."""
 import fcntl
+import hashlib
 import os
 import pathlib
 import pty
@@ -8,6 +9,7 @@ import re
 import select
 import signal
 import sqlite3
+import stat
 import struct
 import termios
 import time
@@ -24,6 +26,8 @@ class Machine:
             (self.root / folder).mkdir(parents=True, exist_ok=True)
         (self.home / "defaults").mkdir()
         (self.root / "usr/bin/find").symlink_to("/usr/bin/find")
+        # Nothing on this Mac holds a system file open unless a test says so.
+        self.tool("usr/sbin/lsof", "exit 1")
         # Stands in for sudo: asks on the terminal, accepts "ok", and forgets
         # on -k. The accounts and programs it is given stay in the fixture.
         self.tool("usr/bin/sudo", f'''
@@ -59,6 +63,21 @@ exec "$@"''')
         self.age(path, days)
         return path
 
+    def everything(self, skip=("state", "calls.log", "granted", ".config")):
+        """Every name under this home with what identifies it, for a whole
+        before and after comparison."""
+        rows = {}
+        for folder, folders, files in os.walk(self.home):
+            for name in folders + files:
+                path = pathlib.Path(folder, name)
+                relative = str(path.relative_to(self.home))
+                if relative.split("/")[0] in skip:
+                    continue
+                info = path.lstat()
+                body = path.read_bytes() if stat.S_ISREG(info.st_mode) and os.access(path, os.R_OK) else b""
+                rows[relative] = (info.st_ino, stat.S_IFMT(info.st_mode), hashlib.sha256(body).hexdigest())
+        return rows
+
     def age(self, path, days):
         at = time.time() - days * DAY
         os.utime(path, (at, at), follow_symlinks=False)
@@ -89,12 +108,15 @@ exec "$@"''')
         self.tool("bin/ps", 'echo "  1.0 launchd"')
         self.tool("usr/bin/defaults", f'''file="{settings}/$2.$3"
 case "$1" in
- read) cat "$file" 2>/dev/null || exit 1;;
+ read) cat "$file" 2>/dev/null && exit 0
+       echo "The domain/default pair of ($2, $3) does not exist" >&2; exit 1;;
  write) echo 1 > "$file";;
  delete) rm "$file";;
 esac''')
         for name in ("plutil", "sqlite3"):
-            (self.root / "usr/bin" / name).symlink_to(f"/usr/bin/{name}")
+            link = self.root / "usr/bin" / name
+            link.unlink(missing_ok=True)
+            link.symlink_to(f"/usr/bin/{name}")
 
 
 class Session:

@@ -15,22 +15,32 @@ priv fn exclusion_rows(ctx: CacheContext, reports: Vec<JobReport>, saved: Vec<st
     for report in reports {
         if report.ready.is_empty() { continue }
         let item = ctx.jobs[report.index]
-        let _ = shown.insert(job_id(item))
-        rows.push(ExclusionRow { key: job_id(item), label: item.label.clone(), note: compact(total_allocated(report.ready)) })
+        let key = "job:${job_id(item)}"
+        let _ = shown.insert(key.clone())
+        rows.push(ExclusionRow { key, label: item.label.clone(), note: compact(total_allocated(report.ready)) })
         for row in report.ready {
-            let _ = shown.insert(row.relative.clone())
-            rows.push(ExclusionRow { key: row.relative.clone(), label: target_name(row.relative), note: compact(row.allocated_bytes), nested: true })
+            let path = "path:${row.relative}"
+            let _ = shown.insert(path.clone())
+            rows.push(ExclusionRow { key: path, label: rule_name(path), note: compact(row.allocated_bytes), nested: true })
         }
     }
     for item in ctx.jobs {
-        if shown.insert(job_id(item)) { rows.push(ExclusionRow { key: job_id(item), label: item.label.clone(), note: item.section.clone() }) }
+        let key = "job:${job_id(item)}"
+        if shown.insert(key.clone()) { rows.push(ExclusionRow { key, label: item.label.clone(), note: item.section.clone() }) }
     }
-    for (id, label) in task_names() { if shown.insert(id.clone()) { rows.push(ExclusionRow { key: id.clone(), label: label.clone(), note: "Optimize" }) } }
-    for rule in saved { if shown.insert(rule.clone()) { rows.push(ExclusionRow { key: rule.clone(), label: target_name(rule), note: "Saved" }) } }
+    for (id, label) in task_names() {
+        let key = "task:$id"
+        if shown.insert(key.clone()) { rows.push(ExclusionRow { key, label: label.clone(), note: "Optimize" }) }
+    }
+    for rule in saved { if shown.insert(rule.clone()) { rows.push(ExclusionRow { key: rule.clone(), label: rule_name(rule), note: "Saved" }) } }
     rows
 }
 
-priv fn target_name(path: str) -> str { if path.contains("/") && !path.starts_with("/") { "~/${visible(path)}" } else { visible(path) } }
+priv fn rule_name(rule: str) -> str {
+    if !rule.starts_with("path:") { return visible(rule[(rule.find(":") ?? 0) + 1..rule.len()]) }
+    let path = rule[5..rule.len()]
+    if path.starts_with("/") { visible(path) } else { "~/${visible(path)}" }
+}
 
 // Only what was toggled here changes. A rule that another run saved while
 // this list was open stays.
@@ -39,7 +49,7 @@ priv fn save_exclusions(before: Vec<str>, marked: Vec<str>) -> Vec<str> needs { 
         let prefs = preferences()?
         prefs.excluded.retain { rule => marked.contains(rule) || !before.contains(rule) }
         for rule in marked { if !before.contains(rule) && !prefs.excluded.contains(rule) { prefs.excluded.push(rule.clone()) } }
-        for rule in prefs.excluded { if !exclusion_rule(rule) { fail std.sys.io(.Invalid, rule) } }
+        for rule in prefs.excluded { if exclusion_rule(rule).is_none() { fail std.sys.io(.Invalid, rule) } }
         let body = std.json.encode(prefs)
         if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
         std.sys.Fs.write_durable("${settings_dir()?}/rules.json", body, .Stable)?

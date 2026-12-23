@@ -273,15 +273,19 @@ review-only.
 ## Clean caches and logs
 
 Press **Enter** on **Clean** or run `drift clean`. Output stays in the
-terminal's scrollback. Drift checks about 95 named jobs in fixed locations
+terminal's scrollback. Drift checks 92 named jobs in fixed locations
 under your home folder and never walks the rest of it. Jobs cover app caches
 and logs, browsers, cloud and office apps, developer tools, package
 managers, utilities and virtual machines.
 Personal files, projects, installers and duplicates are never part of Clean.
 Use `drift review` for those.
 
-Clean also leaves app data that may be personal: cookies, website storage,
-app group containers, offline music and temporary Office files. It does not
+Drift removes a cache only when it recognizes the app and the exact folder.
+There is no rule for unknown apps, all logs or all temporary folders, so it
+finds less than tools that guess. Clean leaves cookies, website storage,
+profiles, documents, app group containers, offline music and temporary Office
+files, also when they sit inside a cache folder that it knows. A sandboxed
+app counts as recognized only when macOS metadata names it. Clean does not
 guess which apps were removed. `drift apps` lists possible leftovers.
 
 ```bash
@@ -302,7 +306,10 @@ drift clean --exclusions
   A folder that stopped halfway is reported as partly removed.
 - Drift reads your rules again and checks each location under lock just
   before removing it. A location that changed, opened or gained a file since
-  the review is kept. So is one whose owning app cannot be ruled out.
+  the review is kept. So is one whose owning app is running. Tools that run
+  through Node, Python or a shell are recognized by the script they run.
+- When macOS does not answer a check, the item stays and is listed as not
+  checked. Drift never reads a missing answer as idle, healthy or empty.
 - "Already clean" means every check finished. Otherwise Drift says that the
   check is incomplete and lists what it could not read.
 - The summary counts removed items and their allocated size. The measured
@@ -310,15 +317,19 @@ drift clean --exclusions
   shared blocks also move it.
 
 Exclusions are saved under `~/.config/drift` and apply at once and to every
-later run, including system files and Optimize. Built-in protections always
-apply to jobs that match any name in a shared folder. They cover AI models,
-password managers, VPN and security software, input methods, containers,
-backups, offline media, JetBrains caches and Apple data that has no named job.
+later run of Clean, Review, Purge, Uninstall, Optimize and exact paths. Rules
+are saved as `job:ID`, `task:ID` or `path:LOCATION`, so a job and a folder
+with the same name stay apart. A job covers all of its locations, a location
+covers everything in it, and capitals make no difference. Rules from earlier
+versions keep their meaning, even for jobs that no longer exist.
+Built-in protections always apply. They cover AI models, password managers,
+VPN and security software, input methods, containers, backups, offline media,
+JetBrains caches and Apple data that has no named job.
 
-Three groups of system files need administrator access: old system crash
-reports, rotated system logs and old files in `/Library/Caches`. They are
-part of the same list, exclusions, confirmation and final check as your own
-files. After you confirm, macOS `sudo` asks for the password in the terminal.
+Two groups of system files need administrator access: system crash reports
+and rotated system logs that are at least a week old. They are part of the
+same list, exclusions, confirmation and final check as your own files. After
+you confirm, macOS `sudo` asks for the password in the terminal.
 Drift never reads or stores it, and only the listed files use the access.
 Each file must still have its reviewed name, identity and change time, and
 counts as removed only when the removal finished and the file is gone.
@@ -326,14 +337,18 @@ Decline to clean your own files only. A dry run and JSON output never ask.
 One run reviews up to 500 files in each system folder.
 
 `drift clean --json` reports `entries` with `path`, `relative`, `group`,
-`job`, `kind`, sizes, `eligible` and `reason`, plus `complete` and `skipped`.
+`job`, `kind`, sizes, `eligible`, `reason` and `unknown`, plus `complete` and
+`skipped`. `unknown: true` means that the reason is a check without an answer.
 `kind` is `cache` or `system`. System entries carry an absolute path and can
 only be removed from the interactive list. Preview a cache entry with
 `drift clean RELATIVE --kind cache --json`.
-Exit 0 means finished or cancelled at the prompt. Exit 2 means something was
-kept, partly removed or could not be checked, or that you declined
-administrator access. Exit 1 means an expired review or a failed or uncertain
-removal, and 130 means interrupted.
+
+| Exit | `drift clean` | Exact paths, Review, Purge and Uninstall |
+| --- | --- | --- |
+| 0 | Finished, or cancelled at the prompt | Everything approved is gone, or a preview finished |
+| 2 | Something was kept, partly removed or could not be checked, or you declined administrator access | Only some of it is gone, or a preview could not check everything |
+| 1 | The review expired, or a removal failed or could not be confirmed | Nothing was removed, or a removal failed or could not be confirmed |
+| 130 | Interrupted | Interrupted |
 
 Clean does not empty Trash or clear recent items, Mail downloads,
 incomplete downloads, browser service workers, the Go module cache or
@@ -353,15 +368,18 @@ checked again before it runs and gets a record in `drift receipts`.
 
 | Result | Tasks |
 | --- | --- |
-| Can apply | Quick Look cache, old saved app states, DNS cache, database compaction for closed Apple apps, network `.DS_Store` setting, invalid legacy system overrides, home folder permissions, Spotlight |
-| Reports only | Network connection, periodic maintenance, download history, damaged preferences, Finder shared lists, disk health, launch agents, notification and usage database size |
+| Can apply | Quick Look cache, DNS cache, network `.DS_Store` setting, invalid legacy system overrides, home folder permissions, Spotlight |
+| Reports only | Saved window states, unused space in Mail, Safari and Messages databases, network connection, periodic maintenance, download history, damaged preferences, Finder shared lists, disk health, launch agents, notification and usage database size |
 | Always skipped | Login items. Reading them needs Automation permission. Drift points to System Settings |
 
-Tasks report **Unchanged** when there is nothing to do and **Unavailable**
-when this Mac lacks a tool or the data cannot be read. **Applied** means that
+Tasks report **Unchanged** when there is nothing to do, **Unavailable** when
+this Mac lacks a tool and **Unknown** when something could not be read or
+checked. A check without a full answer never counts as healthy, and Optimize
+then exits 2. **Applied** means that
 Drift checked the result afterwards. macOS gives no result to check for the
-Quick Look, DNS and Spotlight requests, so those say **Requested**. Drift never flushes network routes or deletes
-your download history.
+Quick Look, DNS and Spotlight requests, so those say **Requested**. Drift
+never compacts databases, flushes network routes, runs periodic scripts or
+deletes your download history.
 
 Protected paths, saved exclusions and the five-minute expiry apply to every
 file a task may change. Exclude a whole task from the list in
@@ -443,7 +461,7 @@ drift clean Downloads/copy.pdf --kind duplicate --keep Downloads/original.pdf --
 A project preview runs its own complete inventory. Other kinds inspect the
 named item and required evidence directly. A successful preview can still
 say `eligible: false`. Read `target`, `category`, `keeper`, `members`, `reason`,
-`consequence` and `eligible` before deciding. A missing `confirmation` blocks
+`consequence`, `eligible` and `unknown` before deciding. A missing `confirmation` blocks
 execution. Eligibility means Drift can perform the action under its policy.
 Only you can decide whether you still need the data.
 
@@ -487,7 +505,7 @@ fi
 | Kind | Supported scope and cost |
 | --- | --- |
 | `installer` | Downloads or Desktop. A local ZIP with checked installer entries, a flat XAR package with distribution or package and payload metadata, or a single-segment UDIF v4 DMG with a block map. DMG requires a successful empty attachment list from `hdiutil info`. Even an unrelated attachment blocks it. No mounting or execution. A valid container may hold other files. Inspect them first. ISO, XIP, MPKG, package directories and ambiguous formats stay review-only. |
-| `junk` | Individual VLC `.cache` files directly under `~/Library/Caches/org.videolan.vlc`, `tmp/*.tmp` there after seven days, and `~/Library/Logs/VLC/*.log` after 30 days. Also Chrome Default network cache entries named `f_*` under `Cache/Cache_Data`. Quit the app first. Offline data and diagnostics may be lost. |
+| `junk` | Individual VLC `.cache` files directly under `~/Library/Caches/org.videolan.vlc` and `~/Library/Logs/VLC/*.log` after 30 days. Also Chrome Default network cache entries named `f_*` under `Cache/Cache_Data`. The rules of the matching Clean job, its exclusions and protections apply. Quit the app first. Offline data and diagnostics may be lost. |
 | `cache` | One location listed by `drift clean --json`. The same job rules, protections, exclusions and live checks apply. |
 | `project` (default) | Exact eligible artifact from the current inventory. Rebuilds can require a network. See below. |
 | `personal` | One recognized document, photo, audio or video file in Downloads, or at least 100 MiB in Documents, Desktop, Movies or Pictures. Check the backup yourself. |

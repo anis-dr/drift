@@ -1,0 +1,63 @@
+namespace drift
+
+// Jobs of earlier releases, with the places they listed. Named jobs list some
+// of these places now, so a rule saved for one of them keeps covering them.
+priv fn retired_jobs() -> Vec<(str, Vec<str>)> {
+    [
+        ("user-app-cache", ["Library/Caches/*"]),
+        ("user-app-logs", ["Library/Logs/*"]),
+        ("saved-app-states", ["Library/Saved Application State/*.savedState"]),
+        ("sandboxed-app-cache", ["Library/Containers/*/Data/Library/Caches/*"]),
+        ("sandboxed-app-logs", ["Library/Containers/*/Data/Library/Logs/*"]),
+        ("sandboxed-app-temporary-files", ["Library/Containers/*/Data/tmp/*"]),
+        ("app-support-cache", ["Library/Application Support/*/Cache/*", "Library/Application Support/*/Code Cache/*",
+            "Library/Application Support/*/GPUCache/*", "Library/Application Support/*/DawnCache/*",
+            "Library/Application Support/*/DawnGraphiteCache/*", "Library/Application Support/*/DawnWebGPUCache/*",
+            "Library/Application Support/*/GrShaderCache/*", "Library/Application Support/*/ShaderCache/*"]),
+        ("messages-preview-cache", ["Library/Messages/Caches/Previews/*/*"]),
+        ("shared-temporary-files", ["/Library/Caches"]),
+    ]
+}
+
+priv fn retired_job(id: str) -> bool {
+    for (name, _) in retired_jobs() { if name == id { return true } }
+    false
+}
+
+// macOS treats names that differ only in case as the same file.
+priv fn same_place(path: str, place: str) -> bool { overlaps(std.text.ascii_lower_str(path), std.text.ascii_lower_str(place)) }
+
+priv fn listed_place(pattern: str, path: str, home: str) -> bool {
+    if pattern.starts_with("/") { return same_place(path, pattern) }
+    if same_place(path, home) && path.len() <= home.len() { return true }
+    if !same_place(path, home) { return false }
+    let inside = std.text.ascii_lower_str(path[home.len() + 1..path.len()].clone())
+    !(fits(std.text.ascii_lower_str(pattern), inside.split("/")) is .Outside)
+}
+
+// The only decision about saved exclusions, for Clean, Review, exact paths,
+// Uninstall and Optimize. path is absolute. id is the job or task that asks,
+// written as job:ID or task:ID, and empty when a command has none. jobs are
+// the ones whose places may cover the path. A location covers what is in it
+// and around it, and so does every place of a job.
+priv fn excluded_by_user(saved: Vec<str>, id: str, path: str, home: str, jobs: Vec<CleanJob>) -> bool {
+    for rule in saved {
+        if !id.is_empty() && rule == id { return true }
+        if path.is_empty() { continue }
+        if rule.starts_with("path:") {
+            let place = rule[5..rule.len()].clone()
+            if same_place(path, if place.starts_with("/") { place } else { "$home/$place" }) { return true }
+        }
+        if !rule.starts_with("job:") { continue }
+        let name = rule[4..rule.len()].clone()
+        for (old, patterns) in retired_jobs() {
+            if old != name { continue }
+            for pattern in patterns { if listed_place(pattern, path, home) { return true } }
+        }
+        for item in jobs {
+            if job_id(item) != name { continue }
+            for pattern in item.paths { if listed_place(pattern, path, home) { return true } }
+        }
+    }
+    false
+}

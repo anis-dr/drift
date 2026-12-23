@@ -12,6 +12,8 @@ priv struct Preview {
     logical_bytes: i64 = 0
     allocated_bytes: Option<i64> = .None
     eligible: bool = false
+    // Blocked because a check could not establish something.
+    unknown: bool = false
     reason: str
     consequence: str = ""
     stamp: u64 = 0
@@ -53,7 +55,7 @@ priv fn git_and_idle(parent: str, name: str) -> str needs { CatalogInfo, std.sys
                             "--others", "--exclude-standard", "--", name.clone()], env, parent)?
     if files.status != .Code(0) || !files.stdout.is_empty() { return "Tracked or non-ignored files detected" }
     let open = tool_output("/usr/sbin/lsof", ["-nP", "-Fp", "+D", std.path.join(parent, name)], env, "/")?
-    if open.status != .Code(1) || !open.stdout.is_empty() { return "Open files or uncertain process activity" }
+    if open.status != .Code(1) || !open.stdout.is_empty() || !open.stderr.is_empty() { return "Open files or uncertain process activity" }
     ""
 }
 

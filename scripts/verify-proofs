@@ -52,7 +52,13 @@ REQUIRED = {
     "drift.exhaustive sweep records agree when locations finish in any order",
     "drift.exhaustive system removals need a finished run that names the missing file",
     "drift.exhaustive commits on real files obey consent access expiry rules and identity",
+    "drift.exhaustive catalog changes never open a personal place",
+    "drift.exhaustive exit statuses never report a short or uncertain removal as done",
+    "drift.exhaustive saved exclusions reach every place of a job for every command",
 }
+# Seconds for one proof. The largest works on thousands of real files, and a
+# busy Mac is no reason to fail. Reaching the limit still fails.
+LIMIT = "180"
 
 
 def check_report(report):
@@ -88,7 +94,7 @@ def main():
     if version[:2] != ["blood", "0.0.19"]:
         sys.exit("Proofs require Blood 0.0.19")
     subprocess.run(["blood", "pkg", "fetch"], check=True)
-    result = subprocess.run(["blood", "test", "--engine", "native", "--json", "proofs/"],
+    result = subprocess.run(["blood", "test", "--engine", "native", "--timeout", LIMIT, "--json", "proofs/"],
                             text=True, stdout=subprocess.PIPE)
     if result.returncode:
         print(result.stdout, file=sys.stderr)

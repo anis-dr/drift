@@ -22,6 +22,8 @@ priv fn personal_location(path: str, large: bool) -> bool {
         lower.contains("/movies/") || lower.contains("/pictures/") || lower.contains("/desktop/")))
 }
 
+priv const UNSUPPORTED_JUNK: str = "Requires a supported VLC or Chrome file, sufficient age and an inactive app."
+
 // The same path and suffix checks prioritize the short discovery pass.
 // Actual eligibility still requires age, activity and the full live review.
 priv fn junk_cost(folder: str, lower: str, home: str, age: i64) -> (str, str) {
@@ -34,10 +36,7 @@ priv fn junk_cost(folder: str, lower: str, home: str, age: i64) -> (str, str) {
     if folder == "$home/Library/Logs/VLC" && ext == "log" && age >= 30 * DAY {
         cost = "VLC log over 30 days old. Diagnostic history will be lost."
     }
-    if folder == "$home/Library/Caches/org.videolan.vlc/tmp" && ext == "tmp" && age >= 7 * DAY {
-        cost = "VLC temporary file over 7 days old. Offline content may need downloading again."
-    }
-    if folder == "$home/Library/Caches/Google/Chrome/Default/Cache/Cache_Data" && lower.starts_with("f_") && ext.is_empty() {
+    if folder == "$home/Library/Caches/Google/Chrome/Default/Cache/Cache_Data" && lower.starts_with("f_") && engine_entry(lower) {
         app = "Google Chrome"
         cost = "Chrome network cache. Offline pages may need downloading again."
     }
@@ -88,8 +87,20 @@ priv fn file_reason(path: str, entry: Member, kind: str, home: str) -> str
     cost
 }
 
+// One file of a location that Clean lists. The older exact-path kind takes
+// the same facts from the same check, so it can never allow what Clean
+// refuses.
+priv fn shared_review(ctx: CacheContext, path: str) -> CacheTarget
+    needs { ActivityInfo, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    let home = ctx.home
+    if !path.starts_with("$home/") { return CacheTarget { relative: path.clone(), reason: "not a supported cache location" } }
+    let _ = ActivityInfo.refresh()
+    let members: Vec<CacheMember> = []
+    review_cache(ctx, SweepControl {}, path[home.len() + 1..path.len()].clone(), std.sys.Clock.now() + JOB_LIMIT, mut members, false, true)
+}
+
 priv fn review_selection(root: str, state: str, detectors: Vec<Detector>, item: Finding, kind: str, keeper: str, selected: Vec<str>) -> Preview
-    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
     let plan = Preview { target: std.path.join(root, item.path), category: kind.clone(), keeper: keeper.clone(),
                          reason: "Review only · cannot establish a safe local action" }
     let prior = CatalogInfo.policy(1)
@@ -97,18 +108,23 @@ priv fn review_selection(root: str, state: str, detectors: Vec<Detector>, item: 
     defer { let _ = CatalogInfo.policy(prior) }
     try {
         qualify(root, state, detectors, item, selected, mut plan)?
-    } catch { std.os.Errno { .. } | std.sys.IoError { .. } => { plan.eligible = false; plan.reason = "Could not verify ownership, activity or contents" } }
+    } catch { std.os.Errno { .. } | std.sys.IoError { .. } => { plan.eligible = false; plan.unknown = true; plan.reason = "Could not verify ownership, activity or contents" } }
     plan
 }
 
 priv fn qualify(root: str, state: str, detectors: Vec<Detector>, item: Finding, selected: Vec<str>, mut plan: Preview)
-    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
     let path = plan.target.clone()
     let kind = plan.category.clone()
     if !safe_relative(item.path) || !within(path, root) || visible(path) != path || forbidden_name(path) ||
        (kind == "duplicate") != !plan.keeper.is_empty() { return }
     let prefs = preferences()?
     if guarded(path, prefs.protected)? { plan.reason = "Protected by your Drift rules"; return }
+    let owner_home = std.sys.Fs.resolve(std.sys.home_dir() ?? "/")?
+    let actual = std.sys.pal_watch_darwin_canonical(path) ?? path.clone()
+    for name in [path.clone(), actual] {
+        if excluded_by_user(prefs.excluded, "", name, owner_home, all_jobs(SystemScope { available: true })) { plan.reason = "Excluded by you"; return }
+    }
     if contains_state(path, state)? || overlaps(path, state) || overlaps(path, settings_dir()?) { return }
     let volume = std.sys.Fs.stat(root)?.dev
     let meta = std.sys.Fs.lstat(path)?
@@ -155,6 +171,13 @@ priv fn qualify(root: str, state: str, detectors: Vec<Detector>, item: Finding, 
             let report = inspect_apps(["$root/Applications"], state, [])?
             let .Some(index) = removal_owner(report, root, path) else { return }
             let app = report.apps[index]
+            let _ = ActivityInfo.refresh()
+            let idle = owner_idle("${app.name}|${app.bundle_id}")
+            if !(idle is .Yes) {
+                plan.unknown = idle is .Unknown
+                plan.reason = if plan.unknown { "Could not check whether its app is running" } else { "Its app is running" }
+                return
+            }
             let .Some(owner) = local_member(app.path) else { return }
             let snapshot = RemovalScope { target: app.path.clone(), volume, protected: prefs.protected.clone(), detectors: detectors.clone() }
             if !collect_members(mut snapshot, app.path, "Applications/${app.name}.app", owner.parent, 0)? { return }
@@ -162,10 +185,17 @@ priv fn qualify(root: str, state: str, detectors: Vec<Detector>, item: Finding, 
         }
         plan.reason = if kind == "app" { "Self-contained application. Reinstall to use it again." } else { "Exclusive app cache. Offline data may need downloading again." }
     } else {
-        let .Some(home) = std.sys.home_dir() else { return }
-        let reason = file_reason(path, entry, kind, std.sys.Fs.resolve(home)?)?
+        if kind == "junk" {
+            let shared = shared_review(cache_context(owner_home, root, state, false)?, path)
+            if !shared.eligible {
+                plan.reason = if shared.reason == "not a supported cache location" { UNSUPPORTED_JUNK } else { "Kept by Clean: ${shared.reason}" }
+                plan.unknown = shared.unknown
+                return
+            }
+        }
+        let reason = file_reason(path, entry, kind, owner_home)?
         if reason.is_empty() {
-            if kind == "junk" { plan.reason = "Requires a supported VLC or Chrome file, sufficient age and an inactive app." }
+            if kind == "junk" { plan.reason = UNSUPPORTED_JUNK }
             if kind == "personal" { plan.reason = "Only recognized media and documents in supported personal folders qualify." }
             if kind == "installer" { plan.reason = "Review only · need a verified Downloads or Desktop installer and no attached disk images for DMG." }
             return

@@ -82,7 +82,7 @@ priv fn leave_selection(title: str, count: u64) -> bool
 }
 
 priv fn review_selection_list(mut basket: Vec<ReviewedItem>, state: str) -> Option<u8>
-    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
+    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
     loop {
         if basket.is_empty() { read_panel("Nothing selected", ["Choose an item first."])?; return .None }
         let options: Vec<Choice> = [option("Back", "Keep choosing"), option("Final review", "Separate confirmation per action and volume"),
@@ -119,22 +119,23 @@ priv fn review_selection_list(mut basket: Vec<ReviewedItem>, state: str) -> Opti
                     if action_group(m.plan) == group && (m.plan.category == "app") == app { batch.items.push(m.clone()) }
                 }
             }
-            let expected = batch.items.len()
             let result = review_batch(move batch) catch { e => {
                 read_panel("Stopped · check Receipts", [visible(e.path), "Interrupted actions are never resumed."])?
                 return .Some(2)
             } }
             if !result.accepted {
-                read_panel("Cancelled", ["This group and any remaining groups were skipped."])?
+                let why = if result.reason.is_empty() { "This group and any remaining groups were skipped." } else { "${result.reason} Remaining groups were skipped." }
+                read_panel(if result.reason.is_empty() { "Cancelled" } else { "Not started" }, [why])?
                 return if attempted { .Some(2) } else { .None }
             }
             attempted = true
-            if result.done != expected { status = 2 }
+            let code = outcome_code(record_states(result.outcomes))
+            if status != 1 && code != 0 { status = code }
             read_panel(group, activity_lines(result.outcomes))?
             for row in result.outcomes {
                 if row.state == "unknown" {
                     read_panel("Stopped", ["Check Receipts. Remaining groups were not attempted."])?
-                    return .Some(2)
+                    return .Some(1)
                 }
             }
         }

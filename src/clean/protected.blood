@@ -1,14 +1,12 @@
 namespace drift
 
-// Names that no broad job may touch, compared without case. These caches are
-// downloads that are expensive or impossible to repeat, credentials, live
-// network configuration, or files that security software watches.
+// Apps and stores that no job may ever point into, compared without case.
+// Every job names its exact folder, so this is a second lock on the list.
 priv fn protected_names() -> Vec<(str, Vec<str>)> {
     [
         ("Test browsers", ["ms-playwright*", "camoufox*", "cypress*", "puppeteer*"]),
         ("AI models", ["*ollama*", "llama.cpp", "huggingface*", "*lmstudio*", "lm studio", "torch", "buzz"]),
         ("Environments", ["uv", "renv", "org.r-project.r", "virtualenvs*", "dlx*", "tealdeer", "kitty", "deno", "coursier"]),
-        ("JetBrains", ["jetbrains*", "com.jetbrains.*"]),
         ("Password managers", ["*1password*", "*agilebits*", "*lastpass*", "*dashlane*", "*bitwarden*", "*keepass*", "*authy*", "*yubico*", "*enpass*"]),
         ("VPN and proxies", ["*clash*", "*surge*", "*mihomo*", "*openvpn*", "*shadowsocks*", "*v2ray*", "*v2box*", "*nekoray*",
             "*sing-box*", "*hiddify*", "*quantumult*", "*tailscale*", "*zerotier*", "*wireguard*", "*amnezia*", "*nordvpn*",
@@ -17,11 +15,7 @@ priv fn protected_names() -> Vec<(str, Vec<str>)> {
             "com.paloaltonetworks.*", "com.cisco.*", "com.alibaba.security.*", "com.microsoft.wdav*", "com.malwarebytes.*", "com.objective-see.*"]),
         ("Input methods", ["*inputmethod*", "im.rime.*", "*.ime"]),
         ("Containers and machines", ["*docker*", "*orbstack*", "com.apple.containermanagerd"]),
-        ("Offline media", ["*spotify*", "*tidal*", "*deezer*", "*audible*"]),
-        ("Backups", ["*mobilesync*", "*timemachine*", "*backup*"]),
         ("Drift", ["drift*"]),
-        // Named jobs list the Apple caches that are known to be rebuilt.
-        ("macOS", ["com.apple.*", "cloudkit*", "familycircle", "askpermission*", "passkit", "group.com.apple.*", "metadata", "identitycaches"]),
     ]
 }
 
@@ -33,24 +27,132 @@ priv fn protected_name(name: str) -> str {
     ""
 }
 
-// Every job that can match any application needs the list. The others state
-// their exact application.
-priv fn protected_cache(item: CleanJob, relative: str) -> str {
-    if !broad(item) { return "" }
-    for part in relative.split("/") {
-        if part == "Library" || part == "Caches" { continue }
-        let reason = protected_name(part)
+// The location itself. Its contents are checked entry by entry as well.
+priv fn protected_cache(relative: str) -> str {
+    let parts = relative.split("/")
+    for i in 0..parts.len() {
+        let reason = protected_name(parts[i])
         if !reason.is_empty() { return reason }
+        let private = personal_name(parts[i], i + 1 < parts.len())
+        if !private.is_empty() { return private }
     }
     ""
 }
 
-// Checked against every descendant. A folder with one of these is refused as
-// a whole instead of being removed around it.
-priv fn cache_forbidden(name: str) -> bool {
+// What a person made or cannot get back, wherever it turns up. An app can
+// park any of it in a folder that is only called a cache, so the name of the
+// folder never answers this. Text and Markdown are too common in caches.
+priv fn personal_kinds() -> Vec<str> {
+    ["Documents", "Offline media", "Sign-ins and keys", "Website storage", "Browser profiles", "Drafts and backups", "Apps and disks", "Repositories", "Unusual names"]
+}
+
+priv fn work_document(ext: str) -> bool {
+    if catalog_kind(ext) == "document" { return ext != "txt" && ext != "md" }
+    match ext {
+        "docm" | "dotx" | "dotm" | "xlsm" | "xlsb" | "xltx" | "pptm" | "ppsx" | "potx" | "wbk" | "asd" | "rtfd" | "ods" | "odp" | "odg" | "one" |
+        "psd" | "psb" | "sketch" | "fig" | "indd" | "idml" | "afdesign" | "afphoto" | "afpub" | "blend" | "dwg" |
+        "logicx" | "band" | "als" | "prproj" | "aep" | "fcpbundle" | "imovielibrary" | "eml" | "emlx" | "msg" | "vcf" | "ics" => true,
+        _ => false,
+    }
+}
+
+priv fn secret_name(lower: str, ext: str) -> bool {
+    match ext {
+        "pem" | "p12" | "pfx" | "key" | "ppk" | "kdb" | "kdbx" | "keychain" | "agilekeychain" | "opvault" | "1pux" | "binarycookies" => return true,
+        _ => (),
+    }
+    if lower == ".env" || lower.starts_with(".env.") || lower.ends_with(".keychain-db") { return true }
+    for name in ["cookies", "login data", "web data", "key3.db", "key4.db", "cert9.db", "logins.json", "logins-backup.json", "signons.sqlite",
+        "keychains", ".ssh", ".gnupg", ".netrc", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "credentials.json", ".credentials.json",
+        "credentials.db", "application_default_credentials.json", "access_tokens.db"] { if lower == name { return true } }
+    // Source files called cookies.js are common in package caches.
+    match ext { "js" | "ts" | "mjs" | "cjs" | "map" | "py" | "rb" | "go" | "rs" | "h" | "c" => return false, _ => () }
+    lower.starts_with("cookies-") || lower.starts_with("cookies.") || lower.starts_with("login data") || lower.starts_with("web data-")
+}
+
+priv fn website_store(lower: str) -> bool {
+    for name in ["local storage", "session storage", "indexeddb", "service worker", "cachestorage", "file system", "databases", "websitedata", "websitedatastore",
+        "httpstorages", "localstorage", "sessionstorage", "blob_storage", "webstorage"] { if lower == name { return true } }
+    lower.ends_with(".localstorage") || lower.ends_with(".indexeddb.leveldb")
+}
+
+priv fn profile_file(lower: str) -> bool {
+    for name in ["history", "bookmarks", "bookmarks.bak", "preferences", "secure preferences", "local state", "favicons", "top sites", "visited links", "shortcuts",
+        "network persistent state", "transportsecurity", "sessions", "places.sqlite", "favicons.sqlite", "cookies.sqlite", "formhistory.sqlite",
+        "permissions.sqlite", "sessionstore.jsonlz4", "prefs.js", "history.db", "bookmarks.plist"] { if lower == name || lower == "$name-journal" || lower == "$name-wal" { return true } }
+    false
+}
+
+priv fn saved_work(lower: str, ext: str) -> bool {
+    match ext { "bak" | "backup" | "autosave" | "sav" | "draft" | "swp" => return true, _ => () }
+    for name in ["drafts", "autosave", "autosaved", "autorecovery", "unsaved", "backups", "recordings", "voice memos", "attachments", "transcripts", "localhistory"] {
+        if lower == name { return true }
+    }
+    lower.starts_with("~$$") || lower.starts_with("autorecovery save of") || managed_collection("/$lower/").is_some()
+}
+
+priv fn personal_name(name: str, folder: bool) -> str {
+    if visible(name) != name { return "Unusual names" }
     let lower = std.text.ascii_lower_str(name)
-    visible(name) != name || docker_disk(lower) || lower.starts_with("drift-review-") || lower == ".git" || lower == ".ssh" ||
-        lower == ".gnupg" || lower == "keychains" || lower == ".env" || lower.starts_with(".env.") || lower.ends_with(".keychain-db") ||
-        lower.ends_with(".p12") || lower.ends_with(".pem") || lower.ends_with(".key") || lower.ends_with(".sparseimage") ||
-        lower.ends_with(".app") || lower.ends_with(".xcarchive") || managed_collection("/$lower/").is_some()
+    let ext = std.path.extension(lower) ?? ""
+    if lower == ".git" { return "Repositories" }
+    if work_document(ext) { return "Documents" }
+    let media = catalog_kind(ext)
+    if media == "audio" || media == "video" || media == "raw" || ext == "heic" || lower == "offline" || lower.starts_with("offline-") { return "Offline media" }
+    if secret_name(lower, ext) { return "Sign-ins and keys" }
+    if folder && website_store(lower) { return "Website storage" }
+    if !folder && profile_file(lower) { return "Browser profiles" }
+    if saved_work(lower, ext) || lower.starts_with("drift-review-") { return "Drafts and backups" }
+    if docker_disk(lower) || lower.ends_with(".sparseimage") || lower.ends_with(".app") || lower.ends_with(".xcarchive") { return "Apps and disks" }
+    // The identifier of UTM ends like one of its machines.
+    if lower == "com.utmapp.utm" { return "" }
+    match ext { "vmdk" | "vdi" | "qcow2" | "vhd" | "vhdx" | "utm" | "pvm" | "hdd" | "vmwarevm" => return "Apps and disks", _ => () }
+    ""
+}
+
+// Folders that a browser engine creates for itself.
+priv fn engine_folders() -> Vec<str> {
+    ["Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "GraphiteDawnCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache"]
+}
+
+// Inside a reviewed folder "Cache" is too common a name to mean an engine.
+priv fn engine_folder(name: str) -> bool {
+    if engine_folders().contains(name) { return true }
+    match name { "Cache_Data" | "cache2" | "NetworkCache" | "WebKitCache" | "fsCachedData" => true, _ => false }
+}
+
+priv fn engine_path(relative: str) -> bool {
+    let parts = relative.split("/")
+    for i in 0..parts.len() - 1 { if parts[i] == "Cache" || engine_folder(parts[i]) { return true } }
+    false
+}
+
+priv fn all_of(text: str, accept: fn(u8) -> bool) -> bool {
+    for i in 0..text.len() { if !accept(text.byte(i)) { return false } }
+    !text.is_empty()
+}
+
+priv fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+priv fn hex_digit(c: u8) -> bool { digit(c) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70) }
+
+// The names that Chromium, WebKit and Gecko give to cache entries: fixed
+// words, numbered blocks, hashes and UUIDs. A name that a person or an app
+// chose does not fit, so its folder is refused.
+priv fn engine_entry(name: str) -> bool {
+    match name {
+        "index" | "index-dir" | "the-real-index" | "temp-index" | "index.log" | "index.tmp" | "js" | "wasm" | "webui_js" | "Cache_Data" |
+        "No_Vary_Search" | "journal.baj" | "snapshot.baf" | "salt" | "Blobs" | "Records" | "Resource" | "SubResources" |
+        "entries" | "doomed" | ".DS_Store" => return true,
+        _ => (),
+    }
+    for (lead, digits) in [("data_", true), ("Version ", true), ("trash", true), ("f_", false), ("todelete_", false)] {
+        if name.starts_with(lead) {
+            let rest = name[lead.len()..name.len()].clone().replace("_", "").clone()
+            return if digits { all_of(rest) { c => digit(c) } } else { all_of(rest) { c => hex_digit(c) } }
+        }
+    }
+    let base = name.clone()
+    for tail in ["-blob", "-body", "_0", "_1", "_2", "_s"] { if base.ends_with(tail) { base = base[0..base.len() - tail.len()].clone(); break } }
+    let plain = base.replace("-", "")
+    (plain.len() == 2 || plain.len() >= 8) && all_of(plain) { c => hex_digit(c) }
 }

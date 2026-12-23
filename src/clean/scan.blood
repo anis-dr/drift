@@ -5,6 +5,8 @@ namespace drift
 priv struct SkippedCache {
     relative: str
     reason: str
+    // Not looked at, or not established. Never a decision to leave it.
+    unknown: bool = false
 }
 
 priv struct JobReport {
@@ -26,12 +28,17 @@ priv const JOB_LIMIT: u64 = 20000000000
 
 priv struct Expansion {
     paths: Vec<str> = []
-    denied: Vec<str> = []
+    skipped: Vec<SkippedCache> = []
 }
 
 // List only folders that a pattern names. No recursion happens here.
 priv fn expand(home: str, parts: Vec<str>, at: u64, relative: str, mut out: Expansion) needs { std.os.Libc } {
-    if at == parts.len() { out.paths.push(relative.clone()); return }
+    if at == parts.len() {
+        // A fixed name may not exist. That is an answer, not a failure.
+        let _ = std.os.lstat(std.path.join(home, relative)) catch { std.os.Errno { code } => { absent(code, relative, mut out); return } }
+        out.paths.push(relative.clone())
+        return
+    }
     if !parts[at].contains("*") {
         let next = if relative.is_empty() { parts[at].clone() } else { "$relative/${parts[at]}" }
         expand(home, parts, at + 1, next, mut out)
@@ -41,14 +48,19 @@ priv fn expand(home: str, parts: Vec<str>, at: u64, relative: str, mut out: Expa
         let dir = std.os.DirFd.open_dir_nofollow(std.path.join(home, relative))?
         defer std.os.DirFd.close_quiet(move dir)
         dir.list_dir()?
-    } catch { std.os.Errno { code } => {
-        if code == 1 || code == 13 { out.denied.push(relative.clone()) }
-        return
-    } }
+    } catch { std.os.Errno { code } => { absent(code, relative, mut out); return } }
     names.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for entry in names {
         if glob(parts[at], entry.name) && entry.name != ".DS_Store" { expand(home, parts, at + 1, "$relative/${entry.name}", mut out) }
     }
+}
+
+// Only "no such file" and "not a folder" mean that there is nothing here.
+priv fn absent(code: i32, relative: str, mut out: Expansion) {
+    if code == 2 || code == 20 { return }
+    let link = code == 62
+    out.skipped.push(SkippedCache { relative: relative.clone(), unknown: !link,
+        reason: if link { FOREIGN } else if code == 1 || code == 13 { DENIED } else { UNCHECKED } })
 }
 
 priv fn scan_path(ctx: CacheContext, control: SweepControl, path: str, deadline: u64, feed: std.sync.Mutex<SweepFeed>) -> CacheTarget
@@ -56,7 +68,7 @@ priv fn scan_path(ctx: CacheContext, control: SweepControl, path: str, deadline:
     if control.cancelled.load(.Relaxed) { return CacheTarget { relative: path.clone(), reason: "cancelled" } }
     feed.with { mut f => f.at += 1; f.target = path.clone() }
     let members: Vec<CacheMember> = []
-    review_cache(ctx, control, path, deadline, mut members, false)
+    review_cache(ctx, control, path, deadline, mut members, false, false)
 }
 
 priv fn scan_job(ctx: CacheContext, control: SweepControl, index: u64, feed: std.sync.Mutex<SweepFeed>) -> JobReport
@@ -65,12 +77,12 @@ priv fn scan_job(ctx: CacheContext, control: SweepControl, index: u64, feed: std
     let report = JobReport { index }
     let found = Expansion {}
     for pattern in item.paths { expand(ctx.home, pattern.split("/"), 0, "", mut found) }
-    for path in found.denied { report.skipped.push(SkippedCache { relative: path.clone(), reason: DENIED }) }
+    let told: Set<str> = Set.new()
+    for row in found.skipped { if told.insert(row.relative.clone()) { report.skipped.push(row.clone()) } }
     let paths: Vec<str> = []
     let seen: Set<str> = Set.new()
     for path in found.paths {
-        if seen.insert(path.clone()) && governing_job(ctx.jobs, path) == .Some(index) &&
-           protected_cache(item, path).is_empty() { paths.push(path.clone()) }
+        if seen.insert(path.clone()) && governing_job(ctx.jobs, path) == .Some(index) { paths.push(path.clone()) }
     }
     let total = paths.len()
     feed.with { mut f => f.label = item.label.clone(); f.at = 0; f.total = total; f.target = "" }
@@ -80,7 +92,7 @@ priv fn scan_job(ctx: CacheContext, control: SweepControl, index: u64, feed: std
     }
     for row in move rows {
         if row.eligible { if row.entries > 1 || row.logical_bytes > 0 { report.ready.push(row) } }
-        else { report.skipped.push(SkippedCache { relative: row.relative.clone(), reason: row.reason.clone() }) }
+        else { report.skipped.push(SkippedCache { relative: row.relative.clone(), reason: row.reason.clone(), unknown: row.unknown }) }
     }
     sort_targets(mut report.ready)
     report
@@ -99,7 +111,7 @@ priv fn scan_jobs(ctx: CacheContext, control: SweepControl, feed: std.sync.Mutex
     let _ = ActivityInfo.refresh()
     for i in 0..ctx.jobs.len() {
         if control.cancelled.load(.Relaxed) { break }
-        if ctx.prefs.excluded.contains(job_id(ctx.jobs[i])) { continue }
+        if ctx.prefs.excluded.contains("job:${job_id(ctx.jobs[i])}") { continue }
         let report = if ctx.jobs[i].admin { scan_system(ctx, control, i, feed) } else { scan_job(ctx, control, i, feed) }
         if control.cancelled.load(.Relaxed) { break }
         feed.with { mut f => f.reports.push(report.clone()) }

@@ -1,13 +1,16 @@
 namespace drift
 
 // One private snapshot of this user's running programs and open files.
-// Every query answers 1 in use, 0 idle or -1 unknown.
+// Every query answers 1 in use, 0 idle or -1 unknown. container compares the
+// application that macOS recorded for a sandbox container: 1 the same, 0
+// another one, -1 unknown.
 priv shareable extern service ActivityInfo {
     fn refresh() -> i32 = "drift_activity_refresh"
     fn path(text: [u8]) -> i32 = "drift_activity_path"
     fn file(device: u64, inode: u64) -> i32 = "drift_activity_file"
     fn program(name: [u8]) -> i32 = "drift_activity_program"
     fn own_home(home: [u8]) -> i32 = "drift_activity_own_home"
+    fn container(record: [u8], id: [u8]) -> i32 = "drift_activity_container"
 }
 
 // One reviewed location. The digest covers the identity, times and length of
@@ -19,6 +22,8 @@ priv struct CacheTarget {
     section: str = ""
     eligible: bool = false
     reason: str = ""
+    // The reason is a missing fact, not a decision about a known item.
+    unknown: bool = false
     device: u64 = 0
     inode: u64 = 0
     parent: u64 = 0
@@ -37,37 +42,66 @@ priv struct CacheMember {
     allocated: i64
 }
 
-// What the live checks established about one location. Every field must hold.
+// A fact is unknown until a check has established it. Nothing may treat
+// unknown as either answer.
 @derive(Copy)
-priv struct CacheFacts {
-    listed: bool = false
-    unprotected: bool = false
-    included: bool = false
-    owned: bool = false
-    known: bool = false
-    idle: bool = false
-    closed: bool = false
-    contained: bool = false
-    complete: bool = false
-    aged: bool = false
+priv enum Known { Yes, No, Unknown }
+
+priv fn known(value: bool) -> Known { if value { .Yes } else { .No } }
+
+// 1 in use, 0 idle, anything else unknown.
+priv fn idle_state(value: i32) -> Known { if value == 0 { .Yes } else if value == 1 { .No } else { .Unknown } }
+
+priv fn both(a: Known, b: Known) -> Known {
+    if a is .No || b is .No { return .No }
+    if a is .Yes && b is .Yes { .Yes } else { .Unknown }
 }
 
-// The only decision that makes a cache removable. The scan, the JSON preview
-// and the check immediately before removal all end here.
-priv fn cache_refusal(f: CacheFacts) -> str
-    ensures { reason => !reason.is_empty() || (f.listed && f.unprotected && f.included && f.owned &&
-        f.known && f.idle && f.closed && f.contained && f.complete && f.aged) } {
-    if !f.listed { return "not a supported cache location" }
-    if !f.unprotected { return "protected" }
-    if !f.included { return "excluded by you" }
-    if !f.owned { return "another owner, volume or a link" }
-    if !f.known { return UNKNOWN_APPS }
-    if !f.idle { return "app is running" }
-    if !f.closed { return "in use" }
-    if !f.contained { return "holds files that need a manual review" }
-    if !f.complete { return UNCHECKED }
-    if !f.aged { return "recently used" }
-    ""
+// What the live checks established about one location. Every fact must hold.
+@derive(Copy)
+priv struct CacheFacts {
+    listed: Known = .Unknown
+    unprotected: Known = .Unknown
+    included: Known = .Unknown
+    owned: Known = .Unknown
+    identified: Known = .Unknown
+    idle: Known = .Unknown
+    closed: Known = .Unknown
+    contained: Known = .Unknown
+    complete: Known = .Unknown
+    aged: Known = .Unknown
+}
+
+priv struct Refusal {
+    reason: str = ""
+    unknown: bool = false
+}
+
+priv fn established(f: CacheFacts) -> bool {
+    f.listed is .Yes && f.unprotected is .Yes && f.included is .Yes && f.owned is .Yes && f.identified is .Yes &&
+        f.idle is .Yes && f.closed is .Yes && f.contained is .Yes && f.complete is .Yes && f.aged is .Yes
+}
+
+priv fn missing(fact: Known, no: str, unknown: str) -> Refusal {
+    if fact is .No { Refusal { reason: no.clone() } } else { Refusal { reason: unknown.clone(), unknown: true } }
+}
+
+// The only decision that makes a cache removable. The scan, the JSON preview,
+// every exact path and the check immediately before removal all end here. The
+// first fact that does not hold gives the reason.
+priv fn cache_refusal(f: CacheFacts) -> Refusal
+    ensures { r => (!r.reason.is_empty() || established(f)) && (!r.unknown || !r.reason.is_empty()) } {
+    if !(f.listed is .Yes) { return missing(f.listed, "not a supported cache location", UNCHECKED) }
+    if !(f.unprotected is .Yes) { return missing(f.unprotected, "protected", "could not check protections") }
+    if !(f.included is .Yes) { return missing(f.included, OWN_RULE, "could not check exclusions") }
+    if !(f.owned is .Yes) { return missing(f.owned, FOREIGN, UNCHECKED) }
+    if !(f.identified is .Yes) { return missing(f.identified, "belongs to another app", UNIDENTIFIED) }
+    if !(f.idle is .Yes) { return missing(f.idle, "app is running", UNKNOWN_APPS) }
+    if !(f.closed is .Yes) { return missing(f.closed, "in use", UNKNOWN_FILES) }
+    if !(f.contained is .Yes) { return missing(f.contained, "holds files that need a manual review", UNCHECKED) }
+    if !(f.complete is .Yes) { return missing(f.complete, UNCHECKED, UNCHECKED) }
+    if !(f.aged is .Yes) { return missing(f.aged, "recently used", "could not check its age") }
+    Refusal {}
 }
 
 priv const RECENT: i64 = 300000000000
@@ -75,16 +109,13 @@ priv const DENIED: str = "no permission"
 priv const CHANGED: str = "changed while checking"
 priv const UNCHECKED: str = "could not check everything inside"
 priv const UNKNOWN_APPS: str = "could not check running apps"
+priv const UNKNOWN_FILES: str = "could not check open files"
+priv const UNIDENTIFIED: str = "could not confirm which app it belongs to"
+priv const FOREIGN: str = "another owner, volume or a link"
+priv const OWN_RULE: str = "excluded by you"
 priv const LATE: str = "time limit reached"
 priv const FULL: str = "more files than one run reviews"
 priv const NO_ADMIN: str = "no administrator access"
-
-// These say that something was not looked at. A result that contains one is
-// partial everywhere. The other reasons are decisions about a known item.
-priv fn partial_reason(reason: str) -> bool {
-    reason == LATE || reason == DENIED || reason == UNKNOWN_APPS || reason == CHANGED || reason == UNCHECKED || reason == FULL ||
-        reason == "could not prevent cloud downloads"
-}
 
 // One lifetime for every review. Waiting at a question, a password prompt or
 // a lock never extends it.
@@ -111,6 +142,7 @@ priv struct SweepControl {
     done: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
 }
 
+// contained, closed and complete start as Yes and only ever get worse.
 priv struct Survey {
     device: u64
     uid: u32
@@ -123,8 +155,10 @@ priv struct Survey {
     allocated: i64 = 0
     newest: i64 = 0
     digest: u64 = 0
-    forbidden: bool = false
-    open: bool = false
+    owned: Known = .Yes
+    contained: Known = .Yes
+    closed: Known = .Yes
+    complete: Known = .Yes
     late: bool = false
     members: Vec<CacheMember> = []
 }
@@ -149,33 +183,38 @@ priv fn exclusive_blocks(dir: std.os.DirFd, name: str, st: std.sys.Stat, blocks:
 priv fn locked_file(raw: std.sys.CStat) -> bool { (std.sys.stat_flags(raw) & 0x001e0006u32) != 0 }
 
 // Postorder, through directory descriptors, without following a link. False
-// means the contents could not be established and the location is refused.
-priv fn survey_entry(mut s: Survey, control: SweepControl, dir: std.os.DirFd, name: str, path: str, parent: u64, depth: u64) -> bool
+// means one fact in the survey no longer holds and the location is refused.
+// engine says that a browser engine owns this folder, so every name inside
+// must be one that the engine writes.
+priv fn survey_entry(mut s: Survey, control: SweepControl, dir: std.os.DirFd, name: str, path: str, parent: u64, depth: u64, engine: bool) -> bool
     needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
-    if depth > 128 || s.entries >= 2000000 { return false }
+    if depth > 128 || s.entries >= 2000000 { s.complete = .Unknown; return false }
     if s.entries % 256 == 0 {
-        if control.cancelled.load(.Relaxed) { return false }
-        if std.sys.Clock.now() > s.deadline { s.late = true; return false }
+        if control.cancelled.load(.Relaxed) { s.complete = .Unknown; return false }
+        if std.sys.Clock.now() > s.deadline { s.complete = .Unknown; s.late = true; return false }
     }
-    if cache_forbidden(name) { s.forbidden = true; return false }
     let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
-    if locked_file(raw) { s.forbidden = true; return false }
     let st = std.sys.stat_meta(raw)
     let folder = st.kind is .Dir
+    if !personal_name(name, folder).is_empty() || (engine && !engine_entry(name)) || locked_file(raw) || st.kind is .Other || dataless(raw) {
+        s.contained = .No
+        return false
+    }
     let links = std.sys.stat_nlink(raw)
-    if st.dev != s.device || std.sys.stat_uid(raw) != s.uid || dataless(raw) || st.kind is .Other ||
-       (folder && st.mode & 448 != 448) || st.len > 4611686018427387904 { return false }
-    for rule in s.guards { if guarded_identity(rule, st.dev, st.inode) { s.forbidden = true; return false } }
-    if ActivityInfo.file(st.dev, st.inode) != 0 { s.open = true; return false }
+    if st.dev != s.device || std.sys.stat_uid(raw) != s.uid { s.owned = .No; return false }
+    if (folder && st.mode & 448 != 448) || st.len > 4611686018427387904 { s.complete = .Unknown; return false }
+    for rule in s.guards { if guarded_identity(rule, st.dev, st.inode) { s.contained = .No; return false } }
+    s.closed = idle_state(ActivityInfo.file(st.dev, st.inode))
+    if !(s.closed is .Yes) { return false }
     if folder {
         let child = dir.open_dir_at_nofollow(name)?
         defer std.os.DirFd.close_quiet(move child)
         let now = std.sys.stat_meta(child.borrow().fstat()?)
-        if now.dev != st.dev || now.inode != st.inode { return false }
+        if now.dev != st.dev || now.inode != st.inode { s.complete = .Unknown; return false }
         let names = child.list_dir()?
         names.sort_by { a, b => std.text.cmp(a.name, b.name) }
         for item in names {
-            if !survey_entry(mut s, control, child, item.name, std.path.join(path, item.name), st.inode, depth + 1)? { return false }
+            if !survey_entry(mut s, control, child, item.name, std.path.join(path, item.name), st.inode, depth + 1, engine || engine_folder(name))? { return false }
         }
     }
     let kind: u64 = if folder { 1 } else if st.kind is .Symlink { 2 } else if links > 1 { 3 } else { 0 }
@@ -196,37 +235,47 @@ priv fn survey_entry(mut s: Survey, control: SweepControl, dir: std.os.DirFd, na
     true
 }
 
-priv fn owner_state(owner: str) -> i32 needs { ActivityInfo } {
-    if owner.is_empty() { return 0 }
-    let own = ActivityInfo.program(owner)
-    if own != 0 { return own }
-    // An updater or helper folder shares its application's identifier.
-    let at = owner.len()
-    while at > 0 {
-        at -= 1
-        if owner.byte(at) != 46 { continue }
-        let base = owner[0..at].clone()
-        if base.split(".").len() < 3 { break }
-        let state = ActivityInfo.program(base)
-        if state != 0 { return state }
-    }
-    0
+// A job names every program that writes to its folder, or says that none
+// does. An empty owner was never established and stays unknown.
+priv const NOBODY: str = "none"
+
+priv fn owner_idle(owner: str) -> Known needs { ActivityInfo } {
+    if owner.is_empty() { return .Unknown }
+    if owner == NOBODY { return .Yes }
+    let idle = Known.Yes
+    for name in owner.split("|") { idle = both(idle, idle_state(ActivityInfo.program(name))) }
+    idle
 }
 
-priv fn cache_facts(ctx: CacheContext, control: SweepControl, mut row: CacheTarget, mut s: Survey, mut members: Vec<CacheMember>) -> CacheFacts
+// The folder name of a sandbox container proves nothing. macOS records the
+// application it was made for beside its data.
+priv fn container_identity(home: str, relative: str) -> Known needs { ActivityInfo } {
+    let path = relative.split("/")
+    if path[0] != "Library" || path.len() < 2 || path[1] != "Containers" { return .Yes }
+    if path.len() < 4 { return .No }
+    match ActivityInfo.container("$home/Library/Containers/${path[2]}/.com.apple.containermanagerd.metadata.plist", path[2]) {
+        1 => .Yes, 0 => .No, _ => .Unknown,
+    }
+}
+
+// inside accepts a file below a governed location for the older exact-path
+// kinds. The same facts decide in both cases.
+priv fn cache_facts(ctx: CacheContext, control: SweepControl, mut row: CacheTarget, mut s: Survey, mut members: Vec<CacheMember>, inside: bool) -> CacheFacts
     needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
-    let facts = CacheFacts {}
-    let .Some(index) = governing_job(ctx.jobs, row.relative) else { return facts }
+    let facts = CacheFacts { listed: .No }
+    let .Some(index) = (if inside { covering_job(ctx.jobs, row.relative) } else { governing_job(ctx.jobs, row.relative) }) else { return facts }
     let item = ctx.jobs[index]
     row.job = job_id(item)
     row.section = item.section.clone()
     let path = std.path.join(ctx.home, row.relative)
-    facts.listed = true
+    facts.listed = .Yes
+    facts.unprotected = .No
     if !within(path, ctx.root) || overlaps(path, ctx.state) || overlaps(path, ctx.settings) || cloud_path(row.relative) ||
-       !protected_cache(item, row.relative).is_empty() || guarded(path, ctx.prefs.protected)? { return facts }
-    facts.unprotected = true
-    if excluded_cache(ctx.prefs.excluded, row.job, row.relative) { return facts }
-    facts.included = true
+       !protected_cache(row.relative).is_empty() || guarded(path, ctx.prefs.protected)? { return facts }
+    facts.unprotected = .Yes
+    facts.included = known(!excluded_by_user(ctx.prefs.excluded, "job:${row.job}", path, ctx.home, []))
+    if facts.included is .No { return facts }
+    facts.owned = .No
     let (folder, name) = {
         let .Ok(pair) = try path.rsplit_once("/") else { return facts }
         (pair.before.clone(), pair.after.clone())
@@ -243,49 +292,52 @@ priv fn cache_facts(ctx: CacheContext, control: SweepControl, mut row: CacheTarg
     row.inode = st.inode
     row.parent = above.inode
     if st.dev != std.sys.Fs.stat(ctx.home)?.dev || std.sys.stat_uid(raw) != s.uid || s.uid == 0 || !(st.kind is .File | .Dir) { return facts }
-    facts.owned = true
-    let owner = job_owner(item, row.relative)
-    let running = owner_state(owner)
-    let open = ActivityInfo.path(path)
-    facts.known = running >= 0 && open >= 0
-    facts.idle = running == 0
-    facts.closed = open == 0
-    if !facts.known || !facts.idle || !facts.closed { return facts }
-    let whole = survey_entry(mut s, control, parent, name, name, above.inode, 0)?
-    facts.complete = whole
-    facts.contained = !s.forbidden
-    facts.closed = !s.open
+    facts.owned = .Yes
+    facts.identified = container_identity(ctx.home, row.relative)
+    if !(facts.identified is .Yes) { return facts }
+    facts.idle = owner_idle(item.owner)
+    if !(facts.idle is .Yes) { return facts }
+    facts.closed = idle_state(ActivityInfo.path(path))
+    if !(facts.closed is .Yes) { return facts }
+    let whole = survey_entry(mut s, control, parent, name, name, above.inode, 0, engine_path(row.relative))?
+    facts.owned = s.owned
+    facts.closed = s.closed
+    facts.contained = s.contained
+    facts.complete = if whole { s.complete } else if s.complete is .Yes { Known.Unknown } else { s.complete }
     row.entries = s.entries
     row.logical_bytes = s.logical
     row.allocated_bytes = s.allocated
     row.newest_ns = std.num.max(s.newest, if s.entries > 1 { 0 } else { st.modified.ns })
     row.digest = s.digest
     let age = std.sys.Clock.wall().ns - row.newest_ns
-    facts.aged = age >= std.num.max(item.days * DAY, RECENT)
+    facts.aged = known(age >= std.num.max(item.days * DAY, RECENT))
     members = std.mem.take(mut s.members)
     facts
 }
 
 // Members are returned only for the removal itself. A preview keeps the
 // digest instead of holding every descendant in memory.
-priv fn review_cache(ctx: CacheContext, control: SweepControl, relative: str, deadline: u64, mut members: Vec<CacheMember>, keep: bool) -> CacheTarget
+priv fn review_cache(ctx: CacheContext, control: SweepControl, relative: str, deadline: u64, mut members: Vec<CacheMember>, keep: bool, inside: bool) -> CacheTarget
     needs { ActivityInfo, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let row = CacheTarget { relative: relative.clone() }
     members = []
     let prior = CatalogInfo.policy(1)
-    if prior < 0 { row.reason = "could not prevent cloud downloads"; return row }
+    if prior < 0 { row.reason = "could not prevent cloud downloads"; row.unknown = true; return row }
     defer { let _ = CatalogInfo.policy(prior) }
     let base = std.path.parent(std.path.join(ctx.home, relative)) ?? ""
     let s = Survey { device: 0, uid: std.os.current_euid() ?? 0, guards: ctx.prefs.protected.clone(), keep, deadline, base }
-    let facts = cache_facts(ctx, control, mut row, mut s, mut members) catch {
+    let facts = cache_facts(ctx, control, mut row, mut s, mut members, inside) catch {
         std.os.Errno { code } => {
             row.reason = if code == 1 || code == 13 { DENIED } else { CHANGED }
+            row.unknown = true
             members = []
             return row
         },
-        e => { row.reason = if e.kind is .Denied { DENIED } else { CHANGED }; members = []; return row },
+        e => { row.reason = if e.kind is .Denied { DENIED } else { CHANGED }; row.unknown = true; members = []; return row },
     }
-    row.reason = if s.late { LATE } else { cache_refusal(facts) }
+    let refusal = cache_refusal(facts)
+    row.reason = if s.late { LATE } else { refusal.reason.clone() }
+    row.unknown = refusal.unknown
     row.eligible = row.reason.is_empty()
     if !row.eligible { members = [] }
     row
@@ -294,12 +346,4 @@ priv fn review_cache(ctx: CacheContext, control: SweepControl, relative: str, de
 // Two live reviews of the same location, compared field by field.
 priv fn same_cache(prior: CacheTarget, fresh: CacheTarget) -> bool {
     prior.eligible && fresh.eligible && std.json.encode(prior) == std.json.encode(fresh)
-}
-
-// A saved exclusion is a job, or one location with everything around it.
-priv fn excluded_cache(saved: Vec<str>, id: str, relative: str) -> bool {
-    for rule in saved {
-        if rule == id || overlaps(relative, rule) { return true }
-    }
-    false
 }

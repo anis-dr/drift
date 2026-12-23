@@ -24,12 +24,14 @@ python3 tests/contracts.py
    locked dependencies and runs every proof with the native engine and
    `BLOOD_NO_VERDICT_CACHE=1`. It checks exact names, counts and individual
    completion records. Filtering, cached results, skips, exclusions, refusals,
-   incomplete exploration and extra or missing names fail.
+   incomplete exploration and extra or missing names fail. Each proof has 180
+   seconds, because one works on thousands of real files. Reaching the limit
+   fails. Pass `--timeout 180` to `blood test` on a slow or busy Mac.
 2. Build the release executable and run the [independent scanner](tests/differential.py)
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 89 individually registered critical cases against the exported
+3. Run the 101 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests and [gate regressions](tests/test_verification.py).
@@ -80,7 +82,7 @@ The final answer includes the completeness status and ownership of bytes.
 | 3. Logical lengths and allocation follow documented ownership | `combine_root`, `collect_usage`, listing and mark accounting, `selection_size` | [Selection totals](proofs/clean_mark_tests.blood), [Storage](proofs/allocation_tests.blood), [Analyze](proofs/accounting_tests.blood), [marks](proofs/selection_tests.blood) | [APFS clones](tests/test_clones.py), resource forks, sparse files, hard links and [metric changes](tests/test_allocation.py). Partial extent overlap and recoverable space are unknown. |
 | 4. Gaps remain visible and cannot authorize project cleanup | `scan_folder`, `discover`, `project_inventory`, Storage and Analyze terminal loops | [Depth and skipped paths](proofs/replay_tests.blood), [incomplete selection](proofs/selection_tests.blood), [eligibility](proofs/cleanup_tests.blood) | Seeded permission denials, exit 2, injected cloud and mount evidence, PTY cancellation and a moved directory. A changing tree has no atomic observation guarantee. |
 | 5. Classification and signatures are independent of order | `enter`, `leave`, `emit_item`, `review_evidence` | [Classification](proofs/inventory_tests.blood), [attribution](proofs/attribution_tests.blood), [detectors](proofs/isolation_tests.blood), [app hints](proofs/leftovers_tests.blood) | Reversed package names, real [Git worktrees](tests/test_worktrees.py) and misleading markers. The Python oracle implements a documented subset of detector inputs. A matching fingerprint is only a hint. |
-| 6. Only an approved, unchanged, eligible target can be acted on | `ready_for_review`, `scoped_approval`, `commit_batch`, `commit_sweep`, `sweep_system`, `apply_task`, `journal_item`, native claim or provider call | [Scoped approval](proofs/approval_tests.blood), [locked review](proofs/authority_tests.blood), [interleavings](proofs/interleavings_tests.blood), [journal](proofs/permanent_tests.blood), [cache removal and maintenance](proofs/sweep_tests.blood), [real cleanup commits](proofs/commit_tests.blood) and evidence models below | [CLI](tests/test_on_demand.py), [durability](tests/test_permanent.py), [claim race](tests/test_entry.py), [provider doubles](tests/test_provider.py). The caller obtains human authorization. A phrase alone cannot establish intent. |
+| 6. Only an approved, unchanged, eligible target can be acted on | `ready_for_review`, `scoped_approval`, `commit_batch`, `commit_sweep`, `sweep_system`, `apply_task`, `journal_item`, native claim or provider call | [Scoped approval](proofs/approval_tests.blood), [locked review](proofs/authority_tests.blood), [interleavings](proofs/interleavings_tests.blood), [journal](proofs/permanent_tests.blood), [cache removal and maintenance](proofs/sweep_tests.blood), [real cleanup commits](proofs/commit_tests.blood), [saved exclusions and exit statuses](proofs/outcome_tests.blood) and evidence models below | [CLI](tests/test_on_demand.py), [durability](tests/test_permanent.py), [claim race](tests/test_entry.py), [provider doubles](tests/test_provider.py). The caller obtains human authorization. A phrase alone cannot establish intent. |
 | 7. Text, JSON and TUI use the same policy | `cache_refusal`, `check_candidate`, `mark_candidate`, `clean`, `purge`, `review_selection`, terminal review and locked recheck | [Clean marks](proofs/clean_mark_tests.blood), [Consent](proofs/cleanup_tests.blood), [groups](proofs/group_consent_tests.blood), [quiet selection](proofs/review_tests.blood), [protection](proofs/protection_tests.blood) | Compare project reason and eligibility in text, JSON, purge and PTY, then exercise stale scope and refusals. Terminal rendering and every possible combination of UI events remain outside the model. |
 
 ### Clean discovery and selection
@@ -132,24 +134,46 @@ substitute system root and [test doubles](tests/machine.py) for `sudo` and
 every system tool. `DRIFT_SYSTEM_ROOT` selects those doubles. No test asks
 for a real password, runs real maintenance or reads the user's home.
 [Native cases](tests/native/sweep_tests.blood) cover patterns, protected
-names, links and changed locations.
+names, links and changed locations. [Guard cases](tests/test_guards.py)
+compare every file, link and time of a disposable home before and after a
+confirmed run. Only the known caches may be gone. They hold a document,
+cookies, website storage and an offline download inside and beside known
+caches, a container whose metadata names another app, unreadable settings,
+tools that run through an interpreter, saved locations against every `--kind`,
+and Clean's exclusions against `--kind junk`, including `--apply`.
 
 `cache_refusal` is the only decision that makes a cache or system file
 removable. Scan, JSON, exact preview and the locked check before removal all
-call it. The removal model crosses its 10 facts with consent and an unchanged
-review. It proves the decision for given facts. It does not show that the
-facts were gathered correctly. Outcome, plan, system result and maintenance
+call it. The removal model gives each of its 10 facts the values yes, no and
+unknown and crosses them with consent and an unchanged review. An unknown fact
+must refuse and be reported as unknown. It proves the decision for given
+facts. It does not show that the facts were gathered correctly.
+
+The catalog model takes away each job once, adds one of eight careless
+patterns and asks about 40 personal places and four known caches. A careless
+pattern may never open a personal place or take over a known cache. Matching
+patterns without the other rules must fail conformance.
+
+`excluded_by_user` is the only decision about saved exclusions. Its model
+crosses 10 rules and no rule with four places, three spellings and three
+callers. `outcome_code` is the only exit status for exact paths, Review, Purge
+and Uninstall. Its model covers up to three results in every order.
+ Outcome, plan, system result and maintenance
 tables cover short or uncertain removals, overlapping paths, unfit rows,
 stale phrases, changed steps and steps without an observed result. These
 tables also take their observations as given.
 
 The commit model covers the path from facts to files. It runs the production
-`commit_sweep` 320 times on disposable files and then looks at the disk. The
-inputs cross a home cache or system file, consent, administrator access, a
-current or expired review, no rule or a protection, job exclusion or location
-exclusion saved after the review, and an unchanged, rewritten, renamed,
-replaced or hard-linked file. Only the unchanged, permitted file may
-disappear, and its record must agree. System inputs use the real `find`
+`commit_sweep` 1,176 times on disposable files and then looks at the disk. The
+inputs cross a home cache, system file or sandbox container, consent,
+administrator access and a current or expired review with seven rules and
+seven changes. The rules are none, a protection, a job, a location, the form
+of an earlier release, a job that no longer exists and a location in capitals,
+all saved after the review. The changes are none, a rewritten, renamed,
+replaced or hard-linked file, a new time or document, and a redirected folder,
+open file or other container owner. Only the unchanged, permitted file may
+disappear, and its record must agree. An unlisted cache, a document in the
+container and a report with another ending must survive every run. System inputs use the real `find`
 behind a stand-in `sudo` that runs the command it receives. A result that
 removed an excluded system file must fail conformance.
 
@@ -161,7 +185,10 @@ records say. An adapter that assumes an uncertain removal succeeded must fail
 conformance. The terminal cases cover open files, running apps, editing
 exclusions in a session, rules saved while the question or password prompt is
 open, a refused prompt, incomplete checks and partly removed folders. The
-commit model has neither running apps nor open files.
+commit model has no running apps, and open files only for system files.
+Review, Purge and Uninstall commit through `commit_batch`. Native cases give
+it expired reviews and settings that cannot be read, and a terminal case opens
+a file while its folder is being removed.
 
 Optimize checks the same protections and exclusions for every file a task may
 change, before the list and again under lock. `Applied` needs a complete run
@@ -170,12 +197,17 @@ and end as `Requested`.
 
 Terminal cases compare the program status bytes for completion, refusal,
 cancellation, interruption and error, and require none in pipes or JSON.
+macOS can refuse to describe a process that is starting or ending. Drift asks
+again for a short time and then reports that it could not check. One guard case
+starts and ends programs all the time during repeated previews. A process that
+stays unreadable keeps every named app unknown, and nothing is removed.
+
 The models assume that process and open-file observations are correct. They
 do not cover processes of other users, the rules a third-party app uses for
 its own cache or what a real maintenance tool does. The owner of a cache
 folder is inferred from its name, running programs and open files. For
-home caches the last check of each file uses a process snapshot that began at
-most 250 ms earlier. System files share one snapshot per folder and run. A
+home caches and for the older removal path the last check of each file uses a
+process snapshot that began at most 250 ms earlier. System files share one snapshot per folder and run. A
 write or open after that snapshot, or while `find` compares and removes a
 system file, can go unnoticed. An access rule that forbids deletion is found
 only when the removal fails, and is then reported. Native cases cover the
@@ -228,7 +260,7 @@ must also trip the negative controls below.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 42 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 45 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
@@ -265,15 +297,18 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Classification and signatures](proofs/inventory_tests.blood) | 1,025 | 1,024 | Proved | Proved |
 | [Ordered replay and coverage](proofs/replay_tests.blood) | 97 | 96 | Proved | Proved |
 | [Scoped approval and expiry](proofs/approval_tests.blood) | 4,097 | 4,096 | Proved | Proved |
-| [Cache removal facts and consent](proofs/sweep_tests.blood) | 4,097 | 4,096 | Proved | Proved |
-| [Sweep outcomes](proofs/sweep_tests.blood) | 73 | 72 | Proved | Proved |
+| [Cache removal facts and consent](proofs/sweep_tests.blood) | 236,197 | 236,196 | Proved | Proved |
+| [Sweep outcomes](proofs/sweep_tests.blood) | 1,459 | 1,458 | Proved | Proved |
 | [Sweep plans and phrases](proofs/sweep_tests.blood) | 292 | 291 | Proved | Proved |
-| [Maintenance decisions](proofs/sweep_tests.blood) | 12,289 | 12,288 | Proved | Proved |
+| [Maintenance decisions](proofs/sweep_tests.blood) | 24,577 | 24,576 | Proved | Proved |
 | [System removal results](proofs/sweep_tests.blood) | 65 | 64 | Proved | Proved |
-| [Cleanup commits on real files](proofs/commit_tests.blood) | 321 | 320 | Proved | Proved |
+| [Cleanup commits on real files](proofs/commit_tests.blood) | 1,177 | 1,176 | Proved | Proved |
+| [Catalog changes and personal places](proofs/sweep_tests.blood) | 31,681 | 31,680 | Proved | Proved |
+| [Exit statuses](proofs/outcome_tests.blood) | 730 | 729 | Proved | Proved |
+| [Saved exclusions](proofs/outcome_tests.blood) | 397 | 396 | Proved | Proved |
 | [Sweep journal and crashes](proofs/sweep_tests.blood) | 23 | 184 | Proved | Proved |
 
-The 37 positive graphs include [one-step tables](proofs/cases_tests.blood)
+The 40 positive graphs include [one-step tables](proofs/cases_tests.blood)
 with a distinct terminal point for each finite input. Five additional
 named tests and controls within positive tests require counterexamples
 for unsorted signatures, lost gaps, wrong ownership, changed approval,

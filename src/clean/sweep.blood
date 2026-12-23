@@ -16,17 +16,45 @@ priv struct SweepPlan {
     targets: Vec<CacheTarget> = []
 }
 
+// Every reviewed item ends in exactly one of these counts.
+@derive(Copy)
+priv struct SweepCounts {
+    removed: u64 = 0
+    // Some of its files are gone and the rest stayed.
+    partial: u64 = 0
+    // macOS refused and nothing changed.
+    failed: u64 = 0
+    // A live check decided to leave it.
+    kept: u64 = 0
+    // It may or may not be gone.
+    unknown: u64 = 0
+    // Never started.
+    waiting: u64 = 0
+}
+
+@derive(Copy)
+priv enum TargetEnd { Waiting, Removed, Partial, Failed, Kept, Unknown }
+
+priv fn count_end(mut n: SweepCounts, end: TargetEnd) {
+    match end {
+        .Removed => n.removed += 1, .Partial => n.partial += 1, .Failed => n.failed += 1,
+        .Kept => n.kept += 1, .Unknown => n.unknown += 1, .Waiting => n.waiting += 1,
+    }
+}
+
+priv fn counted(n: SweepCounts) -> u64 { n.removed + n.partial + n.failed + n.kept + n.unknown + n.waiting }
+
 priv struct SweepJobResult {
     job: str
     section: str = ""
-    done: u64 = 0
     count: u64 = 0
+    counts: SweepCounts = SweepCounts {}
     allocated_bytes: i64 = 0
     logical_bytes: i64 = 0
     entries: u64 = 0
-    // Started and not finished. These are neither removed nor kept.
-    partly: u64 = 0
-    skipped: Vec<SkippedCache> = []
+    // One reason for each item that was not removed.
+    kept: Vec<SkippedCache> = []
+    failed: Vec<SkippedCache> = []
     state: str = "not attempted"
 }
 
@@ -43,7 +71,7 @@ priv const EXPIRED: str = "Review expired after 5 minutes. Nothing was removed."
 // Exclusions only ever shrink a plan. The review time stays as it was.
 priv fn without_excluded(plan: SweepPlan, saved: Vec<str>) -> SweepPlan {
     let next = plan.clone()
-    next.targets.retain { row => !excluded_cache(saved, row.job, row.relative) }
+    next.targets.retain { row => !excluded_by_user(saved, "job:${row.job}", target_path(plan.home, row.relative), plan.home, []) }
     next
 }
 
@@ -70,14 +98,17 @@ priv fn sweep_ready(plan: SweepPlan) -> bool {
     true
 }
 
-// Deleted needs every reviewed item. Anything removed short of that is
-// partial, even when no single item was finished.
-priv fn sweep_outcome(authorized: bool, durable: bool, done: u64, count: u64, touched: bool) -> str
-    ensures { value => value != "deleted" || (authorized && durable && done == count && count > 0) } {
+// Deleted needs every reviewed item. One unconfirmed item makes the whole
+// record unknown, and anything removed short of all of it is partial.
+priv fn sweep_outcome(authorized: bool, n: SweepCounts) -> str
+    ensures { value => (value != "deleted" || (authorized && n.removed > 0 && counted(n) == n.removed)) &&
+        (!authorized || n.unknown == 0 || value == "unknown") } {
     if !authorized { return "skipped" }
-    if !durable { return "unknown" }
-    if count > 0 && done == count { return "deleted" }
-    if done > 0 || touched { "partial" } else { "failed" }
+    if n.unknown > 0 { return "unknown" }
+    if n.removed > 0 && counted(n) == n.removed { return "deleted" }
+    if n.removed > 0 || n.partial > 0 { return "partial" }
+    if n.failed > 0 { return "failed" }
+    if n.kept > 0 { "kept" } else { "not attempted" }
 }
 
 priv fn sweep_record(batch: i64, plan: SweepPlan, first: u64, end: u64) -> ActivityRecord {
@@ -93,17 +124,42 @@ priv fn sweep_record(batch: i64, plan: SweepPlan, first: u64, end: u64) -> Activ
 }
 
 priv struct SweptTarget {
-    done: bool = false
-    touched: bool = false
-    certain: bool = true
+    end: TargetEnd = .Waiting
     entries: u64 = 0
     allocated_bytes: i64 = 0
     logical_bytes: i64 = 0
     reason: str = ""
+    // Kept because a fact was missing.
+    unknown: bool = false
+}
+
+priv fn kept_target(fresh: CacheTarget) -> SweptTarget {
+    SweptTarget { end: .Kept, unknown: fresh.unknown, reason: if fresh.eligible { "changed since the scan" } else { fresh.reason.clone() } }
 }
 
 // No entry is unlinked on process data that is older than this.
 priv const ACTIVITY_AGE: u64 = 250000000
+
+// One removal in progress: its location, the programs that write there and
+// when the process data was last taken.
+priv struct OwnerCheck {
+    path: str
+    owner: str
+    seen: u64 = 0
+}
+
+// Asked right before every unlink, by Clean and by every reviewed item. A new
+// snapshot answers again for the whole location and its programs. In between,
+// the last one still answers for the file.
+priv fn still_idle(mut place: OwnerCheck, device: u64, inode: u64) -> Known needs { ActivityInfo, std.sys.Clock } {
+    let idle = Known.Yes
+    if std.sys.Clock.now() - place.seen > ACTIVITY_AGE {
+        place.seen = std.sys.Clock.now()
+        let _ = ActivityInfo.refresh()
+        idle = both(idle_state(ActivityInfo.path(place.path)), owner_idle(place.owner))
+    }
+    both(idle, idle_state(ActivityInfo.file(device, inode)))
+}
 
 // Review the location again and remove exactly what that review listed. A
 // name that appears later is never in the list, so its folder stays.
@@ -118,34 +174,38 @@ priv fn sweep_target(ctx: CacheContext, prior: CacheTarget, confirmed: bool, tem
     // would miss whatever opened a file since then.
     let seen = std.sys.Clock.now()
     let _ = ActivityInfo.refresh()
-    let fresh = review_cache(ctx, control, prior.relative, std.sys.Clock.now() + 3 * JOB_LIMIT, mut members, true)
+    let fresh = review_cache(ctx, control, prior.relative, std.sys.Clock.now() + 3 * JOB_LIMIT, mut members, true, false)
     if !action_allowed(confirmed, fresh.eligible, same_cache(prior, fresh)) {
-        if !control.cancelled.load(.Relaxed) { result.reason = if fresh.eligible { "changed since the scan" } else { fresh.reason.clone() } }
-        return result
+        return if control.cancelled.load(.Relaxed) { result } else { kept_target(fresh) }
     }
     let path = std.path.join(ctx.home, prior.relative)
-    let owner = if governing_job(ctx.jobs, prior.relative) is .Some(index) { job_owner(ctx.jobs[index], prior.relative) } else { "" }
+    let place = OwnerCheck { path, seen, owner: if governing_job(ctx.jobs, prior.relative) is .Some(index) { ctx.jobs[index].owner.clone() } else { "" } }
     for member in members {
-        if control.cancelled.load(.Relaxed) || halt.load(.Acquire) { return result }
-        if std.sys.Clock.now() - seen > ACTIVITY_AGE {
-            seen = std.sys.Clock.now()
-            let _ = ActivityInfo.refresh()
-            if ActivityInfo.path(path) != 0 || owner_state(owner) != 0 { result.reason = "in use"; return result }
+        // Stopping here leaves what is already gone, and nothing in doubt.
+        let short: TargetEnd = if result.entries > 0 { .Partial } else { .Kept }
+        if control.cancelled.load(.Relaxed) || halt.load(.Acquire) {
+            if result.entries > 0 { result.end = .Partial; result.reason = "stopped" }
+            return result
         }
-        if ActivityInfo.file(member.facts[0], member.facts[2]) != 0 { result.reason = "in use"; return result }
+        let idle = still_idle(mut place, member.facts[0], member.facts[2])
+        if !(idle is .Yes) {
+            result.end = short
+            result.unknown = idle is .Unknown
+            result.reason = if result.unknown { UNKNOWN_FILES } else { "in use" }
+            return result
+        }
         let status = CacheRemoval.remove(member.path, member.facts, temporary)
         if status != 1 {
-            result.certain = status == 0
-            if !result.certain { halt.store(true, .Release) }
+            result.end = if status != 0 { TargetEnd.Unknown } else if result.entries > 0 { TargetEnd.Partial } else { TargetEnd.Failed }
+            if status != 0 { halt.store(true, .Release) }
             result.reason = "stopped at ${visible(app_leaf(member.path))}"
             return result
         }
-        result.touched = true
         result.entries += 1
         result.allocated_bytes += member.allocated
         result.logical_bytes += if member.facts[6] == 0 { member.facts[5].to_i64() } else { 0 }
     }
-    result.done = true
+    result.end = .Removed
     result
 }
 
@@ -178,21 +238,33 @@ priv fn sweep_job(plan: SweepPlan, first: u64, end: u64, index: u64, mut rows: V
             sweep_target(ctx, plan.targets[i], authorized, "$temporary-${i - first}", control, halt, feed)
         }
     }
-    let touched = false
-    let certain = true
+    let unsure = ""
     for i in 0..swept.len() {
         let one = swept[i]
-        if one.done { result.done += 1 }
-        if one.touched { touched = true; if !one.done { result.partly += 1 } }
-        if !one.certain { certain = false }
-        if !one.reason.is_empty() { result.skipped.push(SkippedCache { relative: plan.targets[first + i].relative.clone(), reason: one.reason.clone() }) }
+        count_end(mut result.counts, one.end)
+        let why = SkippedCache { relative: plan.targets[first + i].relative.clone(), reason: one.reason.clone(), unknown: one.unknown }
+        match one.end {
+            .Kept => result.kept.push(why),
+            .Partial | .Failed => result.failed.push(why),
+            .Unknown => { unsure = "${why.relative}: ${why.reason}" },
+            _ => (),
+        }
         result.entries += one.entries
         result.allocated_bytes += one.allocated_bytes
         result.logical_bytes += one.logical_bytes
     }
-    row.completed_entries = recorded_prefix(result.done, row.reviewed_entries)
-    row.state = sweep_outcome(authorized, certain, result.done, result.count, touched)
-    if certain { row.reason = if result.skipped.is_empty() { "" } else { "${result.skipped[0].relative}: ${result.skipped[0].reason}" } }
+    row.completed_entries = recorded_prefix(result.counts.removed, row.reviewed_entries)
+    row.partial = result.counts.partial
+    row.failed = result.counts.failed
+    row.kept = result.counts.kept
+    row.unconfirmed = result.counts.unknown
+    row.waiting = result.counts.waiting
+    row.state = sweep_outcome(authorized, result.counts)
+    if row.state == "unknown" { row.reason = "$unsure. ${row.reason}" }
+    else {
+        let told = if result.failed.is_empty() { result.kept.clone() } else { result.failed.clone() }
+        row.reason = if told.is_empty() { "" } else { "${told[0].relative}: ${told[0].reason}" }
+    }
     row.after_available_bytes = free_space(plan.home, row.device)
     rows[index] = row.clone()
     persist_activity(plan.state, rows)?

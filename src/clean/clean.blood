@@ -12,6 +12,8 @@ priv struct CacheEntry {
     checked: bool = true
     eligible: bool
     reason: str = ""
+    // The reason is something that could not be checked.
+    unknown: bool = false
 }
 
 @derive(std.Json)
@@ -109,19 +111,19 @@ priv fn clean_json(ctx: CacheContext) -> CacheReport
     for job in found.reports {
         let item = ctx.jobs[job.index]
         for row in job.ready {
-            report.entries.push(CacheEntry { path: target_path(ctx, row.relative), relative: row.relative.clone(), kind: if item.admin { "system" } else { "cache" }, group: item.section.clone(),
+            report.entries.push(CacheEntry { path: target_path(ctx.home, row.relative), relative: row.relative.clone(), kind: if item.admin { "system" } else { "cache" }, group: item.section.clone(),
                 job: job_id(item), logical_bytes: row.logical_bytes, allocated_bytes: row.allocated_bytes, eligible: true })
         }
         for row in job.skipped {
-            if partial_reason(row.reason) { report.complete = false; report.skipped.push(row.relative.clone()) }
-            report.entries.push(CacheEntry { path: target_path(ctx, row.relative), relative: row.relative.clone(), kind: if item.admin { "system" } else { "cache" }, group: item.section.clone(),
-                job: job_id(item), logical_bytes: 0, allocated_bytes: 0, eligible: false, reason: row.reason.clone() })
+            if row.unknown { report.complete = false; report.skipped.push(row.relative.clone()) }
+            report.entries.push(CacheEntry { path: target_path(ctx.home, row.relative), relative: row.relative.clone(), kind: if item.admin { "system" } else { "cache" }, group: item.section.clone(),
+                job: job_id(item), logical_bytes: 0, allocated_bytes: 0, eligible: false, reason: row.reason.clone(), unknown: row.unknown })
         }
     }
     report
 }
 
-priv fn target_path(ctx: CacheContext, relative: str) -> str { if relative.starts_with("/") { relative.clone() } else { std.path.join(ctx.home, relative) } }
+priv fn target_path(home: str, relative: str) -> str { if relative.starts_with("/") { relative.clone() } else { std.path.join(home, relative) } }
 
 priv fn clean_caches(home: str, root: str, state: str, whole: bool, dry_run: bool, json: bool) -> u8
     needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, SearchText, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup,
@@ -163,7 +165,7 @@ priv fn clean_session(mut ui: Inline, ctx: CacheContext, dry_run: bool) -> Sessi
     for report in reports {
         for row in report.ready { targets.push(row.clone()) }
         for row in report.skipped {
-            if partial_reason(row.reason) { partial = true }
+            if row.unknown { partial = true }
             skipped += 1
         }
     }
@@ -238,36 +240,38 @@ priv fn apply_session(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, partia
     if TtySession.stopped() == 0 { result = live_sweep(mut ui, ctx, plan, control, place)? }
     if !result.accepted { return refused(mut ui, result.reason)? }
     let after = free_bytes(ctx.home)
-    let done: u64 = 0
+    let n = SweepCounts {}
     let bytes: i64 = 0
-    let kept: u64 = 0
-    let partly: u64 = 0
-    let uncertain = false
-    let handled: u64 = 0
+    let unseen = partial
     for job in result.jobs {
-        done += job.done
+        n.removed += job.counts.removed
+        n.partial += job.counts.partial
+        n.failed += job.counts.failed
+        n.kept += job.counts.kept
+        n.unknown += job.counts.unknown
+        n.waiting += job.counts.waiting
         bytes += job.allocated_bytes
-        partly += job.partly
-        handled += job.count
-        kept += job.count - job.done - job.partly
-        if job.state == "unknown" { uncertain = true }
+        for row in job.kept { if row.unknown { unseen = true } }
     }
-    let waiting = plan.targets.len() - handled
+    n.waiting += plan.targets.len() - counted(n)
     let stopped = control.cancelled.load(.Relaxed) || TtySession.stopped() != 0
-    let lines: Vec<str> = ["Removed: ${size_text(ui, bytes)} · ${plural(done, "item", "items")}${if partly > 0 { ", $partly partly" } else { "" }}"]
-    if kept > 0 { lines.push("Kept: ${plural(kept, "item", "items")} that changed, are in use or could not be removed") }
-    if waiting > 0 { lines.push("Not started: ${plural(waiting, "item", "items")}") }
-    if partial { lines.push("Some locations could not be checked.") }
+    let lines: Vec<str> = ["Removed: ${size_text(ui, bytes)} · ${plural(n.removed, "item", "items")}${if n.partial > 0 { ", ${n.partial} partly" } else { "" }}"]
+    if n.failed > 0 { lines.push("Refused: ${plural(n.failed, "item", "items")} that macOS did not remove") }
+    if n.kept > 0 { lines.push("Kept: ${plural(n.kept, "item", "items")} that changed, are in use or are protected") }
+    if n.unknown > 0 { lines.push("Unconfirmed: ${plural(n.unknown, "item", "items")}. The removal could not be confirmed. See drift receipts.") }
+    if n.waiting > 0 { lines.push("Not started: ${plural(n.waiting, "item", "items")}") }
+    if unseen { lines.push("Some locations could not be checked.") }
     // Two separate facts. Other apps, snapshots and shared blocks all move
     // free space, so the difference is reported and never called removed.
     if before is .Some(a) && after is .Some(b) {
         lines.push("Free space: ${compact(b)} (${if b >= a { "+" } else { "-" }}${compact(b - a)} measured)")
     } else { lines.push("Free space: unknown") }
-    if uncertain { lines.push("One removal could not be confirmed. See drift receipts.") }
-    let title = if uncertain { "Cleanup incomplete" } else if stopped { "Cleanup interrupted" } else if done + partly == 0 { "Nothing was removed" }
-                else if kept + partly > 0 { "Cleanup finished, some items were kept" } else { "Cleanup complete" }
-    summary_block(mut ui, title, if uncertain || stopped || kept + partly > 0 { .Yellow } else { .Blue }, lines)?
-    if uncertain { return SessionEnd { state: .Failed, code: 1 } }
+    let rest = n.partial + n.failed + n.kept
+    let title = if n.unknown > 0 || n.failed > 0 { "Cleanup incomplete" } else if stopped { "Cleanup interrupted" } else if n.removed + n.partial == 0 { "Nothing was removed" }
+                else if rest > 0 { "Cleanup finished, some items were kept" } else { "Cleanup complete" }
+    summary_block(mut ui, title, if n.unknown > 0 || stopped || rest > 0 { .Yellow } else { .Blue }, lines)?
+    if n.unknown > 0 { return SessionEnd { state: .Failed, code: 1 } }
     if stopped { return SessionEnd { state: .Idle, code: 130 } }
-    SessionEnd { state: .Done, code: if kept + partly > 0 || partial { 2 } else { 0 } }
+    if n.failed > 0 { return SessionEnd { state: .Failed, code: 1 } }
+    SessionEnd { state: .Done, code: if rest > 0 || unseen { 2 } else { 0 } }
 }

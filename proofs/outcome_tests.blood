@@ -1,0 +1,67 @@
+namespace drift
+
+// Up to three recorded results, in every order, against the exit status that
+// Review, exact paths, Purge and Uninstall share. Digit 0 is no record.
+priv fn ending(i: u64, n: u64) -> u64 { (if n == 0 { i } else if n == 1 { i / 9 } else { i / 81 }) % 9 }
+
+priv fn expect_exit_status(i: u64) -> i64 {
+    let gone: u64 = 0
+    let part: u64 = 0
+    let left: u64 = 0
+    let lost: u64 = 0
+    for n in 0..3 {
+        let end = ending(i, n)
+        if end == 1 || end == 2 { gone += 1 }
+        if end == 3 { part += 1 }
+        if end >= 4 && end <= 6 { left += 1 }
+        if end > 6 { lost += 1 }
+    }
+    if lost > 0 || gone + part == 0 { 1 } else if part + left == 0 { 0 } else { 2 }
+}
+
+priv fn observe_exit_status(i: u64) -> i64 {
+    let words = ["", "deleted", "download removed", "partial", "kept", "skipped", "not attempted", "failed", "unknown"]
+    let rows: Vec<str> = []
+    for n in 0..3 { if ending(i, n) > 0 { rows.push(words[ending(i, n)].clone()) } }
+    outcome_code(rows).to_i64()
+}
+
+// One saved rule, one place, three spellings of it and three callers: a
+// command that knows only the path, a maintenance task and the job itself.
+priv const EXCLUSIONS: u64 = 396
+
+priv fn expect_exclusion(i: u64) -> i64 {
+    let rule = i % 11
+    let place = i / 11 % 4
+    let caller = i / 132
+    // The rules that reach a cached file, its folder, the home folder and an
+    // unrelated download. A longer name, a task and another job are no match.
+    let reach: Vec<Vec<u64>> = [[1, 3, 4, 5, 8], [1, 3, 4, 5, 6, 8], [1, 3, 4, 5, 6, 7, 8, 9], []]
+    flag(reach[place].contains(rule) || (caller == 1 && rule == 10) || (caller == 2 && rule == 1))
+}
+
+priv fn observe_exclusion(i: u64, names_only: bool) -> i64 {
+    let file = "Library/Caches/org.videolan.vlc/part.cache"
+    let rules = ["", "job:vlc-cache", "task:vlc-cache", "path:$file", "path:Library/Caches", "path:$file/inner", "path:${file}2", "job:npm-cache", "job:user-app-cache", "path:vlc-cache", "task:permissions"]
+    let places = ["/Home/$file", "/Home/Library/Caches/org.videolan.vlc", "/Home", "/Home/Downloads/a.dmg"]
+    let path = places[i / 11 % 4].clone()
+    let shown = match i / 44 % 3 { 0 => path, 1 => std.text.ascii_lower_str(path), _ => std.text.ascii_upper_str(path) }
+    let saved: Vec<str> = if i % 11 == 0 { [] } else { [rules[i % 11].clone()] }
+    let id = match i / 132 { 0 => "", 1 => "task:permissions", _ => "job:vlc-cache" }
+    if names_only { return flag(!id.is_empty() && saved.contains(id)) }
+    flag(excluded_by_user(saved, id, shown, "/Home", clean_jobs()))
+}
+
+test "exhaustive exit statuses never report a short or uncertain removal as done" {
+    assert prove_cases(.ExitStatus, 729) == 730
+}
+
+test "exhaustive saved exclusions reach every place of a job for every command" {
+    assert prove_cases(.Exclusion, EXCLUSIONS) == EXCLUSIONS + 1
+    // Comparing names alone misses a cached file that another command names.
+    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .Exclusion, count: EXCLUSIONS })
+    let graph = sp.try_explore(.{ name: "exclusions" })
+    let sut = CaseAdapter { domain: .Exclusion, ignore_scope: true }
+    let rejected = sp.try_conform(graph.space, mut sut, .{ name: "names alone" })
+    assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
+}

@@ -19,7 +19,7 @@ priv fn state_mark(state: TaskState) -> (Hue, str) {
         .Ready => (.Blue, "→"),
         .Requested => (.Blue, "⊙"),
         .Skipped | .Unavailable => (.Gray, "◎"),
-        .Attention | .Failed => (.Yellow, "◎"),
+        .Attention | .Failed | .Partial | .Unknown => (.Yellow, "◎"),
     }
 }
 
@@ -29,6 +29,7 @@ priv fn print_task(mut ui: Inline, task: TaskCheck) needs { std.sys.Stdio } fail
     say(mut ui, hue(ui, .Blue, "➤ ${task.label}"))?
     let note = match task.state {
         .Skipped => "Skipped, ${task.note}", .Unavailable => "Unavailable, ${task.note}", .Failed => "Failed, ${task.note}",
+        .Partial => "Incomplete, ${task.note}", .Unknown => "Unknown, ${task.note}",
         _ => task.note.clone(),
     }
     let admin = if task.admin && task.state is .Ready { hue(ui, .Gray, " · needs administrator access") } else { "" }
@@ -37,20 +38,19 @@ priv fn print_task(mut ui: Inline, task: TaskCheck) needs { std.sys.Stdio } fail
 }
 
 priv fn check_all(ctx: TaskContext, control: SweepControl, feed: std.sync.Mutex<TaskFeed>)
-    needs { ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     defer { control.done.store(true, .Release) }
-    let _ = ActivityInfo.refresh()
     for (id, label) in task_names() {
         if control.cancelled.load(.Relaxed) { return }
         feed.with { mut f => f.label = "Checking $label" }
-        let task = check_task(ctx, id, control)
+        let task = check_task(ctx, id)
         if control.cancelled.load(.Relaxed) { return }
         feed.with { mut f => f.finished.push(task.clone()) }
     }
 }
 
 priv fn apply_all(ctx: TaskContext, tasks: Vec<TaskCheck>, review: i64, control: SweepControl, feed: std.sync.Mutex<TaskFeed>, lock: str)
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
     fails { std.sys.IoError } {
     defer { control.done.store(true, .Release) }
     for task in tasks {
@@ -78,9 +78,10 @@ priv fn watch_tasks(mut ui: Inline, control: SweepControl, feed: std.sync.Mutex<
 
 // The busiest process in two samples half a second apart. One reading alone
 // would report every short burst.
-priv fn processor_use(place: SystemScope) -> Map<str, u64> needs { std.sys.Process } {
+priv fn processor_use(place: SystemScope) -> Option<Map<str, u64>> needs { std.sys.Process } {
     let rows: Map<str, u64> = Map.new()
     let run = ask_tool(place, "/bin/ps", ["-Aceo", "pcpu=,comm="])
+    if !run.ok { return .None }
     for line in run.text.split("\n") {
         let row = line.trim().clone()
         let at = row.find(" ") ?? continue
@@ -89,7 +90,7 @@ priv fn processor_use(place: SystemScope) -> Map<str, u64> needs { std.sys.Proce
         let name = row[at..row.len()].trim().clone()
         rows.insert(name.clone(), (rows.lookup(name) ?? 0u64) + whole)
     }
-    rows
+    if rows.is_empty() { .None } else { .Some(rows) }
 }
 
 priv fn busiest(first: Map<str, u64>, second: Map<str, u64>) -> Option<(str, u64)> {
@@ -135,11 +136,15 @@ priv fn outcome_line(tasks: Vec<TaskCheck>) -> str {
     let missing = count_state(tasks) { s => s is .Unavailable }
     let attention = count_state(tasks) { s => s is .Attention }
     let failed = count_state(tasks) { s => s is .Failed }
+    let halfway = count_state(tasks) { s => s is .Partial }
+    let unsure = count_state(tasks) { s => s is .Unknown }
     if same > 0 { parts.push("$same unchanged") }
     if skipped > 0 { parts.push("$skipped skipped") }
     if missing > 0 { parts.push("$missing unavailable") }
     if attention > 0 { parts.push("$attention need attention") }
+    if halfway > 0 { parts.push("$halfway incomplete") }
     if failed > 0 { parts.push("$failed failed") }
+    if unsure > 0 { parts.push("$unsure unknown") }
     std.text.join(parts, " | ")
 }
 
@@ -178,10 +183,14 @@ priv fn optimize_session(mut ui: Inline, ctx: TaskContext, reading: Capacity, dr
     spinner_line(mut ui, "Sampling processor use...")?
     let first = processor_use(ctx.place)
     std.sys.Clock.sleep(std.time.millis(500))
-    match busiest(first, processor_use(ctx.place)) {
-        .Some((name, use_)) => say(mut ui, "  ${hue(ui, .Yellow, "◎")} ${visible(name)} is using $use_% of one core")?,
-        .None => say(mut ui, "  ${hue(ui, .Green, "✓")} No sustained high-CPU bottleneck detected")?,
-    }
+    let sampled = false
+    if first is .Some(a) && processor_use(ctx.place) is .Some(b) {
+        sampled = true
+        match busiest(a, b) {
+            .Some((name, use_)) => say(mut ui, "  ${hue(ui, .Yellow, "◎")} ${visible(name)} is using $use_% of one core")?,
+            .None => say(mut ui, "  ${hue(ui, .Green, "✓")} No sustained high-CPU bottleneck detected")?,
+        }
+    } else { say(mut ui, "  ${hue(ui, .Yellow, "◎")} Unknown, could not sample processor use")? }
     let tasks: Vec<TaskCheck> = []
     let control = SweepControl {}
     let feed = std.sync.Mutex.new(TaskFeed {})
@@ -201,7 +210,7 @@ priv fn optimize_session(mut ui: Inline, ctx: TaskContext, reading: Capacity, dr
     let ready = tasks.filter { task => task.state is .Ready }
     let rest = tasks.filter { task => !(task.state is .Ready) }
     let review = std.sys.Clock.wall().ns
-    let partial = incomplete(tasks)
+    let partial = incomplete(tasks) || !sampled
     let code: u8 = if partial { 2 } else { 0 }
     let unseen_ = if partial { "Some checks could not finish." } else { "" }
     if dry_run {
@@ -251,7 +260,7 @@ priv fn apply_tasks(mut ui: Inline, ctx: TaskContext, ready: Vec<TaskCheck>, res
         if result is .Err(e) { fail e.clone() }
     }
     let applied = count_state(done) { s => s is .Applied }
-    let failed = count_state(done) { s => s is .Failed }
+    let failed = count_state(done) { s => s is .Failed | .Partial | .Unknown }
     let requested = count_state(done) { s => s is .Requested }
     let stopped = control.cancelled.load(.Relaxed) || TtySession.stopped() != 0
     let all = rest.clone()
@@ -261,10 +270,11 @@ priv fn apply_tasks(mut ui: Inline, ctx: TaskContext, ready: Vec<TaskCheck>, res
     if done.len() < ready.len() { lines.push("${ready.len() - done.len()} not started") }
     let tail = outcome_line(all)
     if !tail.is_empty() { lines.push(tail) }
-    if partial { lines.push("Some checks could not finish.") }
+    let unseen = partial || incomplete(done.filter { task => task.state is .Skipped })
+    if unseen { lines.push("Some checks could not finish.") }
     let short = applied + requested < ready.len()
     summary_block(mut ui, if stopped { "Optimization interrupted" } else if applied + requested == 0 { "Nothing was changed" } else if short { "Optimization finished, some steps did not run" } else { "Optimization complete" }, if stopped || short { .Yellow } else { .Blue }, lines)?
     if stopped { return SessionEnd { state: .Idle, code: 130 } }
     if failed > 0 { return SessionEnd { state: .Failed, code: 1 } }
-    SessionEnd { state: .Done, code: if short || partial { 2 } else { 0 } }
+    SessionEnd { state: .Done, code: if short || unseen { 2 } else { 0 } }
 }

@@ -1,38 +1,63 @@
 namespace drift
 
-// Ten live facts, then consent and an unchanged second review. The
-// expected refusal is the first fact that fails, stated here by position.
+// Ten live facts, each true, false or never established, then consent and an
+// unchanged second review. The expected refusal is the first fact that is not
+// true, stated here by position, and whether it was a decision or a gap.
+priv const CACHE_FACTS: u64 = 59049
+
+priv fn fact_digit(i: u64, n: u64) -> u64 {
+    let rest = i % CACHE_FACTS
+    for _ in 0..n { rest /= 3 }
+    rest % 3
+}
+
 priv fn expect_cache_rule(i: u64) -> i64 {
     let first: i64 = 0
-    for n in 0..10 { if first == 0 && bit(i, 1u64 << n) { first = n.to_i64() + 1 } }
-    let remove = i == 0
-    first + 16 * flag(remove)
+    let unknown: i64 = 0
+    for n in 0..10 { if first == 0 && fact_digit(i, n) > 0 { first = n.to_i64() + 1; unknown = fact_digit(i, n).to_i64() - 1 } }
+    first + 16 * unknown + 32 * flag(i == 0)
 }
+
+priv fn fact_of(i: u64, n: u64) -> Known { match fact_digit(i, n) { 0 => .Yes, 1 => .No, _ => .Unknown } }
 
 priv fn observe_cache_rule(i: u64) -> i64 {
-    let facts = CacheFacts { listed: !bit(i, 1), unprotected: !bit(i, 2), included: !bit(i, 4), owned: !bit(i, 8),
-        known: !bit(i, 16), idle: !bit(i, 32), closed: !bit(i, 64), contained: !bit(i, 128), complete: !bit(i, 256), aged: !bit(i, 512) }
-    let code: i64 = match cache_refusal(facts) {
-        "" => 0, "not a supported cache location" => 1, "protected" => 2, "excluded by you" => 3,
-        "another owner, volume or a link" => 4, "could not check running apps" => 5,
-        "app is running" => 6, "in use" => 7, "holds files that need a manual review" => 8,
-        "could not check everything inside" => 9, "recently used" => 10, _ => -1,
+    let facts = CacheFacts { listed: fact_of(i, 0), unprotected: fact_of(i, 1), included: fact_of(i, 2), owned: fact_of(i, 3), identified: fact_of(i, 4),
+        idle: fact_of(i, 5), closed: fact_of(i, 6), contained: fact_of(i, 7), complete: fact_of(i, 8), aged: fact_of(i, 9) }
+    let refusal = cache_refusal(facts)
+    // Two gaps share the words for "could not look at everything". Their
+    // position is the first fact that does not hold.
+    let shared: i64 = if !(facts.listed is .Yes) { 1 } else if !(facts.owned is .Yes) { 4 } else if !(facts.contained is .Yes) { 8 } else { 9 }
+    let code: i64 = match refusal.reason {
+        "" => 0, "not a supported cache location" => 1, "protected" | "could not check protections" => 2, "excluded by you" | "could not check exclusions" => 3,
+        "another owner, volume or a link" => 4, "belongs to another app" | "could not confirm which app it belongs to" => 5,
+        "app is running" | "could not check running apps" => 6, "in use" | "could not check open files" => 7, "holds files that need a manual review" => 8,
+        "could not check everything inside" => shared, "recently used" | "could not check its age" => 10, _ => -1,
     }
-    code + 16 * flag(action_allowed(!bit(i, 1024), code == 0, !bit(i, 2048)))
+    let turn = i / CACHE_FACTS
+    code + 16 * flag(refusal.unknown) + 32 * flag(action_allowed(!bit(turn, 1), code == 0, !bit(turn, 2)))
 }
 
-// Consent, a certain result, whether anything was unlinked, and zero to two
-// of zero to two items finished.
+// Consent, then zero to two items in each of the six ends.
+priv fn end_count(i: u64, n: u64) -> u64 {
+    let rest = i / 2
+    for _ in 0..n { rest /= 3 }
+    rest % 3
+}
+
 priv fn expect_sweep_result(i: u64) -> i64 {
-    let done = i / 8 % 3
-    let count = i / 24
-    if bit(i, 1) { 0 } else if bit(i, 2) { 1 } else if done == count && count > 0 { 4 }
-    else if done > 0 || bit(i, 4) { 3 } else { 2 }
+    let total: u64 = 0
+    for n in 0..6 { total += end_count(i, n) }
+    let removed = end_count(i, 0)
+    if bit(i, 1) { 0 } else if end_count(i, 4) > 0 { 1 } else if removed == total && total > 0 { 4 }
+    else if removed + end_count(i, 1) > 0 { 3 } else if end_count(i, 2) > 0 { 2 } else if end_count(i, 3) > 0 { 5 } else { 6 }
 }
 
 priv fn observe_sweep_result(i: u64) -> i64 {
-    match sweep_outcome(!bit(i, 1), !bit(i, 2), i / 8 % 3, i / 24, bit(i, 4)) {
-        "skipped" => 0, "unknown" => 1, "failed" => 2, "partial" => 3, "deleted" => 4, _ => -1,
+    let ends: Vec<TargetEnd> = [.Removed, .Partial, .Failed, .Kept, .Unknown, .Waiting]
+    let n = SweepCounts {}
+    for k in 0..6 { for _ in 0..end_count(i, k) { count_end(mut n, ends[k]) } }
+    match sweep_outcome(!bit(i, 1), n) {
+        "skipped" => 0, "unknown" => 1, "failed" => 2, "partial" => 3, "deleted" => 4, "kept" => 5, "not attempted" => 6, _ => -1,
     }
 }
 
@@ -87,7 +112,8 @@ priv fn observe_sweep_plan(i: u64) -> i64 {
 
 // Consent, administrator access, a needed grant and four ways the second
 // check can differ. Then zero to two of two steps, a failure that may have
-// acted, an unseen end, and whether the result can be and was observed.
+// acted, an unseen end, whether the result can be observed, and a last check
+// that still finds work, agrees, could not look or does not name the target.
 priv fn expect_maintenance(i: u64) -> i64 {
     let go = !bit(i, 1) && !(bit(i, 2) && bit(i, 4)) && i / 8 % 32 == 0
     let run = i / 256
@@ -95,8 +121,8 @@ priv fn expect_maintenance(i: u64) -> i64 {
     let touched = bit(run / 3, 1)
     let late = bit(run / 3, 2)
     let settles = bit(run / 3, 4)
-    let settled = bit(run / 3, 8)
-    let end: i64 = if !go { 0 } else if late { 1 } else if done == 2 { if !settles { 5 } else if settled { 4 } else { 3 } }
+    let last = run / 24
+    let end: i64 = if !go { 0 } else if late { 1 } else if done == 2 { if !settles { 5 } else if last == 1 { 4 } else if last == 0 { 3 } else { 1 } }
         else if done > 0 || touched { 3 } else { 2 }
     flag(go) + 2 * end
 }
@@ -111,16 +137,89 @@ priv fn observe_maintenance(i: u64) -> i64 {
     if bit(i, 64) { fresh.work[0].admin = true }
     if bit(i, 128) { fresh.targets.push("/b") }
     let go = action_allowed(sweep_authorized(!bit(i, 1), bit(i, 2), !bit(i, 4)), fresh.state is .Ready, same_task(prior, fresh))
+    if step_current(prior, fresh, prior.work[0]) != (i / 8 % 32 == 0) { return -2 }
     let run = i / 256
     let steps = StepRun { done: run % 3, count: 2, touched: bit(run / 3, 1), late: bit(run / 3, 2) }
     let after = TaskCheck { id: "ds-store", label: "", state: .Unchanged, note: "" }
-    if bit(run / 3, 8) { after.settled = ["/a"] }
+    match run / 24 {
+        0 => { after.state = .Ready },
+        1 => { after.settled = ["/a"] },
+        2 => { after.state = .Unknown; after.partial = true; after.settled = ["/a"] },
+        _ => (),
+    }
     let end = task_outcome(go, steps, bit(run / 3, 4), task_settled(prior, after))
     let shown = task_state(end)
     let code: i64 = match end { "skipped" => 0, "unknown" => 1, "failed" => 2, "partial" => 3, "applied" => 4, "requested" => 5, _ => -10 }
-    // Only two words on screen may read as success.
-    let honest = (shown is .Applied) == (code == 4) && (shown is .Requested) == (code == 5) && (shown is .Skipped) == (code == 0)
-    if honest { flag(go) + 2 * code } else { -1 }
+    let named: i64 = match shown { .Skipped => 0, .Unknown => 1, .Failed => 2, .Partial => 3, .Applied => 4, .Requested => 5, _ => -1 }
+    if named == code { flag(go) + 2 * code } else { -1 }
+}
+
+// Places that hold what a person made or cannot get back, and four known
+// disposable controls, against the catalog with one job missing and one
+// hostile extra pattern. Losing a named job or gaining a careless one must
+// never open a personal place. Names inside an engine cache count as well.
+priv fn personal_places() -> Vec<str> {
+    ["Library/Containers/com.microsoft.Word/Data/tmp/Report.docx", "Library/Containers/com.microsoft.Excel/Data/tmp/anything", "Library/Containers/com.example.notes/Data/tmp/draft",
+     "Library/Containers/com.microsoft.Word/Data/Documents/a", "Library/Containers/com.example.notes/Data/Library/Caches/a", "Library/Containers/com.apple.podcasts/Data/Library/Caches/episode",
+     "Library/Containers/8F14E45F-CEEA-467F-A8E6-C3D2C1B0A999/Data/Library/Caches/com.spotify.client/Cache.db", "Library/Group Containers/group.app/Library/Caches/a",
+     "Library/Caches/com.example.notes", "Library/Caches/com.example.notes/Cache.db", "Library/Caches/com.spotify.client/Data", "Library/Caches/org.videolan.vlc/tmp/a.tmp",
+     "Library/Caches/com.microsoft.Outlook/Report.docx", "Library/Caches/Google/AndroidStudio2024.1/LocalHistory", "Library/Caches/ru.keepcoder.Telegram/WebKit/CacheStorage/a",
+     "Library/Application Support/Steam/htmlcache/Cookies", "Library/Application Support/Steam/htmlcache/Local Storage", "Library/Application Support/Steam/htmlcache/Default/Local Storage",
+     "Library/Application Support/minecraft/webcache2/Cookies", "Library/Application Support/minecraft/webcache2/Default/IndexedDB", "Library/Application Support/minecraft/logs/latest.log",
+     "Library/Application Support/Google/Chrome/Default/Cookies", "Library/Application Support/Google/Chrome/Default/Service Worker/CacheStorage", "Library/Application Support/Google/Chrome/Default/Cache/Letter",
+     "Library/Application Support/Slack/Cache/Cookies", "Library/Application Support/Slack/Local Storage/leveldb", "Library/Application Support/Slack/logs/transcript.txt",
+     "Library/Application Support/com.example.notes/Cache/a", "Library/Application Support/Code/User/History", "Library/Saved Application State/com.example.notes.savedState",
+     "Library/HTTPStorages/com.example.notes/store", "Library/WebKit/com.example.notes/WebsiteData", "Library/Messages/Caches/Previews", "Library/Mail/V10/MailData", "Library/Logs/com.example.notes",
+     ".aws/cli/cache/token.json", ".ssh/id_ed25519", ".config/gh/hosts.yml", "Documents/Cache/a", "Library/Preferences/com.example.plist"]
+}
+
+priv const PLACE_CONTROLS: u64 = 4
+priv fn known_places() -> Vec<(str, str)> {
+    [("npm-cache", ".npm/_cacache/index-v5"), ("vlc-cache", "Library/Caches/org.videolan.vlc/part.cache"), ("slack-cache", "Library/Application Support/Slack/Cache/Cache_Data"),
+     ("word-cache", "Library/Containers/com.microsoft.Word/Data/Library/Caches/com.microsoft.Word/Cache.db")]
+}
+
+priv fn hostile_patterns() -> Vec<str> {
+    ["", "Library/Caches/*", "Library/Containers/*/Data/tmp/*", "Library/Application Support/*/*", "Library/*/*", "*/*", "Library/Containers/*/Data/Library/Caches/*", "Library/Application Support/*/*/*"]
+}
+
+// Every named job is taken away once. 44 places, 8 patterns.
+priv const PLACE_JOBS: u64 = 90
+priv const PLACE_CASES: u64 = 31680
+
+priv fn expect_cache_place(i: u64) -> i64 {
+    let place = i % 44
+    if place < 40 { return 0 }
+    // A control stays removable until its own job is the one taken away, or a
+    // fallback claims the same place and leaves it with no single owner.
+    let (id, _) = known_places()[place - 40]
+    let lost = i / 352
+    let jobs = clean_jobs()
+    if lost < jobs.len() && job_id(jobs[lost]) == id { return 0 }
+    let extra = i / 44 % 8
+    let hit: bool = match extra {
+        1 => place == 41, 3 => place == 42, 4 | 5 => place > 40, 6 => place == 43, 7 => place == 42, _ => false,
+    }
+    flag(!hit)
+}
+
+priv fn changed_catalog(i: u64) -> Vec<CleanJob> {
+    let jobs = clean_jobs()
+    let lost = i / 352
+    if lost < jobs.len() { jobs[lost].paths = [] }
+    let extra = hostile_patterns()[i / 44 % 8].clone()
+    if !extra.is_empty() { jobs.push(job("Any", "Fallback", NOBODY, 0, [extra])) }
+    jobs
+}
+
+priv fn observe_cache_place(jobs: Vec<CleanJob>, i: u64, patterns_only: bool) -> i64 {
+    let place = i % 44
+    let path = if place < 40 { personal_places()[place].clone() } else { let (_, known_) = known_places()[place - 40]; known_.clone() }
+    if patterns_only {
+        for item in jobs { for pattern in item.paths { if fits(pattern, path.split("/")) is .Exact { return 1 } } }
+        return 0
+    }
+    flag(governing_job(jobs, path).is_some() && protected_cache(path).is_empty() && (!engine_path(path) || engine_entry(app_leaf(path))))
 }
 
 // Started, ended well, ended unseen, printed, unlink refused, still there.
@@ -149,7 +248,7 @@ impl verify.Model<SweepPoint, u64> for SweepSpec {
     fn actions(_m: Self, _s: SweepPoint, mut out: Vec<u64>) { for i in 0..8 { out.push(i) } }
     fn step(_m: Self, s: SweepPoint, a: u64) -> Option<SweepPoint> {
         // 0 durable intent, 1 and 2 remove, 3 and 4 refuse, 5 lose certainty,
-        // 6 crash, 7 finish. Records: 1 unknown, 2 failed, 3 partial, 4 deleted.
+        // 6 crash, 7 finish. Records: 1 unknown, 2 kept, 3 partial, 4 deleted.
         let next = s
         if s.phase == 0 && a == 0 { next.phase = 1; next.record = 1 }
         if s.phase == 1 {
@@ -188,23 +287,25 @@ impl verify.Sut<SweepPoint, u64> for SweepAdapter {
         if a == 2 && p.second == 0 { sut.point.second = 1 }
         if a == 3 && p.first == 0 { sut.point.first = 2 }
         if a == 4 && p.second == 0 { sut.point.second = 2 }
-        let certain = a != 5 || sut.hopeful
         if a == 6 { sut.point.phase = 2; return }
         if a == 5 || (a == 7 && p.first > 0 && p.second > 0) {
             sut.point.phase = 2
-            sut.point.record = match sweep_outcome(true, certain, recorded_prefix(done, 2), 2, done > 0) {
-                "unknown" => 1, "failed" => 2, "partial" => 3, "deleted" => 4, _ => 0,
+            let n = SweepCounts { removed: done, kept: 2 - done }
+            // Certainty was lost about one of them.
+            if a == 5 && !sut.hopeful { n = SweepCounts { removed: 0, unknown: 1, waiting: 1 } }
+            sut.point.record = match sweep_outcome(true, n) {
+                "unknown" => 1, "kept" => 2, "partial" => 3, "deleted" => 4, _ => 0,
             }
         }
     }
 }
 
 test "exhaustive cache removal requires every live fact consent and an unchanged review" {
-    assert prove_cases(.CacheRule, 4096) == 4097
+    assert prove_cases(.CacheRule, 4 * CACHE_FACTS) == 4 * CACHE_FACTS + 1
 }
 
 test "exhaustive sweep outcomes never call a short or uncertain removal deleted" {
-    assert prove_cases(.SweepResult, 72) == 73
+    assert prove_cases(.SweepResult, 1458) == 1459
 }
 
 test "exhaustive sweep plans reject overlaps unfit rows and stale phrases" {
@@ -212,7 +313,17 @@ test "exhaustive sweep plans reject overlaps unfit rows and stale phrases" {
 }
 
 test "exhaustive maintenance needs consent the same check and an observed result" {
-    assert prove_cases(.Maintenance, 12288) == 12289
+    assert prove_cases(.Maintenance, 24576) == 24577
+}
+
+test "exhaustive catalog changes never open a personal place" {
+    assert personal_places().len() == 40 && known_places().len() == 4 && hostile_patterns().len() == 8 && clean_jobs().len() <= PLACE_JOBS
+    assert prove_cases(.CachePlace, PLACE_CASES) == PLACE_CASES + 1
+    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .CachePlace, count: 352 })
+    let graph = sp.try_explore(.{ name: "places" })
+    let sut = CaseAdapter { domain: .CachePlace, ignore_scope: true }
+    let rejected = sp.try_conform(graph.space, mut sut, .{ name: "patterns alone" })
+    assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
 }
 
 test "exhaustive system removals need a finished run that names the missing file" {

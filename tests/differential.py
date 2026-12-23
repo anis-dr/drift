@@ -227,7 +227,7 @@ def preview(binary, root, env, scan):
         item = findings[path]
         expected = dict(target=str(root / path), members=[], category="project", keeper="", keeper_id=[],
                         owner=[], logical_bytes=0 if path.endswith(".ssh") else item["logical_bytes"],
-                        allocated_bytes=None, eligible=False, reason=reason, confirmation=None,
+                        allocated_bytes=None, eligible=False, unknown=False, reason=reason, confirmation=None,
                         consequence=item["rule"]["impact"] if path.endswith(".pytest_cache") else "",
                         stamp=0, parent_inode=0, content_stamp=0, newest_ns=0)
         compare(expected, json.loads(result.stdout), path)

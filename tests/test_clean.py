@@ -1,6 +1,7 @@
 """Read-only discovery and explicit selection on disposable local fixtures."""
 import json
 import os
+import time
 import unittest
 
 from terminal_session import Terminal
@@ -115,7 +116,10 @@ class Clean(unittest.TestCase):
         self.root = self.home
         self.env["DRIFT_ROOT"] = str(self.root)
         for i in range(10):
-            self.make(f"Library/Caches/org.videolan.vlc/{i}.cache").write_text("fixture")
+            file = self.make(f"Library/Caches/org.videolan.vlc/{i}.cache")
+            file.write_text("fixture")
+            # Anything touched in the last five minutes counts as in use.
+            os.utime(file, (time.time() - 86400,) * 2)
         self.make("Library/Caches/Other/refused.cache").write_text("unsafe")
         report = json.loads(self.cli("review", "--json"))
         self.assertEqual(sum(r["checked"] for r in report["entries"]), 6)

@@ -12,6 +12,9 @@ from machine import Machine, Session
 from test_cli import BINARY
 
 ASK = "to cancel: "
+# One listed job whose program is not running on a test machine.
+CACHE = "Library/Caches/lima/download/by-url-sha256"
+JOB = "Lima download cache"
 
 
 class Sweep(unittest.TestCase):
@@ -37,16 +40,16 @@ class Sweep(unittest.TestCase):
         return json.loads((self.state / "activity.json").read_text())
 
     def caches(self):
-        return [self.mac.file(f"Library/Caches/com.example.{name}/data", 20000) for name in ("one", "two")]
+        return [self.mac.file(f"{CACHE}/{name}/data", 20000) for name in ("one", "two")]
 
     def test_review_consent_and_honest_summary(self):
         kept = [self.mac.file("Documents/only-copy.txt"), self.mac.file("Downloads/setup.dmg"),
                 self.mac.file("Library/Application Support/Google/Chrome/Default/Cookies"),
-                self.mac.file("Library/Caches/com.example.busy/now", days=0)]
+                self.mac.file("Library/Caches/com.example.unlisted/data", days=400), self.mac.file(f"{CACHE}/busy/now", days=0)]
         caches = self.caches()
         view = self.open()
         view.expect("Clean Your Mac").expect("Free space:").expect("Protections:")
-        view.expect("User essentials").expect("User app cache").expect(ASK, b"yes\r")
+        view.expect("Virtualization").expect(JOB).expect(ASK, b"yes\r")
         self.assertEqual(view.finish(), 0)
         for path in caches:
             self.assertFalse(path.exists() or path.parent.exists())
@@ -88,7 +91,7 @@ class Sweep(unittest.TestCase):
         self.mac.file("machine/Library/Logs/DiagnosticReports/app.ips", 4000)
         plain, dry = self.cli("clean"), self.cli("clean", "--dry-run")
         for text in (plain, dry):
-            self.assertIn("User app cache", text)
+            self.assertIn(JOB, text)
             self.assertIn("no changes made", text)
             self.assertNotIn("\x1b", text)
         raw = self.cli("clean", "--json")
@@ -96,7 +99,7 @@ class Sweep(unittest.TestCase):
         report = json.loads(raw)
         self.assertTrue(report["read_only"] and report["complete"])
         self.assertEqual({row["relative"] for row in report["entries"] if row["eligible"]},
-                         {"Library/Caches/com.example.one", "Library/Caches/com.example.two", str(self.reports / "app.ips")})
+                         {f"{CACHE}/one", f"{CACHE}/two", str(self.reports / "app.ips")})
         self.assertEqual([row["job"] for row in report["entries"] if row["kind"] == "system"], ["system-crash-reports"])
         view = self.open("clean", "--dry-run")
         self.assertEqual(view.finish(), 0)
@@ -108,14 +111,14 @@ class Sweep(unittest.TestCase):
 
     def test_links_and_clones_never_reach_other_data(self):
         precious = self.mac.file("Documents/precious.txt", 100)
-        folder = self.home / "Library/Caches/com.example.links"
+        folder = self.home / CACHE / "links"
         folder.mkdir(parents=True)
         os.link(precious, folder / "hard")
         (folder / "soft").symlink_to(self.home / "Documents")
         self.mac.file("Documents/original", 70000)
         subprocess.run(["/bin/cp", "-c", self.home / "Documents/original", folder / "clone"], check=True)
-        (self.home / "Library/Caches/com.example.elsewhere").symlink_to(self.home / "Documents")
-        for path in (folder / "soft", folder / "clone", folder, self.home / "Library/Caches/com.example.elsewhere"):
+        (self.home / CACHE / "elsewhere").symlink_to(self.home / "Documents")
+        for path in (folder / "soft", folder / "clone", folder, self.home / CACHE / "elsewhere"):
             self.mac.age(path, 40)
         self.mac.age(precious, 40)
         before = {path.name: path.read_bytes() for path in (self.home / "Documents").iterdir()}
@@ -136,8 +139,8 @@ class Sweep(unittest.TestCase):
             self.assertEqual(view.finish(), 2)
         self.assertTrue(changed.exists() and late.exists() and held.exists())
         self.assertIn("Kept: 2 items", view.text)
-        self.assertEqual(self.journal()[-1]["state"], "failed")
-        self.assertEqual(self.journal()[-1]["completed_entries"], 0)
+        row = self.journal()[-1]
+        self.assertEqual((row["state"], row["completed_entries"], row["kept"], row["failed"]), ("kept", 0, 2, 0))
 
     def test_protection_added_while_the_question_is_open(self):
         first, second = self.caches()
@@ -153,14 +156,14 @@ class Sweep(unittest.TestCase):
     def test_cancel_during_removal_stops_and_records(self):
         for number in range(12):
             for item in range(400):
-                path = self.home / f"Library/Caches/com.example.many{number}/{item}"
+                path = self.home / CACHE / f"many{number}/{item}"
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"cache")
                 self.mac.age(path, 40)
         view = self.open()
         view.expect(ASK, b"yes\r")
         deadline = time.monotonic() + 10
-        root = self.home / "Library/Caches"
+        root = self.home / CACHE
         while sum(len(files) for _, _, files in os.walk(root)) == 4800 and time.monotonic() < deadline:
             pass
         view.signal(signal.SIGINT)
@@ -209,7 +212,7 @@ class Sweep(unittest.TestCase):
     def test_exclusions_persist_and_apply_everywhere(self):
         first, second = self.caches()
         view = self.open()
-        view.expect(ASK, b"e\r").expect("com.example.one").expect("Enter save", b"/com.example.one\r")
+        view.expect(ASK, b"e\r").expect("Enter save", b"/sha256/one\r")
         time.sleep(.3)
         os.write(view.fd, b" ")
         time.sleep(.3)
@@ -219,20 +222,20 @@ class Sweep(unittest.TestCase):
         self.assertTrue(first.exists())
         self.assertFalse(second.exists())
         saved = json.loads(self.cli("clean", "--exclusions", "--json"))
-        self.assertEqual(saved, ["Library/Caches/com.example.one"])
+        self.assertEqual(saved, [f"path:{CACHE}/one"])
         self.assertFalse(any(row["eligible"] for row in json.loads(self.cli("clean", "--json"))["entries"]))
-        preview = json.loads(self.cli("clean", saved[0], "--kind", "cache", "--json"))
+        preview = json.loads(self.cli("clean", f"{CACHE}/one", "--kind", "cache", "--json"))
         self.assertFalse(preview["eligible"])
 
     def test_exact_path_needs_its_current_phrase(self):
         first, second = self.caches()
-        target = "Library/Caches/com.example.one"
+        target = f"{CACHE}/one"
         args = ("clean", target, "--kind", "cache")
         preview = json.loads(self.cli(*args, "--json"))
         self.assertTrue(preview["eligible"])
         self.cli(*args, "--apply", "--json", "--confirm", "yes", status=1)
-        self.cli("clean", "Library/Caches/com.example.two", "--kind", "cache", "--apply", "--json", "--confirm", preview["confirmation"], status=1)
-        for wrong in ("Documents", "Library/Caches", "../x", "Library/Caches/com.example.one/data"):
+        self.cli("clean", f"{CACHE}/two", "--kind", "cache", "--apply", "--json", "--confirm", preview["confirmation"], status=1)
+        for wrong in ("Documents", "Library/Caches", "../x", f"{CACHE}/one/data", "Library/Caches/com.example.unlisted"):
             self.assertFalse(json.loads(self.cli("clean", wrong, "--kind", "cache", "--json", status=None) or '{"eligible":false}')["eligible"])
         self.assertTrue(first.exists() and second.exists())
         self.cli(*args, "--apply", "--json", "--confirm", preview["confirmation"])
@@ -280,7 +283,7 @@ class Sweep(unittest.TestCase):
         self.exclude(view, "System crash reports")
         self.assertEqual(view.finish(), 0)
         self.assertIn("Everything is excluded", view.text)
-        self.assertEqual(json.loads(self.cli("clean", "--exclusions", "--json")), ["system-crash-reports"])
+        self.assertEqual(json.loads(self.cli("clean", "--exclusions", "--json")), ["job:system-crash-reports"])
         self.assertEqual(view.text.count("Permanently remove"), 1)
         self.assertTrue(report.exists())
         self.assertEqual(self.mac.calls("sudo"), [])
@@ -296,7 +299,7 @@ class Sweep(unittest.TestCase):
         self.assertTrue(report.exists())
         self.assertFalse(other.exists() or any(path.exists() for path in caches))
         self.assertFalse(any("-inum" in call and "app.ips" in call for call in self.mac.calls("sudo")))
-        self.assertEqual({row["original"] for row in self.journal()}, {"System · rotated-system-logs", "User essentials · user-app-cache"})
+        self.assertEqual({row["original"] for row in self.journal()}, {"System · rotated-system-logs", "Virtualization · lima-download-cache"})
 
     def test_rules_changed_while_waiting_reach_system_files(self):
         report, log = self.crash(), self.mac.file("machine/private/var/log/old.gz", 4000)
@@ -309,7 +312,7 @@ class Sweep(unittest.TestCase):
         os.write(view.fd, b"ok\r")
         self.assertEqual(view.finish(), 2)
         self.assertTrue(report.exists() and log.exists())
-        self.assertEqual({row["state"] for row in self.journal()}, {"failed"})
+        self.assertEqual({row["state"] for row in self.journal()}, {"kept"})
         self.assertIn("protected", view.text)
         self.assertIn("excluded by you", view.text)
         self.assertFalse(any("find" in call for call in self.mac.calls("sudo")))
@@ -344,7 +347,10 @@ class Sweep(unittest.TestCase):
         self.mac.tool("usr/bin/find", f'echo "find: -delete: unlink({report}): Operation not permitted" >&2; echo "{report}"')
         view = self.open()
         view.expect(ASK, b"yes\r")
-        self.assertEqual(self.granted(view).finish(), 2)
+        self.assertEqual(self.granted(view).finish(), 1)
+        self.assertEqual(view.states[-1], "error")
+        self.assertIn("Refused: 1 item", view.text)
+        self.assertNotIn("Kept:", view.text)
         self.assertIn("macOS refused to remove it", view.text)
         self.assertEqual(self.journal()[-1]["state"], "failed")
         # Removes the file and ends before it could say so.
@@ -390,7 +396,7 @@ class Sweep(unittest.TestCase):
         self.assertEqual([row for row in json.loads(self.cli("clean", "--json"))["entries"] if row["eligible"]], [])
 
     def test_a_file_opened_after_removal_began_is_kept(self):
-        paths = [self.mac.file(f"Library/Caches/com.example.app{number:02}/{item}", 100) for number in range(60) for item in range(40)]
+        paths = [self.mac.file(f"{CACHE}/app{number:02}/{item}", 100) for number in range(60) for item in range(40)]
         view = self.open()
         view.expect(ASK, b"yes\r")
         deadline = time.monotonic() + 10
@@ -405,14 +411,14 @@ class Sweep(unittest.TestCase):
         self.assertEqual(self.journal()[-1]["state"], "partial")
 
     def test_locked_and_half_removed_folders_are_reported(self):
-        locked = self.mac.file("Library/Caches/com.example.locked/b", 9000)
-        beside = self.mac.file("Library/Caches/com.example.locked/a", 9000)
+        locked = self.mac.file(f"{CACHE}/locked/b", 9000)
+        beside = self.mac.file(f"{CACHE}/locked/a", 9000)
         os.chflags(locked, stat.UF_IMMUTABLE)
         self.addCleanup(lambda: locked.exists() and os.chflags(locked, 0))
         self.assertFalse(any(row["eligible"] for row in json.loads(self.cli("clean", "--json"))["entries"]))
         self.assertTrue(beside.exists())
         # An access rule is invisible to the review, so its unlink fails late.
-        first, last = (self.mac.file(f"Library/Caches/com.example.rule/{name}", 9000) for name in ("a", "b"))
+        first, last = (self.mac.file(f"{CACHE}/rule/{name}", 9000) for name in ("a", "b"))
         subprocess.run(["/bin/chmod", "+a", "everyone deny delete", last], check=True)
         self.addCleanup(subprocess.run, ["/bin/chmod", "-N", last])
         view = self.open()

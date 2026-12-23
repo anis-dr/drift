@@ -42,8 +42,9 @@ overlapping groups or totals repeated on each member. Check
 ## Find candidates
 
 Use `drift clean --json` for caches and logs in the user's home.
-Every entry was checked live and lists its `job`, `kind`, `eligible` and
-`reason`. Entries of kind `system` have absolute paths and need the user's own
+Every entry was checked live and lists its `job`, `kind`, `eligible`,
+`reason` and `unknown`. `unknown: true` means that a check gave no answer.
+Report it as unchecked, never as safe, idle or protected. Entries of kind `system` have absolute paths and need the user's own
 terminal session. If `complete` is false, say that the check is unfinished
 and never report the Mac as already clean.
 For projects, installers and personal files start with
@@ -59,7 +60,9 @@ unknown. Discovery cannot authorize any action.
 - Use `drift optimize --json` for maintenance checks on this Mac. It takes no
   root and changes nothing. `Ready` tasks list the exact programs they would
   run. Leave applying them to the user in a terminal. `Requested` means macOS
-  accepted a request and reported no result.
+  accepted a request and reported no result. `Unknown` means that something
+  could not be read. Database sizes, window states, network routes, periodic
+  scripts and download history are reports only.
 - `drift uninstall --root "$root" --json` lists apps and matched caches.
   Shared and system apps in the default catalog are review-only. Incomplete
   catalogs block removal. An app mark never includes its cache implicitly.
@@ -88,8 +91,10 @@ drift clean "$relative" --root "$root" --kind "$kind" --json
 Use `project` (default), `cache`, `installer`, `junk`, `personal`, `app`, `app-data`,
 `duplicate` or `cloud`. Add `--keep "$keeper"` for duplicates, relative to the
 same root. Inspect `target`, `category`, `keeper`, `members`, `logical_bytes`,
-`reason`, `consequence`, `eligible` and `confirmation`. A successful preview
-may be ineligible. Stop at preview for investigations and recommendations.
+`reason`, `consequence`, `eligible`, `unknown` and `confirmation`. A
+successful preview may be ineligible. Exit 2 means that a check gave no
+answer. Saved exclusions and protections apply to every kind, so another
+`--kind` is never a way around a refusal. Stop at preview for investigations and recommendations.
 
 ## Act only after explicit approval
 
@@ -113,6 +118,8 @@ anything changes or expires, stop for a new preview and approval. Do not
 automate batches or use a different tool to bypass Drift.
 
 Check the exit code, `accepted`, `done`, `reason` and each `outcomes` entry.
+Exit 0 means that everything approved is gone, 2 that only some of it is, and
+1 that nothing was removed or that a removal failed or is unconfirmed.
 Report completed, partial, skipped, failed, unknown and unattempted actions
 separately. For an interruption, inspect `drift receipts --json`, preserve
 the string `batch_id` and report both paths if a temporary name remains.

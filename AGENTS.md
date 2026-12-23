@@ -24,6 +24,8 @@ production adapter and regression cases together when a decision changes.
 | Honest coverage | Depth 96/97, permissions, placeholders, mounts, churn and cancellation |
 | Stable classification | Detection, Git evidence and canonical package fingerprints |
 | Explicit scoped cleanup | Eligibility, exact consent, expiry, locked live checks, intent, identity and keeper |
+| Recognized caches only | Exact catalog places, personal names at any depth, container metadata, owner programs, `--kind junk` parity |
+| No answer is not an answer | Unreadable folders and settings, process and open-file failures, tool errors, exit 2 and `unknown` |
 | Shared policy | Text, JSON, terminal preview, refusal, interruption and final outcomes |
 
 Trace cleanup, purge, provider and receipt decisions from preview through
@@ -33,10 +35,22 @@ CLI and proof adapter. Keep `requires` for actual caller obligations and
 `ensures` for guarantees. Handle refusals on ordinary control paths.
 Run `python3 tests/contracts.py` when changing contract enforcement.
 
+Keep one decision for each cleanup rule and call it everywhere:
+`cache_refusal` for caches and system files, `excluded_by_user` for saved
+exclusions, `review_current` for expiry, `still_idle` right before a removal
+and `outcome_code` for the exit status. Never add a second check beside them.
+Add a cache only as an exact place with its owner programs. Never add a
+pattern for all apps, all containers, all logs or temporary folders. Optimize
+only reports on databases, window states, routes, periodic scripts and
+download history.
+
+Tests see the real processes of this account. Use apps that are not running
+for positive cases, and pass process evidence through the production checks.
+
 Run `scripts/verify-release` before every branch push. The hook checks each
 distinct outgoing branch tip, skipping deletions. macOS CI runs the same
 gate on pushes and pull requests. It
-includes `scripts/verify-proofs` (42 uncached named checks), a new release
+includes `scripts/verify-proofs` (45 uncached named checks), a new release
 build, the seeded 2,048-tree differential matrix and mandatory end-to-end
 cases. Require exact exploration and conformance with `.Proved` for every
 positive graph. Preserve counterexamples for broken consent, stale rules,

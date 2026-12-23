@@ -11,16 +11,23 @@
 #include <strings.h>
 #include <sys/proc.h>
 #include <sys/proc_info.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
 
 // One private view of this user's processes: executables, bundle identifiers,
-// open files, working directories and file-backed mappings. An unreadable
-// process owned by this user makes the whole view unusable. Other users'
-// processes are invisible here, as they are to an unprivileged lsof.
+// open files, working directories and file-backed mappings. A process whose
+// files cannot be read makes the whole view unusable. One that cannot be named
+// only makes "not running" unknown. Other users' processes are invisible here,
+// as they are to an unprivileged lsof.
+//
+// The kernel refuses for a moment while a process starts, replaces its program
+// or exits. That says nothing about the process, so it is asked again a few
+// times before its answer counts as missing.
 typedef struct { char **items; size_t count, room; } Names;
 typedef struct { uint64_t dev, ino; } Id;
-typedef struct { Names paths, programs; Id *ids; size_t count, room; uint64_t started; int ready; } View;
+typedef struct { Names paths, programs; Id *ids; size_t count, room; uint64_t started; int ready, unnamed, unidentified; } View;
 static View view;
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t turn = PTHREAD_MUTEX_INITIALIZER;
@@ -108,6 +115,7 @@ static int bundle(View *out, const char *program) {
         int ok = 1;
         if (value && CFGetTypeID(value) == CFStringGetTypeID() &&
             CFStringGetCString(value, id, sizeof id, kCFStringEncodingUTF8)) ok = add(&out->programs, id);
+        else out->unidentified = 1;
         if (info) CFRelease(info);
         if (url) CFRelease(url);
         if (!ok) return 0;
@@ -118,6 +126,76 @@ static int bundle(View *out, const char *program) {
 static int alive(pid_t pid) {
     struct proc_bsdinfo info;
     return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == sizeof info && info.pbi_status != SZOMB;
+}
+
+// Tools that run inside an interpreter, whose own name says nothing. A command
+// line gives away only a constant from this list and the absolute paths that a
+// script interpreter was started with. Both stay in this private view.
+static const char *const TOOLS[] = {
+    "npm", "npx", "yarn", "yarnpkg", "pnpm", "pnpx", "corepack", "node-gyp", "electron", "tsserver", "tsc", "prisma", "turbo", "expo", "eas",
+    "pip", "pip3", "poetry", "pyenv", "mypy", "pod", "cocoapods", "gem", "bundle", "bundler", "rbenv", "composer", "brew", "vagrant",
+    "gcloud", "az", "opam", "minecraft",
+};
+static const char *const INTERPRETERS[] = {"node", "bun", "deno", "python", "ruby", "perl", "php", "java"};
+static const char *const SHELLS[] = {"sh", "bash", "zsh", "dash", "ksh", "env"};
+enum { ARGUMENTS = 1 << 20 };
+
+// 1 a shell, 2 a script interpreter.
+static int interpreter(const char *program) {
+    const char *slash = strrchr(program, '/'), *name = slash ? slash + 1 : program;
+    for (size_t i = 0; i < sizeof SHELLS / sizeof *SHELLS; i++) if (!strcasecmp(name, SHELLS[i])) return 1;
+    // Versioned builds are called python3.13, ruby3.4 or node22.
+    for (size_t i = 0; i < sizeof INTERPRETERS / sizeof *INTERPRETERS; i++) {
+        size_t n = strlen(INTERPRETERS[i]);
+        if (!strncasecmp(name, INTERPRETERS[i], n) && !name[n + strspn(name + n, "0123456789.-")]) return 2;
+    }
+    return 0;
+}
+
+// A tool can be the start of an argument, a path component or, for a module,
+// the argument itself: npm-cli.js, .../node_modules/npm/bin, "npm install".
+static int tools(View *out, const char *text) {
+    for (const char *at = text; at; at = strchr(at, '/'), at = at ? at + 1 : NULL) {
+        for (size_t i = 0; i < sizeof TOOLS / sizeof *TOOLS; i++) {
+            size_t n = strlen(TOOLS[i]);
+            char end = strncasecmp(at, TOOLS[i], n) ? 'x' : at[n];
+            int inside = (end >= 'a' && end <= 'z') || (end >= 'A' && end <= 'Z') || (end >= '0' && end <= '9');
+            if (!inside && !add(&out->programs, TOOLS[i])) return 0;
+        }
+    }
+    return 1;
+}
+
+// The kernel's copy of the command line. program receives the executable when
+// macOS no longer knows its path. The environment follows the arguments and is
+// never looked at. Everything is wiped before the memory is released.
+// 1 read, 0 not readable, -1 out of memory.
+static int arguments(View *out, pid_t pid, char *program, size_t room) {
+    size_t n = ARGUMENTS;
+    char *data = malloc(n + 1);
+    if (!data) return -1;
+    int name[] = {CTL_KERN, KERN_PROCARGS2, pid}, count = 0, result = 0;
+    if (!sysctl(name, 3, data, &n, NULL, 0) && n > sizeof count && n <= ARGUMENTS) {
+        data[n] = 0;
+        memcpy(&count, data, sizeof count);
+        char *at = data + sizeof count, *end = data + n;
+        size_t length = strlen(at);
+        if (length && count >= 0) {
+            result = 1;
+            if (!*program && length < room) strlcpy(program, at, room);
+            at += length;
+            while (at < end && !*at) at++;
+            int kind = interpreter(program);
+            // A script is read once and closed, yet it still loads its
+            // neighbours later. A shell keeps its script open, and its
+            // arguments can be whole commands.
+            if (kind) for (int i = 0; i < count && at < end && result > 0; i++, at += strlen(at) + 1)
+                if (!tools(out, at) || (kind == 2 && *at == '/' && strlen(at) < PATH_MAX && !add(&out->paths, at))) result = -1;
+        }
+    }
+    memset_s(data, ARGUMENTS + 1, 0, n < ARGUMENTS ? n + 1 : ARGUMENTS + 1);
+    free(data);
+    return result;
 }
 
 // Flavor 22 returns only file-backed regions, eight times faster than 8 on a
@@ -134,11 +212,26 @@ static int regions(void) {
     return flavor;
 }
 
-static int inspect(View *out, pid_t pid) {
-    char program[PROC_PIDPATHINFO_MAXSIZE];
-    if (proc_pidpath(pid, program, sizeof program) > 0 && !bundle(out, program)) return 0;
+// macOS cannot name a program that was replaced or removed while it runs, as
+// after an update. Its command line still can.
+static int identify(View *out, pid_t pid) {
+    char program[PROC_PIDPATHINFO_MAXSIZE] = "";
+    int named = proc_pidpath(pid, program, sizeof program) > 0;
+    if (!named) *program = 0;
+    if (!named || interpreter(program)) {
+        int read = arguments(out, pid, program, sizeof program);
+        if (read < 0) return 0;
+        // A relative name does not say which application it belongs to.
+        if ((!read || (!named && *program != '/')) && alive(pid)) out->unnamed = 1;
+    }
+    return !*program || bundle(out, program);
+}
+
+static int look(View *out, pid_t pid) {
+    if (!identify(out, pid)) return 0;
     struct proc_vnodepathinfo cwd;
-    if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &cwd, sizeof cwd) == sizeof cwd && !remember(out, &cwd.pvi_cdir)) return 0;
+    if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &cwd, sizeof cwd) != sizeof cwd) return !alive(pid);
+    if (!remember(out, &cwd.pvi_cdir)) return 0;
     int need = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
     if (need < 0 || (!need && alive(pid))) return !alive(pid);
     size_t room = need + 64 * sizeof(struct proc_fdinfo);
@@ -161,13 +254,24 @@ static int inspect(View *out, pid_t pid) {
     uint64_t at = 0;
     for (int i = 0; ok && i < 100000; i++) {
         struct proc_regionwithpathinfo region;
-        if (proc_pidinfo(pid, regions(), at, &region, sizeof region) != sizeof region) break;
+        // Every program maps at least its own file.
+        if (proc_pidinfo(pid, regions(), at, &region, sizeof region) != sizeof region) { if (!i) ok = !alive(pid); break; }
         if (region.prp_vip.vip_path[0] && !remember(out, &region.prp_vip)) ok = 0;
         uint64_t next = region.prp_prinfo.pri_address + region.prp_prinfo.pri_size;
         if (next <= at) break;
         at = next;
     }
     return ok;
+}
+
+// Start over each time, so no answer mixes two programs of one process.
+static int inspect(View *out, pid_t pid) {
+    for (useconds_t wait = 500;; wait *= 2) {
+        int ok = look(out, pid);
+        if ((ok && !out->unnamed && !out->unidentified) || wait > 16000) return ok;
+        discard(out);
+        usleep(wait);
+    }
 }
 
 static uint64_t moment(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
@@ -197,6 +301,8 @@ static int snapshot(View *whole) {
             ok = parts[i].ready && join(&whole->paths, &parts[i].paths) && join(&whole->programs, &parts[i].programs);
             if (ok && parts[i].count) memcpy(whole->ids + whole->count, parts[i].ids, parts[i].count * sizeof *whole->ids);
             if (ok) whole->count += parts[i].count;
+            whole->unnamed |= parts[i].unnamed;
+            whole->unidentified |= parts[i].unidentified;
         }
         for (size_t i = 0; i < count; i++) discard(&parts[i]);
     }
@@ -268,7 +374,37 @@ int drift_activity_program(const unsigned char *name, size_t n) {
     pthread_mutex_lock(&gate);
     int found = !view.ready ? -1 : view.programs.count &&
         bsearch(&key, view.programs.items, view.programs.count, sizeof(char *), by_case) != NULL;
+    // Absence is only known when every process could be named.
+    if (!found && (view.unnamed || (view.unidentified && strchr(text, '.')))) found = -1;
     pthread_mutex_unlock(&gate);
+    return found;
+}
+
+// macOS records which application a sandbox container belongs to. The folder
+// name alone can be anything. 1 this application, 0 another one, -1 unknown.
+int drift_activity_container(const unsigned char *path, size_t n, const unsigned char *id, size_t len) {
+    char file[PATH_MAX];
+    if (!n || n >= sizeof file || !len || memchr(path, 0, n)) return -1;
+    memcpy(file, path, n);
+    file[n] = 0;
+    int fd = open(file, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC), found = -1;
+    if (fd < 0) return -1;
+    struct stat st;
+    UInt8 *data = NULL;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() && !(st.st_flags & SF_DATALESS) &&
+        st.st_size > 0 && st.st_size <= 1 << 20 && (data = malloc(st.st_size)) && read(fd, data, st.st_size) == st.st_size) {
+        CFDataRef bytes = CFDataCreateWithBytesNoCopy(NULL, data, st.st_size, kCFAllocatorNull);
+        CFPropertyListRef plist = bytes ? CFPropertyListCreateWithData(NULL, bytes, kCFPropertyListImmutable, NULL, NULL) : NULL;
+        CFTypeRef value = plist && CFGetTypeID(plist) == CFDictionaryGetTypeID() ? CFDictionaryGetValue(plist, CFSTR("MCMMetadataIdentifier")) : NULL;
+        CFStringRef wanted = CFStringCreateWithBytes(NULL, id, len, kCFStringEncodingUTF8, false);
+        if (value && wanted && CFGetTypeID(value) == CFStringGetTypeID() && CFStringGetLength(value))
+            found = CFStringCompare(value, wanted, kCFCompareCaseInsensitive) == kCFCompareEqualTo;
+        if (wanted) CFRelease(wanted);
+        if (plist) CFRelease(plist);
+        if (bytes) CFRelease(bytes);
+    }
+    free(data);
+    close(fd);
     return found;
 }
 

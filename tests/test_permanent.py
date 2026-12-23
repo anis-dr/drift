@@ -114,19 +114,20 @@ class Permanent(unittest.TestCase):
     def test_app_cache_logs_and_temp(self):
         self.root = self.home
         self.env["DRIFT_ROOT"] = str(self.home)
-        for name, days in (("Library/Caches/org.videolan.vlc/a.cache", 0),
-                           ("Library/Caches/org.videolan.vlc/tmp/a.tmp", 8), ("Library/Logs/VLC/run.log", 31)):
+        for name, days in (("Library/Caches/org.videolan.vlc/a.cache", 1), ("Library/Logs/VLC/run.log", 31)):
             file = self.make(name)
             file.write_text("fixture")
-            if days:
-                self.assertFalse(self.preview(name, "junk")["eligible"])
-                then = time.time() - 86400 * days
-                os.utime(file, (then, then))
+            fresh = self.preview(name, "junk")
+            self.assertFalse(fresh["eligible"])
+            self.assertIn("recently used", fresh["reason"])
+            then = time.time() - 86400 * days
+            os.utime(file, (then, then))
             plan = self.preview(name, "junk")
             self.assertTrue(plan["eligible"], plan)
             self.assertEqual(self.confirm(name, "junk"), 0)
-        self.make("Library/Logs/Other/run.log")
-        self.assertFalse(self.preview("Library/Logs/Other/run.log", "junk")["eligible"])
+        for name in ("Library/Logs/Other/run.log", "Library/Caches/org.videolan.vlc/tmp/a.tmp"):
+            os.utime(self.make(name), (0, 0))
+            self.assertFalse(self.preview(name, "junk")["eligible"])
 
     def test_duplicate_requires_unchanged_survivor(self):
         path, other = "Downloads/one.txt", "Downloads/two.txt"
@@ -194,6 +195,24 @@ class Permanent(unittest.TestCase):
             self.make(path + f"/file{n}").write_text("fixture")
         self.inventory()
         return path
+
+    def test_a_file_opened_during_removal_stops_the_rest(self):
+        path = self.cache()
+        held = []
+        def interrupt(proc):
+            deadline = time.monotonic() + 15
+            while (self.root / path / "file0").exists():
+                self.assertLess(time.monotonic(), deadline)
+            held.append((self.root / path / "file99").open("rb"))
+        self.addCleanup(lambda: [stream.close() for stream in held])
+        self.assertEqual(self.confirm(path, "project", interrupt=interrupt), 2)
+        self.assertEqual(held[0].read(), b"fixture")
+        self.assertTrue((self.root / path / "file99").exists())
+        row, = json.loads(self.cli("receipts", "--json"))
+        self.assertEqual(row["state"], "partial")
+        self.assertIn("in use", row["reason"])
+        self.assertLess(0, row["completed_entries"])
+        self.assertLess(row["completed_entries"], row["reviewed_entries"])
 
     def test_interruption_never_resumes(self):
         path = self.cache()

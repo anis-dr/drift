@@ -54,7 +54,7 @@ priv fn detector_path(root: str) -> str needs { std.sys.Env } fails { std.sys.Io
 
 priv fn configured_detectors(root: str) -> Vec<Detector> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let file = detector_path(root)?
-    if !std.sys.Fs.exists(file)? { return [] }
+    if !saved_file(file)? { return [] }
     let data = std.sys.Fs.read_regular_bounded_nofollow(file, 2097152)?
     std.json.decode<Vec<Detector>>(data.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
 }

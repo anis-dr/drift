@@ -19,6 +19,8 @@ priv struct ToolRun {
     ran: bool = false
     ok: bool = false
     late: bool = false
+    // The exit status, or -1 when there was none.
+    code: i64 = -1
     text: str = ""
 }
 
@@ -43,7 +45,8 @@ priv fn run_tool(place: SystemScope, call: ToolCall) -> ToolRun needs { std.sys.
     if done.spawn.is_some() { return ToolRun {} }
     let text = "${std.text.from_utf8_slice(done.stdout) ?? ""}${std.text.from_utf8_slice(done.stderr) ?? ""}"
     let good = !done.timed_out && !done.truncated && done.status == .Code(0)
-    ToolRun { ran: true, late: done.timed_out, ok: good && (call.expect.is_empty() || text.trim() == call.expect), text }
+    let code = match done.status { .Code(n) => n.to_i64(), _ => -1i64 }
+    ToolRun { ran: true, code, late: done.timed_out, ok: good && (call.expect.is_empty() || text.trim() == call.expect), text }
 }
 
 priv fn ask_tool(place: SystemScope, program: str, args: Vec<str>) -> ToolRun needs { std.sys.Process } {

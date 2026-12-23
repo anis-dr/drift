@@ -6,45 +6,143 @@ test "cache patterns match whole names and leave hidden files to exact rules" {
     assert glob("V*", "V10") && !glob("Name", "name")
 }
 
-test "a named job keeps its folder and everything around it from broad jobs" {
-    let jobs: Vec<CleanJob> = [job("One", "Named", "com.app", 0, ["Library/Caches/com.app/Cache"]), job("Two", "Broad", "*", 0, ["Library/Caches/*"])]
-    assert governing_job(jobs, "Library/Caches/com.app/Cache") == .Some(0)
-    assert governing_job(jobs, "Library/Caches/com.other") == .Some(1)
-    assert governing_job(jobs, "Library/Caches/com.app").is_none()
-    assert governing_job(jobs, "Library/Caches/com.app/Cache/item").is_none()
-    assert governing_job(jobs, "Library/Caches/../Caches/com.other").is_none()
-    assert governing_job(jobs, "Documents/com.other").is_none()
+test "a location belongs to the one job that lists it exactly" {
+    let jobs: Vec<CleanJob> = [job("One", "Inner", "a", 0, ["Library/Caches/com.app/Cache/*"]), job("Two", "Outer", "b", 0, ["Library/Caches/com.app/*", "Library/Caches/com.other/*"]),
+        job("Three", "Twin", "c", 0, ["Library/Caches/com.other/shared"])]
+    assert governing_job(jobs, "Library/Caches/com.app/Cache/x").is_none() && governing_job(jobs, "Library/Caches/com.app/Cache").is_none()
+    assert governing_job(jobs, "Library/Caches/com.app/more") == .Some(1) && governing_job(jobs, "Library/Caches/com.other/more") == .Some(1)
+    assert governing_job(jobs, "Library/Caches/com.other/shared").is_none() && governing_job(jobs, "Library/Caches/com.other").is_none()
+    assert governing_job(jobs, "Library/Caches/com.other/more/deep").is_none() && covering_job(jobs, "Library/Caches/com.other/more/deep") == .Some(1)
+    assert governing_job(jobs, "Library/Caches/../Caches/com.other/x").is_none() && covering_job(jobs, "Documents/com.other/x").is_none()
 }
 
-test "the catalog stays inside caches and named app data" {
+test "the catalog lists exact owners and never any app" {
     let ids: Set<str> = Set.new()
-    for item in clean_jobs() {
-        assert ids.insert(job_id(item))
-        assert !item.section.is_empty() && !item.paths.is_empty() && item.days >= 0
+    let dead: Vec<str> = []
+    let jobs = clean_jobs()
+    for i in 0..jobs.len() {
+        let item = jobs[i]
+        assert ids.insert(job_id(item)) && !retired_job(job_id(item))
+        assert !item.section.is_empty() && !item.paths.is_empty() && item.days >= 0 && !item.owner.is_empty()
+        for name in item.owner.split("|") { assert !name.is_empty() && !name.contains("*") }
         for path in item.paths {
-            assert safe_relative(path.replace("*", "x")) && path.contains("/")
-            for part in ["Documents", "Desktop", "Downloads", "Pictures", "Movies", "Music", ".ssh", "Keychains", "Mobile Documents", "CloudStorage", ".Trash"] {
-                assert !path.split("/").contains(part)
-            }
+            assert pattern_allowed(path)
+            let sample = path.replace("*", "x")
+            // A pattern that a rule, another job or an outer folder claims is dead.
+            if !protected_cache(sample).is_empty() || governing_job(jobs, sample) != .Some(i) { dead.push(path.clone()) }
         }
     }
+    assert std.text.join(dead, "\n") == ""
 }
 
-test "broad jobs refuse protected names and sensitive descendants" {
-    let broad = job("Two", "Broad", "*", 0, ["Library/Caches/*"])
-    for name in ["com.apple.Safari", "Ollama", "com.1password.8", "ms-playwright", "JetBrains", "com.docker.docker", "ch.protonvpn.mac", "drift"] {
-        assert !protected_cache(broad, "Library/Caches/$name").is_empty()
+test "no pattern may reach every app or a private part of a container" {
+    for pattern in ["*", "Library/*", "Library/Caches/*", "Library/Caches/*/Cache/*", "Library/Caches/com.app", "Library/Logs/*", "Library/Application Support/*/Cache/*",
+        "Library/Containers/*/Data/Library/Caches/x", "Library/Containers/com.app/Data/tmp/*", "Library/Containers/com.app/Data/Documents/*",
+        "Library/Containers/com.app/Data/Library/Application Support/x", "Library/Group Containers/group.app/Library/Caches/x", "Library/Saved Application State/*",
+        "Library/HTTPStorages/com.app/x", "Library/WebKit/com.app/x", "Library/Preferences/com.app/x", "Library/Messages/Caches/Previews/x", "Documents/Cache/x", ".cache/*", ".config/*/logs", ".cache/npm"] {
+        assert !pattern_allowed(pattern)
+        assert governing_job([job("A", "Fallback", "none", 0, [pattern.clone()])], pattern.replace("*", "x")).is_none()
     }
-    assert protected_cache(broad, "Library/Caches/com.example.app").is_empty()
-    for name in [".git", ".env.local", "login.keychain-db", "server.pem", "Docker.raw", "Tool.app", "Photos Library.photoslibrary"] { assert cache_forbidden(name) }
-    assert !cache_forbidden("data_0")
+    assert pattern_allowed("Library/Caches/com.app/Cache/*") && pattern_allowed("Library/Containers/com.app/Data/Library/Caches/x") && pattern_allowed(".npm/_cacache/*")
 }
 
-test "exclusions cover one job or a location with its surroundings" {
-    assert excluded_cache(["npm-cache"], "npm-cache", ".npm/_cacache")
-    assert excluded_cache(["Library/Caches/app"], "x", "Library/Caches/app/inner") && excluded_cache(["Library/Caches/app/inner"], "x", "Library/Caches/app")
-    assert !excluded_cache(["Library/Caches/app"], "x", "Library/Caches/app2") && !excluded_cache([], "x", "a/b")
-    assert excluded_cache([".npm"], "x", ".npm/_cacache") && !excluded_cache(["npm-cache"], "x", ".npm/_cacache")
+test "personal content is recognized by name at any depth" {
+    for name in [".git", ".env.local", "login.keychain-db", "server.pem", "id_ed25519", "vault.kdbx", "Docker.raw", "Tool.app", "Photos Library.photoslibrary", "Cookies", "Cookies-journal",
+        "com.app.binarycookies", "Login Data", "Web Data", "key4.db", "logins.json", "Report.docx", "Budget.xlsx", "~$$draft.doc", "scan.PDF", "Talk.key", "song.m4a", "movie.mp4", "offline",
+        "AutoRecovery save of Report", "notes.bak", "places.sqlite", "Bookmarks", "disk.vmdk", "mail.emlx", "a\nb"] { assert !personal_name(name, false).is_empty() }
+    for name in ["Local Storage", "IndexedDB", "Service Worker", "CacheStorage", "Session Storage", "databases", "File System", "WebsiteData", "Drafts", "Recordings", "Attachments"] {
+        assert !personal_name(name, true).is_empty()
+    }
+    for name in ["data_0", "f_00a1b2", "index", "README.md", "license.txt", "cookies.js", "Cache.db", "history", "x.dmg", "a.tar.gz", "icon.png"] { assert personal_name(name, true).is_empty() }
+    assert personal_name("Budget.xlsx.gz", false).is_empty()
+}
+
+test "an engine cache holds only names that an engine writes" {
+    for name in ["Cache_Data", "data_0", "f_00001a", "index", "index-dir", "the-real-index", "0123456789abcdef_0", "0123456789abcdef_s", "Version 17", "Blobs", "ab",
+        "8F14E45F-CEEA-467F-A8E6-C3D2C1B0A999", "8F14E45FCEEA467FA8E6C3D2C1B0A999DEADBEEF", "8f14e45fceea467fa8e6-blob"] { assert engine_entry(name) }
+    for name in ["Cookies", "Local Storage", "notes", "part.cache", "Letter to Sam", "data_", "data_x", "f_", "f_report", "Version", "cafe", "x.db", "backup_0", "f_00001a.docx"] { assert !engine_entry(name) }
+    assert engine_path("Library/Application Support/Slack/Cache/Cache_Data") && engine_path("Library/Caches/com.app/fsCachedData/x")
+    assert !engine_path("Library/Caches/com.app/Cache") && !engine_folder("Cache")
+}
+
+test "one rule decides exclusions for every command" {
+    let home = "/h"
+    let jobs = all_jobs(SystemScope { available: true })
+    let none: Vec<CleanJob> = []
+    assert excluded_by_user(["job:npm-cache"], "job:npm-cache", "/h/.npm/_cacache/x", home, none) && !excluded_by_user(["task:npm-cache"], "job:npm-cache", "/h/.npm/_cacache/x", home, none)
+    assert excluded_by_user(["path:Library/Caches/app"], "", "/h/Library/Caches/app/inner", home, none) && excluded_by_user(["path:Library/Caches/app/inner"], "", "/h/Library/Caches/app", home, none)
+    assert !excluded_by_user(["path:Library/Caches/app"], "", "/h/Library/Caches/app2", home, jobs) && !excluded_by_user([], "job:x", "/h/a", home, jobs)
+    assert excluded_by_user(["path:/Library/Logs"], "", "/Library/Logs/a", home, none) && excluded_by_user(["path:.npm"], "", home, home, none)
+    // A job reaches files that another command names, in it and above it.
+    for path in ["/h/Library/Caches/org.videolan.vlc/part.cache", "/h/Library/Caches/org.videolan.vlc", "/h/Library", "/h"] { assert excluded_by_user(["job:vlc-cache"], "", path, home, jobs) }
+    assert excluded_by_user(["job:system-crash-reports"], "", "/Library/Logs/DiagnosticReports/a.ips", home, jobs)
+    assert !excluded_by_user(["job:vlc-cache", "job:npm-cache", "path:npm-cache"], "", "/h/Downloads/a.dmg", home, jobs) && !excluded_by_user(["job:vlc-cache"], "", "/hh/Library", home, jobs)
+    // The same file under another case.
+    assert excluded_by_user(["path:Library/Caches/App"], "", "/h/library/caches/aPP/x", home, none) && excluded_by_user(["job:vlc-cache"], "", "/H/LIBRARY/Caches/Org.VideoLan.VLC/PART.cache", home, jobs)
+}
+
+test "a rule for a retired job keeps covering its places" {
+    let home = "/h"
+    for (id, path) in [("user-app-cache", "Library/Caches/com.openai.chat/Cache.db"), ("user-app-logs", "Library/Logs/Zed/a.log"), ("sandboxed-app-cache", "Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari/Cache.db"),
+        ("sandboxed-app-temporary-files", "Library/Containers/com.app/Data/tmp/x"), ("app-support-cache", "Library/Application Support/Slack/Cache/Cache_Data"),
+        ("saved-app-states", "Library/Saved Application State/com.app.savedState"), ("messages-preview-cache", "Library/Messages/Caches/Previews/Attachments/a")] {
+        assert retired_job(id) && excluded_by_user(["job:$id"], "job:other", "$home/$path", home, []) && !excluded_by_user(["job:$id"], "job:npm-cache", "/h/.npm/_cacache/x", home, [])
+    }
+    assert excluded_by_user(["job:shared-temporary-files"], "", "/Library/Caches/a.tmp", home, []) && !excluded_by_user(["job:shared-temporary-files"], "", "/h/Library/Caches/a", home, [])
+}
+
+// Interactive review, purge and uninstall all end in this commit. It must
+// refuse by itself, because the answer may come long after the question.
+test "an old review never reaches a removal" {
+    provide { ActivityInfo, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.os.Libc, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-expiry")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(tmp.path(), "notes.txt")
+        std.sys.write_text(path, "only copy")?
+        let st = std.sys.Fs.lstat(path)?
+        let state = std.path.join(tmp.path(), "state")
+        std.sys.Fs.make_dir_all(state)?
+        let member = Member { path: path.clone(), device: st.dev, inode: st.inode, parent: 1, changed: 1, modified: 1, directory: false, bytes: st.len }
+        let item = ReviewedItem { item: Finding { path: "notes.txt", rule: rule("personal", .File, REVIEW, "", ""), logical_bytes: 9, modified_ns: 0 },
+            plan: Preview { target: path.clone(), category: "personal", reason: "", eligible: true, members: [member] } }
+        let now = std.sys.Clock.wall().ns
+        for review in [0i64, now - REVIEW_LIFETIME - 1, now + 60000000000] {
+            let result = commit_batch(BatchPlan { state: state.clone(), root: tmp.path().clone(), review, items: [item.clone()] }, true)?
+            assert !result.accepted && result.reason == EXPIRED && result.outcomes.is_empty()
+        }
+        assert std.sys.Fs.exists(path)? && !std.sys.Fs.exists("$state/activity.json")?
+        assert review_current(now - REVIEW_LIFETIME, now) && review_current(now, now) && !review_current(now - REVIEW_LIFETIME - 1, now) && !review_current(now + 1, now)
+    }
+}
+
+test "settings that exist but cannot be read are not empty" {
+    provide { std.os.Libc, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-rules")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let file = std.path.join(tmp.path(), "rules.json")
+        assert read_preferences(file)?.excluded.is_empty()
+        std.os.symlink("nowhere", file)?
+        let refused = match (try read_preferences(file)) { .Ok(_) => false, .Err(_) => true }
+        assert refused
+    }
+}
+
+test "one exit status covers every removal" {
+    assert outcome_code(["deleted"]) == 0 && outcome_code(["download removed", "deleted"]) == 0
+    for state in ["partial", "kept", "skipped", "not attempted"] { assert outcome_code([if state == "partial" { "partial" } else { "deleted" }, state.clone()]) == 2 }
+    for state in ["kept", "skipped", "not attempted"] { assert outcome_code([state.clone()]) == 1 }
+    for state in ["failed", "unknown"] { assert outcome_code([state.clone()]) == 1 && outcome_code(["partial", state.clone()]) == 1 }
+    assert outcome_code(["partial"]) == 2 && outcome_code([]) == 1
+}
+
+test "a saved rule keeps its kind and an old one keeps its meaning" {
+    for (saved, typed) in [("npm-cache", "job:npm-cache"), ("user-app-cache", "job:user-app-cache"), ("system-crash-reports", "job:system-crash-reports"), ("databases", "task:databases"),
+        (".npm", "path:.npm"), ("Library/Caches/app", "path:Library/Caches/app"), ("Projects", "path:Projects"), ("/Library/Logs/DiagnosticReports/a.ips", "path:/Library/Logs/DiagnosticReports/a.ips"),
+        ("job:gone", "job:gone"), ("path:npm-cache", "path:npm-cache"), ("task:databases", "task:databases")] {
+        assert exclusion_rule(saved) == .Some(typed.clone())
+        assert exclusion_rule(typed) == .Some(typed.clone())
+    }
+    for bad in ["", "/", "../up", "/Library/../etc", "job:", "job:a/b", "path:", "path:../x", "task:"] { assert exclusion_rule(bad).is_none() }
 }
 
 test "sizes use decimal units and never round up a unit" {
@@ -72,44 +170,35 @@ test "a tunnel is ruled out only by complete evidence" {
     assert tunnel_state(ToolRun {}, wired) is .Unknown && tunnel_state(services, ToolRun { ran: true, ok: true }) is .Unknown
 }
 
-test "jobs that match any name in a shared folder keep every built-in protection" {
-    for item in clean_jobs() {
-        let wide = false
-        for path in item.paths {
-            for folder in ["Library/Group Containers", "Library/HTTPStorages", "Library/WebKit", "Library/Cookies"] { assert !path.starts_with(folder) }
-            let above = ""
-            for part in path.split("/") {
-                if part.contains("*") && shared_folder(above) { wide = true }
-                above = if above.is_empty() { part.clone() } else { "$above/$part" }
-            }
-        }
-        assert wide == broad(item)
-        if !wide { continue }
-        for path in item.paths { assert !job_owner(item, path.replace("*", "com.example")).is_empty() }
-    }
-    let named = job("Two", "Named", "com.app", 0, ["Library/Containers/*/Data/Library/Caches"])
-    assert broad(named) && !protected_cache(named, "Library/Containers/com.1password.8/Data/Library/Caches").is_empty()
-    let states = job("A", "B", "*", 0, ["Library/Saved Application State/*"])
-    assert job_owner(states, "Library/Saved Application State/com.app.savedState") == "com.app"
-    let cookies = job("A", "B", "*", 0, ["Library/Cookies/*"])
-    assert job_owner(cookies, "Library/Cookies/com.app.binarycookies") == "com.app"
-}
-
-test "system files and tasks use the same saved rules as home caches" {
+test "system jobs and tasks never share a name" {
     let place = SystemScope { available: true }
     let ids: Set<str> = Set.new()
     for item in all_jobs(place) { assert ids.insert(job_id(item)) }
-    for id in ["databases", "disk-health", "dns-cache", "ds-store", "finder-cache", "launch-agents", "legacy-overrides", "login-items",
-        "network-stack", "periodic", "permissions", "quarantine", "shared-lists", "spotlight", "app-state"] { assert !ids.contains(id) }
-    assert exclusion_rule("Library/Caches/app") && exclusion_rule("/Library/Logs/DiagnosticReports/a.ips") && exclusion_rule("system-crash-reports")
-    assert !exclusion_rule("") && !exclusion_rule("/") && !exclusion_rule("../up") && !exclusion_rule("/Library/../etc")
+    for (id, _) in task_names() { assert !ids.contains(id) }
     let plan = SweepPlan { state: "/s", home: "/h", root: "/h", review: 1, targets: [
         CacheTarget { job: "system-crash-reports", relative: "/Library/Logs/DiagnosticReports/a.ips" },
         CacheTarget { job: "npm-cache", relative: ".npm/_cacache" }] }
     assert without_excluded(plan, []).targets.len() == 2
-    let rest = without_excluded(plan, ["system-crash-reports"])
+    let rest = without_excluded(plan, ["job:system-crash-reports"])
     assert rest.targets.len() == 1 && rest.targets[0].job == "npm-cache" && sweep_stamp(rest) != sweep_stamp(plan)
-    assert without_excluded(plan, ["/Library/Logs/DiagnosticReports", ".npm"]).targets.is_empty()
+    assert without_excluded(plan, ["path:/Library/Logs/DiagnosticReports", "path:.npm"]).targets.is_empty()
+}
+
+priv fn held_code(run: ToolRun, i: u64) -> i64 { match held_files(run, ["/a", "/b"])[i] { .Yes => 0, .No => 1, .Unknown => 2 } }
+
+test "open system files are known only from a complete answer" {
+    assert held_code(ToolRun { ran: true, code: 1 }, 0) == 0
+    let some = ToolRun { ran: true, code: 1, text: "p12\nf3\nn/a\n" }
+    assert held_code(some, 0) == 1 && held_code(some, 1) == 0
+    for bad in [ToolRun {}, ToolRun { ran: true, code: 1, late: true }, ToolRun { ran: true, code: 0 }, ToolRun { ran: true, code: 1, text: "lsof: WARNING: can't stat()" }, ToolRun { ran: true, code: 2 }] {
+        assert held_code(bad, 0) == 2 && held_code(bad, 1) == 2
+    }
+}
+
+test "a setting is off only when macOS says that it does not exist" {
+    assert setting_on(ToolRun { ran: true, ok: true, text: "1\n" }) is .Yes && setting_on(ToolRun { ran: true, ok: true, text: "0" }) is .No
+    assert setting_on(ToolRun { ran: true, text: "The domain/default pair of (x, y) does not exist" }) is .No
+    for bad in [ToolRun {}, ToolRun { ran: true }, ToolRun { ran: true, late: true, text: "does not exist" }, ToolRun { ran: true, text: "Could not read" }] { assert setting_on(bad) is .Unknown }
 }
 
 test "a review expires after five minutes and never comes from the future" {

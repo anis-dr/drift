@@ -11,7 +11,7 @@ priv struct Guard {
 priv struct Preferences {
     protected: Vec<Guard> = []
     locations: Vec<Guard> = []
-    // Clean jobs by name and cache locations relative to the home directory.
+    // Typed on the way in: job:ID, task:ID or path:LOCATION.
     excluded: Vec<str> = []
 }
 
@@ -32,11 +32,33 @@ priv fn preferences() -> Preferences needs { std.sys.Fs, std.sys.Env } fails { s
     read_preferences("${settings_dir()?}/rules.json")?
 }
 
-// A job name, a location under home, or one system file.
-priv fn exclusion_rule(rule: str) -> bool { safe_relative(rule) || system_path(rule) }
+// job:ID, task:ID, or path: with a location under home or one system file.
+// A job and a folder can share a name, so the kind is part of the rule.
+// Earlier releases saved the bare text. A name they knew is that job or task,
+// and anything else was a location.
+priv fn exclusion_rule(rule: str) -> Option<str> {
+    if rule.starts_with("job:") || rule.starts_with("task:") {
+        let name = rule[(rule.find(":") ?? 0) + 1..rule.len()].clone()
+        return if safe_relative(name) && !name.contains("/") { .Some(rule.clone()) } else { .None }
+    }
+    let path = if rule.starts_with("path:") { rule[5..rule.len()].clone() } else { rule.clone() }
+    if rule == path {
+        for (id, _) in task_names() { if id == rule { return .Some("task:$rule") } }
+        if retired_job(rule) { return .Some("job:$rule") }
+        for item in all_jobs(SystemScope { available: true }) { if job_id(item) == rule { return .Some("job:$rule") } }
+    }
+    if safe_relative(path) || system_path(path) { .Some("path:$path") } else { .None }
+}
+
+// Only a name that does not exist means that nothing was saved. A dangling
+// link or a folder nobody can read must not look like an empty list of rules.
+priv fn saved_file(file: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.lstat(file) catch { e => { if e.kind is .NotFound { return false }; fail e } }
+    true
+}
 
 priv fn read_preferences(file: str) -> Preferences needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !std.sys.Fs.exists(file)? { return Preferences {} }
+    if !saved_file(file)? { return Preferences {} }
     let data = std.sys.Fs.read_regular_bounded_nofollow(file, 2097152)?
     let prefs = std.json.decode<Preferences>(data.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
     for group in [prefs.protected.clone(), prefs.locations.clone()] {
@@ -44,7 +66,12 @@ priv fn read_preferences(file: str) -> Preferences needs { std.sys.Fs } fails { 
             if !entry.path.starts_with("/") || entry.inode == 0 { fail std.sys.io(.Invalid, file) }
         }
     }
-    for rule in prefs.excluded { if !exclusion_rule(rule) { fail std.sys.io(.Invalid, file) } }
+    let typed: Vec<str> = []
+    for rule in prefs.excluded {
+        let .Some(known_) = exclusion_rule(rule) else { fail std.sys.io(.Invalid, file) }
+        if !typed.contains(known_) { typed.push(known_) }
+    }
+    prefs.excluded = typed
     prefs
 }
 
