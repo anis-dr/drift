@@ -218,8 +218,17 @@ class Storage(unittest.TestCase):
     def project(self):
         self.target = "app/node_modules"
         file = self.make("app/node_modules/pkg/file", 1)
-        self.make("app/package.json")
-        self.make("app/pnpm-lock.yaml")
+        manifest = {"name": "app", "dependencies": {"pkg": "1.0.0"}}
+        package = {"version": "1.0.0", "resolved": "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
+                   "integrity": "sha512-" + "A" * 86 + "=="}
+        self.make("app/node_modules/pkg/package.json").write_text(json.dumps({"name": "pkg", "version": "1.0.0"}))
+        self.make("app/package.json").write_text(json.dumps(manifest))
+        lock = {"name": "app", "lockfileVersion": 3, "packages": {"": manifest, "node_modules/pkg": package}}
+        self.lock = self.make("app/package-lock.json")
+        self.lock.write_text(json.dumps(lock))
+        del lock["packages"][""]
+        self.record = self.make("app/node_modules/.package-lock.json")
+        self.record.write_text(json.dumps(lock))
         self.make("app/.gitignore").write_text("node_modules/\n")
         subprocess.run(["/usr/bin/git", "init", "-q", self.root / "app"], check=True, env=self.env)
         self.inventory()
@@ -227,6 +236,44 @@ class Storage(unittest.TestCase):
 
     def preview(self):
         return json.loads(self.cli("clean", self.target, "--json"))
+
+    def test_existing_edits_and_inconsistent_install_records(self):
+        file = self.project()
+        installed = self.record.read_text()
+        self.record.unlink()
+        self.inventory()
+        self.assertFalse(self.preview()["eligible"])
+        self.record.write_text(installed.replace("1.0.0", "2.0.0"))
+        self.inventory()
+        self.assertFalse(self.preview()["eligible"])
+        self.record.write_text(installed)
+        file.write_text("manual edit")
+        self.inventory()
+        self.assertFalse(self.preview()["eligible"])
+        os.utime(file, ns=(1, 1))
+        self.inventory()
+        self.assertFalse(self.preview()["eligible"])
+
+    def test_no_cross_manager_or_python_cleanup(self):
+        file = self.project()
+        self.make("app/bun.lock")
+        self.inventory()
+        self.assertFalse(self.preview()["eligible"])
+        self.record.unlink()
+        self.lock.unlink()
+        (self.root / "app/bun.lock").unlink()
+        self.make("app/pnpm-lock.yaml")
+        self.make("app/node_modules/.modules.yaml").write_text("packageManager: pnpm@10.0.0")
+        file.write_text("manual edit")
+        self.make("app/pyproject.toml")
+        self.make("app/uv.lock")
+        self.make("app/.venv/pyvenv.cfg")
+        self.make("app/.venv/edited.py")
+        self.make("app/.gitignore").write_text("node_modules/\\n.venv/\\n")
+        items = {f["path"]: f["rule"] for f in self.inventory()["findings"]}
+        for self.target in ["app/node_modules", "app/.venv"]:
+            self.assertEqual(items[self.target]["risk"], "Review")
+            self.assertFalse(self.preview()["eligible"])
 
     def test_blocked_cleanup(self):
         file = self.project()
@@ -270,6 +317,13 @@ class Storage(unittest.TestCase):
         self.assertTrue(file.exists())
         self.assertEqual(self.confirm(during=lambda: file.touch()), 1)
         self.assertTrue(file.exists())
+        self.assertFalse(self.preview()["eligible"])
+        self.record.write_text(self.record.read_text())
+        self.inventory()
+        self.assertEqual(self.confirm(during=lambda: self.lock.touch()), 1)
+        self.assertTrue(file.exists())
+        self.record.write_text(self.record.read_text())
+        self.inventory()
         self.assertEqual(self.confirm(), 0)
         self.assertFalse(file.exists())
         self.assertTrue((Path(plan["destination"]) / "pkg/file").exists())

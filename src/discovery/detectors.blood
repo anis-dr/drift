@@ -2,7 +2,6 @@ namespace drift
 
 // These labels describe reconstruction evidence, never permission to remove.
 priv const REBUILD: str = "Rebuildable"
-priv const INSTALL: str = "Reinstallable"
 priv const REVIEW: str = "Review"
 priv const PROTECT: str = "Protected"
 priv const UNKNOWN: str = "Unknown"
@@ -40,9 +39,9 @@ priv fn keep(owner: str, marker: str) -> Rule {
 @derive(Copy)
 priv struct Markers {
     package: bool = false
-    node_lock: bool = false
-    python: bool = false
-    uv_lock: bool = false
+    npm_lock: bool = false
+    npm_record: bool = false
+    conflicting_lock: bool = false
     pyvenv: bool = false
     cargo: bool = false
     git: bool = false
@@ -57,12 +56,15 @@ priv fn markers(entries: Vec<std.sys.DirEntry>) -> Markers {
         let name = entry.name
         if name == ".git" && (entry.kind is .File || entry.kind is .Dir) { m.git = true }
         if name == "conda-meta" && entry.kind is .Dir { m.conda = true }
+        if name == "npm-shrinkwrap.json" || name == "yarn.lock" || name == "pnpm-lock.yaml" ||
+           name == "bun.lock" || name == "bun.lockb" || name == ".modules.yaml" || name == ".yarn-integrity" {
+            m.conflicting_lock = true
+        }
         if !(entry.kind is .File) { continue }
         match name {
             "package.json" => m.package = true,
-            "package-lock.json" | "yarn.lock" | "pnpm-lock.yaml" | "bun.lock" | "bun.lockb" => m.node_lock = true,
-            "pyproject.toml" | "requirements.txt" => m.python = true,
-            "uv.lock" => m.uv_lock = true,
+            "package-lock.json" => m.npm_lock = true,
+            ".package-lock.json" => m.npm_record = true,
             "pyvenv.cfg" => m.pyvenv = true,
             "Cargo.toml" => m.cargo = true,
             ".mcp.json" | "mcp.json" => m.mcp = true,
@@ -73,15 +75,14 @@ priv fn markers(entries: Vec<std.sys.DirEntry>) -> Markers {
     m
 }
 
-priv fn dependency(owner: str, kind: Kind, locked: bool, evidence: str) -> Rule {
-    if !locked {
-        return Rule { owner: owner.clone(), kind, grouping: .Sealed, risk: REVIEW,
-                      evidence: "Incomplete project or lockfile evidence",
-                      impact: "Local packages or unrecorded changes may be the only copy." }
-    }
+priv fn npm_layout(here: Markers, parent: Markers) -> bool {
+    parent.package && parent.npm_lock && here.npm_record && !parent.conflicting_lock && !here.conflicting_lock
+}
+
+priv fn dependency(owner: str, kind: Kind, evidence: str) -> Rule {
     Rule {
-        owner: owner.clone(), kind, grouping: .Sealed, risk: INSTALL, evidence: evidence.clone()
-        impact: "Reinstall dependencies before use. Local edits may be lost. Private packages may need access."
+        owner: owner.clone(), kind, grouping: .Sealed, risk: REVIEW, evidence: evidence.clone()
+        impact: "Local packages or edits may be unique. Reinstallation can require network or registry access."
     }
 }
 
@@ -89,12 +90,12 @@ priv fn directory_rule(path: str, name: str, here: Markers, parent: Markers, gra
     let p = "/$path"
     if here.conda { return .Some(rule("Conda environment", .Environment, REVIEW, "conda-meta directory", "Check the environment export and local packages.")) }
     if here.pyvenv || classify(.Other, name) is .Python {
-        return .Some(dependency("Python environment", .Environment, name == ".venv" && here.pyvenv && parent.python && parent.uv_lock,
-                                "pyvenv.cfg, project manifest and uv.lock"))
+        return .Some(dependency("Python environment", .Environment, "No verified record of installed packages and local changes"))
     }
     if classify(.Other, name) is .Node {
-        return .Some(dependency("Node.js dependencies", .Dependencies, parent.package && parent.node_lock,
-                                "node_modules beside package.json and a lockfile"))
+        return .Some(dependency("Node.js dependencies", .Dependencies, if npm_layout(here, parent) {
+                "npm records present · preview checks lock agreement and signs of local edits"
+            } else { "Missing or unsupported install evidence · inspect local edits manually" }))
     }
     if name == "target" && parent.cargo {
         return .Some(rule("Cargo builds", .Build, REVIEW, "target beside Cargo.toml", "Check for custom outputs before using Cargo clean."))

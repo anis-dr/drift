@@ -41,6 +41,7 @@ priv fn git_and_idle(parent: str, name: str) -> str needs { std.sys.Process } fa
 priv struct Audit {
     bytes: i64 = 0
     digest: u64 = 0
+    newest: i64 = 0
     device: u64
     uid: u32
 }
@@ -56,6 +57,7 @@ priv fn audit_contents(dir: std.os.DirFd, mut audit: Audit) -> bool
         let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
         let st = std.sys.stat_meta(raw)
         if st.dev != audit.device || std.sys.stat_uid(raw) != audit.uid { return false }
+        audit.newest = std.num.max(audit.newest, std.num.max(st.changed.ns, st.modified.ns))
         let lower = std.text.ascii_lower_str(name)
         if lower == ".git" || lower == ".env" || lower.starts_with(".env.") || lower == ".ssh" ||
            lower.ends_with(".db") || lower.ends_with(".sqlite") || lower.ends_with(".sqlite3") ||
@@ -83,18 +85,16 @@ priv fn supported(item: Finding) -> bool {
     if !item.complete || item.rule.extension || !safe_relative(item.path) { return false }
     if p.contains("/.cache/uv/") || p.contains("/Caches/uv/") || p.contains("/.Trash/") ||
        p.contains("/.ssh/") || p.contains("/.gnupg/") || p.contains(".photoslibrary/") { return false }
-    if item.rule.risk == INSTALL {
-        return (p.ends_with("/node_modules") && item.rule.kind is .Dependencies) ||
-               (p.ends_with("/.venv") && item.rule.kind is .Environment)
-    }
+    if item.rule.kind is .Dependencies { return p.ends_with("/node_modules") }
     return item.rule.risk == REBUILD && item.rule.kind is .Cache &&
            (p.ends_with("/.next/cache") || p.ends_with("/.turbo/cache") || p.ends_with("/.pytest_cache"))
 }
 
 priv fn eligible_layout(name: str, here: Markers, parent: Markers, grand: Markers) -> bool {
     if here.git || here.conda { return false }
-    if name == ".venv" { return here.pyvenv && parent.python && parent.uv_lock }
-    if name == "node_modules" { return parent.package && parent.node_lock }
+    if name == "node_modules" {
+        return npm_layout(here, parent)
+    }
     if name == ".pytest_cache" { return here.cache_tag }
     name == "cache" && grand.package
 }
@@ -132,6 +132,7 @@ priv fn check_target(root: str, item: Finding, state: str) -> Preview
     } })
     std.os.DirFd.close_quiet(move dir)
     let .Some(live) = directory_rule(path, name, here, parent_markers, grand_markers) else { return plan }
+    if name == "node_modules" { plan.reason = "Missing or conflicting npm install records. Review local changes." }
     if !eligible_layout(name, here, parent_markers, grand_markers) ||
        live.kind != item.rule.kind || live.risk != item.rule.risk { return plan }
     plan.consequence = live.impact.clone()
@@ -142,10 +143,20 @@ priv fn check_target(root: str, item: Finding, state: str) -> Preview
     }
     let contents = base.open_dir_at_nofollow(name)?
     defer std.os.DirFd.close_quiet(move contents)
-    let audit = Audit { uid, device: st.dev, digest: std.hash.fnv1a("${st.inode}/${st.changed.ns}") }
+    let audit = Audit { uid, device: st.dev, newest: std.num.max(st.modified.ns, st.changed.ns), digest: std.hash.fnv1a("${st.inode}/${st.changed.ns}") }
     if !audit_contents(contents, mut audit)? || audit.bytes != item.logical_bytes {
         plan.reason = "Changed, shared or sensitive contents. Review manually."
         return plan
+    }
+    if name == "node_modules" {
+        let proof = verify_npm(base, contents, st.dev, uid, audit.newest) catch {
+            std.os.Errno { .. } | std.json.Bad { .. } | NotFound { .. } => .None
+        }
+        let .Some(stamp) = proof else {
+            plan.reason = "Unverified npm records or changes since installation. Review manually."
+            return plan
+        }
+        audit.digest = std.hash.fnv1a_from(audit.digest, "$stamp")
     }
     let bin = std.os.DirFd.open_dir_nofollow(trash)?
     defer std.os.DirFd.close_quiet(move bin)
@@ -159,6 +170,7 @@ priv fn check_target(root: str, item: Finding, state: str) -> Preview
     }
     plan.eligible = true
     plan.reason = "Git ignored · no tracked files or visible open handles"
+    if name == "node_modules" { plan.reason.push(" · npm v3 records match, no newer edits observed") }
     plan
 }
 

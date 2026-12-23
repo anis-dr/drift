@@ -1,0 +1,82 @@
+namespace drift
+
+// Accept only the subset of npm v3 layouts whose two inventories agree.
+// Limit reads to regular, single-link metadata files on the same volume.
+priv struct Record {
+    data: std.json.Value
+    time: i64
+    change: i64
+}
+
+priv fn npm_record(dir: std.os.DirFd, name: str, device: u64, uid: u32) -> Record
+    needs { std.os.Libc } fails { std.os.Errno, std.json.Bad } {
+    let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK
+    let key = std.bytes.Bytes.new()
+    key.push_str(name)
+    let fd = dir.open_at_bytes(key.view_of(), flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let raw = fd.fstat()?
+    let st = std.sys.stat_meta(raw)
+    if !(st.kind is .File) || st.dev != device || std.sys.stat_uid(raw) != uid ||
+       std.sys.stat_nlink(raw) != 1 || st.len == 0 || st.len > 4194304 {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let data = std.bytes.Bytes.zeroed(st.len)
+    let bytes = data.slice_mut(0, st.len)
+    if fd.read(mut bytes)? != st.len || std.sys.stat_meta(fd.fstat()?).changed.ns != st.changed.ns {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    Record { data: std.json.decode_value_bytes(data.view_of(), 64)?, time: st.modified.ns, change: st.changed.ns }
+}
+
+priv fn npm_matches(dir: std.os.DirFd, device: u64, uid: u32, manifest: std.json.Value,
+                    lock: std.json.Value, installed: std.json.Value)
+    -> bool needs { std.os.Libc } fails { NotFound, std.os.Errno, std.json.Bad } {
+    if lock.get("lockfileVersion")?.as_i64() != .Some(3) || installed.get("lockfileVersion")?.as_i64() != .Some(3) { return false }
+    let name = manifest.get("name")?
+    if !name.is_str() || (manifest.get("version") ?? .Null) != (lock.get("version") ?? .Null) ||
+       (lock.get("version") ?? .Null) != (installed.get("version") ?? .Null) || name != lock.get("name")? || name != installed.get("name")? { return false }
+    if manifest.get_view("packageManager") is .Some(manager) && !(manager.as_str() ?? "").starts_with("npm@") { return false }
+    let packages = lock.get("packages")?
+    let .Object { keys, values } = packages else { return false }
+    let .Object { keys: paths, values: entries } = installed.get("packages")? else { return false }
+    if paths.len() == 0 || keys.len() != paths.len() + 1 || keys[0] != "" { return false }
+    let sections: Vec<str> = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]
+    let declared = false
+    for section in sections {
+        let wanted = manifest.get(section) ?? .Null
+        if wanted != (values[0].get(section) ?? .Null) { return false }
+        if wanted.is_object() && wanted.len() > 0 { declared = true }
+    }
+    // Limit assisted moves to flat registry installs. Reject unknown top-level
+    // files, linked workspaces, bins, nested installs and missing packages.
+    let listing = dir.open_dir_at_nofollow(".")?
+    defer std.os.DirFd.close_quiet(move listing)
+    let folders = listing.list_dir()?
+    if folders.len() != paths.len() + 1 { return false }
+    let seen: Set<str> = Set.new()
+    for i in 0..paths.len() {
+        if !paths[i].starts_with("node_modules/") || paths[i] != keys[i + 1] || entries[i] != values[i + 1] ||
+           !(entries[i].get("integrity")?.as_str() ?? "").starts_with("sha512-") ||
+           !(entries[i].get("resolved")?.as_str() ?? "").starts_with("https://registry.npmjs.org/") { return false }
+        let package = paths[i]["node_modules/".len()..paths[i].len()]
+        if !safe_relative(package) || package.contains("/") || !seen.insert(package.clone()) { return false }
+        let folder = dir.open_dir_at_nofollow(package)?
+        defer std.os.DirFd.close_quiet(move folder)
+        let local = npm_record(folder, "package.json", device, uid)?
+        if local.data.get("name")?.as_str() != .Some(package.clone()) ||
+           local.data.get("version")? != entries[i].get("version")? { return false }
+    }
+    declared
+}
+
+priv fn verify_npm(base: std.os.DirFd, dir: std.os.DirFd, device: u64, uid: u32, newest: i64)
+    -> Option<u64> needs { std.os.Libc } fails { std.os.Errno, std.json.Bad, NotFound } {
+    let manifest = npm_record(base, "package.json", device, uid)?
+    let lock = npm_record(base, "package-lock.json", device, uid)?
+    let hidden = npm_record(dir, ".package-lock.json", device, uid)?
+    if hidden.change != hidden.time || newest > hidden.time || manifest.change > hidden.time || lock.change > hidden.time ||
+       manifest.time > hidden.time || lock.time > hidden.time ||
+       !npm_matches(dir, device, uid, manifest.data, lock.data, hidden.data)? { return .None }
+    .Some(std.hash.fnv1a("${manifest.change}/${lock.change}/${hidden.change}"))
+}

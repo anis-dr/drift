@@ -2,7 +2,6 @@ namespace drift
 
 priv fn severity(risk: str) -> str {
     if risk == REBUILD { return MINT }
-    if risk == INSTALL { return BLUE }
     if risk == REVIEW { return "38;2;232;182;99" }
     if risk == PROTECT { return "38;2;239;132;138" }
     DIM
