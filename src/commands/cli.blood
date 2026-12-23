@@ -1,0 +1,149 @@
+namespace drift
+
+@derive(cli.Command)
+@cli.Command(name: "drift", version: "drift 1.0.0",
+    about: "See where storage goes on your Mac. Run drift alone to browse worktree changes.",
+    after_help: "Worktrees default to ~/.t3/worktrees. Discovery defaults to home. Watch needs a root.\nGenerate shell completions with drift --completions bash|zsh|fish.")
+priv struct Invocation {
+    @cli.Command(value_name: "DIR", complete: "dirs", help: "Override the scan directory set by DRIFT_ROOT")
+    root: Option<str>
+    action: Action
+}
+
+@derive(cli.Command)
+priv enum Action {
+    @cli.Command(root: true)
+    Browse,
+    @cli.Command(help: "Save a complete worktree snapshot")
+    Scan,
+    @cli.Command(help: "Compare the last two complete worktree scans")
+    Diff { output: Output },
+    @cli.Command(help: "Inventory storage and flag unusual growth")
+    Discover { discovery: Discovery, output: Output },
+    @cli.Command(help: "Browse findings and compare earlier scans")
+    Storage { comparison: Comparison, output: Output },
+    @cli.Command(help: "Show flagged items and prevention advice")
+    Alerts { comparison: Comparison, output: Output },
+    @cli.Command(help: "List up to 12 inventories and compare their totals")
+    History { comparison: Comparison, output: Output },
+    @cli.Command(help: "Sample in the foreground with --root or DRIFT_ROOT. JSON emits one object per interval.")
+    Watch { sampling: Sampling, output: Output },
+    @cli.Command(help: "Preview one directory. Applying requires typed terminal confirmation.")
+    Clean { request: Cleanup },
+}
+
+@derive(cli.Command)
+priv struct Cleanup {
+    @cli.Command(positional: true, value_name: "PATH", help: "Exact relative path from the latest discovery", complete: "none")
+    target: str,
+    @cli.Command(conflicts: "json", help: "Recheck and move an eligible directory to Trash")
+    apply: bool,
+    output: Output,
+}
+
+@derive(cli.Command, Copy)
+priv struct Output {
+    @cli.Command(help: "Print JSON")
+    json: bool
+}
+
+@derive(cli.Command)
+priv struct Discovery {
+    @cli.Command(help: "Include separate Docker Desktop usage")
+    docker: bool
+    @cli.Command(value_name: "FILE", complete: "files", help: "Load extra detectors from a JSON file")
+    detectors: Option<str>
+}
+
+@derive(cli.Command, Copy)
+priv struct Comparison {
+    @cli.Command(value_name: "N", help: "Compare with N scans ago (default is the previous scan)")
+    since: Option<u64>
+}
+
+@derive(cli.Command, Copy)
+priv struct Sampling {
+    @cli.Command(value_name: "SEC", default: "2", help: "Seconds between samples (1 to 3600)")
+    interval: u64
+    @cli.Command(value_name: "N", default: "3", help: "Number of intervals (1 to 3600)")
+    samples: u64
+    @cli.Command(help: "Look for possible writers using visible writable handles")
+    processes: bool
+}
+
+// Blood scopes child flags to the words after the command. Older scripts
+// also put them first. Move only the command word, leaving values in place.
+// The derived groups tell Blood which switches consume the next word.
+priv fn command_first(spec: cli.Spec, mut args: Vec<std.bytes.Bytes>) {
+    if args.len() < 2 { return }
+    let prefix = spec.clone()
+    cli.Command.spec<Discovery>(mut prefix, cli.ROOT_CMD)
+    cli.Command.spec<Sampling>(mut prefix, cli.ROOT_CMD)
+    cli.Command.spec<Comparison>(mut prefix, cli.ROOT_CMD)
+    let at: u64 = 0
+    while at < args.len() {
+        let token = args[at].to_str() ?? ""
+        if token == "--" { return }
+        if !token.starts_with("-") {
+            if spec.find_child(cli.ROOT_CMD, token).is_some() {
+                while at > 0 {
+                    args.swap(at, at - 1)
+                    at -= 1
+                }
+            }
+            return
+        }
+        at += 1 + cli.next_value_words_bytes(prefix, args[at].view_of())
+    }
+}
+
+priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
+    let spec = cli.describe<Invocation>("")
+    let args = std.os.args_bytes()
+    let m = cli.matches_bytes(spec.clone(), args.view_of()) catch { usage => {
+        if usage.kind is .Error { err } && err is .UnknownFlag { cmd, .. } && cmd == cli.ROOT_CMD {
+            command_first(spec, mut args)
+            cli.matches_bytes(move spec, args.view_of())?
+        } else { fail usage }
+    } }
+    let cmd = cli.chosen(m, cli.ROOT_CMD)
+    // Blood accepts repeated boolean switches. Drift requires each once,
+    // including the flag that requests a move.
+    let seen: Set<cli.ArgId> = Set.new()
+    for hit in m.hits {
+        if !seen.insert(hit.arg) {
+            let err = cli.ParseError.Duplicate { cmd, arg: hit.arg, flag: "--${m.spec.field(hit.arg)}" }
+            fail cli.Usage { code: 1, kind: .Error { err: err.clone() }, usage: cli.usage(m.spec, cmd),
+                             message: cli.render_error(m.spec, err, m.spec.error_style) }
+        }
+    }
+    let invocation = cli.Command.decode<Invocation>(m, cli.ROOT_CMD)?
+    if invocation.root is .Some(root) && (root.is_empty() || root.starts_with("-")) {
+        fail cli.invalid(m, cli.ROOT_CMD, "root", root, "a directory path", "")
+    }
+    match invocation.action {
+        .Watch { sampling, .. } => {
+            if sampling.interval == 0 || sampling.interval > 3600 {
+                fail cli.invalid(m, cmd, "interval", "${sampling.interval}", "1 to 3600 seconds", "")
+            }
+            if sampling.samples == 0 || sampling.samples > 3600 {
+                fail cli.invalid(m, cmd, "samples", "${sampling.samples}", "1 to 3600 intervals", "")
+            }
+        },
+        .Discover { discovery, .. } => {
+            if discovery.detectors is .Some(file) && (file.is_empty() || file.starts_with("-")) {
+                fail cli.invalid(m, cmd, "detectors", file, "a detector file path", "")
+            }
+        },
+        .Clean { request } => {
+            if request.target.is_empty() || request.target.starts_with("-") {
+                fail cli.invalid(m, cmd, "target", request.target, "an exact relative finding path", "")
+            }
+        },
+        .Storage { comparison, .. } | .Alerts { comparison, .. } | .History { comparison, .. } => {
+            if comparison.since == .Some(0) { fail cli.invalid(m, cmd, "since", "0", "a positive scan count", "") }
+        },
+        _ => (),
+    }
+    invocation
+}

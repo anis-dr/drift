@@ -225,12 +225,12 @@ priv fn move_to_trash(item: Finding, plan: Preview) needs { std.os.Libc, MacTras
     }
 }
 
-priv fn clean(inv: Inventory, options: Options, state: str) -> u8
+priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, MacTrash } fails { std.sys.IoError } {
     for item in inv.findings {
         if item.path != options.target { continue }
         let plan = preview(inv, item, state)
-        if options.json { std.sys.Stdio.write_out("${std.json.encode(plan)}\n")? }
+        if options.output.json { std.sys.Stdio.write_out("${std.json.encode(plan)}\n")? }
         else { std.sys.Stdio.write_out("Cleanup preview\n${std.text.join(plan_lines(plan), "\n")}\n")? }
         if !options.apply { return 0 }
         if !plan.eligible || !interactive() {

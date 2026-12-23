@@ -1,9 +1,9 @@
 namespace drift
 
-priv fn refresh(root: str, state: str, file: str, options: Options) -> Journal
+priv fn refresh(root: str, state: str, file: str, options: Discovery) -> Journal
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let previous = inventory_read(file, root)?
-    let result = discover(root, std.sys.Fs.stat(state)?.file_id(), load_detectors(options.detectors)?)?
+    let result = discover(root, std.sys.Fs.stat(state)?.file_id(), load_detectors(options.detectors ?? "")?)?
     if options.docker {
         let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
         result.docker = docker_lines(home) catch { std.sys.IoError { .. } =>
@@ -15,18 +15,18 @@ priv fn refresh(root: str, state: str, file: str, options: Options) -> Journal
     journal
 }
 
-priv fn storage(options: Options, root: str, state: str) -> u8
+priv fn storage(command: Action, root: str, state: str) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.os.Libc, MacTrash }
     fails { std.sys.IoError } {
     let file = std.path.join(state, "storage-${std.hash.fnv1a(root)}.json")
-    let journal = if options.command == "discover" {
+    let journal = if command is .Discover { discovery, .. } {
         if std.sys.Fs.exists(state)? && contains_state(state, root)? {
             std.sys.Stdio.eprintln("Choose a root outside Drift's state directory")
             return 1
         }
         std.sys.Fs.make_dir_all(state)?
         if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Inspecting ${visible(root)} …") }
-        std.sys.Fs.with_lock("${file}.lock", .Exclusive) { refresh(root, state, file, options)? }?
+        std.sys.Fs.with_lock("${file}.lock", .Exclusive) { refresh(root, state, file, discovery)? }?
     } else {
         let .Some(saved) = inventory_read(file, root)? else {
             std.sys.Stdio.eprintln("Run drift discover for ${visible(root)} first.")
@@ -34,23 +34,29 @@ priv fn storage(options: Options, root: str, state: str) -> u8
         }
         saved
     }
-    if options.command == "clean" { return clean(journal.latest, options, state)? }
-    if options.since > journal.past.len() {
+    let (since, json) = match command {
+        .Clean { request } => return clean(journal.latest, request, state)?,
+        .Discover { output, .. } => (0u64, output.json),
+        .Storage { comparison, output } | .Alerts { comparison, output } | .History { comparison, output } =>
+            (comparison.since ?? 0, output.json),
+        _ => fail std.sys.io(.Invalid, root),
+    }
+    if since > journal.past.len() {
         std.sys.Stdio.eprintln("Baseline unavailable · ${journal.past.len()} earlier inventories retained")
         return 1
     }
-    let alerts_only = options.command == "alerts"
-    if options.command != "history" && !options.json && interactive() {
-        browse_storage(journal, options.since, alerts_only, state)?
+    let alerts_only = command is .Alerts
+    if !(command is .History) && !json && interactive() {
+        browse_storage(journal, since, alerts_only, state)?
         return if journal.latest.skipped.is_empty() { 0 } else { 2 }
     }
-    let inventory = analyze(journal, options.since)
-    if options.command == "history" {
-        let body = if options.json { std.json.encode(inventory.history) }
+    let inventory = analyze(journal, since)
+    if command is .History {
+        let body = if json { std.json.encode(inventory.history) }
                    else { std.text.join(history_lines(inventory), "\n") }
         std.sys.Stdio.write_out("${body}\n")?
         return 0
     }
-    print_inventory(inventory, options.json, alerts_only)?
+    print_inventory(inventory, json, alerts_only)?
     if inventory.skipped.is_empty() { 0 } else { 2 }
 }

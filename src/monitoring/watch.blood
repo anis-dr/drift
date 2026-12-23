@@ -97,21 +97,19 @@ priv fn live_text(event: Interval) -> str {
     out
 }
 
-priv fn watch(root: str, state: str, options: Options) -> u8
+priv fn watch(root: str, state: str, options: Sampling, json: bool) -> u8
     needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, Darwin }
     fails { std.sys.IoError } {
     let exclude: Option<std.sys.FileId> = if std.sys.Fs.exists(state)? { std.sys.Fs.stat(state)?.file_id() } else { .None }
     let first = sample_files(root, options.processes, exclude)?
     std.sys.Stdio.eprintln("Monitoring ${visible(root)} in foreground · Ctrl-C stops sampling")
     let code: u8 = 0
-    let samples: u64 = if options.samples == 0 { 3 } else { options.samples }
-    let seconds: u64 = if options.interval == 0 { 2 } else { options.interval }
-    for i in 0..samples {
-        std.sys.Clock.sleep(std.time.Duration { ns: seconds.to_i64() * 1000000000 })
+    for i in 0..options.samples {
+        std.sys.Clock.sleep(std.time.Duration { ns: options.interval.to_i64() * 1000000000 })
         let next = sample_files(root, options.processes, exclude)?
         let event = interval(root, first, next)
         if !event.skipped.is_empty() { code = 2 }
-        let line = if options.json { "${std.json.encode(event)}\n" } else { live_text(event) }
+        let line = if json { "${std.json.encode(event)}\n" } else { live_text(event) }
         std.sys.Stdio.write_out(line)?
         first = next
     }

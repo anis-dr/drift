@@ -47,6 +47,48 @@ class DriftCLI(unittest.TestCase):
             out.truncate(size)
         return path
 
+    def test_generated_help_version_and_completions(self):
+        help_text = self.cli("--help")
+        for verb in ("watch", "history", "storage", "alerts", "discover", "clean", "scan", "diff"):
+            self.assertRegex(help_text, rf"(?m)^  {verb} +")
+            page = self.cli(verb, "-h")
+            self.assertIn(f"Usage: drift {verb}", page)
+            self.assertIn("--root", page)
+            self.assertEqual("--apply" in page, verb == "clean")
+            self.assertEqual("--samples" in page, verb == "watch")
+        self.assertIn("[default: 3]", self.cli("watch", "--help"))
+        self.assertIn("[default: 2]", self.cli("watch", "--help"))
+        self.assertEqual(self.cli("--version").strip(), "drift 1.0.0")
+        for shell in ("bash", "zsh", "fish"):
+            script = self.cli("--completions", shell)
+            for word in ("drift", "discover", "detectors", "clean", "apply", "watch"):
+                self.assertIn(word, script)
+        self.assertFalse(self.state.exists())
+
+    def test_cli_rejects_invalid_requests_before_io(self):
+        for args in ("scan --json", "--json", "missing", "clean", "clean a b", "clean a --apply --json",
+                     "--json --apply clean a", "clean a --apply --apply", "storage --json --json",
+                     "discover --docker --docker", "watch --processes --processes", "watch --interval 0",
+                     "watch --interval 3601", "watch --samples 3601", "watch --samples -1", "watch --samples x",
+                     "alerts --since 0", "history --since -1", "storage --since 1 --since 2", "diff --since 1",
+                     "scan --root", "scan --root --apply", "scan --root a --root b", "discover --detectors",
+                     "diff --apply", "discover --processes", "--apply garbage clean", "--completions pwsh"):
+            with self.subTest(args=args):
+                self.assertIn("error:", self.cli(*args.split(), status=1))
+        self.assertFalse(self.state.exists())
+
+    def test_legacy_flag_order_and_explicit_root_precedence(self):
+        alt = self.base / "other"
+        alt.mkdir()
+        self.cli("--root", alt, "scan")
+        self.cli("scan", "--root", alt)
+        self.assertEqual(self.cli("--json", "--root", alt, "diff"), self.cli("diff", "--root", alt, "--json"))
+        self.assertIn("No baseline", self.cli("diff", status=1))
+        self.cli("--json", "discover")
+        self.cli("discover", "--json")
+        for verb in ("storage", "alerts", "history"):
+            self.assertEqual(self.cli("--since", "1", "--json", verb), self.cli(verb, "--json", "--since", "1"))
+
     def test_first_scan_growth_and_no_change(self):
         self.assertIn("No baseline", self.cli(status=1))
         self.cli("scan")

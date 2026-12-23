@@ -386,10 +386,6 @@ class Storage(unittest.TestCase):
         self.assertIn("logs/server.log", narrow())
         self.assertIn("Prevention", narrow(b"\r"))
         narrow(b"q")
-        help_text = self.cli("--help")
-        for command in ("watch", "history", "storage", "alerts", "discover", "clean", "scan", "diff"):
-            self.assertIn("drift " + command, help_text)
-        self.assertEqual(self.cli("--version").strip(), "drift 1.0.0")
 
     def test_blocked_cleanup(self):
         file = self.project()
