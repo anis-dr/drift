@@ -1,23 +1,30 @@
 namespace drift
 
-priv fn refresh(root: str, state: str, file: str, options: Discovery, mut totals: RootTotals) -> Journal
-    needs { CatalogInfo, BundleInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
-    let previous = inventory_read(file, root)?
-    let detectors = if options.detectors is .Some(path) { load_detectors(path)? } else { saved_detectors(previous) }
-    let result = discover(root, state, std.sys.Fs.stat(state)?.file_id(), detectors, mut totals, WalkProgress {}, std.sys.Clock.wall())?
+priv fn include_docker(mut result: Inventory, options: Discovery)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     if options.docker {
         let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
         result.docker = docker_lines(home) catch { std.sys.IoError { .. } =>
             ["Docker Desktop unavailable · check the local engine"]
         }
     }
+}
+
+priv fn refresh(root: str, state: str, file: str, options: Discovery, mut totals: RootTotals) -> Journal
+    needs { CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    let previous = inventory_read(file, root)?
+    let detectors = if options.detectors is .Some(path) { load_detectors(path)? } else { saved_detectors(previous) }
+    let shared = std.sync.Mutex.new(ScanState {})
+    defer { let _ = std.sync.Mutex.into_inner(move shared) }
+    let result = discover(root, state, std.sys.Fs.stat(state)?.file_id(), detectors, mut totals, usage_workers(), WalkProgress {}, shared, std.sys.Clock.wall())?
+    include_docker(mut result, options)?
     let journal = append_scan(previous, move result)
-    std.sys.write_text(file, std.json.encode(journal))?
+    if journal.latest.skipped.is_empty() { std.sys.write_text(file, std.json.encode(journal))? }
     journal
 }
 
 priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u8
-    needs { CatalogInfo, SearchText, BundleInfo, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, CloneInfo }
+    needs { CatalogInfo, SearchText, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, CloneInfo }
     fails { std.sys.IoError } {
     let file = std.path.join(state, "storage-${std.hash.fnv1a(root)}.json")
     if command is .Clean { request } {
@@ -54,15 +61,21 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
         },
         _ => (),
     }
-    let journal = if command is .Discover { discovery, .. } {
+    let focus = StorageFocus {}
+    let journal = if command is .Discover { discovery, output } {
         if std.sys.Fs.exists(state)? && contains_state(state, root)? {
             std.sys.Stdio.eprintln("Choose a root outside Drift's state directory")
             return 1
         }
         std.sys.Fs.make_dir_all(state)?
+        if !output.json && interactive() {
+            let .Some(fresh) = scan_overview(root, state, discovery, mut focus)? else { return 130 }
+            move fresh
+        } else {
         if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Inspecting ${visible(root)} …") }
         let totals = RootTotals {}
         std.sys.Fs.with_lock("${file}.lock", .Exclusive) { refresh(root, state, file, discovery, mut totals)? }?
+        }
     } else {
         let .Some(saved) = inventory_read(file, root)? else {
             std.sys.Stdio.eprintln("Run drift scan for ${visible(root)} first.")
@@ -92,7 +105,7 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
         _ => false,
     }
     if !(command is .History) && !json && interactive() {
-        browse_storage(journal, since, alerts_only, logical, state, periods)?
+        browse_storage(journal, since, alerts_only, if focus.changed { focus.logical } else { logical }, state, periods, focus)?
         return if journal.latest.skipped.is_empty() { 0 } else { 2 }
     }
     let inventory = review_inventory(journal, since)?

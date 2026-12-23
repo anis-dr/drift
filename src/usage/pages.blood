@@ -57,7 +57,8 @@ priv fn page_files(root: str, path: str, identity: FileKey, stamp: FolderStamp, 
     if !same_folder(dir, stamp) { fail std.sys.io(.Invalid, path) }
     if stamp.files == 0 { return [] }
     let entries = dir.list_dir() catch { e => fail std.sys.io_of(e.code, path) }
-    let walk = usage_walk(true)
+    let walk = Walk { strict: false, output: Collector { mode: .Usage } }
+    walk.account.track_blocks = true
     let files = Aggregate {}
     for entry in entries {
         if progress.cancelled.load(.Relaxed) { return [] }

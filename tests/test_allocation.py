@@ -120,15 +120,16 @@ class StorageAllocation(unittest.TestCase):
     def test_partial_coverage_keeps_units_and_unknown_deltas(self):
         self.make("Disk/Docker.raw", 500 * 1024)
         blocked = self.make("blocked/data", 1).parent
-        self.inventory()
+        saved = self.inventory()
         blocked.chmod(0)
         self.addCleanup(blocked.chmod, 0o700)
         report = self.inventory(status=2)
         self.assertTrue(report["skipped"])
         self.assertIsNone(report["net_allocated_bytes"])
         self.assertIsNone(report["findings"][0]["allocated_delta_bytes"])
+        self.assertEqual(json.loads(self.cli("storage", "--json"))["timestamp"], saved["timestamp"])
         for width in (36, 108):
-            view = Terminal(self, self.env, BINARY, "storage", cols=width)
+            view = Terminal(self, self.env, BINARY, "scan", cols=width)
             self.assertIn("allocated · partial", view())
             self.assertIn("logical · partial", view(b"a"))
             view(b"q")

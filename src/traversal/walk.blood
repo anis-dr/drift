@@ -23,6 +23,7 @@ priv struct Charge {
 }
 
 priv struct WalkProgress {
+    spare: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     enabled: bool = false
     visited: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
@@ -57,6 +58,8 @@ priv struct Walk {
     follow: FollowUp = FollowUp {}
     visited: Set<FileKey> = Set.new()
     account: Accounting = Accounting { links: Set.new() }
+    recheck: bool = false
+    parallel: bool = false
     strict: bool
     one_volume: bool = false
     exclude: Option<std.sys.FileId> = .None
@@ -131,15 +134,14 @@ priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Fol
         if walk.exclude.is_some() && st.file_id() == walk.exclude { return }
         if excluded(walk.output, entry.name) { return }
         let next = std.path.join(path, entry.name)
-        // Only Explore has multiple concurrent descriptor stacks. Bound
-        // each one independently and surface any truncation as partial.
-        if walk.output.mode is .Usage && next.len() >= 192 && next.split("/").len() > 96 {
+        // Bound each concurrent descriptor stack independently.
+        if walk.parallel && next.len() >= 192 && next.split("/").len() > 96 {
             walk.skipped.push("$next (depth limit)")
             unavailable(walk.output, mut result, path, entry.name)
             return
         }
         if !walk.visited.insert(observed_key(st)) {
-            if walk.output.mode is .Usage { fail std.sys.io(.Invalid, "Directory moved or repeated during scan") }
+            if walk.parallel { fail std.sys.io(.Invalid, "Directory moved or repeated during scan") }
             return
         }
         let child = dir.open_dir_at_nofollow(entry.name) catch { e => {
@@ -148,7 +150,7 @@ priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Fol
             return
         } }
         defer std.os.DirFd.close_quiet(move child)
-        if walk.output.mode is .Usage {
+        if walk.parallel {
             let actual = child.borrow().fstat() catch { e => {
                 gap(mut walk, next, e)?
                 unavailable(walk.output, mut result, path, entry.name)

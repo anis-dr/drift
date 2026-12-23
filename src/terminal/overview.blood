@@ -9,15 +9,24 @@ priv struct Overview {
     sections: Vec<str>
 }
 
-priv fn scan_overview(root: str, state: str) -> Option<Journal>
-    needs { CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
+priv fn scan_overview(root: str, state: str, options: Discovery, mut focus: StorageFocus) -> Option<Journal>
+    needs { std.sys.Process, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
     fails { std.sys.IoError } {
     if !(std.sys.Fs.lstat(root)?.kind is .Dir) { fail std.sys.io(.NotDir, root) }
     std.sys.Fs.make_dir_all(state)?
     if contains_state(state, root)? { fail std.sys.io(.Invalid, root) }
     let file = "$state/storage-${std.hash.fnv1a(root)}.json"
-    let detectors = saved_detectors(inventory_read(file, root)?)
+    let previous = inventory_read(file, root)?
+    let original = saved_detectors(previous)
+    let detectors = if options.detectors is .Some(path) { load_detectors(path)? } else { original.clone() }
+    let live = if previous is .Some(j) { j.latest.clone() } else { Inventory { root: root.clone(), timestamp: "" } }
+    focus.logical = options.logical
+    rank_inventory(mut live, focus.logical)
+    let panel = Panel {}
     let exclude = std.sys.Fs.stat(state)?.file_id()
+    let shared = std.sync.Mutex.new(ScanState {})
+    defer { let _ = std.sync.Mutex.into_inner(move shared) }
+    let workers = usage_workers()
     let progress = WalkProgress { enabled: true }
     let at = std.sys.Clock.wall()
     let result: Option<Journal> = .None
@@ -26,32 +35,62 @@ priv fn scan_overview(root: str, state: str) -> Option<Journal>
             let worker = fork {
                 defer { progress.done.store(true, .Release) }
                 let totals = RootTotals {}
-                discover(root, state, exclude, detectors, mut totals, progress, at)?
+                discover(root, state, exclude, detectors, mut totals, workers, progress, shared, at)?
             }
             let error: Option<std.sys.IoError> = .None
             while !progress.done.load(.Acquire) {
-                scanning(mut out, visible(root), progress.visited.load(.Relaxed))
+                let batch = shared.with { mut slot => std.mem.take(mut slot.preview) }
+                if !batch.is_empty() {
+                    if !live.timestamp.is_empty() { live = Inventory { root: root.clone(), timestamp: "" } }
+                    live.findings.append_move(move batch)
+                    rank_inventory(mut live, focus.logical)
+                    restore_row(mut panel, live.findings, focus)
+                }
+                panel.live = if live.timestamp.is_empty() { "Scanning · ${progress.visited.load(.Relaxed)} entries inspected · read only" }
+                             else { "Last scan · ${live.timestamp} · refreshing" }
+                let scroll = storage_page(mut out, live, ["Storage"], [], panel, std.num.min(150, out.screen.cols.to_u64()), out.screen.rows.to_u64(), out.color, [])
                 present(mut host, mut out) catch { e => { error = .Some(e); progress.cancelled.store(true, .Relaxed); break } }
                 let input = keys(mut host, mut out, host.now() + 60000000)
                 if input.contains('q') || input.contains(27) || input.contains(CANCEL_KEY) {
                     progress.cancelled.store(true, .Relaxed)
                     break
                 }
+                for key in input {
+                    if live.findings.is_empty() { break }
+                    if key == 'a' {
+                        focus.logical = !focus.logical
+                        focus.changed = true
+                        rank_inventory(mut live, focus.logical)
+                        restore_row(mut panel, live.findings, focus)
+                    } else if key == '\r' || key == '\n' || (panel.detail && key == 127) {
+                        panel.detail = !panel.detail
+                        panel.offset = 0
+                    } else if panel.detail {
+                        if key == 'j' && panel.offset < scroll { panel.offset += 1 }
+                        if key == 'k' && panel.offset > 0 { panel.offset -= 1 }
+                    } else {
+                        if key == 'j' && panel.cursor + 1 < live.findings.len() { panel.cursor += 1 }
+                        if key == 'k' && panel.cursor > 0 { panel.cursor -= 1 }
+                    }
+                    focus.path = live.findings[panel.cursor].path.clone()
+                    focus.detail = panel.detail
+                }
             }
             let scanned = std.tasks.Task.join(move worker)
             if error is .Some(e) { fail e.clone() }
             if !progress.cancelled.load(.Relaxed) {
                 let inv = match move scanned { .Ok(value) => value, .Err(e) => fail e }
+                include_docker(mut inv, options)?
                 result = .Some(std.sys.Fs.with_lock("$file.lock", .Exclusive) {
                     let saved = inventory_read(file, root)?
-                    if std.json.encode(saved_detectors(saved)) != std.json.encode(detectors) {
+                    if std.json.encode(saved_detectors(saved)) != std.json.encode(original) {
                         fail std.sys.io(.Invalid, "Detector settings changed. Scan again.")
                     }
                     if saved is .Some(old) && (std.time.parse_rfc3339(old.latest.timestamp) ?? at).ns > at.ns {
                         fail std.sys.io(.Invalid, "A newer scan is already saved")
                     }
                     let journal = append_scan(saved, inv.clone())
-                    std.sys.write_text(file, std.json.encode(journal))?
+                    if journal.latest.skipped.is_empty() { std.sys.write_text(file, std.json.encode(journal))? }
                     journal
                 }?)
             }
@@ -144,7 +183,11 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         let _ = try {
             match section {
                 "Scan" => {
-                    if scan_overview(root, state)? is .Some(journal) { browse_storage(journal, 0, false, false, state, [])? }
+                    let focus = StorageFocus {}
+                    let options = Discovery { logical: false, docker: false, detectors: .None }
+                    if scan_overview(root, state, options, mut focus)? is .Some(journal) {
+                        browse_storage(journal, 0, false, focus.logical, state, [], focus)?
+                    }
                 },
                 "Explore" => { let _ = usage(root, false, false, live, state, false)? },
                 "Clean Up" => { let _ = cleanup_guide(root, state, defaults && preferences()?.locations.is_empty(), false, locations.unavailable, roots)? },

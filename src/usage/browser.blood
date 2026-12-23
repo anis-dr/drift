@@ -38,7 +38,7 @@ priv fn buffer_keys(mut host: terminal.Host, mut out: Page, deadline: u64) -> bo
 }
 
 priv fn background_usage(root: str, save: bool, workers: u64, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
-    needs { CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } {
+    needs { BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } {
     defer { progress.done.store(true, .Release) }
     dispatch_usage(root, save, workers, progress, inbox) catch { e => {
         inbox.with { mut box => box.error = .Some(e.clone()) }
@@ -46,7 +46,7 @@ priv fn background_usage(root: str, save: bool, workers: u64, progress: WalkProg
 }
 
 priv fn browse_usage(root: str, logical: bool, cache: CacheOptions, state: str) -> u8
-    needs { CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    needs { BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     let status: u8 = 130
     let workers = usage_workers()
@@ -217,7 +217,7 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
 
 priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, logical: bool, state: str,
                    progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>, save: bool) -> bool
-    needs { CatalogInfo, CloneInfo, std.tasks.Tasks, SearchText, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
+    needs { BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, SearchText, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
     let root = short_root(tree.root)
     let indices: Map<str, u64> = Map.new()
     for i in 0..tree.folders.len() { indices.insert(tree.folders[i].path.clone(), i) }

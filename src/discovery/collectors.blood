@@ -132,8 +132,12 @@ priv layer BasicFiles: FileVisitor {
     }
 }
 
-priv layer InventoryFiles: FileVisitor needs { BundleInfo } {
-    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, fd: i32) {
+priv layer ScanFiles: FileVisitor needs { BundleInfo, CloneInfo } {
+    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, fd: i32) fails { std.sys.IoError } {
+        if output.mode is .Usage {
+            usage_file(mut output.usage, mut sum, name, size, output.retain_children || path.is_empty(), meta, fd)?
+            return
+        }
         let bytes = size.logical
         if !output.detectors.is_empty() && restricted_child(output.detectors, std.path.join(path, name), false) { sum.restricted = true }
         if name == "Info.plist" { app_metadata(mut output.apps, path, fd) }
@@ -150,13 +154,6 @@ priv layer InventoryFiles: FileVisitor needs { BundleInfo } {
         }
         sum.bytes += bytes
         sum.allocated += size.allocated
-    }
-}
-
-priv layer UsageFiles: FileVisitor needs { CloneInfo } {
-    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, fd: i32) fails { std.sys.IoError } {
-        let retain = output.retain_children || path.is_empty()
-        usage_file(mut output.usage, mut sum, name, size, retain, meta, fd)?
     }
 }
 

@@ -51,7 +51,28 @@ priv fn inventory_row(mut out: Page, item: Finding, selected: bool, width: u64, 
     }
 }
 
+priv struct StorageFocus {
+    path: str = ""
+    detail: bool = false
+    changed: bool = false
+    logical: bool = false
+}
+
+priv fn restore_row(mut panel: Panel, rows: Vec<Finding>, focus: StorageFocus) {
+    panel.cursor = 0
+    panel.detail = false
+    if focus.path.is_empty() { return }
+    for i in 0..rows.len() {
+        if rows[i].path == focus.path {
+            panel.cursor = i
+            panel.detail = focus.detail
+            return
+        }
+    }
+}
+
 priv struct Panel {
+    live: str = ""
     tab: u64 = 0
     cursor: u64 = 0
     detail: bool = false
@@ -78,7 +99,7 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec
     let size = inventory_size(inv)
     let partial = !inv.skipped.is_empty()
     let status = if partial { " · partial" } else { "" }
-    let right = "$size ${inv.metric}$status"
+    let right = if panel.live.is_empty() { "$size ${inv.metric}$status" } else { "Scanning · incomplete" }
     let used = 10 + std.text.str_width(right)
     tint(mut out, Ink.Mint, "≋ ")
     if width >= used {
@@ -167,6 +188,13 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec
         }
     }
     divider(mut out, width)
+    if !panel.live.is_empty() || partial {
+        let note = if partial && panel.live.is_empty() { "Incomplete · unsaved · read only" } else { panel.live.clone() }
+        tint(mut out, .Warning, fit(note, width))
+        newline(mut out)
+        tint(mut out, .Dim, fit("↑↓  Enter inspect  a size  q quit", width))
+        return maximum
+    }
     let period = if inv.baseline_scans_ago == 1 { "since last scan" } else { "over ${inv.baseline_scans_ago} scans" }
     let delta = if inv.metric == "logical" { inv.net_logical_bytes } else { inv.net_allocated_bytes }
     let net = if delta is .Some(n) { "${readable(n, true)} ${inv.metric} $period  ·  " } else { "" }
@@ -198,7 +226,7 @@ priv fn flagged(inv: Inventory) -> Vec<u64> {
     indices
 }
 
-priv fn storage_loop(journal: Journal, since: u64, alerts: bool, logical: bool, state: str, background: Vec<str>, mut host: terminal.Host, mut out: Page)
+priv fn storage_loop(journal: Journal, since: u64, alerts: bool, logical: bool, state: str, background: Vec<str>, focus: StorageFocus, mut host: terminal.Host, mut out: Page)
     needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
     let inv = review_inventory(journal, since)?
     let use_logical = logical
@@ -207,6 +235,7 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, logical: bool, 
     let tabs = tabs_for(inv)
     if !background.is_empty() { tabs.push("Background") }
     let panel = Panel { tab: if alerts { 1 } else { 0 } }
+    restore_row(mut panel, inv.findings, focus)
     loop {
         let width = std.num.min(150, out.screen.cols.to_u64())
         let height = out.screen.rows.to_u64()
@@ -243,7 +272,7 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, logical: bool, 
                 continue
             }
             let count = if panel.tab == 0 { inv.findings.len() } else { indices.len() }
-            if key == 'p' && panel.tab < 2 && count > 0 {
+            if key == 'p' && inv.skipped.is_empty() && panel.tab < 2 && count > 0 {
                 let index = if panel.tab == 0 { panel.cursor } else { indices[panel.cursor] }
                 let plan = review_selection(inv.root, state, inv.detectors, inv.findings[index], "project", "", [])
                 panel.preview_lines = plan_lines(plan)
@@ -268,8 +297,8 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, logical: bool, 
     }
 }
 
-priv fn browse_storage(journal: Journal, since: u64, alerts: bool, logical: bool, state: str, periods: Vec<GrowthPeriod>)
+priv fn browse_storage(journal: Journal, since: u64, alerts: bool, logical: bool, state: str, periods: Vec<GrowthPeriod>, focus: StorageFocus)
     needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
     let background = if periods.is_empty() { [] } else { growth_lines(periods, true) }
-    with_terminal() { mut host, mut out => storage_loop(journal, since, alerts, logical, state, background, mut host, mut out)? }?
+    with_terminal() { mut host, mut out => storage_loop(journal, since, alerts, logical, state, background, focus, mut host, mut out)? }?
 }

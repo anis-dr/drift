@@ -126,7 +126,8 @@ class Storage(unittest.TestCase):
         finally:
             folder.chmod(0o700)
         item = self.inventory()["findings"][0]
-        self.assertIsNone(item["delta_bytes"])
+        # Only the preceding complete scan became a baseline.
+        self.assertEqual(item["delta_bytes"], 0)
         self.assertFalse(item["alerts"])
 
     def test_detector_extension_and_independent_policy(self):
