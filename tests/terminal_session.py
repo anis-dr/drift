@@ -21,6 +21,9 @@ class Terminal:
         return self(until=until)
 
     def __call__(self, keys=b"", until="q quit"):
+        # tmux may expose a new heading while the rest of the pane still
+        # belongs to the previous view. Require all markers in one capture.
+        markers = (until,) if isinstance(until, str) else until
         if keys:
             subprocess.run([*self.tmux, "send-keys", "-H", *(f"{k:02x}" for k in keys)], check=True)
         deadline = time.monotonic() + 8
@@ -30,7 +33,8 @@ class Terminal:
                 if keys == b"q":
                     return ""
                 raise AssertionError(capture.stderr)
-            if (keys != b"q" or until != "q quit") and capture.stdout != self.last and until in capture.stdout:
+            if ((keys != b"q" or until != "q quit") and capture.stdout != self.last
+                    and all(marker in capture.stdout for marker in markers)):
                 self.last = capture.stdout
                 return self.last
             time.sleep(0.02)
