@@ -64,7 +64,7 @@ priv fn absent(code: i32, relative: str, mut out: Expansion) {
 }
 
 priv fn scan_path(ctx: CacheContext, control: SweepControl, path: str, deadline: u64, feed: std.sync.Mutex<SweepFeed>) -> CacheTarget
-    needs { ActivityInfo, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { PathNames, ActivityInfo, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     if control.cancelled.load(.Relaxed) { return CacheTarget { relative: path.clone(), reason: "cancelled" } }
     feed.with { mut f => f.at += 1; f.target = path.clone() }
     let members: Vec<CacheMember> = []
@@ -72,7 +72,7 @@ priv fn scan_path(ctx: CacheContext, control: SweepControl, path: str, deadline:
 }
 
 priv fn scan_job(ctx: CacheContext, control: SweepControl, index: u64, feed: std.sync.Mutex<SweepFeed>) -> JobReport
-    needs { ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { PathNames, ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let item = ctx.jobs[index]
     let report = JobReport { index }
     let found = Expansion {}
@@ -107,7 +107,7 @@ priv fn sort_targets(mut rows: Vec<CacheTarget>) {
 
 // Excluded jobs are not walked at all.
 priv fn scan_jobs(ctx: CacheContext, control: SweepControl, feed: std.sync.Mutex<SweepFeed>)
-    needs { ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { PathNames, ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let _ = ActivityInfo.refresh()
     for i in 0..ctx.jobs.len() {
         if control.cancelled.load(.Relaxed) { break }

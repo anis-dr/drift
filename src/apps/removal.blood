@@ -76,7 +76,7 @@ priv fn removal_idle(path: str) -> bool needs { std.sys.Process } fails { std.sy
 }
 
 priv fn check_app_removal(root: str, state: str, path: str) -> str
-    needs { AppMetadata, AppRemovalInfo, BundleInfo, CatalogInfo, std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Env }
+    needs { PathNames, AppMetadata, AppRemovalInfo, BundleInfo, CatalogInfo, std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Env }
     fails { std.sys.IoError, std.os.Errno } {
     let .Some(home) = std.sys.home_dir() else { return "Missing home directory" }
     let uid = std.os.current_euid() ?? 0
@@ -96,8 +96,8 @@ priv fn check_app_removal(root: str, state: str, path: str) -> str
     if !bundle && (!removal_directory("$root/Library", uid, device)? ||
                    !removal_directory("$root/Library/Caches", uid, device)?) { return VENDOR_REMOVAL }
     if !removal_directory(path, uid, device)? { return VENDOR_REMOVAL }
-    if guarded(path, prefs.protected)? || within(path, state) || contains_state(path, state)? ||
-       contains_state(installs, state)? {
+    let rules = location_rules(prefs, root, [], [state.clone(), settings_dir()?])
+    if !place_refusal(place_of(path), rules).reason.is_empty() || contains_state(installs, state)? {
         return "Protected path or Drift state"
     }
     // Scan only user installations. The selected cache is audited separately,
@@ -116,7 +116,7 @@ priv fn check_app_removal(root: str, state: str, path: str) -> str
         return "System, shared, incomplete or unverified application. Check the vendor’s removal instructions."
     }
     let app = report.apps[index]
-    if guarded(app.path, prefs.protected)? || contains_state(app.path, state)? ||
+    if !place_refusal(place_of(app.path), rules).reason.is_empty() ||
        !removal_directory(app.path, uid, device)? { return "Protected or changed application" }
     let exclusive = match BundleInfo.registered(app.bundle_id) {
         0 => true,
@@ -134,7 +134,7 @@ priv fn check_app_removal(root: str, state: str, path: str) -> str
 }
 
 priv fn app_removal(root: str, state: str, path: str) -> str
-    needs { AppMetadata, AppRemovalInfo, BundleInfo, CatalogInfo, std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Env } {
+    needs { PathNames, AppMetadata, AppRemovalInfo, BundleInfo, CatalogInfo, std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Env } {
     let prior = CatalogInfo.policy(1)
     if prior < 0 { return "Cannot prevent cloud downloads" }
     defer { let _ = CatalogInfo.policy(prior) }

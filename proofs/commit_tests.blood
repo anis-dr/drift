@@ -145,7 +145,7 @@ priv fn commit_context(home: str) -> CacheContext needs { std.os.Libc } {
 
 // The one location that the job reports, or an empty one for anything else.
 priv fn commit_scan(home: str, kind: u64) -> CacheTarget
-    needs { ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { PathNames, ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let ctx = commit_context(home)
     let feed = std.sync.Mutex.new(SweepFeed {})
     defer { let _ = std.sync.Mutex.into_inner(move feed) }
@@ -155,7 +155,7 @@ priv fn commit_scan(home: str, kind: u64) -> CacheTarget
 }
 
 priv fn commit_one(base: str, i: u64, review: CacheTarget) -> RealCommit
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
     fails { std.sys.IoError } {
     let c = commit_input(i)
     let home = "$base/$i"
@@ -193,7 +193,7 @@ priv fn commit_one(base: str, i: u64, review: CacheTarget) -> RealCommit
 }
 
 priv fn commit_runs(mut runs: CommitRuns)
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.test.Asserts }
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.test.Asserts }
     fails { std.sys.IoError } {
     let tmp = std.test.TempDir.with_prefix("drift-commit")?
     defer std.test.TempDir.close_quiet(move tmp)
@@ -221,7 +221,7 @@ priv fn commit_runs(mut runs: CommitRuns)
 
 test "exhaustive commits on real files obey consent access expiry rules and identity" {
     let runs = CommitRuns {}
-    provide { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } { commit_runs(mut runs)? }
+    provide { ActivityInfo, PathNames, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } { commit_runs(mut runs)? }
     let sp = verify.spec<CommitModel, RealCommit, u64>(CommitModel {})
     let graph = sp.try_explore(.{ name: "commits" })
     graph.verdict.assert_proved()

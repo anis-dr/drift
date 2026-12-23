@@ -144,13 +144,9 @@ priv fn check_target(root: str, item: Finding, state: str, detectors: Vec<Detect
     let target = std.path.join(root, path)
     let plan = Preview { target: target.clone(), logical_bytes: item.logical_bytes, reason: "Protected or unverified finding" }
     let prefs = preferences()?
-    if guarded(target, prefs.protected)? {
-        plan.reason = "Protected by your Drift rules"
-        return plan
-    }
     if !supported(item) || protected_path(target) { return plan }
     let uid = std.os.current_euid() ?? 0
-    if uid == 0 || std.sys.Fs.resolve(target)? != target || contains_state(target, state)? { return plan }
+    if uid == 0 || std.sys.Fs.resolve(target)? != target { return plan }
     let pair = target.rsplit_once("/") catch { NotFound { .. } => return plan }
     let parent = pair.before
     let name = pair.after

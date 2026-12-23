@@ -94,7 +94,9 @@ same root. Inspect `target`, `category`, `keeper`, `members`, `logical_bytes`,
 `reason`, `consequence`, `eligible`, `unknown` and `confirmation`. A
 successful preview may be ineligible. Exit 2 means that a check gave no
 answer. Saved exclusions and protections apply to every kind, so another
-`--kind` is never a way around a refusal. Stop at preview for investigations and recommendations.
+`--kind` is never a way around a refusal. Neither is another spelling or a
+link. Copy the path exactly from Drift's own list. Drift never removes programs
+that npx, Yarn, Bun or Corepack installed, so do not look for another way. Stop at preview for investigations and recommendations.
 
 ## Act only after explicit approval
 

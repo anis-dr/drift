@@ -19,7 +19,7 @@ priv fn clean_sections(rows: Vec<Candidate>) -> Vec<CleanSection> {
 }
 
 priv fn check_visible(mut list: CleanList, state: str, title: str, mut host: terminal.Host, mut out: Page) -> bool
-    needs { ActivityInfo, AppMetadata, CatalogInfo, BundleInfo, CloneInfo, std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
+    needs { PathNames, ActivityInfo, AppMetadata, CatalogInfo, BundleInfo, CloneInfo, std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
     fails { std.sys.IoError } {
     check_page(mut list, state) { n, path =>
         begin_page(mut out)
@@ -36,13 +36,13 @@ priv fn check_visible(mut list: CleanList, state: str, title: str, mut host: ter
 }
 
 priv fn mode_rows(move inv: Inventory, move files: Vec<Candidate>, mode: CleanMode) -> CleanList
-    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    needs { PathNames, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     if mode is .Projects { files = [] }
     cleanup_rows(move inv, move files)?
 }
 
 priv fn clean_progress(root: str, state: str, mode: CleanMode) -> Option<CleanList>
-    needs { ActivityInfo, BulkInfo, AppMetadata, CatalogInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
+    needs { PathNames, ActivityInfo, BulkInfo, AppMetadata, CatalogInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
     fails { std.sys.IoError } {
     let progress = WalkProgress { enabled: true, cleaning: true }
     let workers = usage_workers()
@@ -195,7 +195,7 @@ priv fn initial_position(rows: Vec<Candidate>) -> CleanPosition {
 }
 
 priv fn clean_keys(mut pos: CleanPosition, mut list: CleanList, state: str, mut basket: Vec<ReviewedItem>, extra: bool, multiple: bool, mode: CleanMode) -> u32
-    needs { ActivityInfo, AppMetadata, CatalogInfo, BundleInfo, CloneInfo, std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
+    needs { PathNames, ActivityInfo, AppMetadata, CatalogInfo, BundleInfo, CloneInfo, std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
     fails { std.sys.IoError } {
     let groups = clean_sections(list.report.entries)
     let capacity = if (try read_capacity(list.report.root)) is .Ok(c) {
@@ -281,7 +281,7 @@ priv fn clean_keys(mut pos: CleanPosition, mut list: CleanList, state: str, mut 
 }
 
 priv fn clean_browser(root: str, state: str, locations: HomeLocations, mode: CleanMode) -> u8
-    needs { ActivityInfo, BulkInfo, AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
+    needs { PathNames, ActivityInfo, BulkInfo, AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
     fails { std.sys.IoError } {
     let basket: Vec<ReviewedItem> = []
     let current = root.clone()

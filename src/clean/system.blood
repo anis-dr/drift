@@ -63,7 +63,7 @@ priv fn system_job(jobs: Vec<CleanJob>, path: str) -> Option<u64> {
 // The folder must belong to the system owner, so another account cannot swap
 // it. Every fact is established again right before the removal.
 priv fn system_facts(ctx: CacheContext, mut row: CacheTarget) -> CacheFacts
-    needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
+    needs { PathNames, ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
     let facts = CacheFacts { listed: .No }
     let .Some(index) = system_job(ctx.jobs, row.relative) else { return facts }
     let item = ctx.jobs[index]
@@ -75,7 +75,9 @@ priv fn system_facts(ctx: CacheContext, mut row: CacheTarget) -> CacheFacts
     let path = row.relative
     let name = app_leaf(path)
     let folder = item.paths[0]
-    if overlaps(path, ctx.state) || overlaps(path, ctx.settings) || guarded(path, ctx.prefs.protected)? { return facts }
+    let spot = place_of(path)
+    facts.unprotected = opposite(protected_place(spot, ctx.rules))
+    if !(facts.unprotected is .Yes) { return facts }
     let real = std.sys.Fs.resolve(folder)? == folder
     if real {
         let dir = std.os.DirFd.open_dir_nofollow(folder)?
@@ -85,15 +87,14 @@ priv fn system_facts(ctx: CacheContext, mut row: CacheTarget) -> CacheFacts
         let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
         let st = std.sys.stat_meta(raw)
         for rule in ctx.prefs.protected {
-            if guarded_identity(rule, st.dev, st.inode) || guarded_identity(rule, base.dev, base.inode) { return facts }
+            if guarded_identity(rule, st.dev, st.inode) || guarded_identity(rule, base.dev, base.inode) { facts.unprotected = .No; return facts }
         }
-        facts.unprotected = .Yes
-        facts.included = known(!excluded_by_user(ctx.prefs.excluded, "job:${row.job}", path, ctx.home, []))
+        facts.included = opposite(excluded_by_user(spot, "job:${row.job}", ctx.rules))
         row.device = st.dev
         row.inode = st.inode
         row.parent = base.inode
         facts.owned = known(std.sys.stat_uid(above) == ctx.place.owner && std.sys.stat_uid(raw) == ctx.place.owner &&
-            st.kind is .File && st.dev == base.dev && std.sys.stat_nlink(raw) == 1)
+            st.kind is .File && st.dev == base.dev && std.sys.stat_nlink(raw) == 1 && stored_name(spot, folder, name))
         if !(facts.included is .Yes) || !(facts.owned is .Yes) { return facts }
         facts.identified = .Yes
         facts.idle = owner_idle(item.owner)
@@ -111,14 +112,13 @@ priv fn system_facts(ctx: CacheContext, mut row: CacheTarget) -> CacheFacts
         facts.aged = known(std.sys.Clock.wall().ns - st.modified.ns >= std.num.max(item.days * DAY, RECENT))
         return facts
     }
-    facts.unprotected = .Yes
     facts.included = .Yes
     facts.owned = .No
     facts
 }
 
 priv fn review_system(ctx: CacheContext, path: str) -> CacheTarget
-    needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { PathNames, ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let row = CacheTarget { relative: path.clone() }
     let facts = system_facts(ctx, mut row) catch {
         std.os.Errno { code } => { row.reason = if code == 1 || code == 13 { DENIED } else { CHANGED }; row.unknown = true; return row },
@@ -136,7 +136,7 @@ priv const SYSTEM_LIMIT: u64 = 500
 // A folder that cannot be listed, a full list and a late scan are all
 // reported. None of them may look like an empty folder.
 priv fn scan_system(ctx: CacheContext, control: SweepControl, index: u64, feed: std.sync.Mutex<SweepFeed>) -> JobReport
-    needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { PathNames, ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let item = ctx.jobs[index]
     let folder = item.paths[0]
     let report = JobReport { index }
@@ -225,7 +225,7 @@ priv fn held_files(run: ToolRun, paths: Vec<str>) -> Vec<Known> {
 
 // All rows belong to one job and so to one folder. The guard lock is held.
 priv fn sweep_system(ctx: CacheContext, prior: Vec<CacheTarget>, authorized: bool, control: SweepControl) -> Vec<SweptTarget>
-    needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    needs { PathNames, ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let done: Vec<SweptTarget> = []
     let last: i64 = 0
     for row in prior { done.push(SweptTarget {}); last = std.num.max(last, row.changed_ns) }

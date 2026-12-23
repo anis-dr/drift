@@ -22,7 +22,9 @@ test "the catalog lists exact owners and never any app" {
     let jobs = clean_jobs()
     for i in 0..jobs.len() {
         let item = jobs[i]
-        assert ids.insert(job_id(item)) && !retired_job(job_id(item))
+        // A name may only return when it kept some of its old places.
+        let kept = job_id(item) == "npm-cache" || job_id(item) == "node-build-cache"
+        assert ids.insert(job_id(item)) && retired_job(job_id(item)) == kept
         assert !item.section.is_empty() && !item.paths.is_empty() && item.days >= 0 && !item.owner.is_empty()
         for name in item.owner.split("|") { assert !name.is_empty() && !name.contains("*") }
         for path in item.paths {
@@ -65,36 +67,45 @@ test "an engine cache holds only names that an engine writes" {
     assert !engine_path("Library/Caches/com.app/Cache") && !engine_folder("Cache")
 }
 
+// None of these paths exists, so only their names decide.
+priv fn kept_by_user(saved: Vec<str>, id: str, path: str, home: str, jobs: Vec<CleanJob>) -> bool needs { PathNames, std.sys.Fs } {
+    excluded_by_user(place_of(path), id, location_rules(Preferences { excluded: saved.clone() }, home, jobs, [])) is .Yes
+}
+
 test "one rule decides exclusions for every command" {
-    let home = "/h"
-    let jobs = all_jobs(SystemScope { available: true })
-    let none: Vec<CleanJob> = []
-    assert excluded_by_user(["job:npm-cache"], "job:npm-cache", "/h/.npm/_cacache/x", home, none) && !excluded_by_user(["task:npm-cache"], "job:npm-cache", "/h/.npm/_cacache/x", home, none)
-    assert excluded_by_user(["path:Library/Caches/app"], "", "/h/Library/Caches/app/inner", home, none) && excluded_by_user(["path:Library/Caches/app/inner"], "", "/h/Library/Caches/app", home, none)
-    assert !excluded_by_user(["path:Library/Caches/app"], "", "/h/Library/Caches/app2", home, jobs) && !excluded_by_user([], "job:x", "/h/a", home, jobs)
-    assert excluded_by_user(["path:/Library/Logs"], "", "/Library/Logs/a", home, none) && excluded_by_user(["path:.npm"], "", home, home, none)
-    // A job reaches files that another command names, in it and above it.
-    for path in ["/h/Library/Caches/org.videolan.vlc/part.cache", "/h/Library/Caches/org.videolan.vlc", "/h/Library", "/h"] { assert excluded_by_user(["job:vlc-cache"], "", path, home, jobs) }
-    assert excluded_by_user(["job:system-crash-reports"], "", "/Library/Logs/DiagnosticReports/a.ips", home, jobs)
-    assert !excluded_by_user(["job:vlc-cache", "job:npm-cache", "path:npm-cache"], "", "/h/Downloads/a.dmg", home, jobs) && !excluded_by_user(["job:vlc-cache"], "", "/hh/Library", home, jobs)
-    // The same file under another case.
-    assert excluded_by_user(["path:Library/Caches/App"], "", "/h/library/caches/aPP/x", home, none) && excluded_by_user(["job:vlc-cache"], "", "/H/LIBRARY/Caches/Org.VideoLan.VLC/PART.cache", home, jobs)
+    provide { PathNames, std.sys.Host } {
+        let home = "/h"
+        let jobs = all_jobs(SystemScope { available: true })
+        let none: Vec<CleanJob> = []
+        assert kept_by_user(["job:npm-cache"], "job:npm-cache", "/h/.npm/_cacache/x", home, none) && !kept_by_user(["task:npm-cache"], "job:npm-cache", "/h/.npm/_cacache/x", home, none)
+        assert kept_by_user(["path:Library/Caches/app"], "", "/h/Library/Caches/app/inner", home, none) && kept_by_user(["path:Library/Caches/app/inner"], "", "/h/Library/Caches/app", home, none)
+        assert !kept_by_user(["path:Library/Caches/app"], "", "/h/Library/Caches/app2", home, jobs) && !kept_by_user([], "job:x", "/h/a", home, jobs)
+        assert kept_by_user(["path:/Library/Logs"], "", "/Library/Logs/a", home, none) && kept_by_user(["path:.npm"], "", home, home, none)
+        // A job reaches files that another command names, in it and above it.
+        for path in ["/h/Library/Caches/org.videolan.vlc/part.cache", "/h/Library/Caches/org.videolan.vlc", "/h/Library", "/h"] { assert kept_by_user(["job:vlc-cache"], "", path, home, jobs) }
+        assert kept_by_user(["job:system-crash-reports"], "", "/Library/Logs/DiagnosticReports/a.ips", home, jobs)
+        assert !kept_by_user(["job:vlc-cache", "job:npm-cache", "path:npm-cache"], "", "/h/Downloads/a.dmg", home, jobs) && !kept_by_user(["job:vlc-cache"], "", "/hh/Library", home, jobs)
+        // The same file under another case.
+        assert kept_by_user(["path:Library/Caches/App"], "", "/h/library/caches/aPP/x", home, none) && kept_by_user(["job:vlc-cache"], "", "/H/LIBRARY/Caches/Org.VideoLan.VLC/PART.cache", home, jobs)
+    }
 }
 
 test "a rule for a retired job keeps covering its places" {
-    let home = "/h"
-    for (id, path) in [("user-app-cache", "Library/Caches/com.openai.chat/Cache.db"), ("user-app-logs", "Library/Logs/Zed/a.log"), ("sandboxed-app-cache", "Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari/Cache.db"),
-        ("sandboxed-app-temporary-files", "Library/Containers/com.app/Data/tmp/x"), ("app-support-cache", "Library/Application Support/Slack/Cache/Cache_Data"),
-        ("saved-app-states", "Library/Saved Application State/com.app.savedState"), ("messages-preview-cache", "Library/Messages/Caches/Previews/Attachments/a")] {
-        assert retired_job(id) && excluded_by_user(["job:$id"], "job:other", "$home/$path", home, []) && !excluded_by_user(["job:$id"], "job:npm-cache", "/h/.npm/_cacache/x", home, [])
+    provide { PathNames, std.sys.Host } {
+        let home = "/h"
+        for (id, path) in [("user-app-cache", "Library/Caches/com.openai.chat/Cache.db"), ("user-app-logs", "Library/Logs/Zed/a.log"), ("sandboxed-app-cache", "Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari/Cache.db"),
+            ("sandboxed-app-temporary-files", "Library/Containers/com.app/Data/tmp/x"), ("app-support-cache", "Library/Application Support/Slack/Cache/Cache_Data"),
+            ("saved-app-states", "Library/Saved Application State/com.app.savedState"), ("messages-preview-cache", "Library/Messages/Caches/Previews/Attachments/a")] {
+            assert retired_job(id) && kept_by_user(["job:$id"], "job:other", "$home/$path", home, []) && !kept_by_user(["job:$id"], "job:npm-cache", "/h/.npm/_cacache/x", home, [])
+        }
+        assert kept_by_user(["job:shared-temporary-files"], "", "/Library/Caches/a.tmp", home, []) && !kept_by_user(["job:shared-temporary-files"], "", "/h/Library/Caches/a", home, [])
     }
-    assert excluded_by_user(["job:shared-temporary-files"], "", "/Library/Caches/a.tmp", home, []) && !excluded_by_user(["job:shared-temporary-files"], "", "/h/Library/Caches/a", home, [])
 }
 
 // Interactive review, purge and uninstall all end in this commit. It must
 // refuse by itself, because the answer may come long after the question.
 test "an old review never reaches a removal" {
-    provide { ActivityInfo, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.os.Libc, std.sys.Host } {
+    provide { ActivityInfo, PathNames, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.os.Libc, std.sys.Host } {
         let tmp = std.test.TempDir.with_prefix("drift-expiry")?
         defer std.test.TempDir.close_quiet(move tmp)
         let path = std.path.join(tmp.path(), "notes.txt")
@@ -178,10 +189,13 @@ test "system jobs and tasks never share a name" {
     let plan = SweepPlan { state: "/s", home: "/h", root: "/h", review: 1, targets: [
         CacheTarget { job: "system-crash-reports", relative: "/Library/Logs/DiagnosticReports/a.ips" },
         CacheTarget { job: "npm-cache", relative: ".npm/_cacache" }] }
-    assert without_excluded(plan, []).targets.len() == 2
-    let rest = without_excluded(plan, ["job:system-crash-reports"])
-    assert rest.targets.len() == 1 && rest.targets[0].job == "npm-cache" && sweep_stamp(rest) != sweep_stamp(plan)
-    assert without_excluded(plan, ["path:/Library/Logs/DiagnosticReports", "path:.npm"]).targets.is_empty()
+    provide { PathNames, std.sys.Host } {
+        let unsure: u64 = 0
+        assert without_excluded(plan, LocationRules {}, mut unsure).targets.len() == 2
+        let rest = without_excluded(plan, location_rules(Preferences { excluded: ["job:system-crash-reports"] }, "/h", all_jobs(place), []), mut unsure)
+        assert rest.targets.len() == 1 && rest.targets[0].job == "npm-cache" && sweep_stamp(rest) != sweep_stamp(plan)
+        assert without_excluded(plan, location_rules(Preferences { excluded: ["path:/Library/Logs/DiagnosticReports", "path:.npm"] }, "/h", [], []), mut unsure).targets.is_empty() && unsure == 0
+    }
 }
 
 priv fn held_code(run: ToolRun, i: u64) -> i64 { match held_files(run, ["/a", "/b"])[i] { .Yes => 0, .No => 1, .Unknown => 2 } }

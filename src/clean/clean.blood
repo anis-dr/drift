@@ -59,19 +59,19 @@ priv fn job_label(ctx: CacheContext, id: str) -> str {
 }
 
 priv fn background_scan(ctx: CacheContext, control: SweepControl, feed: std.sync.Mutex<SweepFeed>)
-    needs { ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { PathNames, ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     defer { control.done.store(true, .Release) }
     scan_jobs(ctx, control, feed)
 }
 
 priv fn background_sweep(plan: SweepPlan, control: SweepControl, feed: std.sync.Mutex<SweepFeed>, lock: str, place: SystemScope) -> SweepResult
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     defer { control.done.store(true, .Release) }
     commit_sweep(plan, true, control, feed, lock, place)?
 }
 
 priv fn live_scan(mut ui: Inline, ctx: CacheContext, control: SweepControl) -> Vec<JobReport>
-    needs { ActivityInfo, CloneInfo, CatalogInfo, TtySession, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, CloneInfo, CatalogInfo, TtySession, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let feed = std.sync.Mutex.new(SweepFeed {})
     defer { let _ = std.sync.Mutex.into_inner(move feed) }
     let reports: Vec<JobReport> = []
@@ -87,7 +87,7 @@ priv fn live_scan(mut ui: Inline, ctx: CacheContext, control: SweepControl) -> V
 }
 
 priv fn live_sweep(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, control: SweepControl, place: SystemScope) -> SweepResult
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let feed = std.sync.Mutex.new(SweepFeed {})
     defer { let _ = std.sync.Mutex.into_inner(move feed) }
     let lock = guard_lock()?
@@ -102,7 +102,7 @@ priv fn live_sweep(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, control: 
 }
 
 priv fn clean_json(ctx: CacheContext) -> CacheReport
-    needs { ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { PathNames, ActivityInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let control = SweepControl {}
     let feed = std.sync.Mutex.new(SweepFeed {})
     scan_jobs(ctx, control, feed)
@@ -126,7 +126,7 @@ priv fn clean_json(ctx: CacheContext) -> CacheReport
 priv fn target_path(home: str, relative: str) -> str { if relative.starts_with("/") { relative.clone() } else { std.path.join(home, relative) } }
 
 priv fn clean_caches(home: str, root: str, state: str, whole: bool, dry_run: bool, json: bool) -> u8
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, SearchText, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup,
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, SearchText, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup,
         terminal.HostSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let ctx = cache_context(home, root, state, whole)?
     if json {
@@ -149,7 +149,7 @@ priv struct SessionEnd {
 }
 
 priv fn clean_session(mut ui: Inline, ctx: CacheContext, dry_run: bool) -> SessionEnd
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, SearchText, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup,
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, SearchText, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup,
         terminal.HostSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     clean_header(mut ui, ctx, dry_run)?
     let control = SweepControl {}
@@ -194,7 +194,7 @@ priv fn clean_session(mut ui: Inline, ctx: CacheContext, dry_run: bool) -> Sessi
         let size = total_allocated(plan.targets)
         if count == 0 {
             summary_block(mut ui, "Everything is excluded", .Blue, ["Nothing was removed."])?
-            return SessionEnd { state: .Done, code }
+            return SessionEnd { state: .Done, code: if partial { 2 } else { 0 } }
         }
         report_state(ui, .Permission)
         say(mut ui, "")?
@@ -202,10 +202,14 @@ priv fn clean_session(mut ui: Inline, ctx: CacheContext, dry_run: bool) -> Sessi
         report_state(ui, .Working)
         if reply == .Some("e") || reply == .Some("E") {
             let _ = TtySession.end()
-            let saved = edit_exclusions(ctx, reports)?
+            let _ = edit_exclusions(ctx, reports)?
             let _ = TtySession.begin(1)
             let _ = TtySession.quiet(1)
-            plan = without_excluded(plan, saved)
+            let now = ctx.clone()
+            use_rules(mut now, preferences()?)
+            let unsure: u64 = 0
+            plan = without_excluded(plan, now.rules, mut unsure)
+            if unsure > 0 { partial = true; say(mut ui, "${plural(unsure, "item", "items")} left out. Your exclusions could not be compared with every location.")? }
             continue
         }
         let accepted = consent(ui.tty, stamp, sweep_stamp(plan), SWEEP_PHRASE, "${reply ?? ""}\n")
@@ -224,7 +228,7 @@ priv fn refused(mut ui: Inline, reason: str) -> SessionEnd needs { TtySession, s
 }
 
 priv fn apply_session(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, partial: bool) -> SessionEnd
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
         std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if !review_current(plan.review, std.sys.Clock.wall().ns) { return refused(mut ui, EXPIRED)? }
     let before = free_bytes(ctx.home)
@@ -254,12 +258,14 @@ priv fn apply_session(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, partia
         for row in job.kept { if row.unknown { unseen = true } }
     }
     n.waiting += plan.targets.len() - counted(n)
+    let expired = !result.reason.is_empty()
     let stopped = control.cancelled.load(.Relaxed) || TtySession.stopped() != 0
     let lines: Vec<str> = ["Removed: ${size_text(ui, bytes)} · ${plural(n.removed, "item", "items")}${if n.partial > 0 { ", ${n.partial} partly" } else { "" }}"]
     if n.failed > 0 { lines.push("Refused: ${plural(n.failed, "item", "items")} that macOS did not remove") }
     if n.kept > 0 { lines.push("Kept: ${plural(n.kept, "item", "items")} that changed, are in use or are protected") }
     if n.unknown > 0 { lines.push("Unconfirmed: ${plural(n.unknown, "item", "items")}. The removal could not be confirmed. See drift receipts.") }
     if n.waiting > 0 { lines.push("Not started: ${plural(n.waiting, "item", "items")}") }
+    if !result.reason.is_empty() { lines.push(result.reason.clone()) }
     if unseen { lines.push("Some locations could not be checked.") }
     // Two separate facts. Other apps, snapshots and shared blocks all move
     // free space, so the difference is reported and never called removed.
@@ -267,11 +273,12 @@ priv fn apply_session(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, partia
         lines.push("Free space: ${compact(b)} (${if b >= a { "+" } else { "-" }}${compact(b - a)} measured)")
     } else { lines.push("Free space: unknown") }
     let rest = n.partial + n.failed + n.kept
-    let title = if n.unknown > 0 || n.failed > 0 { "Cleanup incomplete" } else if stopped { "Cleanup interrupted" } else if n.removed + n.partial == 0 { "Nothing was removed" }
+    let title = if n.unknown > 0 || n.failed > 0 { "Cleanup incomplete" } else if stopped || expired { "Cleanup interrupted" } else if n.removed + n.partial == 0 { "Nothing was removed" }
                 else if rest > 0 { "Cleanup finished, some items were kept" } else { "Cleanup complete" }
-    summary_block(mut ui, title, if n.unknown > 0 || stopped || rest > 0 { .Yellow } else { .Blue }, lines)?
+    summary_block(mut ui, title, if n.unknown > 0 || stopped || expired || rest > 0 { .Yellow } else { .Blue }, lines)?
     if n.unknown > 0 { return SessionEnd { state: .Failed, code: 1 } }
     if stopped { return SessionEnd { state: .Idle, code: 130 } }
     if n.failed > 0 { return SessionEnd { state: .Failed, code: 1 } }
+    if expired { return SessionEnd { state: .Failed, code: if n.removed + n.partial > 0 { 2 } else { 1 } } }
     SessionEnd { state: .Done, code: if rest > 0 || unseen { 2 } else { 0 } }
 }

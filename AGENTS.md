@@ -36,10 +36,15 @@ CLI and proof adapter. Keep `requires` for actual caller obligations and
 Run `python3 tests/contracts.py` when changing contract enforcement.
 
 Keep one decision for each cleanup rule and call it everywhere:
-`cache_refusal` for caches and system files, `excluded_by_user` for saved
+`cache_refusal` for caches and system files, `meets` for any comparison of a
+target with a location that must stay, `excluded_by_user` for saved
 exclusions, `review_current` for expiry, `still_idle` right before a removal
 and `outcome_code` for the exit status. Never add a second check beside them.
-Add a cache only as an exact place with its owner programs. Never add a
+Never compare two paths as text to decide that something may go. Build both
+with `place_of`, and treat an unknown answer as a refusal.
+Add a cache only as an exact place with its owner programs. A folder where a
+tool installs programs and runs them belongs in `installed_places`, not in the
+catalog. Never add a
 pattern for all apps, all containers, all logs or temporary folders. Optimize
 only reports on databases, window states, routes, periodic scripts and
 download history.

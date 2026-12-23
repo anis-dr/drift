@@ -12,32 +12,6 @@ priv fn overlaps(path: str, other: str) -> bool {
     within(path, other) || within(other, path)
 }
 
-priv fn guarded(target: str, rules: Vec<Guard>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    if rules.is_empty() { return false }
-    let resolved = std.sys.Fs.resolve(target)?
-    let actual = std.sys.pal_watch_darwin_canonical(resolved) ?? resolved.clone()
-    for rule in rules {
-        if overlaps(actual, rule.path) { return true }
-        if std.sys.Fs.exists(rule.path)? {
-            let now = std.sys.Fs.resolve(rule.path)?
-            if overlaps(actual, now) { return true }
-        }
-    }
-    let ancestor = actual.clone()
-    loop {
-        if std.sys.Fs.exists(ancestor)? {
-            let st = std.sys.Fs.stat(ancestor)?
-            for rule in rules {
-                if guarded_identity(rule, st.dev, st.inode) { return true }
-            }
-        }
-        let up = std.path.parent(ancestor) ?? ancestor.clone()
-        if up == ancestor { break }
-        ancestor = up
-    }
-    false
-}
-
 priv fn edit_guard(path: str, remove: bool)
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let _ = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
@@ -80,13 +54,14 @@ priv fn change_rules(request: RuleRequest) -> u8
     0
 }
 
-priv fn review_inventory(move inv: Inventory) -> Inventory needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let prefs = preferences()?
+priv fn review_inventory(move inv: Inventory) -> Inventory needs { PathNames, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let guards = guard_places(preferences()?.protected)
     annotate(mut inv)
     let root = inv.root.clone()
+    if guards.is_empty() { return inv }
     for item in mut inv.findings {
-        let path = std.path.join(root, item.path)
-        if guarded(path, prefs.protected)? {
+        // A location that could not be compared is reported as protected.
+        if !(covered(place_of(std.path.join(root, item.path)), guards) is .No) {
             item.rule.risk = PROTECT
             item.rule.impact = "Protected by your Drift rules. No cleanup."
             item.diagnosis.prevention = "Leave this protected path in place."

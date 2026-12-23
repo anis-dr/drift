@@ -38,7 +38,7 @@ priv fn print_task(mut ui: Inline, task: TaskCheck) needs { std.sys.Stdio } fail
 }
 
 priv fn check_all(ctx: TaskContext, control: SweepControl, feed: std.sync.Mutex<TaskFeed>)
-    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    needs { PathNames, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     defer { control.done.store(true, .Release) }
     for (id, label) in task_names() {
         if control.cancelled.load(.Relaxed) { return }
@@ -50,7 +50,7 @@ priv fn check_all(ctx: TaskContext, control: SweepControl, feed: std.sync.Mutex<
 }
 
 priv fn apply_all(ctx: TaskContext, tasks: Vec<TaskCheck>, review: i64, control: SweepControl, feed: std.sync.Mutex<TaskFeed>, lock: str)
-    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
+    needs { PathNames, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
     fails { std.sys.IoError } {
     defer { control.done.store(true, .Release) }
     for task in tasks {
@@ -149,7 +149,7 @@ priv fn outcome_line(tasks: Vec<TaskCheck>) -> str {
 }
 
 priv fn optimize(home: str, state: str, whole: bool, dry_run: bool, json: bool) -> u8
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
         terminal.HostSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let cache = cache_context(home, home, state, whole)?
     let place = cache.place.clone()
@@ -175,7 +175,7 @@ priv fn optimize(home: str, state: str, whole: bool, dry_run: bool, json: bool) 
 }
 
 priv fn optimize_session(mut ui: Inline, ctx: TaskContext, reading: Capacity, dry_run: bool) -> SessionEnd
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
         std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     optimize_header(mut ui, reading, dry_run)?
     say(mut ui, "")?
@@ -237,7 +237,7 @@ priv fn optimize_session(mut ui: Inline, ctx: TaskContext, reading: Capacity, dr
 }
 
 priv fn apply_tasks(mut ui: Inline, ctx: TaskContext, ready: Vec<TaskCheck>, rest: Vec<TaskCheck>, review: i64, partial: bool) -> SessionEnd
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
         std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let opened = false
     let admin = false

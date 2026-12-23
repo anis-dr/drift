@@ -1,0 +1,205 @@
+namespace drift
+
+priv shareable extern service PathNames {
+    fn fold(text: [u8], mut out: [u8]) -> i64 = "drift_name_fold"
+    fn stored(path: [u8], mut out: [u8]) -> i64 = "drift_name_stored"
+}
+
+// Where one path is, whatever way it was written. Two paths can name the same
+// thing through case, Unicode form, a link or another mount of the volume, so
+// comparing the text that somebody typed or saved never settles it.
+priv struct Place {
+    // Folded: as written, and as the volume stores it. For something that does
+    // not exist, the nearest folder that does and the rest as written.
+    names: Vec<str> = []
+    // As the volume stores it. Empty when there is nothing here.
+    actual: str = ""
+    // Identities from the item itself, or that nearest folder, up to the root.
+    chain: Vec<FileKey> = []
+    // macOS did not answer, so another name may exist that is not listed.
+    unsure: bool = false
+}
+
+// A saved or fixed location. rest is the part of a job's pattern after its
+// last fixed folder, and empty when the location covers everything in it.
+priv struct RulePlace {
+    base: Place
+    rest: str = ""
+    // The folder that was there when the user protected it, wherever it is now.
+    mark: Option<FileKey> = .None
+}
+
+// Every location that no command may touch, looked up once for one review and
+// again under the lock before its removal.
+priv struct LocationRules {
+    // Drift's own records and settings.
+    own: Vec<RulePlace> = []
+    guards: Vec<RulePlace> = []
+    // Folders where tools install programs that run from there.
+    installed: Vec<RulePlace> = []
+    // Saved as job:ID or task:ID, and the places of the saved rules.
+    named: Vec<str> = []
+    excluded: Vec<RulePlace> = []
+}
+
+// The name in a filled buffer. A negative size is no answer.
+priv fn name_in(buf: [u8], size: i64) -> Option<str> {
+    if size < 0 || size.to_u64() > buf.len() { return .None }
+    let name = std.text.from_utf8_slice(buf[0..size.to_u64()]) catch { std.Malformed { .. } => return .None }
+    .Some(name.clone())
+}
+
+priv fn folded(text: str) -> Option<str> needs { PathNames } {
+    let buf: [u8; 4096] = [0; 4096]
+    let size = PathNames.fold(text, mut buf)
+    name_in(buf, size)
+}
+
+// Empty when nothing is there, and none when macOS did not say.
+priv fn stored_path(path: str) -> Option<str> needs { PathNames } {
+    let buf: [u8; 4096] = [0; 4096]
+    let size = PathNames.stored(path, mut buf)
+    name_in(buf, size)
+}
+
+priv fn add_name(mut place: Place, path: str) needs { PathNames } {
+    match folded(path) {
+        .Some(name) => { if !place.names.contains(name) { place.names.push(name) } },
+        .None => { place.unsure = true },
+    }
+}
+
+priv fn place_of(path: str) -> Place needs { PathNames, std.sys.Fs } {
+    let place = Place {}
+    add_name(mut place, path)
+    let at = path.clone()
+    let rest = ""
+    loop {
+        let .Some(name) = stored_path(at) else { place.unsure = true; return place }
+        if !name.is_empty() {
+            if rest.is_empty() { place.actual = name.clone() }
+            add_name(mut place, if rest.is_empty() { name.clone() } else { std.path.join(name, rest) })
+            add_chain(mut place, name)
+            break
+        }
+        let above = std.path.parent(at) ?? at.clone()
+        if above == at { place.unsure = true; return place }
+        rest = if rest.is_empty() { app_leaf(at) } else { "${app_leaf(at)}/$rest" }
+        at = above
+    }
+    // A link is a location too, beside the one that it leads to.
+    let link = match (try std.sys.Fs.lstat(path)) {
+        .Ok(st) => st.kind is .Symlink,
+        .Err(e) => { if !(e.kind is .NotFound | .NotDir) { place.unsure = true }; false },
+    }
+    if link {
+        let folder = place_of(std.path.parent(path) ?? "/")
+        if folder.unsure || folder.actual.is_empty() { place.unsure = true }
+        else { add_name(mut place, std.path.join(folder.actual, app_leaf(path))) }
+        for id in folder.chain { place.chain.push(id) }
+    }
+    place
+}
+
+priv fn add_chain(mut place: Place, actual: str) needs { std.sys.Fs } {
+    let at = actual.clone()
+    loop {
+        let st = std.sys.Fs.stat(at) catch { std.sys.IoError { .. } => { place.unsure = true; return } }
+        place.chain.push(observed_key(st))
+        let above = std.path.parent(at) ?? at.clone()
+        if above == at { return }
+        at = above
+    }
+}
+
+// Whether a rule covers this place: the same location, one inside the other
+// by any of their names, or by identity. The only comparison between a target
+// and a location that must stay.
+priv fn meets(target: Place, rule: RulePlace) -> Known {
+    let outside = false
+    for path in target.names {
+        for base in rule.base.names {
+            if within(base, path) { return .Yes }
+            if !within(path, base) { continue }
+            if rule.rest.is_empty() { return .Yes }
+            let inside = path[if base == "/" { 1 } else { base.len() + 1 }..path.len()].clone()
+            if !(fits(rule.rest, inside.split("/")) is .Outside) { return .Yes }
+            outside = true
+        }
+    }
+    if !target.actual.is_empty() && !target.chain.is_empty() && rule.base.chain.contains(target.chain[0]) { return .Yes }
+    if !rule.base.actual.is_empty() && !rule.base.chain.is_empty() && !outside && target.chain.contains(rule.base.chain[0]) { return .Yes }
+    if rule.mark is .Some(id) && target.chain.contains(id) { return .Yes }
+    if target.unsure || rule.base.unsure { .Unknown } else { .No }
+}
+
+priv fn covered(target: Place, rules: Vec<RulePlace>) -> Known {
+    let answer = Known.No
+    for rule in rules {
+        match meets(target, rule) { .Yes => return .Yes, .Unknown => { answer = .Unknown }, .No => () }
+    }
+    answer
+}
+
+priv fn opposite(value: Known) -> Known { match value { .Yes => .No, .No => .Yes, .Unknown => .Unknown } }
+
+// Kept whatever the user chose to clean.
+priv fn protected_place(target: Place, rules: LocationRules) -> Known {
+    let answer = Known.No
+    for group in [rules.own.clone(), rules.guards.clone(), rules.installed.clone()] {
+        match covered(target, group) { .Yes => return .Yes, .Unknown => { answer = .Unknown }, .No => () }
+    }
+    answer
+}
+
+// The only decision about saved exclusions, for Clean, Review, exact paths,
+// Uninstall and Optimize. id is the job or task that asks, written as job:ID
+// or task:ID, and empty when a command has none.
+priv fn excluded_by_user(target: Place, id: str, rules: LocationRules) -> Known {
+    if !id.is_empty() && rules.named.contains(id) { return .Yes }
+    covered(target, rules.excluded)
+}
+
+// Written exactly as the volume stores it, below a folder that may itself be
+// written in any way. Something that is gone has no other name.
+priv fn stored_name(place: Place, folder: str, relative: str) -> bool needs { PathNames } {
+    if place.actual.is_empty() { return !place.unsure }
+    let .Some(above) = stored_path(folder) else { return false }
+    !above.is_empty() && place.actual == std.path.join(above, relative)
+}
+
+priv fn rule_place(path: str, rest: str) -> RulePlace needs { PathNames, std.sys.Fs } {
+    let rule = RulePlace { base: place_of(path) }
+    if !rest.is_empty() {
+        match folded(rest) { .Some(text) => { rule.rest = text }, .None => { rule.base.unsure = true } }
+    }
+    rule
+}
+
+// The same answer as a sentence, for every command except Clean and Optimize.
+priv fn place_refusal(place: Place, rules: LocationRules) -> Refusal {
+    match covered(place, rules.guards) { .Yes => return Refusal { reason: "Protected by your Drift rules" }, _ => () }
+    match covered(place, rules.excluded) { .Yes => return Refusal { reason: "Excluded by you" }, _ => () }
+    match covered(place, rules.installed) { .Yes => return Refusal { reason: "Holds installed programs. Remove them with the tool that installed them." }, _ => () }
+    match covered(place, rules.own) { .Yes => return Refusal { reason: "Holds Drift's own records or settings" }, _ => () }
+    if both(opposite(protected_place(place, rules)), opposite(covered(place, rules.excluded))) is .Yes { return Refusal {} }
+    Refusal { reason: "Could not compare this location with your protections and exclusions", unknown: true }
+}
+
+priv fn guard_places(saved: Vec<Guard>) -> Vec<RulePlace> needs { PathNames, std.sys.Fs } {
+    let places: Vec<RulePlace> = []
+    for item in saved {
+        let rule = rule_place(item.path, "")
+        rule.mark = .Some(FileKey { device: item.device, inode: item.inode })
+        places.push(rule)
+    }
+    places
+}
+
+priv fn location_rules(prefs: Preferences, home: str, jobs: Vec<CleanJob>, own: Vec<str>) -> LocationRules needs { PathNames, std.sys.Fs } {
+    let rules = LocationRules { guards: guard_places(prefs.protected), named: prefs.excluded.clone() }
+    for path in own { rules.own.push(rule_place(path, "")) }
+    for (_, path) in installed_places() { rules.installed.push(rule_place("$home/$path", "")) }
+    for (path, rest) in excluded_places(prefs.excluded, home, jobs) { rules.excluded.push(rule_place(path, rest)) }
+    rules
+}

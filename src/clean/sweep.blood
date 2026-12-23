@@ -67,11 +67,18 @@ priv struct SweepResult {
 
 priv const SWEEP_PHRASE: str = "yes"
 priv const EXPIRED: str = "Review expired after 5 minutes. Nothing was removed."
+priv const EXPIRED_LATER: str = "Review expired while waiting for another Drift. The rest was not started."
 
-// Exclusions only ever shrink a plan. The review time stays as it was.
-priv fn without_excluded(plan: SweepPlan, saved: Vec<str>) -> SweepPlan {
+// Exclusions only ever shrink a plan. The review time stays as it was. unsure
+// counts the locations that left because a rule could not be compared.
+priv fn without_excluded(plan: SweepPlan, rules: LocationRules, mut unsure: u64) -> SweepPlan needs { PathNames, std.sys.Fs } {
     let next = plan.clone()
-    next.targets.retain { row => !excluded_by_user(saved, "job:${row.job}", target_path(plan.home, row.relative), plan.home, []) }
+    next.targets = []
+    for row in plan.targets {
+        match excluded_by_user(place_of(target_path(plan.home, row.relative)), "job:${row.job}", rules) {
+            .No => next.targets.push(row.clone()), .Unknown => { unsure += 1 }, .Yes => (),
+        }
+    }
     next
 }
 
@@ -165,7 +172,7 @@ priv fn still_idle(mut place: OwnerCheck, device: u64, inode: u64) -> Known need
 // name that appears later is never in the list, so its folder stays.
 priv fn sweep_target(ctx: CacheContext, prior: CacheTarget, confirmed: bool, temporary: str, control: SweepControl,
                      halt: std.sync.Atomic<bool>, feed: std.sync.Mutex<SweepFeed>) -> SweptTarget
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let result = SweptTarget {}
     if control.cancelled.load(.Relaxed) || halt.load(.Acquire) { return result }
     feed.with { mut f => f.at += 1; f.target = prior.relative.clone() }
@@ -214,11 +221,12 @@ priv fn sweep_target(ctx: CacheContext, prior: CacheTarget, confirmed: bool, tem
 // own temporary name with the prefix in the record.
 priv fn sweep_job(plan: SweepPlan, first: u64, end: u64, index: u64, mut rows: Vec<ActivityRecord>, confirmed: bool,
                   control: SweepControl, feed: std.sync.Mutex<SweepFeed>, lock: str, place: SystemScope) -> SweepJobResult
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let result = SweepJobResult { job: plan.targets[first].job.clone(), section: plan.targets[first].section.clone(), count: end - first }
     let settings = std.path.parent(lock) ?? ""
     let ctx = CacheContext { home: plan.home.clone(), root: plan.root.clone(), state: plan.state.clone(), jobs: all_jobs(place),
-        prefs: read_preferences("$settings/rules.json")?, settings, place: place.clone() }
+        prefs: Preferences {}, settings: settings.clone(), place: place.clone() }
+    use_rules(mut ctx, read_preferences("$settings/rules.json")?)
     let admin = plan.targets[first].admin
     let authorized = sweep_authorized(confirmed, admin, place.granted)
     let row = rows[index].clone()
@@ -274,7 +282,7 @@ priv fn sweep_job(plan: SweepPlan, first: u64, end: u64, index: u64, mut rows: V
 
 // Consume one accepted plan. No input is read while a lock is held.
 priv fn commit_sweep(plan: SweepPlan, confirmed: bool, control: SweepControl, feed: std.sync.Mutex<SweepFeed>, lock: str, place: SystemScope) -> SweepResult
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     if !confirmed || !sweep_ready(plan) { return SweepResult { reason: "Review changed. Nothing was removed." } }
     std.sys.Fs.make_dir_all(plan.state)?
     std.sys.Fs.with_lock(batch_lock(plan.state), .Exclusive) {
@@ -295,12 +303,22 @@ priv fn commit_sweep(plan: SweepPlan, confirmed: bool, control: SweepControl, fe
         }
         persist_activity(plan.state, rows)?
         let start = rows.len() - edges.len()
+        let waited: i64 = 0
         for i in 0..edges.len() {
             let end = if i + 1 < edges.len() { edges[i + 1] } else { plan.targets.len() }
             if control.cancelled.load(.Relaxed) { break }
-            let done = std.sys.Fs.with_lock(lock, .Exclusive) {
-                sweep_job(plan, edges[i], end, start + i, mut rows, confirmed, control, feed, lock, place)?
+            let asked = std.sys.Clock.wall().ns
+            let swept = std.sys.Fs.with_lock(lock, .Exclusive) {
+                waited = waited_since(waited, asked, std.sys.Clock.wall().ns)
+                if !review_current(plan.review, batch + waited) { Option<SweepJobResult>.None }
+                else { Option<SweepJobResult>.Some(sweep_job(plan, edges[i], end, start + i, mut rows, confirmed, control, feed, lock, place)?) }
             }?
+            let .Some(done) = swept else {
+                result.reason = EXPIRED_LATER
+                for j in (start + i)..rows.len() { rows[j].reason = EXPIRED_LATER }
+                persist_activity(plan.state, rows)?
+                break
+            }
             let uncertain = done.state == "unknown"
             feed.with { mut f => f.removed.push(done.clone()) }
             result.jobs.push(done)

@@ -1,0 +1,210 @@
+namespace drift
+
+// The answer of this volume, not a guess about Unicode: names that open the
+// same file fold to one text, and names that do not stay apart.
+test "folded names agree with the volume" {
+    provide { PathNames, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-names")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = location(tmp.path())?.path
+        let pairs: Vec<(str, str)> = [("Ete", "eTE"), ("\u{c9}t\u{e9}", "\u{e9}T\u{c9}"), ("\u{c9}t\u{e9}", "E\u{301}te\u{301}"), ("stra\u{df}e", "STRASSE"), ("\u{212a}elvin", "kelvin"),
+            ("\u{fb01}le", "file"), ("\u{130}x", "ix"), ("\u{130}x", "i\u{307}x"), ("\u{3c3}a", "\u{3c2}a"), ("\u{1e9e}a", "\u{df}a"), ("a\u{301}\u{323}", "a\u{323}\u{301}"),
+            ("\u{ac00}", "\u{1100}\u{1161}"), ("\u{212b}", "\u{e5}"), ("\u{17f}ecret", "secret"), ("I", "\u{131}"), ("e", "\u{e9}"), ("a", "b")]
+        for i in 0..pairs.len() {
+            let (first, second) = pairs[i]
+            let folder = "$base/$i"
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.write_text("$folder/$first", "x")?
+            let same = std.sys.Fs.exists("$folder/$second")?
+            assert (folded(first) == folded(second)) == same
+            // The stored spelling, whichever name was asked for.
+            if same { assert place_of("$folder/$second").actual == "$folder/$first" }
+        }
+        assert folded("a\0b").is_none() && place_of("$base/a\0b").unsure
+    }
+}
+
+test "a location is known by every name and by its identity" {
+    provide { PathNames, std.os.Libc, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-places")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = location(tmp.path())?.path
+        std.sys.Fs.make_dir_all("$home/Caches/\u{c9}t\u{e9}/deep")?
+        std.sys.Fs.make_dir_all("$home/Caches/Other")?
+        std.sys.write_text("$home/Caches/\u{c9}t\u{e9}/deep/data", "x")?
+        std.os.symlink("Caches/\u{c9}t\u{e9}", "$home/alias")?
+        let same: Vec<str> = ["Caches/\u{c9}t\u{e9}", "caches/\u{e9}T\u{c9}", "Caches/E\u{301}te\u{301}", "alias", "ALIAS"]
+        for name in same {
+            let rules = location_rules(Preferences { excluded: ["path:$name"] }, home, [], [])
+            for other in same {
+                assert excluded_by_user(place_of("$home/$other"), "", rules) is .Yes
+                // What is in it, around it, and not there yet.
+                for inner in ["$other/deep", "$other/DEEP/data", "$other/later/file"] { assert excluded_by_user(place_of("$home/$inner"), "", rules) is .Yes }
+            }
+            assert excluded_by_user(place_of("$home/Caches"), "", rules) is .Yes && excluded_by_user(place_of(home), "", rules) is .Yes
+            for free in ["Caches/Other", "Caches/Ete", "Caches/\u{c9}t\u{e9}2", "other"] { assert excluded_by_user(place_of("$home/$free"), "", rules) is .No }
+        }
+        // The rule outlives the item, and covers whatever takes its place.
+        let rules = location_rules(Preferences { excluded: ["path:Caches/E\u{301}te\u{301}"] }, home, [], [])
+        std.sys.Fs.rename("$home/Caches/\u{c9}t\u{e9}", "$home/Caches/gone")?
+        assert excluded_by_user(place_of("$home/Caches/\u{e9}t\u{e9}"), "", location_rules(Preferences { excluded: ["path:Caches/E\u{301}te\u{301}"] }, home, [], [])) is .Yes
+        std.sys.Fs.make_dir_all("$home/Caches/\u{e9}T\u{e9}")?
+        assert excluded_by_user(place_of("$home/Caches/\u{e9}T\u{e9}"), "", rules) is .Yes
+        // A protected folder stays protected under a new name.
+        let st = std.sys.Fs.stat("$home/Caches/gone")?
+        let guards = guard_places([Guard { path: "$home/Caches/\u{c9}t\u{e9}", device: st.dev, inode: st.inode }])
+        assert covered(place_of("$home/caches/GONE/deep/data"), guards) is .Yes && covered(place_of("$home/Caches/Other"), guards) is .No
+        assert stored_name(place_of("$home/Caches/gone"), home, "Caches/gone") && !stored_name(place_of("$home/Caches/GONE"), home, "Caches/GONE")
+        assert !stored_name(place_of("$home/alias"), home, "alias")
+    }
+}
+
+test "a location that cannot be looked at is never free" {
+    provide { PathNames, std.os.Libc, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-unsure")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = location(tmp.path())?.path
+        std.sys.Fs.make_dir_all("$home/shut/inside")?
+        std.sys.Fs.make_dir_all("$home/open")?
+        std.os.symlink("loop", "$home/loop")?
+        let shut = std.os.DirFd.open_dir_nofollow("$home/shut")?
+        defer std.os.DirFd.close_quiet(move shut)
+        std.os.fchmod(shut.raw_fd(), 0)?
+        defer { let _ = try std.os.fchmod(shut.raw_fd(), 448) }
+        let rules = location_rules(Preferences { excluded: ["path:shut/inside/x"] }, home, [], [])
+        assert excluded_by_user(place_of("$home/open"), "", rules) is .Unknown && excluded_by_user(place_of("$home/SHUT"), "", rules) is .Yes
+        let plain = location_rules(Preferences { excluded: ["path:elsewhere"] }, home, [], [])
+        assert excluded_by_user(place_of("$home/shut/inside"), "", plain) is .Unknown && excluded_by_user(place_of("$home/loop"), "", plain) is .Unknown
+        assert excluded_by_user(place_of("$home/shut"), "", plain) is .No && place_refusal(place_of("$home/loop"), plain).unknown
+    }
+}
+
+test "no command treats a folder of installed programs as a cache" {
+    let jobs = clean_jobs()
+    let programs: Vec<str> = [".npm/_npx", ".npm/_npx/0a1b2c3d4e5f6071", ".npm/_npx/0a1b2c3d4e5f6071/node_modules", ".npm/_npx/0a1b2c3d4e5f6071/node_modules/@modelcontextprotocol/server-memory/dist/memory.jsonl",
+        "Library/Caches/Yarn/v6/npm-left-pad-1.0.0-0123/node_modules/left-pad", ".bun/install/cache/left-pad@1.0.0", ".cache/node/corepack/v1/pnpm/9.0.0", "Library/Caches/typescript/5.9/node_modules", ".cache/typescript/5.9"]
+    for path in programs {
+        assert governing_job(jobs, path).is_none() && covering_job(jobs, path).is_none()
+        let hostile = clean_jobs()
+        let cut = path.rsplit_once("/")?
+        hostile.push(job("Any", "Careless", NOBODY, 0, ["${cut.before}/*"]))
+        assert governing_job(hostile, path).is_none()
+    }
+    for path in [".npm/_cacache/index-v5", ".npm/_logs/a.log", ".npm/_prebuilds/a.tgz"] { assert governing_job(jobs, path).is_some() }
+    assert installed_folder("node_modules") && installed_folder("Site-Packages") && !installed_folder("node")
+    provide { PathNames, std.sys.Host } {
+        // Independent of the catalog, for every command, by any name.
+        let rules = location_rules(Preferences {}, "/h", jobs, [])
+        for path in programs { assert protected_place(place_of("/h/$path"), rules) is .Yes && protected_place(place_of("/h/${std.text.ascii_upper_str(path)}"), rules) is .Yes }
+        assert protected_place(place_of("/h/.npm"), rules) is .Yes && protected_place(place_of("/h/.npm/_cacache/index-v5"), rules) is .No && place_refusal(place_of("/h/.npm/_npx/x"), rules).reason.starts_with("Holds installed programs")
+        // A job that was excluded keeps covering what it once listed.
+        for (id, path) in installed_places() {
+            let saved = location_rules(Preferences { excluded: ["job:$id"] }, "/h", jobs, [])
+            assert exclusion_rule(id) == .Some("job:$id") && excluded_by_user(place_of("/h/$path/x"), "", saved) is .Yes
+        }
+        let saved = location_rules(Preferences { excluded: ["job:npm-cache"] }, "/h", jobs, [])
+        assert excluded_by_user(place_of("/h/.npm/_cacache/index-v5"), "", saved) is .Yes
+    }
+}
+
+test "only waiting ages a review and it never becomes current again" {
+    assert waited_since(0, 10, 10) == 0 && waited_since(5, 10, 17) == 12
+    assert waited_since(0, 10, 9) > REVIEW_LIFETIME && waited_since(0, 0, REVIEW_LIFETIME + 1) > REVIEW_LIFETIME && waited_since(REVIEW_LIFETIME + 1, 0, 0) > REVIEW_LIFETIME
+    assert !review_current(100, 100 + waited_since(0, 0, REVIEW_LIFETIME + 1)) && review_current(100, 100 + waited_since(0, 0, REVIEW_LIFETIME))
+}
+
+// Another Drift holds the rules while this review runs out. The lock is real
+// and so is the clock. Nothing may start on the answer that is now too old.
+priv fn hold(lock: str, ready: std.sync.Atomic<bool>, ms: i64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.with_lock(lock, .Exclusive) {
+        ready.store(true, .Release)
+        std.sys.Clock.sleep(std.time.millis(ms))
+        true
+    }?
+}
+
+test "a review that ends while waiting for the rules starts nothing" {
+    provide { PathNames, ActivityInfo, CacheRemoval, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-wait")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = location(tmp.path())?.path
+        for name in ["settings", "Library/Caches/lima/download/by-url-sha256/one", "Library/Caches/org.videolan.vlc"] { std.sys.Fs.make_dir_all("$home/$name")? }
+        let file = "$home/Library/Caches/lima/download/by-url-sha256/one/data"
+        std.sys.write_text(file, "x")?
+        std.sys.write_text("$home/Library/Caches/org.videolan.vlc/a.cache", "x")?
+        let lock = "$home/settings/operations.lock"
+        let targets: Vec<CacheTarget> = [
+            CacheTarget { job: "lima-download-cache", relative: "Library/Caches/lima/download/by-url-sha256/one", eligible: true, device: 1, inode: 1, entries: 1 },
+            CacheTarget { job: "vlc-cache", relative: "Library/Caches/org.videolan.vlc/a.cache", eligible: true, device: 1, inode: 2, entries: 1 }]
+        let feed = std.sync.Mutex.new(SweepFeed {})
+        defer { let _ = std.sync.Mutex.into_inner(move feed) }
+        for late in [true, false] {
+            let ready = std.sync.Atomic.new(false)
+            let result = scope {
+                let holder = fork { hold(lock, ready, 1500)? }
+                while !ready.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(2)) }
+                // Half a second is left when late, and a minute otherwise.
+                let left: i64 = if late { 500000000 } else { 60000000000 }
+                let plan = SweepPlan { state: "$home/state-$late", home: home.clone(), root: home.clone(), review: std.sys.Clock.wall().ns - REVIEW_LIFETIME + left, targets: targets.clone() }
+                let done = try commit_sweep(plan, true, SweepControl {}, feed, lock, SystemScope {})
+                let held = std.tasks.Task.join(move holder)
+                assert match held { .Ok(_) => true, .Err(_) => false }
+                match move done { .Ok(value) => value, .Err(e) => fail e }
+            }
+            assert result.accepted && result.outcomes.len() == 2
+            for row in result.outcomes { assert row.state == (if late { "not attempted" } else { "kept" }) && (row.reason == EXPIRED_LATER) == late }
+            assert (result.reason == EXPIRED_LATER) == late && result.jobs.is_empty() == late
+            assert activity_records("$home/state-$late")?.len() == 2 && outcome_code(record_states(result.outcomes)) == 1
+        }
+        assert std.sys.Fs.exists(file)?
+    }
+}
+
+// Settings come from HOME, and a test must never open the real ones.
+priv layer HomeAt(move home: str): std.sys.Env {
+    fn var(name: str) -> Option<str> { if name == "HOME" { .Some(home.clone()) } else { .None } }
+    fn var_bytes(_name: str) -> Option<std.bytes.Bytes> { .None }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(_i: u64) -> Option<str> { .None }
+    fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str fails { std.sys.IoError } { "test" }
+}
+
+test "a review of single items also ends while waiting for the rules" {
+    provide { PathNames, ActivityInfo, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-wait")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = location(tmp.path())?.path
+        provide { HomeAt(home.clone()) } {
+            std.sys.Fs.make_dir_all("$home/Downloads")?
+            let items: Vec<ReviewedItem> = []
+            for name in ["one.mov", "two.mov"] {
+                let path = "$home/Downloads/$name"
+                std.sys.write_text(path, "only copy")?
+                let st = std.sys.Fs.lstat(path)?
+                let member = Member { path: path.clone(), device: st.dev, inode: st.inode, parent: 1, changed: 1, modified: 1, directory: false, bytes: st.len }
+                items.push(ReviewedItem { item: Finding { path: "Downloads/$name", rule: rule("personal", .File, REVIEW, "", ""), logical_bytes: 9, modified_ns: 0 },
+                    plan: Preview { target: path.clone(), category: "personal", reason: "", eligible: true, members: [member] } })
+            }
+            let lock = guard_lock()?
+            assert lock == "$home/.config/drift/operations.lock"
+            for late in [true, false] {
+                std.sys.Fs.make_dir_all("$home/state-$late")?
+                let ready = std.sync.Atomic.new(false)
+                let result = scope {
+                    let holder = fork { hold(lock, ready, 1500)? }
+                    while !ready.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(2)) }
+                    let left: i64 = if late { 500000000 } else { 60000000000 }
+                    let done = try commit_batch(BatchPlan { state: "$home/state-$late", root: home.clone(), review: std.sys.Clock.wall().ns - REVIEW_LIFETIME + left, items: items.clone() }, true)
+                    let held = std.tasks.Task.join(move holder)
+                    assert match held { .Ok(_) => true, .Err(_) => false }
+                    match move done { .Ok(value) => value, .Err(e) => fail e }
+                }
+                assert result.accepted && result.done == 0 && result.outcomes.len() == 2 && (result.reason == EXPIRED_LATER) == late
+                for row in result.outcomes { assert row.state == (if late { "not attempted" } else { "skipped" }) && (row.reason == EXPIRED_LATER) == late }
+                assert outcome_code(record_states(result.outcomes)) == 1
+            }
+            assert std.sys.Fs.exists("$home/Downloads/one.mov")? && std.sys.Fs.exists("$home/Downloads/two.mov")?
+        }
+    }
+}

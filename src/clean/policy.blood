@@ -126,6 +126,15 @@ priv fn review_current(review: i64, now: i64) -> bool
     review > 0 && review <= now && now - review <= REVIEW_LIFETIME
 }
 
+// A run waits for a lock before each of its steps, and only that waiting makes
+// its review older. Its own removals do not, because every item is looked at
+// again right before it goes. A clock that moved back ends the review.
+priv fn waited_since(before: i64, asked: i64, now: i64) -> i64
+    ensures { total => total >= before || before > REVIEW_LIFETIME } {
+    if before > REVIEW_LIFETIME || now < asked || now - asked > REVIEW_LIFETIME { return REVIEW_LIFETIME + 1 }
+    before + (now - asked)
+}
+
 priv struct CacheContext {
     home: str
     root: str
@@ -134,6 +143,14 @@ priv struct CacheContext {
     prefs: Preferences
     settings: str
     place: SystemScope
+    rules: LocationRules = LocationRules {}
+}
+
+// The saved rules and the locations that they cover change together.
+priv fn use_rules(mut ctx: CacheContext, prefs: Preferences) needs { PathNames, std.sys.Fs } {
+    let own: Vec<str> = [ctx.state.clone(), ctx.settings.clone()]
+    ctx.rules = location_rules(prefs, ctx.home, ctx.jobs, own)
+    ctx.prefs = prefs.clone()
 }
 
 priv struct SweepControl {
@@ -164,9 +181,11 @@ priv struct Survey {
 }
 
 priv fn cache_context(home: str, root: str, state: str, whole: bool) -> CacheContext
-    needs { ActivityInfo, std.os.Libc, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    needs { ActivityInfo, PathNames, std.os.Libc, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let place = system_scope(home, whole)
-    CacheContext { home: home.clone(), root: root.clone(), state: state.clone(), jobs: all_jobs(place), prefs: preferences()?, settings: settings_dir()?, place }
+    let ctx = CacheContext { home: home.clone(), root: root.clone(), state: state.clone(), jobs: all_jobs(place), prefs: Preferences {}, settings: settings_dir()?, place }
+    use_rules(mut ctx, preferences()?)
+    ctx
 }
 
 // Exact blocks when the file has them to itself. A clone or a second link can
@@ -196,7 +215,7 @@ priv fn survey_entry(mut s: Survey, control: SweepControl, dir: std.os.DirFd, na
     let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
     let st = std.sys.stat_meta(raw)
     let folder = st.kind is .Dir
-    if !personal_name(name, folder).is_empty() || (engine && !engine_entry(name)) || locked_file(raw) || st.kind is .Other || dataless(raw) {
+    if !personal_name(name, folder).is_empty() || (folder && installed_folder(name)) || (engine && !engine_entry(name)) || locked_file(raw) || st.kind is .Other || dataless(raw) {
         s.contained = .No
         return false
     }
@@ -261,7 +280,7 @@ priv fn container_identity(home: str, relative: str) -> Known needs { ActivityIn
 // inside accepts a file below a governed location for the older exact-path
 // kinds. The same facts decide in both cases.
 priv fn cache_facts(ctx: CacheContext, control: SweepControl, mut row: CacheTarget, mut s: Survey, mut members: Vec<CacheMember>, inside: bool) -> CacheFacts
-    needs { ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
+    needs { PathNames, ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
     let facts = CacheFacts { listed: .No }
     let .Some(index) = (if inside { covering_job(ctx.jobs, row.relative) } else { governing_job(ctx.jobs, row.relative) }) else { return facts }
     let item = ctx.jobs[index]
@@ -270,12 +289,14 @@ priv fn cache_facts(ctx: CacheContext, control: SweepControl, mut row: CacheTarg
     let path = std.path.join(ctx.home, row.relative)
     facts.listed = .Yes
     facts.unprotected = .No
-    if !within(path, ctx.root) || overlaps(path, ctx.state) || overlaps(path, ctx.settings) || cloud_path(row.relative) ||
-       !protected_cache(row.relative).is_empty() || guarded(path, ctx.prefs.protected)? { return facts }
-    facts.unprotected = .Yes
-    facts.included = known(!excluded_by_user(ctx.prefs.excluded, "job:${row.job}", path, ctx.home, []))
-    if facts.included is .No { return facts }
+    if !within(path, ctx.root) || cloud_path(row.relative) || !protected_cache(row.relative).is_empty() { return facts }
+    let place = place_of(path)
+    facts.unprotected = opposite(protected_place(place, ctx.rules))
+    facts.included = opposite(excluded_by_user(place, "job:${row.job}", ctx.rules))
+    if !(facts.unprotected is .Yes) || !(facts.included is .Yes) { return facts }
     facts.owned = .No
+    // Every rule about names reads this path, so it must be the stored one.
+    if !stored_name(place, ctx.home, row.relative) { return facts }
     let (folder, name) = {
         let .Ok(pair) = try path.rsplit_once("/") else { return facts }
         (pair.before.clone(), pair.after.clone())
@@ -318,7 +339,7 @@ priv fn cache_facts(ctx: CacheContext, control: SweepControl, mut row: CacheTarg
 // Members are returned only for the removal itself. A preview keeps the
 // digest instead of holding every descendant in memory.
 priv fn review_cache(ctx: CacheContext, control: SweepControl, relative: str, deadline: u64, mut members: Vec<CacheMember>, keep: bool, inside: bool) -> CacheTarget
-    needs { ActivityInfo, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { PathNames, ActivityInfo, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let row = CacheTarget { relative: relative.clone() }
     members = []
     let prior = CatalogInfo.policy(1)

@@ -19,45 +19,51 @@ priv fn retired_jobs() -> Vec<(str, Vec<str>)> {
     ]
 }
 
+// Folders where a package manager installs or unpacks programs and runs them
+// from there. An installed program may keep the only copy of its data beside
+// its code, and the tool never says which copies are still in use, so nothing
+// here is a cache. Each one names the job that listed it before.
+priv fn installed_places() -> Vec<(str, str)> {
+    [("npm-cache", ".npm/_npx"), ("yarn-cache", "$CACHES/Yarn"), ("bun-cache", ".bun/install"), ("corepack-cache", ".cache/node/corepack"),
+     ("node-build-cache", "$CACHES/typescript"), ("node-build-cache", ".cache/typescript")]
+}
+
 priv fn retired_job(id: str) -> bool {
     for (name, _) in retired_jobs() { if name == id { return true } }
+    for (name, _) in installed_places() { if name == id { return true } }
     false
 }
 
-// macOS treats names that differ only in case as the same file.
-priv fn same_place(path: str, place: str) -> bool { overlaps(std.text.ascii_lower_str(path), std.text.ascii_lower_str(place)) }
-
-priv fn listed_place(pattern: str, path: str, home: str) -> bool {
-    if pattern.starts_with("/") { return same_place(path, pattern) }
-    if same_place(path, home) && path.len() <= home.len() { return true }
-    if !same_place(path, home) { return false }
-    let inside = std.text.ascii_lower_str(path[home.len() + 1..path.len()].clone())
-    !(fits(std.text.ascii_lower_str(pattern), inside.split("/")) is .Outside)
+// The fixed folders of a pattern, and what is left from its first wildcard.
+priv fn split_pattern(pattern: str, home: str) -> (str, str) {
+    let base = if pattern.starts_with("/") { "" } else { home.clone() }
+    let rest: Vec<str> = []
+    for part in pattern.split("/") {
+        if part.is_empty() { continue }
+        if rest.is_empty() && !part.contains("*") { base.push("/$part") } else { rest.push(part.clone()) }
+    }
+    (base, std.text.join(rest, "/"))
 }
 
-// The only decision about saved exclusions, for Clean, Review, exact paths,
-// Uninstall and Optimize. path is absolute. id is the job or task that asks,
-// written as job:ID or task:ID, and empty when a command has none. jobs are
-// the ones whose places may cover the path. A location covers what is in it
+// The locations of every saved rule, each with the rest of its pattern. jobs
+// are the ones whose places may cover a path. A location covers what is in it
 // and around it, and so does every place of a job.
-priv fn excluded_by_user(saved: Vec<str>, id: str, path: str, home: str, jobs: Vec<CleanJob>) -> bool {
+priv fn excluded_places(saved: Vec<str>, home: str, jobs: Vec<CleanJob>) -> Vec<(str, str)> {
+    let places: Vec<(str, str)> = []
     for rule in saved {
-        if !id.is_empty() && rule == id { return true }
-        if path.is_empty() { continue }
         if rule.starts_with("path:") {
             let place = rule[5..rule.len()].clone()
-            if same_place(path, if place.starts_with("/") { place } else { "$home/$place" }) { return true }
+            places.push((if place.starts_with("/") { place } else { "$home/$place" }, ""))
         }
         if !rule.starts_with("job:") { continue }
         let name = rule[4..rule.len()].clone()
         for (old, patterns) in retired_jobs() {
-            if old != name { continue }
-            for pattern in patterns { if listed_place(pattern, path, home) { return true } }
+            if old == name { for pattern in patterns { places.push(split_pattern(pattern, home)) } }
         }
+        for (old, path) in installed_places() { if old == name { places.push(("$home/$path", "")) } }
         for item in jobs {
-            if job_id(item) != name { continue }
-            for pattern in item.paths { if listed_place(pattern, path, home) { return true } }
+            if job_id(item) == name { for pattern in item.paths { places.push(split_pattern(pattern, home)) } }
         }
     }
-    false
+    places
 }

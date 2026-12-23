@@ -34,6 +34,9 @@ priv fn npm_matches(dir: std.os.DirFd, device: u64, uid: u32, manifest: std.json
                     lock: std.json.Value, installed: std.json.Value)
     -> bool needs { std.os.Libc } fails { NotFound, std.os.Errno, std.json.Bad } {
     if lock.get("lockfileVersion")?.as_i64() != .Some(3) || installed.get("lockfileVersion")?.as_i64() != .Some(3) { return false }
+    // npm marks the folder of a program that npx installed. The program may
+    // keep data in there, and nobody's project can install it again.
+    if manifest.get_view("_npx") is .Some(_) { return false }
     let name = manifest.get("name")?
     if !name.is_str() || (manifest.get("version") ?? .Null) != (lock.get("version") ?? .Null) ||
        (lock.get("version") ?? .Null) != (installed.get("version") ?? .Null) || name != lock.get("name")? || name != installed.get("name")? { return false }

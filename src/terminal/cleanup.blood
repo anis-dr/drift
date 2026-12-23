@@ -82,7 +82,7 @@ priv fn leave_selection(title: str, count: u64) -> bool
 }
 
 priv fn review_selection_list(mut basket: Vec<ReviewedItem>, state: str) -> Option<u8>
-    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
     loop {
         if basket.is_empty() { read_panel("Nothing selected", ["Choose an item first."])?; return .None }
         let options: Vec<Choice> = [option("Back", "Keep choosing"), option("Final review", "Separate confirmation per action and volume"),

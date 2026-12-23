@@ -273,7 +273,7 @@ review-only.
 ## Clean caches and logs
 
 Press **Enter** on **Clean** or run `drift clean`. Output stays in the
-terminal's scrollback. Drift checks 92 named jobs in fixed locations
+terminal's scrollback. Drift checks 89 named jobs in fixed locations
 under your home folder and never walks the rest of it. Jobs cover app caches
 and logs, browsers, cloud and office apps, developer tools, package
 managers, utilities and virtual machines.
@@ -288,6 +288,13 @@ files, also when they sit inside a cache folder that it knows. A sandboxed
 app counts as recognized only when macOS metadata names it. Clean does not
 guess which apps were removed. `drift apps` lists possible leftovers.
 
+Folders where a tool installs programs and runs them from there are not
+caches. A program can keep its only data beside its code. This covers
+`~/.npm/_npx`, Yarn's and Bun's global package folders, Corepack and the type
+packages that TypeScript installs. No command removes them. Use the tool
+itself, such as `npm cache npx rm`. Drift still offers npm's download cache,
+logs and prebuilt files.
+
 ```bash
 drift clean --dry-run
 drift clean --json
@@ -301,7 +308,8 @@ drift clean --exclusions
 - Type `yes` to remove everything listed, **e** to exclude jobs or single
   locations, or press **Enter** to cancel. Removal is permanent.
 - A review expires after five minutes, including time spent in the exclusion
-  list or at the password prompt. Run Clean again after that.
+  list, at the password prompt or waiting for another Drift. Run Clean again
+  after that.
 - **q**, **Esc** or Ctrl-C stops at the next entry. Finished removals stand.
   A folder that stopped halfway is reported as partly removed.
 - Drift reads your rules again and checks each location under lock just
@@ -320,7 +328,9 @@ Exclusions are saved under `~/.config/drift` and apply at once and to every
 later run of Clean, Review, Purge, Uninstall, Optimize and exact paths. Rules
 are saved as `job:ID`, `task:ID` or `path:LOCATION`, so a job and a folder
 with the same name stay apart. A job covers all of its locations, a location
-covers everything in it, and capitals make no difference. Rules from earlier
+covers everything in it. Capitals, accents typed in another form, links and
+renames that macOS treats as the same name make no difference. If Drift cannot
+look up a saved location, it removes nothing and says so. Rules from earlier
 versions keep their meaning, even for jobs that no longer exist.
 Built-in protections always apply. They cover AI models, password managers,
 VPN and security software, input methods, containers, backups, offline media,

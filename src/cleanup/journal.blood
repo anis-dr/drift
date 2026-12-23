@@ -135,7 +135,7 @@ priv fn plan_owner(plan: Preview, home: str) -> str {
 }
 
 priv fn journal_item(batch: BatchPlan, request: ReviewedItem, index: u64, mut rows: Vec<ActivityRecord>, confirmed: bool, selected: Vec<str>) -> ActivityRecord
-    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     let plan = request.plan
     let last = plan.members[plan.members.len() - 1]
     let cloud = plan.category == "cloud"

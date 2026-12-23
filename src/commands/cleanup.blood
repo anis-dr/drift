@@ -57,7 +57,7 @@ priv fn refusal(options: Cleanup, reason: str) -> u8 needs { std.sys.Stdio } fai
 }
 
 priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
-    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
     let kind = options.kind ?? "project"
     let .Some(item) = selected_item(inv, options.target ?? "", kind) else {
         return refusal(options, "Use an exact relative finding path or specify --kind")?

@@ -17,7 +17,7 @@ priv fn excluded_state(root: str, state: str) -> Option<std.sys.FileId> needs { 
 }
 
 priv fn current_inventory(root: str, state: str, options: Discovery, mut totals: RootTotals) -> Inventory
-    needs { BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    needs { PathNames, BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let exclude = excluded_state(root, state)?
     let detectors = scan_detectors(root, options)?
     let shared = std.sync.Mutex.new(ScanState {})
@@ -28,7 +28,7 @@ priv fn current_inventory(root: str, state: str, options: Discovery, mut totals:
 }
 
 priv fn project_inventory(root: str, state: str) -> Inventory
-    needs { BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    needs { PathNames, BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let totals = RootTotals {}
     let inv = current_inventory(root, state, Discovery { logical: false, docker: false, detectors: .None }, mut totals)?
     if !inv.skipped.is_empty() { fail std.sys.io(.Invalid, "Partial inventory · narrow the root before cleanup") }
@@ -36,7 +36,7 @@ priv fn project_inventory(root: str, state: str) -> Inventory
 }
 
 priv fn storage(command: Action, root: str, state: str) -> u8
-    needs { ActivityInfo, BulkInfo, CatalogInfo, SearchText, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, CloneInfo }
+    needs { PathNames, ActivityInfo, BulkInfo, CatalogInfo, SearchText, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, CloneInfo }
     fails { std.sys.IoError } {
     if command is .Clean { request } {
         let inv = if (request.kind ?? "project") == "project" {

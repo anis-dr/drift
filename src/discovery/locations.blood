@@ -29,7 +29,7 @@ priv struct LocationScan {
 }
 
 priv fn scan_locations(roots: Vec<str>, state: str, options: Discovery, json: bool) -> u8
-    needs { BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc }
+    needs { PathNames, BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc }
     fails { std.sys.IoError } {
     let totals = RootTotals { combine: true }
     let results: Vec<Inventory> = []

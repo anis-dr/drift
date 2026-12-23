@@ -138,13 +138,10 @@ priv fn clean_jobs() -> Vec<CleanJob> {
         app(office, "Dropbox cache", "Dropbox|com.getdropbox.dropbox", ["com.getdropbox.dropbox"], []),
         app(office, "Box cache", "Box|com.box.desktop", ["com.box.desktop"], []),
 
-        job(dev, "npm cache", "npm|npx", 0, each(".npm", ["_cacache", "_logs", "_npx", "_prebuilds"])),
-        job(dev, "Yarn cache", "yarn|yarnpkg", 0, ["$CACHES/Yarn/*"]),
+        job(dev, "npm cache", "npm|npx", 0, each(".npm", ["_cacache", "_logs", "_prebuilds"])),
         job(dev, "pnpm metadata cache", "pnpm|pnpx", 0, ["$CACHES/pnpm/metadata*/*"]),
-        job(dev, "Bun cache", "bun|bunx", 0, [".bun/install/cache/*"]),
-        job(dev, "Corepack cache", "corepack", 0, [".cache/node/corepack/*"]),
-        job(dev, "Node build cache", "node-gyp|electron|tsserver|tsc|prisma", 0, [".node-gyp/*", "$CACHES/node-gyp/*", "$CACHES/electron/*", "$CACHES/typescript/*",
-            ".cache/node-gyp/*", ".cache/electron/*", ".cache/typescript/*", ".cache/prisma/*"]),
+        job(dev, "Node build cache", "node-gyp|electron|prisma", 0, [".node-gyp/*", "$CACHES/node-gyp/*", "$CACHES/electron/*",
+            ".cache/node-gyp/*", ".cache/electron/*", ".cache/prisma/*"]),
         job(dev, "pip cache", "pip|pip3", 0, ["$CACHES/pip/*", ".cache/pip/*"]),
         job(dev, "Poetry cache", "poetry", 0, ["$CACHES/pypoetry/artifacts/*", "$CACHES/pypoetry/cache/*"]),
         job(dev, "Python tool cache", "pyenv|ruff|mypy", 0, [".pyenv/cache/*", ".cache/ruff/*", ".cache/mypy/*"]),
@@ -264,6 +261,8 @@ priv fn pattern_allowed(pattern: str) -> bool {
         if shared_folder(above) && part.contains("*") { return false }
         above = if above.is_empty() { part.clone() } else { "$above/$part" }
     }
+    // Nor may one reach into a folder where a tool installs programs.
+    for (_, path) in installed_places() { if !(fits(pattern, path.split("/")) is .Outside) { return false } }
     if parts[0].starts_with(".") { return parts.len() > 2 || !shared_folder(parts[0]) }
     if parts.len() < 4 || parts[0] != "Library" { return false }
     match parts[1] {

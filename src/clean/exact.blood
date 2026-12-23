@@ -17,7 +17,7 @@ priv struct CachePreview {
 // drift clean PATH --kind cache. The same review as the full run, limited to
 // one location, with the same gates and journal.
 priv fn clean_cache_item(home: str, root: str, state: str, options: Cleanup) -> u8
-    needs { ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let target = std.path.join(root, options.target ?? "")
     if !safe_relative(options.target ?? "") || !within(target, home) || target == home || options.keep.is_some() {
         return refusal(options, "Use an exact path inside your home directory")?
@@ -69,7 +69,7 @@ priv fn clean_cache_item(home: str, root: str, state: str, options: Cleanup) -> 
 }
 
 priv fn manage_exclusions(home: str, root: str, state: str, json: bool) -> u8
-    needs { ActivityInfo, SearchText, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, SearchText, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
     let ctx = cache_context(home, root, state, home == root)?
     if json || !interactive() {
         let body = if json { std.json.encode(ctx.prefs.excluded) } else if ctx.prefs.excluded.is_empty() { "No exclusions saved." } else { std.text.join(ctx.prefs.excluded, "\n") }

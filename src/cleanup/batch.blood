@@ -63,7 +63,7 @@ priv fn challenge(plan: BatchPlan, stamp: u64) -> str {
 }
 
 priv fn review_batch(move plan: BatchPlan) -> BatchResult
-    needs { ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
+    needs { PathNames, ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
     fails { std.sys.IoError } {
     if !interactive() || !ready_for_review(plan) {
         std.sys.Stdio.eprintln("Requires an eligible item and interactive confirmation")
@@ -97,7 +97,7 @@ priv fn review_batch(move plan: BatchPlan) -> BatchResult
 
 // Consume the reviewed plan. No user input is read under either lock.
 priv fn apply_batch(move plan: BatchPlan, reviewed: u64, reply: str) -> BatchResult
-    needs { ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
+    needs { PathNames, ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
     fails { std.sys.IoError } {
     let stamp = std.hash.fnv1a(std.json.encode(plan))
     let confirmed = consent(interactive(), reviewed, stamp, challenge(plan, stamp), reply)
@@ -111,7 +111,7 @@ priv fn current_review(plan: BatchPlan, root: str, rules: Vec<Detector>) -> bool
 }
 
 priv fn commit_batch(plan: BatchPlan, confirmed: bool) -> BatchResult
-    needs { ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
+    needs { PathNames, ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
     fails { std.sys.IoError } {
     let state = plan.state
     std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
@@ -131,6 +131,7 @@ priv fn commit_batch(plan: BatchPlan, confirmed: bool) -> BatchResult
         }
         persist_activity(state, rows)?
         let start = rows.len() - plan.items.len()
+        let waited: i64 = 0
         for i in 0..plan.items.len() {
             let m = plan.items[i]
             let context = BatchPlan { state: state.clone(), review: plan.review, root: plan.root.clone(),
@@ -139,10 +140,20 @@ priv fn commit_batch(plan: BatchPlan, confirmed: bool) -> BatchResult
                 context.root = m.origin.clone()
                 context.detectors = m.detectors.clone()
             }
-            let record = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
-                let current = current_review(context, std.sys.Fs.resolve(context.root)?, configured_detectors(context.root)?)
-                journal_item(context, m, start + i, mut rows, confirmed && current, paths.slice(i, paths.len()))?
+            let asked = std.sys.Clock.wall().ns
+            let step = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+                waited = waited_since(waited, asked, std.sys.Clock.wall().ns)
+                if !review_current(plan.review, batch + waited) { Option<ActivityRecord>.None } else {
+                    let current = current_review(context, std.sys.Fs.resolve(context.root)?, configured_detectors(context.root)?)
+                    Option<ActivityRecord>.Some(journal_item(context, m, start + i, mut rows, confirmed && current, paths.slice(i, paths.len()))?)
+                }
             }?
+            let .Some(record) = step else {
+                result.reason = EXPIRED_LATER
+                for j in (start + i)..rows.len() { rows[j].reason = EXPIRED_LATER; result.outcomes.push(rows[j].clone()) }
+                persist_activity(state, rows)?
+                break
+            }
             if record.state == "deleted" || record.state == "download removed" { result.done += 1 }
             let uncertain = record.state == "unknown"
             result.outcomes.push(record)
@@ -169,7 +180,7 @@ priv fn scoped_approval(plan: BatchPlan, reply: str, now: i64) -> bool {
 }
 
 priv fn apply_scoped(move plan: BatchPlan, reply: str) -> BatchResult
-    needs { ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
+    needs { PathNames, ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
     fails { std.sys.IoError } {
     let words = reply.split(" ")
     let issued: Option<i64> = if words.len() == 3 { try std.num.parse_i64(words[1]) } else { .None }

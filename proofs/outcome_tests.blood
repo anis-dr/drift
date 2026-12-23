@@ -26,30 +26,55 @@ priv fn observe_exit_status(i: u64) -> i64 {
     outcome_code(rows).to_i64()
 }
 
-// One saved rule, one place, three spellings of it and three callers: a
-// command that knows only the path, a maintenance task and the job itself.
-priv const EXCLUSIONS: u64 = 396
+// One saved rule, one place and three callers: a command that knows only the
+// path, a maintenance task and the job itself. The place is reached by its own
+// name or by another one with the same identity, and macOS answers for both
+// sides, not for the place, or not for the rule.
+priv const EXCLUSIONS: u64 = 528
 
 priv fn expect_exclusion(i: u64) -> i64 {
     let rule = i % 11
     let place = i / 11 % 4
-    let caller = i / 132
+    let caller = i / 44 % 3
+    if (caller == 1 && rule == 10) || (caller == 2 && rule == 1) { return 1 }
+    // Nothing saved, or only a task: there is no location to compare.
+    if rule == 0 || rule == 2 || rule == 10 { return 0 }
+    if i / 132 > 1 { return 2 }
     // The rules that reach a cached file, its folder, the home folder and an
-    // unrelated download. A longer name, a task and another job are no match.
+    // unrelated download. A longer name and another job are no match.
     let reach: Vec<Vec<u64>> = [[1, 3, 4, 5, 8], [1, 3, 4, 5, 6, 8], [1, 3, 4, 5, 6, 7, 8, 9], []]
-    flag(reach[place].contains(rule) || (caller == 1 && rule == 10) || (caller == 2 && rule == 1))
+    flag(reach[place].contains(rule))
+}
+
+// A volume where every path exists and the path decides the identity.
+priv fn model_place(path: str) -> Place {
+    let place = Place { names: [std.text.ascii_lower_str(path)], actual: path.clone() }
+    let at = place.names[0].clone()
+    loop {
+        place.chain.push(FileKey { device: 1, inode: std.hash.fnv1a(at) })
+        if at == "/" { break }
+        at = std.path.parent(at) ?? "/"
+    }
+    place
 }
 
 priv fn observe_exclusion(i: u64, names_only: bool) -> i64 {
     let file = "Library/Caches/org.videolan.vlc/part.cache"
     let rules = ["", "job:vlc-cache", "task:vlc-cache", "path:$file", "path:Library/Caches", "path:$file/inner", "path:${file}2", "job:npm-cache", "job:user-app-cache", "path:vlc-cache", "task:permissions"]
     let places = ["/Home/$file", "/Home/Library/Caches/org.videolan.vlc", "/Home", "/Home/Downloads/a.dmg"]
-    let path = places[i / 11 % 4].clone()
-    let shown = match i / 44 % 3 { 0 => path, 1 => std.text.ascii_lower_str(path), _ => std.text.ascii_upper_str(path) }
+    let target = model_place(places[i / 11 % 4])
     let saved: Vec<str> = if i % 11 == 0 { [] } else { [rules[i % 11].clone()] }
-    let id = match i / 132 { 0 => "", 1 => "task:permissions", _ => "job:vlc-cache" }
-    if names_only { return flag(!id.is_empty() && saved.contains(id)) }
-    flag(excluded_by_user(saved, id, shown, "/Home", clean_jobs()))
+    let id = match i / 44 % 3 { 0 => "", 1 => "task:permissions", _ => "job:vlc-cache" }
+    let known_ = LocationRules { named: saved.clone() }
+    for (path, rest) in excluded_places(saved, "/Home", clean_jobs()) {
+        let rule = RulePlace { base: model_place(path), rest: std.text.ascii_lower_str(rest) }
+        if i / 132 == 3 { rule.base = Place { names: ["/elsewhere"], unsure: true } }
+        known_.excluded.push(rule)
+    }
+    if i / 132 > 0 { target.names = ["/link/x"] }
+    if i / 132 == 2 { target = Place { names: ["/link/x"], unsure: true } }
+    if names_only { target.chain = []; target.unsure = false }
+    known_code(excluded_by_user(target, id, known_))
 }
 
 test "exhaustive exit statuses never report a short or uncertain removal as done" {
@@ -58,7 +83,7 @@ test "exhaustive exit statuses never report a short or uncertain removal as done
 
 test "exhaustive saved exclusions reach every place of a job for every command" {
     assert prove_cases(.Exclusion, EXCLUSIONS) == EXCLUSIONS + 1
-    // Comparing names alone misses a cached file that another command names.
+    // Comparing names alone misses a cached file under another name.
     let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .Exclusion, count: EXCLUSIONS })
     let graph = sp.try_explore(.{ name: "exclusions" })
     let sut = CaseAdapter { domain: .Exclusion, ignore_scope: true }

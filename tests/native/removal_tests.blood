@@ -17,7 +17,7 @@ priv fn removal_fixture(root: str) needs { std.sys.Fs, std.os.Libc } fails { std
 }
 
 test "app removal checks the local bundle and separately tagged disposable cache" {
-    provide { std.sys.Host, std.os.Libc, AppMetadata, BundleInfo, CatalogInfo, AppRemovalInfo } {
+    provide { PathNames, std.sys.Host, std.os.Libc, AppMetadata, BundleInfo, CatalogInfo, AppRemovalInfo } {
         let temp = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move temp) ?? () }
         let root = std.sys.Fs.resolve(temp.path())?
@@ -61,7 +61,7 @@ test "app removal checks the local bundle and separately tagged disposable cache
 }
 
 test "app removal refuses nested components, links, personal data and incomplete apps" {
-    provide { std.sys.Host, std.os.Libc, AppMetadata, BundleInfo, CatalogInfo, AppRemovalInfo } {
+    provide { PathNames, std.sys.Host, std.os.Libc, AppMetadata, BundleInfo, CatalogInfo, AppRemovalInfo } {
         let temp = std.r#test.TempDir.new()?
         defer { std.r#test.TempDir.close(move temp) ?? () }
         let root = std.sys.Fs.resolve(temp.path())?

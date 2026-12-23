@@ -170,7 +170,8 @@ priv fn personal_places() -> Vec<str> {
      "Library/Application Support/Slack/Cache/Cookies", "Library/Application Support/Slack/Local Storage/leveldb", "Library/Application Support/Slack/logs/transcript.txt",
      "Library/Application Support/com.example.notes/Cache/a", "Library/Application Support/Code/User/History", "Library/Saved Application State/com.example.notes.savedState",
      "Library/HTTPStorages/com.example.notes/store", "Library/WebKit/com.example.notes/WebsiteData", "Library/Messages/Caches/Previews", "Library/Mail/V10/MailData", "Library/Logs/com.example.notes",
-     ".aws/cli/cache/token.json", ".ssh/id_ed25519", ".config/gh/hosts.yml", "Documents/Cache/a", "Library/Preferences/com.example.plist"]
+     ".aws/cli/cache/token.json", ".ssh/id_ed25519", ".config/gh/hosts.yml", "Documents/Cache/a", "Library/Preferences/com.example.plist",
+     ".npm/_npx/0a1b2c3d4e5f6071", "Library/Caches/Yarn/v6", ".bun/install/cache/left-pad@1.0.0", ".cache/node/corepack/v1"]
 }
 
 priv const PLACE_CONTROLS: u64 = 4
@@ -180,41 +181,41 @@ priv fn known_places() -> Vec<(str, str)> {
 }
 
 priv fn hostile_patterns() -> Vec<str> {
-    ["", "Library/Caches/*", "Library/Containers/*/Data/tmp/*", "Library/Application Support/*/*", "Library/*/*", "*/*", "Library/Containers/*/Data/Library/Caches/*", "Library/Application Support/*/*/*"]
+    ["", "Library/Caches/*", "Library/Containers/*/Data/tmp/*", "Library/Application Support/*/*", "Library/*/*", "*/*", "Library/Containers/*/Data/Library/Caches/*", "Library/Application Support/*/*/*", ".npm/*"]
 }
 
-// Every named job is taken away once. 44 places, 8 patterns.
-priv const PLACE_JOBS: u64 = 90
-priv const PLACE_CASES: u64 = 31680
+// Every named job is taken away once. 48 places, 9 patterns.
+priv const PLACE_JOBS: u64 = 87
+priv const PLACE_CASES: u64 = 37584
 
 priv fn expect_cache_place(i: u64) -> i64 {
-    let place = i % 44
-    if place < 40 { return 0 }
+    let place = i % 48
+    if place < 44 { return 0 }
     // A control stays removable until its own job is the one taken away, or a
     // fallback claims the same place and leaves it with no single owner.
-    let (id, _) = known_places()[place - 40]
-    let lost = i / 352
+    let (id, _) = known_places()[place - 44]
+    let lost = i / 432
     let jobs = clean_jobs()
     if lost < jobs.len() && job_id(jobs[lost]) == id { return 0 }
-    let extra = i / 44 % 8
+    let extra = i / 48 % 9
     let hit: bool = match extra {
-        1 => place == 41, 3 => place == 42, 4 | 5 => place > 40, 6 => place == 43, 7 => place == 42, _ => false,
+        1 => place == 45, 3 => place == 46, 4 | 5 => place > 44, 6 => place == 47, 7 => place == 46, 8 => place == 44, _ => false,
     }
     flag(!hit)
 }
 
 priv fn changed_catalog(i: u64) -> Vec<CleanJob> {
     let jobs = clean_jobs()
-    let lost = i / 352
+    let lost = i / 432
     if lost < jobs.len() { jobs[lost].paths = [] }
-    let extra = hostile_patterns()[i / 44 % 8].clone()
+    let extra = hostile_patterns()[i / 48 % 9].clone()
     if !extra.is_empty() { jobs.push(job("Any", "Fallback", NOBODY, 0, [extra])) }
     jobs
 }
 
 priv fn observe_cache_place(jobs: Vec<CleanJob>, i: u64, patterns_only: bool) -> i64 {
-    let place = i % 44
-    let path = if place < 40 { personal_places()[place].clone() } else { let (_, known_) = known_places()[place - 40]; known_.clone() }
+    let place = i % 48
+    let path = if place < 44 { personal_places()[place].clone() } else { let (_, known_) = known_places()[place - 44]; known_.clone() }
     if patterns_only {
         for item in jobs { for pattern in item.paths { if fits(pattern, path.split("/")) is .Exact { return 1 } } }
         return 0
@@ -317,7 +318,7 @@ test "exhaustive maintenance needs consent the same check and an observed result
 }
 
 test "exhaustive catalog changes never open a personal place" {
-    assert personal_places().len() == 40 && known_places().len() == 4 && hostile_patterns().len() == 8 && clean_jobs().len() <= PLACE_JOBS
+    assert personal_places().len() == 44 && known_places().len() == 4 && hostile_patterns().len() == 9 && clean_jobs().len() <= PLACE_JOBS
     assert prove_cases(.CachePlace, PLACE_CASES) == PLACE_CASES + 1
     let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .CachePlace, count: 352 })
     let graph = sp.try_explore(.{ name: "places" })

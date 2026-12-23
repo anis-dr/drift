@@ -105,7 +105,7 @@ priv fn clean_list(move inv: Inventory, move entries: Vec<Candidate>) -> CleanLi
 }
 
 priv fn check_candidate(inv: Inventory, state: str, mut row: Candidate, mut plans: Map<str, ReviewedItem>)
-    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    needs { PathNames, ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
     row.checked = true
     if !check_scope(row.kind, inv.complete) {
         row.reason = if row.kind == "project" { "Partial inventory · narrow the root before project cleanup" }
@@ -140,7 +140,7 @@ priv const CLEAN_CHECKS: u64 = 6
 
 @inline
 priv fn check_page(mut list: CleanList, state: str, before: (u64, str) -> bool fails E) -> bool
-    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, E } {
+    needs { PathNames, ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, E } {
     let checked: u64 = 0
     let group = ""
     let count: u64 = 0
@@ -166,7 +166,7 @@ priv fn find_cleanup(root: str, exclude: Option<std.sys.FileId>, detectors: Vec<
 }
 
 priv fn cleanup_rows(move scanned: Inventory, move files: Vec<Candidate>) -> CleanList
-    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    needs { PathNames, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let inv = review_inventory(move scanned)?
     for item in inv.findings {
         if item.rule.kind is .Build | .Dependencies | .Environment | .Cache {
@@ -178,7 +178,7 @@ priv fn cleanup_rows(move scanned: Inventory, move files: Vec<Candidate>) -> Cle
 }
 
 priv fn clean_report(root: str, state: str, json: bool) -> u8
-    needs { BulkInfo, std.tasks.Tasks, ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio }
+    needs { PathNames, BulkInfo, std.tasks.Tasks, ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio }
     fails { std.sys.IoError } {
     let (inv, files) = find_cleanup(root, excluded_state(root, state)?, configured_detectors(root)?, WalkProgress { cleaning: true }, usage_workers(), std.sys.Clock.wall())?
     let list = cleanup_rows(move inv, move files)?

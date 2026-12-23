@@ -72,7 +72,7 @@ priv fn result_of(prior: TaskCheck, state: TaskState, note: str) -> TaskCheck {
 // the fixed steps, then look again. Refusals are recorded too. A crash
 // leaves the record unknown and nothing resumes it.
 priv fn apply_task(ctx: TaskContext, prior: TaskCheck, review: i64, confirmed: bool, control: SweepControl, lock: str) -> TaskCheck
-    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
+    needs { PathNames, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
     fails { std.sys.IoError } {
     let state = ctx.cache.state
     let rules = "${ctx.cache.settings}/rules.json"
@@ -82,7 +82,7 @@ priv fn apply_task(ctx: TaskContext, prior: TaskCheck, review: i64, confirmed: b
             let batch = std.sys.Clock.wall().ns
             if !review_current(review, batch) { return result_of(prior, .Skipped, "review expired") }
             let now = ctx.clone()
-            now.cache.prefs = read_preferences(rules)?
+            use_rules(mut now.cache, read_preferences(rules)?)
             let access = sweep_authorized(confirmed, prior.admin, ctx.place.granted)
             let fresh = if access { check_task(now, prior.id) } else { result_of(prior, .Skipped, NO_ADMIN) }
             if control.cancelled.load(.Relaxed) { return result_of(prior, .Skipped, "stopped before it started") }
@@ -102,7 +102,7 @@ priv fn apply_task(ctx: TaskContext, prior: TaskCheck, review: i64, confirmed: b
                 for step in fresh.work {
                     if control.cancelled.load(.Relaxed) { break }
                     if run.done > 0 {
-                        now.cache.prefs = read_preferences(rules)?
+                        use_rules(mut now.cache, read_preferences(rules)?)
                         let again = check_task(now, prior.id)
                         if !step_current(prior, again, step) {
                             stale = if again.state is .Ready { "changed since the check" } else { again.note.clone() }

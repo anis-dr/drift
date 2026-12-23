@@ -91,7 +91,7 @@ priv fn file_reason(path: str, entry: Member, kind: str, home: str) -> str
 // the same facts from the same check, so it can never allow what Clean
 // refuses.
 priv fn shared_review(ctx: CacheContext, path: str) -> CacheTarget
-    needs { ActivityInfo, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    needs { PathNames, ActivityInfo, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let home = ctx.home
     if !path.starts_with("$home/") { return CacheTarget { relative: path.clone(), reason: "not a supported cache location" } }
     let _ = ActivityInfo.refresh()
@@ -100,7 +100,7 @@ priv fn shared_review(ctx: CacheContext, path: str) -> CacheTarget
 }
 
 priv fn review_selection(root: str, state: str, detectors: Vec<Detector>, item: Finding, kind: str, keeper: str, selected: Vec<str>) -> Preview
-    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    needs { PathNames, ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
     let plan = Preview { target: std.path.join(root, item.path), category: kind.clone(), keeper: keeper.clone(),
                          reason: "Review only · cannot establish a safe local action" }
     let prior = CatalogInfo.policy(1)
@@ -113,19 +113,18 @@ priv fn review_selection(root: str, state: str, detectors: Vec<Detector>, item: 
 }
 
 priv fn qualify(root: str, state: str, detectors: Vec<Detector>, item: Finding, selected: Vec<str>, mut plan: Preview)
-    needs { ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    needs { PathNames, ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
     let path = plan.target.clone()
     let kind = plan.category.clone()
     if !safe_relative(item.path) || !within(path, root) || visible(path) != path || forbidden_name(path) ||
        (kind == "duplicate") != !plan.keeper.is_empty() { return }
     let prefs = preferences()?
-    if guarded(path, prefs.protected)? { plan.reason = "Protected by your Drift rules"; return }
     let owner_home = std.sys.Fs.resolve(std.sys.home_dir() ?? "/")?
-    let actual = std.sys.pal_watch_darwin_canonical(path) ?? path.clone()
-    for name in [path.clone(), actual] {
-        if excluded_by_user(prefs.excluded, "", name, owner_home, all_jobs(SystemScope { available: true })) { plan.reason = "Excluded by you"; return }
-    }
-    if contains_state(path, state)? || overlaps(path, state) || overlaps(path, settings_dir()?) { return }
+    let rules = location_rules(prefs, owner_home, all_jobs(SystemScope { available: true }), [state.clone(), settings_dir()?])
+    let place = place_of(path)
+    let refusal = place_refusal(place, rules)
+    if !refusal.reason.is_empty() { plan.reason = refusal.reason.clone(); plan.unknown = refusal.unknown; return }
+    if !stored_name(place, root, item.path) { plan.reason = "Use the exact name that macOS stores for this item"; return }
     let volume = std.sys.Fs.stat(root)?.dev
     let meta = std.sys.Fs.lstat(path)?
     if meta.dev != volume || !(meta.kind is .File | .Dir) { return }

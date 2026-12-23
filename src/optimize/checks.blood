@@ -375,7 +375,7 @@ priv fn database_pages(path: str) -> Option<(u64, u64, u64)> needs { std.os.Libc
 
 // Report only. Compacting rewrites the only copy of your mail index, history
 // and messages, so Drift leaves that to the apps that own them.
-priv fn check_databases(ctx: TaskContext) -> TaskCheck needs { std.os.Libc, std.sys.Fs } {
+priv fn check_databases(ctx: TaskContext) -> TaskCheck needs { PathNames, std.os.Libc, std.sys.Fs } {
     let home = ctx.cache.home
     let mail = Expansion {}
     expand(home, "Library/Mail/V*/MailData/Envelope Index".split("/"), 0, "", mut mail)
@@ -507,25 +507,31 @@ priv fn check_app_state(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.s
 // The same protections and exclusions as Clean, for a path that may not
 // exist yet. A check that fails is reported as unknown and still prevents
 // the work.
-priv fn ruled_out(ctx: TaskContext, targets: Vec<str>) -> Refusal needs { std.sys.Fs } {
-    let rules = ctx.cache.prefs
-    let unsure = false
+priv fn ruled_out(ctx: TaskContext, targets: Vec<str>) -> Refusal needs { PathNames, std.sys.Fs } {
+    let unsure = ""
     for path in targets {
-        for rule in rules.protected { if overlaps(path, rule.path) { return Refusal { reason: "protected" } } }
-        if !rules.protected.is_empty() {
-            let covered = try { std.sys.Fs.exists(path)? && guarded(path, rules.protected)? } catch { std.sys.IoError { .. } => { unsure = true; false } }
-            if covered { return Refusal { reason: "protected" } }
+        let place = place_of(path)
+        // Repairing a folder that also holds Drift's records removes nothing,
+        // so only what the user protected counts here.
+        match covered(place, ctx.cache.rules.guards) {
+            .Yes => return Refusal { reason: "protected" },
+            .Unknown => { unsure = "could not check protections" },
+            .No => (),
         }
-        if excluded_by_user(rules.excluded, "", path, ctx.cache.home, ctx.cache.jobs) { return Refusal { reason: OWN_RULE } }
+        match excluded_by_user(place, "", ctx.cache.rules) {
+            .Yes => return Refusal { reason: OWN_RULE },
+            .Unknown => { if unsure.is_empty() { unsure = "could not check exclusions" } },
+            .No => (),
+        }
     }
-    if unsure { Refusal { reason: "could not check protections", unknown: true } } else { Refusal {} }
+    Refusal { reason: unsure.clone(), unknown: !unsure.is_empty() }
 }
 
 // Every check, before and after consent, passes through here. Nothing is
 // ready while a rule covers the task or anything it may change.
 priv fn check_task(ctx: TaskContext, id: str) -> TaskCheck
-    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
-    if excluded_by_user(ctx.cache.prefs.excluded, "task:$id", "", ctx.cache.home, []) { return found(ctx, id, .Skipped, OWN_RULE) }
+    needs { PathNames, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if ctx.cache.prefs.excluded.contains("task:$id") { return found(ctx, id, .Skipped, OWN_RULE) }
     let task = look_at_task(ctx, id)
     if !(task.state is .Ready) { return task }
     let rule = ruled_out(ctx, task.targets)
@@ -533,7 +539,7 @@ priv fn check_task(ctx: TaskContext, id: str) -> TaskCheck
 }
 
 priv fn look_at_task(ctx: TaskContext, id: str) -> TaskCheck
-    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    needs { PathNames, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     match id {
         "finder-cache" => check_finder(ctx),
         "app-state" => check_app_state(ctx),

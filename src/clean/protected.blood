@@ -7,6 +7,7 @@ priv fn protected_names() -> Vec<(str, Vec<str>)> {
         ("Test browsers", ["ms-playwright*", "camoufox*", "cypress*", "puppeteer*"]),
         ("AI models", ["*ollama*", "llama.cpp", "huggingface*", "*lmstudio*", "lm studio", "torch", "buzz"]),
         ("Environments", ["uv", "renv", "org.r-project.r", "virtualenvs*", "dlx*", "tealdeer", "kitty", "deno", "coursier"]),
+        ("Installed programs", ["node_modules", "site-packages"]),
         ("Password managers", ["*1password*", "*agilebits*", "*lastpass*", "*dashlane*", "*bitwarden*", "*keepass*", "*authy*", "*yubico*", "*enpass*"]),
         ("VPN and proxies", ["*clash*", "*surge*", "*mihomo*", "*openvpn*", "*shadowsocks*", "*v2ray*", "*v2box*", "*nekoray*",
             "*sing-box*", "*hiddify*", "*quantumult*", "*tailscale*", "*zerotier*", "*wireguard*", "*amnezia*", "*nordvpn*",
@@ -25,6 +26,13 @@ priv fn protected_name(name: str) -> str {
         for pattern in patterns { if glob(pattern, lower) { return label.clone() } }
     }
     ""
+}
+
+// Packages that a tool installed. The programs in them may write beside
+// their own code, so a folder that holds one is no cache, whatever its name.
+priv fn installed_folder(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    lower == "node_modules" || lower == "site-packages"
 }
 
 // The location itself. Its contents are checked entry by entry as well.

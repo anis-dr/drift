@@ -31,7 +31,7 @@ python3 tests/contracts.py
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 101 individually registered critical cases against the exported
+3. Run the 109 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests and [gate regressions](tests/test_verification.py).
@@ -149,14 +149,37 @@ unknown and crosses them with consent and an unchanged review. An unknown fact
 must refuse and be reported as unknown. It proves the decision for given
 facts. It does not show that the facts were gathered correctly.
 
-The catalog model takes away each job once, adds one of eight careless
-patterns and asks about 40 personal places and four known caches. A careless
-pattern may never open a personal place or take over a known cache. Matching
+The catalog model takes away each job once, adds one of nine careless
+patterns and asks about 44 personal places and four known caches. A careless
+pattern may never open a personal place or take over a known cache. Four of
+those places are folders where a package manager installs programs and runs
+them from there. `installed_places` lists them once. No pattern may reach
+them, every `--kind` refuses them, and a job that once listed them still
+covers them when it is excluded. Matching
 patterns without the other rules must fail conformance.
 
+`meets` is the only comparison between a target and a saved, protected or
+private location. `place_of` gives it every name of both sides, as written and
+as the volume stores it, without case and in one Unicode form, and the
+identities from the item up to the root. Either is enough. A location that
+macOS does not describe is unknown and stops the action. The protection model
+crosses six name relations, a second name, four identities and three gaps
+with Drift's own files, protected folders and installed programs.
 `excluded_by_user` is the only decision about saved exclusions. Its model
-crosses 10 rules and no rule with four places, three spellings and three
-callers. `outcome_code` is the only exit status for exact paths, Review, Purge
+crosses 10 rules and no rule with four places and three callers. The place is
+reached by its own name or by an unrelated one with the same identity, and
+either side may be unknown. Comparing names alone must fail conformance.
+Both models use a stated volume, so they do not show that macOS resolves names
+as `place_of` expects. [Native cases](tests/native/places_tests.blood) ask the
+real volume instead: 17 pairs of names must fold alike exactly when they open
+the same file. [Location cases](tests/test_places.py) save an exclusion in
+Clean's list, rename the file to other cases and Unicode forms, and compare
+the whole home after confirmed runs that remove a control beside it. They also
+cover links, folders around and inside a rule, replaced files, rules saved
+while the question is open and folders that cannot be read. A volume that
+keeps names of different case apart gets the same answers, so there one rule
+can keep two files. An exact path must use the stored name, because the rules
+about cloud, private and personal names read that text. `outcome_code` is the only exit status for exact paths, Review, Purge
 and Uninstall. Its model covers up to three results in every order.
  Outcome, plan, system result and maintenance
 tables cover short or uncertain removals, overlapping paths, unfit rows,
@@ -188,7 +211,10 @@ open, a refused prompt, incomplete checks and partly removed folders. The
 commit model has no running apps, and open files only for system files.
 Review, Purge and Uninstall commit through `commit_batch`. Native cases give
 it expired reviews and settings that cannot be read, and a terminal case opens
-a file while its folder is being removed.
+a file while its folder is being removed. Both commits check the review again
+after every wait for the rules lock, and count only the waiting. Native cases
+let a review end behind a real lock. Nothing starts, and every item is
+recorded as not attempted.
 
 Optimize checks the same protections and exclusions for every file a task may
 change, before the list and again under lock. `Applied` needs a complete run
@@ -278,7 +304,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Duplicate pair validation](proofs/keeper_tests.blood) | 32,257 | 32,256 | Proved | Proved |
 | [Provider evidence](proofs/provider_tests.blood) | 2,049 | 2,048 | Proved | Proved |
 | [Exclusive app ownership](proofs/app_removal_tests.blood) | 1,537 | 1,536 | Proved | Proved |
-| [Protection](proofs/protection_tests.blood) | 49 | 48 | Proved | Proved |
+| [Protection](proofs/protection_tests.blood) | 433 | 432 | Proved | Proved |
 | [Parallel charges](proofs/traversal_tests.blood) | 129 | 128 | Proved | Proved |
 | [Directory joins](proofs/accounting_tests.blood) | 65 | 64 | Proved | Proved |
 | [Progressive allocation](proofs/accounting_tests.blood) | 97 | 96 | Proved | Proved |
@@ -303,9 +329,9 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Maintenance decisions](proofs/sweep_tests.blood) | 24,577 | 24,576 | Proved | Proved |
 | [System removal results](proofs/sweep_tests.blood) | 65 | 64 | Proved | Proved |
 | [Cleanup commits on real files](proofs/commit_tests.blood) | 1,177 | 1,176 | Proved | Proved |
-| [Catalog changes and personal places](proofs/sweep_tests.blood) | 31,681 | 31,680 | Proved | Proved |
+| [Catalog changes and personal places](proofs/sweep_tests.blood) | 37,585 | 37,584 | Proved | Proved |
 | [Exit statuses](proofs/outcome_tests.blood) | 730 | 729 | Proved | Proved |
-| [Saved exclusions](proofs/outcome_tests.blood) | 397 | 396 | Proved | Proved |
+| [Saved exclusions](proofs/outcome_tests.blood) | 529 | 528 | Proved | Proved |
 | [Sweep journal and crashes](proofs/sweep_tests.blood) | 23 | 184 | Proved | Proved |
 
 The 40 positive graphs include [one-step tables](proofs/cases_tests.blood)
