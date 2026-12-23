@@ -1,0 +1,173 @@
+namespace drift
+
+priv const HELP: str = """
+drift · Compare logical file sizes across development worktrees
+
+  drift [--root PATH]                Browse the last two complete scans
+  drift scan [--root PATH]           Save a snapshot without changing the tree
+  drift diff [--root PATH] [--json]  Print changes, optionally in exact bytes
+
+Root defaults to DRIFT_ROOT or ~/.t3/worktrees. Set DRIFT_STATE_DIR to
+store history outside the scanned root. Run scan twice to see a diff.
+"""
+
+@derive(std.Json)
+priv struct History {
+    root: str
+    previous: Option<Snapshot>
+    latest: Snapshot
+}
+
+// A valid snapshot fits in the signed range used by every diff and subtotal.
+priv fn valid(snapshot: Snapshot) -> bool {
+    let names: Set<str> = Set.new()
+    let remaining = std.i64.MAX
+    for tree in snapshot.trees {
+        if tree.path.is_empty() || !names.insert(tree.path.clone()) { return false }
+        for bucket in buckets() {
+            let bytes = amount(tree.bytes, bucket)
+            if bytes < 0 || bytes > remaining { return false }
+            remaining -= bytes
+        }
+    }
+    (try std.time.parse_rfc3339(snapshot.timestamp)).is_ok()
+}
+
+priv fn load_history(file: str, root: str) -> Option<History>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(file)? { return .None }
+    let data = std.sys.Fs.read_text(file) catch {
+        std.Malformed { .. } => fail std.sys.io(.Invalid, file),
+        e => fail e,
+    }
+    let history = std.json.decode<History>(data) catch { _ => fail std.sys.io(.Invalid, file) }
+    if history.root != root || !valid(history.latest) { fail std.sys.io(.Invalid, file) }
+    if history.previous is .Some(past) && !valid(past) { fail std.sys.io(.Invalid, file) }
+    .Some(history)
+}
+
+priv fn save_scan(root: str, file: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let old = load_history(file, root)?
+    let previous: Option<Snapshot> = match old { .Some(h) => .Some(h.latest), .None => .None }
+    let latest = measure(root) catch { e => {
+        std.sys.Stdio.eprintln("Incomplete scan at ${visible(e.path)} (${std.text.show(e.kind)}) · history unchanged")
+        return 2
+    } }
+    let size: i64 = 0
+    for tree in latest.trees { size += total(tree.bytes) }
+    let message = if previous.is_none() { "Baseline saved" } else { "Scan saved" }
+    let history = History { root: root.clone(), previous, latest }
+    std.sys.write_text(file, std.json.encode(history))?
+    std.sys.Stdio.write_out("$message · ${readable(size, false)} logical · ${visible(root)}\n")?
+    0
+}
+
+// Compare identities as well as paths for case-insensitive volumes.
+priv fn contains_state(root: str, state: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let id = std.sys.Fs.stat(root)?.file_id()
+    let path = state.clone()
+    loop {
+        if path == root { return true }
+        if id.is_some() && std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.file_id() == id {
+            return true
+        }
+        let parent = std.path.parent(path) catch { NotFound { .. } => return false }
+        if parent == path { return false }
+        path = parent
+    }
+}
+
+priv fn run(args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.os.Libc }
+    fails { std.sys.IoError } {
+    let command = ""
+    let json = false
+    let root_arg = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--help" || arg == "-h" {
+            std.sys.Stdio.write_out("$HELP\n")?
+            return 0
+        } else if arg == "--root" && root_arg.is_empty() && i < args.len() && !args[i].is_empty() && !args[i].starts_with("--") {
+            root_arg = args[i].clone()
+            i += 1
+        } else if arg == "--json" && !json {
+            json = true
+        } else if (arg == "scan" || arg == "diff") && command.is_empty() {
+            command = arg.clone()
+        } else {
+            std.sys.Stdio.eprintln(HELP)
+            return 1
+        }
+    }
+    if json && command != "diff" {
+        std.sys.Stdio.eprintln("Use --json with drift diff")
+        return 1
+    }
+    if root_arg.is_empty() {
+        root_arg = std.sys.Env.var("DRIFT_ROOT") ?? ""
+        if root_arg.is_empty() {
+            let .Some(home) = std.sys.home_dir() else {
+                std.sys.Stdio.eprintln("Set --root or DRIFT_ROOT")
+                return 1
+            }
+            root_arg = std.path.join(home, ".t3/worktrees")
+        }
+    }
+    let state_arg = std.sys.Env.var("DRIFT_STATE_DIR") ?? ""
+    if state_arg.is_empty() {
+        let .Some(state_home) = std.sys.state_dir() else {
+            std.sys.Stdio.eprintln("Set DRIFT_STATE_DIR")
+            return 1
+        }
+        state_arg = std.path.join(state_home, "drift")
+    }
+    // A trailing separator makes lstat follow the final link on macOS.
+    while root_arg.len() > 1 && root_arg.ends_with("/") {
+        root_arg = root_arg[0..root_arg.len() - 1].clone()
+    }
+    let root = std.sys.Fs.resolve(root_arg)?
+    let state = std.sys.Fs.resolve(state_arg)?
+    let file = std.path.join(state, "${std.hash.fnv1a(root)}.json")
+    if command == "scan" {
+        if !(std.sys.Fs.lstat(root_arg)?.kind is .Dir) {
+            std.sys.Stdio.eprintln("Choose a directory as the scan root, without a trailing symlink")
+            return 1
+        }
+        if contains_state(root, state)? {
+            std.sys.Stdio.eprintln("Set DRIFT_STATE_DIR outside the scan root")
+            return 1
+        }
+        std.sys.Fs.make_dir_all(state)?
+        return std.sys.Fs.with_lock("${file}.lock", .Exclusive) { save_scan(root, file)? }?
+    }
+    let .Some(history) = load_history(file, root)? else {
+        std.sys.Stdio.eprintln("No baseline for ${visible(root)}. Run drift scan first.")
+        return 1
+    }
+    let .Some(previous) = history.previous else {
+        std.sys.Stdio.eprintln("Baseline saved. Run drift scan again to compare.")
+        return 1
+    }
+    let report = compare(root, previous, history.latest)
+    if json {
+        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+    } else if command.is_empty() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) && std.sys.Env.var("TERM") != .Some("dumb") {
+        browse(report)?
+    } else {
+        std.sys.Stdio.write_out(plain(report))?
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        run(std.os.args()) catch { e => {
+            std.sys.Stdio.eprintln("drift · ${visible(e.path)} · ${std.text.show(e.kind)}")
+            1
+        } }
+    }
+}

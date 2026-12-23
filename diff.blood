@@ -1,0 +1,116 @@
+namespace drift
+
+@derive(std.Json)
+priv struct Change {
+    path: str
+    before: Sizes
+    after: Sizes
+    delta: Sizes
+    delta_bytes: i64
+}
+
+@derive(std.Json)
+priv struct Report {
+    root: str
+    from: str
+    to: str
+    logical_delta_bytes: i64 = 0
+    changes: Vec<Change> = []
+}
+
+priv fn record(mut report: Report, path: str, before: Sizes, after: Sizes) {
+    let delta = Sizes {
+        node_modules: after.node_modules - before.node_modules
+        venv: after.venv - before.venv
+        other: after.other - before.other
+    }
+    if delta.node_modules == 0 && delta.venv == 0 && delta.other == 0 { return }
+    report.logical_delta_bytes += total(delta)
+    report.changes.push(Change {
+        path: path.clone(), before, after, delta, delta_bytes: total(delta)
+    })
+}
+
+priv fn compare(root: str, old: Snapshot, latest: Snapshot) -> Report {
+    let report = Report { root: root.clone(), from: old.timestamp.clone(), to: latest.timestamp.clone() }
+    let remaining: Map<str, Sizes> = Map.new()
+    for tree in old.trees { remaining.insert(tree.path.clone(), tree.bytes) }
+    for tree in latest.trees {
+        let before = remaining.remove(tree.path) ?? Sizes {}
+        record(mut report, tree.path, before, tree.bytes)
+    }
+    remaining.for_each { path, bytes => record(mut report, path, bytes, Sizes {}) }
+    report.changes.sort_by { a, b =>
+        if a.delta_bytes > b.delta_bytes { .Less }
+        else if a.delta_bytes < b.delta_bytes { .Greater }
+        else { std.text.cmp(a.path, b.path) }
+    }
+    report
+}
+
+priv fn category_name(bucket: Bucket) -> str {
+    match bucket { .Node => "node_modules", .Python => ".venv", .Other => "Other files" }
+}
+
+priv fn amount(s: Sizes, bucket: Bucket) -> i64 {
+    match bucket { .Node => s.node_modules, .Python => s.venv, .Other => s.other }
+}
+
+priv fn buckets() -> Vec<Bucket> { [.Node, .Python, .Other] }
+
+priv fn driver(s: Sizes) -> Bucket {
+    let best: i64 = 0
+    let result: Bucket = .Other
+    for bucket in buckets() {
+        let n = amount(s, bucket)
+        if (total(s) >= 0 && n > best) || (total(s) < 0 && n < best) {
+            best = n
+            result = bucket
+        }
+    }
+    result
+}
+
+priv fn readable(bytes: i64, signed: bool) -> str {
+    let n = bytes.unsigned_abs()
+    let sign = if bytes < 0 { "-" } else if signed && n > 0 { "+" } else { "" }
+    let units: Vec<str> = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+    let scale: u64 = 1
+    let i: u64 = 0
+    while n / scale >= 1024 {
+        scale *= 1024
+        i += 1
+    }
+    let whole = n / scale
+    let digit = ((n % scale) * 10 + scale / 2) / scale
+    if digit == 10 { return "$sign${whole + 1} ${units[i]}" }
+    if digit == 0 { return "$sign$whole ${units[i]}" }
+    "$sign${whole}.$digit ${units[i]}"
+}
+
+// Paths are untrusted terminal text. Keep original names in JSON.
+priv fn visible(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || (c >= 8234 && c <= 8238) || (c >= 8294 && c <= 8297) {
+            out.push("?")
+        } else {
+            std.text.push_char(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn plain(report: Report) -> str {
+    let out = "drift  ${visible(report.root)}\n${visible(report.from)} → ${visible(report.to)}\n"
+    out.push("${readable(report.logical_delta_bytes, true)} logical change · ${report.changes.len()} changed\n")
+    for change in report.changes {
+        out.push("\n${readable(change.delta_bytes, true)}  ${visible(change.path)}\n")
+        for bucket in buckets() {
+            let n = amount(change.delta, bucket)
+            if n != 0 { out.push("  ${category_name(bucket)}  ${readable(n, true)}\n") }
+        }
+    }
+    out.push("\nLogical file sizes only · Recoverable space unknown\n")
+    out
+}

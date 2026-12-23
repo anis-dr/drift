@@ -1,0 +1,88 @@
+namespace drift
+
+priv fn fixture(trees: Vec<Tree>) -> Snapshot {
+    Snapshot { timestamp: "2026-10-20T12:10:03Z", trees: trees.clone() }
+}
+
+priv fn sample() -> Report {
+    let old = fixture([
+        Tree { path: "project/removed", bytes: Sizes { other: 20 } },
+        Tree { path: "project/mixed", bytes: Sizes { venv: 10 } },
+    ])
+    let latest = fixture([
+        Tree { path: "project/mixed", bytes: Sizes { node_modules: 10 } },
+        Tree { path: "project/new", bytes: Sizes { node_modules: 100 } },
+    ])
+    compare("/root", old, latest)
+}
+
+test "rank changes including removals and zero-net replacements" {
+    let report = sample()
+    assert report.logical_delta_bytes == 80
+    assert report.changes.len() == 3
+    assert report.changes[0].path == "project/new"
+    assert report.changes[1].delta_bytes == 0
+    assert report.changes[2].delta_bytes == -20
+    assert plain(report).contains(".venv  -10 B")
+    assert driver(report.changes[2].delta) is .Other
+}
+
+test "the dependency and worktree views explain the same bytes" {
+    let report = sample()
+    let tools = summary(report, true)
+    assert tools.len() == 3
+    assert tools[0].label == "node_modules"
+    assert change(tools[0]) == 110
+    let paths = detail(report, true, 0, tools[0])
+    assert paths.len() == 2
+    assert paths[0].label == "project/new"
+    assert paths[1].hint == "0 B → 10 B"
+    let python = detail(report, true, 1, tools[1])
+    assert python[0].bucket is .Python
+    let trees = summary(report, false)
+    let parts = detail(report, false, 1, trees[1])
+    assert parts.len() == 2
+    assert change(parts[0]) + change(parts[1]) == change(trees[1])
+}
+
+test "unchanged files disappear from both views" {
+    let snapshot = fixture([Tree { path: "a/b", bytes: Sizes { venv: 1 } }])
+    let report = compare("/root", snapshot, snapshot)
+    assert report.logical_delta_bytes == 0
+    assert summary(report, false).is_empty()
+    assert summary(report, true).is_empty()
+}
+
+test "logical sizes and terminal labels" {
+    assert readable(0, true) == "0 B"
+    assert readable(10485760, true) == "+10 MiB"
+    assert readable(-1536, true) == "-1.5 KiB"
+    assert visible("\x1b[2J\nname") == "?[2J?name"
+    assert std.text.str_width(fit("文件/feature-123456789", 11)) == 11
+    assert fit("project/really-long-branch-123", 12).ends_with("123")
+}
+
+test "keyboard navigation keeps the parent selection and resets on tab" {
+    let view = View {}
+    navigate(mut view, 'B', 2)
+    navigate(mut view, 'B', 2)
+    assert view.cursor == 1
+    navigate(mut view, '\r', 2)
+    assert view.cursor == 0 && view.parent == .Some(1)
+    navigate(mut view, '\r', 1)
+    assert view.cursor == 1 && view.parent.is_none()
+    navigate(mut view, '\t', 2)
+    assert view.dependencies && view.cursor == 0
+}
+
+test "narrow reports fit terminal cells and keep the selected tab without color" {
+    provide { std.sys.Clock.Fixed } {
+        let report = sample()
+        let rows = summary(report, false)
+        for width in 36..100 {
+            let page = frame(report, "/root", rows, View {}, "", width, 14, false)
+            assert page.contains("[Worktrees]")
+            for line in page.replace("\x1b[H\x1b[2J", "").lines() { assert std.text.str_width(line) <= width }
+        }
+    }
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "drift"
+    version: "0.1.0"
+    entry: "drift.main"
+    ffi: Ffi {}
+}

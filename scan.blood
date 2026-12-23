@@ -1,0 +1,100 @@
+namespace drift
+
+@derive(Copy, std.Json)
+priv struct Sizes {
+    node_modules: i64 = 0
+    venv: i64 = 0
+    other: i64 = 0
+}
+
+priv fn total(s: Sizes) -> i64 { s.node_modules + s.venv + s.other }
+
+@derive(std.Json)
+priv struct Tree {
+    path: str
+    bytes: Sizes
+}
+
+@derive(std.Json)
+priv struct Snapshot {
+    timestamp: str
+    trees: Vec<Tree>
+}
+
+@derive(Copy, Eq)
+priv enum Bucket { Node, Python, Other }
+
+// Charge nested dependencies to the outer installation only.
+priv fn classify(parent: Bucket, name: str) -> Bucket {
+    if !(parent is .Other) { return parent }
+    if name == "node_modules" { return .Node }
+    if name == ".venv" { return .Python }
+    .Other
+}
+
+@derive(Copy, Eq, Hash)
+priv struct FileKey {
+    device: u64
+    inode: u64
+}
+
+priv struct Scan {
+    trees: Vec<Tree> = []
+    links: Set<FileKey>
+    remaining: i64 = std.i64.MAX
+}
+
+priv fn visit(dir: std.os.DirFd, path: str, depth: u64, bucket: Bucket,
+              mut scan: Scan, mut sizes: Sizes)
+    needs { std.os.Libc } fails { std.sys.IoError } {
+    let entries = dir.list_dir() catch { e => fail std.sys.io_of(e.code, path) }
+    // A stable traversal makes ownership of shared hard links reproducible.
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for entry in entries {
+        let raw = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            e => fail std.sys.io_of(e.code, std.path.join(path, entry.name))
+        }
+        let st = std.sys.stat_meta(raw)
+        if st.kind is .File {
+            if std.sys.stat_nlink(raw) > 1 {
+                let id = FileKey { device: st.dev, inode: st.inode }
+                if !scan.links.insert(id) { continue }
+            }
+            let n = st.len.to_i64()
+            if n > scan.remaining { fail std.sys.io(.Invalid, path) }
+            scan.remaining -= n
+            match bucket {
+                .Node => sizes.node_modules += n,
+                .Python => sizes.venv += n,
+                .Other => sizes.other += n,
+            }
+        } else if st.kind is .Dir {
+            let next = std.path.join(path, entry.name)
+            let child = dir.open_dir_at_nofollow(entry.name) catch {
+                e => fail std.sys.io_of(e.code, next)
+            }
+            defer std.os.DirFd.close_quiet(move child)
+            let category = classify(bucket, entry.name)
+            if depth < 2 && category is .Other {
+                let local = Sizes {}
+                visit(child, next, depth + 1, category, mut scan, mut local)?
+                if total(local) > 0 {
+                    scan.trees.push(Tree { path: next, bytes: local })
+                }
+            } else {
+                visit(child, next, depth + 1, category, mut scan, mut sizes)?
+            }
+        }
+    }
+}
+
+priv fn measure(root: str) -> Snapshot
+    needs { std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = std.os.DirFd.open_dir_nofollow(root) catch { e => fail std.sys.io_of(e.code, root) }
+    defer std.os.DirFd.close_quiet(move dir)
+    let scan = Scan { links: Set.new() }
+    let loose = Sizes {}
+    visit(dir, "", 0, .Other, mut scan, mut loose)?
+    if total(loose) > 0 { scan.trees.push(Tree { path: ".", bytes: loose }) }
+    Snapshot { timestamp: std.time.format_rfc3339(std.sys.Clock.wall()), trees: scan.trees }
+}
