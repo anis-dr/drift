@@ -83,7 +83,7 @@ priv enum Action {
         apply: bool,
         output: Output,
     },
-    @cli.Command(help: "Review project cleanup, preview one directory or show clean history. Applying requires typed confirmation.")
+    @cli.Command(help: "Review installers, downloads, caches, apps, Trash and projects. Choose an exact artifact or history. Applying requires typed confirmation.")
     Clean { request: Cleanup },
 }
 

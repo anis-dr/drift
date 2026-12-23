@@ -1,0 +1,90 @@
+namespace drift
+
+@derive(std.Json)
+priv struct ReviewStep {
+    label: str
+    reason: str
+    consequence: str
+    next: str
+    command: str
+    review_only: bool = true
+}
+
+priv fn cleanup_steps() -> Vec<ReviewStep> {
+    [
+        ReviewStep { label: "Installers", reason: "Packages, images and local installer ZIPs",
+            consequence: "You may need the installer again. Opening this review reads local ZIP directories.",
+            next: "Check the version in Applications and keep offline copies you need.", command: "drift installers" },
+        ReviewStep { label: "Old Downloads", reason: "Last modified at least 90 days ago",
+            consequence: "An old download can be the only copy. Modification time cannot establish last use.",
+            next: "Check the original source or a backup before organizing in Finder.", command: "drift downloads" },
+        ReviewStep { label: "Caches & Logs", reason: "Browser, app, diagnostic and temporary files",
+            consequence: "Clearing a cache can remove offline data. Logs may help diagnose problems.",
+            next: "Use the owning app’s storage settings after checking for active work.", command: "drift junk" },
+        ReviewStep { label: "Large & Old Files", reason: "100 MiB or 90 days since modification",
+            consequence: "Removing a synced file can affect every connected device.",
+            next: "Inspect the location in Finder and confirm a separate backup.", command: "drift files" },
+        ReviewStep { label: "Applications", reason: "Versions, shared storage and possible leftovers",
+            consequence: "Unclaimed folders may contain documents or settings for an offline app. Reads bundle metadata.",
+            next: "Check shared owners and consult the app’s uninstall instructions.", command: "drift apps" },
+        ReviewStep { label: "Trash", reason: "Review items still taking space",
+            consequence: "Emptying Trash prevents undo. Drift never empties it.",
+            next: "Check Finder’s Trash and use Undo for Drift batches.", command: "drift clean history" },
+        ReviewStep { label: "Project Artifacts", reason: "Review ignored project caches and dependencies",
+            consequence: "Rebuilding may need a network. Checks local install records, Git and open files.",
+            next: "Scan first. Review individual items before typed confirmation to move to Trash.",
+            command: "drift purge", review_only: false },
+    ]
+}
+
+priv fn cleanup_guide(root: str, state: str, standard: bool, json: bool) -> u8
+    needs { AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash }
+    fails { std.sys.IoError } {
+    let steps = cleanup_steps()
+    if json { std.sys.Stdio.write_out("${std.json.encode(steps)}\n")?; return 0 }
+    let choices: Vec<Choice> = []
+    if !interactive() {
+        for step in steps {
+            std.sys.Stdio.write_out("${step.label} · ${step.reason}\n  ${step.consequence}\n  ${step.next}  ${step.command}\n")?
+        }
+        return 0
+    }
+    for step in steps { choices.push(option(step.label, step.reason)) }
+    let cursor: u64 = 0
+    loop {
+        let .Some(i) = choose("Clean Up", "Review first · space recovered is unknown", choices, cursor, .None)? else { return 0 }
+        cursor = i
+        let step = steps[i]
+        let label = if step.review_only { "Review only" } else { "Review projects" }
+        if choose(step.label, step.consequence, [option(label, step.reason), option("Back", "")], 0, .None)? != .Some(0) { continue }
+        let status: u8 = try {
+            match step.label {
+                "Installers" => review_files([root.clone()], state, "installers", all_files(), false)?,
+                "Old Downloads" => {
+                    let dir = if standard { std.path.join(root, "Downloads") } else { root.clone() }
+                    let filter = all_files()
+                    filter.older = .Some(90)
+                    review_files([dir], state, "downloads", filter, false)?
+                },
+                "Caches & Logs" => review_files([root.clone()], state, "junk", all_files(), false)?,
+                "Large & Old Files" => review_files([root.clone()], state, "files", all_files(), false)?,
+                "Applications" => applications(app_locations([root.clone()], standard), state, false)?,
+                "Trash" => {
+                    let dir = if root.ends_with("/.Trash") { root.clone() } else { std.path.join(root, ".Trash") }
+                    if !(std.sys.Fs.lstat(dir)?.kind is .Dir) { fail std.sys.io(.NotDir, dir) }
+                    usage(dir, false, false, CacheOptions { cached: false, refresh: false, invalidate: false }, state, false)?
+                },
+                "Project Artifacts" => {
+                    let .Some(saved) = inventory_read("$state/storage-${std.hash.fnv1a(root)}.json", root)? else {
+                        fail std.sys.io(.Invalid, "Scan this location first.")
+                    }
+                    purge(review_inventory(saved, 0)?, state, false, true)?
+                },
+                _ => fail std.sys.io(.Invalid, step.label),
+            }
+        } catch { e => { read_panel("Could not review ${step.label}", [visible(e.path), step.next.clone()])?; continue } }
+        if !step.review_only || status == 130 { continue }
+        let result = if status == 2 { "Partial review · check skipped items" } else if status == 1 { "Cancelled or blocked" } else { step.label.clone() }
+        read_panel(result, [step.consequence.clone(), step.next.clone(), step.command.clone()])?
+    }
+}

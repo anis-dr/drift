@@ -146,7 +146,7 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
     }
 }
 
-priv fn purge(inv: Inventory, state: str, json: bool) -> u8
+priv fn purge(inv: Inventory, state: str, json: bool, guided: bool) -> u8
     needs { CatalogInfo, SearchText, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, MacTrash, terminal.HostSys, std.os.ExitCleanup }
     fails { std.sys.IoError } {
     let rows = artifacts(inv, state)
@@ -161,6 +161,7 @@ priv fn purge(inv: Inventory, state: str, json: bool) -> u8
     with_terminal() { mut host, mut out => selected = select_artifacts(rows, mut host, mut out)? }?
     if selected.is_empty() { return 0 }
     if selected.len() > MOVE_LIMIT {
+        if guided { read_panel("Selection too large", ["Select at most $MOVE_LIMIT directories to preserve undo."])? }
         std.sys.Stdio.eprintln("Select at most $MOVE_LIMIT directories so the whole batch fits the undo journal.")
         return 1
     }
@@ -181,12 +182,18 @@ priv fn purge(inv: Inventory, state: str, json: bool) -> u8
     std.sys.Stdio.write_out("${selected.len()} directories · ${readable(total, false)} logical · Trash still occupies disk space.\n")?
     let batch = plan_moves(inv, state, move moves)
     let result = review_batch(move batch)?
-    if !result.accepted { return 1 }
+    if !result.accepted {
+        if guided { read_panel("No moves", ["Confirmation cancelled or the scan changed. Review again."])? }
+        return 1
+    }
+    let outcomes: Vec<str> = []
     for j in 0..selected.len() {
         let label = if result.outcomes[j] { "Moved to Trash" } else { "Skipped · changed or blocked" }
+        outcomes.push("$label  ${rows[selected[j]].path}")
         std.sys.Stdio.write_out("$label  ${visible(rows[selected[j]].path)}\n")?
     }
     let moved = result.done
+    if guided { read_panel("Moved $moved of ${selected.len()} · Undo in History", outcomes)? }
     std.sys.Stdio.write_out("Moved $moved of ${selected.len()} directories\n")?
     if moved == selected.len() { 0 } else { 2 }
 }

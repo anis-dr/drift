@@ -70,6 +70,13 @@ priv fn run(options: Invocation) -> u8
         if request.apply { return 1 }
         return undo(state, true, .None, false, request.output.json)?
     }
+    if command is .Clean { request } && request.target.is_none() {
+        if request.output.json || !interactive() { return cleanup_guide(root_arg, state, false, request.output.json)? }
+        let locations = home_locations(root_arg, default_root)?
+        if locations.available.is_empty() { fail std.sys.io(.Invalid, "No available locations · review Settings") }
+        let .Some(selected) = choose_root(locations.available)? else { return 0 }
+        return cleanup_guide(selected, state, default_root && preferences()?.locations.is_empty(), false)?
+    }
     if command is .Daemon { operation } {
         let job = agent(state)?
         if operation is .Start { notify, processes } {

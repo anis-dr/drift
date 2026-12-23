@@ -75,7 +75,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
     let sections: Vec<Choice> = [
         option("Scan", "Measure a location and save a baseline"),
         option("Explore", "Browse folders by size"),
-        option("Clean Up", "Review projects before moving anything"),
+        option("Clean Up", "Guided review of files, apps and projects"),
         option("Applications", "Versions, shared storage and possible leftovers"),
         option("Duplicates", "Opt in to compare local file contents"),
         option("Large & Old Files", "100 MiB or 90 days since modification"),
@@ -142,11 +142,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
                     if scan_overview(root, state)? is .Some(journal) { browse_storage(journal, 0, false, state, [])? }
                 },
                 "Explore" => { let _ = usage(root, false, false, live, state, false)? },
-                "Clean Up" => {
-                    let saved = inventory_read("$state/storage-${std.hash.fnv1a(root)}.json", root)?
-                    if saved is .Some(journal) { let _ = purge(review_inventory(journal, 0)?, state, false)? }
-                    else { read_panel(section, ["Scan this location first. Nothing has been moved."])? }
-                },
+                "Clean Up" => { let _ = cleanup_guide(root, state, defaults && preferences()?.locations.is_empty(), false)? },
                 "Downloads" => {
                     let dir = if defaults && preferences()?.locations.is_empty() { std.path.join(root, "Downloads") } else { root.clone() }
                     let _ = review_files([dir], state, "downloads", all_files(), false)?

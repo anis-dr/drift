@@ -59,10 +59,9 @@ priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u
     let (since, json) = match command {
         .Purge { output } => {
             let inv = review_inventory(journal, 0)?
-            return purge(inv, state, output.json)?
+            return purge(inv, state, output.json, false)?
         },
         .Clean { request } => {
-            if request.target.is_none() { return purge(review_inventory(journal, 0)?, state, request.output.json)? }
             return clean(journal.latest, request, state)?
         },
         .Discover { output, .. } => (0u64, output.json),

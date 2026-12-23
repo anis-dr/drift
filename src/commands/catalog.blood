@@ -74,7 +74,7 @@ priv fn file_details(item: CatalogEntry) -> Vec<str> {
     [item.path.clone(), "${item.kind} · ${item.source} · ${item.locality}",
      "${readable(item.standalone_logical_bytes, false)} logical · ${readable(item.logical_bytes, false)} counted here",
      "Modified ${modified_label(item.modified_ns)} · last use unknown", item.reason.clone(),
-     "Review only · verify ownership and backups. Recoverable space unknown."]
+     "Review only · check the path in Finder and verify backups. Recoverable space unknown."]
 }
 
 priv fn review_files(roots: Vec<str>, state: str, mode: str, filters: FileFilters, json: bool) -> u8
