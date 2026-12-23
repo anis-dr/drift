@@ -17,6 +17,13 @@ DOUBLE = r"""
 #import <Network/Network.h>
 #include <sys/stat.h>
 
+// The Blood launcher locates its toolchain relative to HOME. Switch only
+// the compiled test executable to the same home used by the provider.
+__attribute__((constructor)) static void fixture_home(void) {
+    const char *home = getenv("DRIFT_FAKE_HOME");
+    if (!home || !*home || setenv("HOME", home, 1)) abort();
+}
+
 static int calls, reads;
 static int file_status(int fd, const char *name, struct stat *st, int flags) {
     int rc = fstatat(fd, name, st, flags);
@@ -147,7 +154,7 @@ class Provider(unittest.TestCase):
                     tests.append(f'assert provider_review("{path}", {dev}, {ino}, {st.st_ctime_ns}, {str(execute).lower()}).{check}')
                     tests.append(f'assert Spy.count() == {calls}')
             (root / "probe_tests.blood").write_text("\n".join(tests + ["} }"]))
-            env = dict(os.environ, HOME=str(home), DRIFT_FAKE_HOME=str(home), DRIFT_STATE_DIR=str(root / "state"),
+            env = dict(os.environ, DRIFT_FAKE_HOME=str(home), DRIFT_STATE_DIR=str(root / "state"),
                        BLOOD_NO_VERDICT_CACHE="1", BLOOD_CC="/usr/bin/clang")
             subprocess.run(["blood", "test", "--engine", "native"], cwd=root, check=True, env=env, timeout=90)
             for case, path in paths.items():

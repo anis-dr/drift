@@ -54,7 +54,7 @@ static int entry(const unsigned char *path, size_t len, uint64_t *out,
     if (out) { memcpy(out,facts,sizeof facts); ok = 1; goto done; }
     // Removing reviewed children updates the directory times. rmdir itself
     // rejects new children. Compare all file facts, even for zero bytes.
-    if (expected[6] != dir || memcmp(facts,expected,(dir ? 3 : 7)*sizeof *facts) ||
+    if (expected[6] != (uint64_t)dir || memcmp(facts,expected,(dir ? 3 : 7)*sizeof *facts) ||
         fstatat(parent,name,&last,AT_SYMLINK_NOFOLLOW) ||
         last.st_dev != item.st_dev || last.st_ino != item.st_ino ||
         last.st_ctimespec.tv_sec != item.st_ctimespec.tv_sec ||

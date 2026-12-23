@@ -21,7 +21,7 @@ static BOOL package(int fd, off_t size) {
     NSMutableData *src = [NSMutableData dataWithLength:packed];
     NSMutableData *dst = [NSMutableData dataWithLength:plain];
     uLongf n = plain;
-    if (pread(fd,src.mutableBytes,packed,sizeof h) != packed ||
+    if (pread(fd,src.mutableBytes,packed,sizeof h) != (ssize_t)packed ||
         uncompress(dst.mutableBytes,&n,src.bytes,packed) != Z_OK || n != plain) return NO;
     NSString *toc = [[[NSString alloc] initWithData:dst encoding:NSUTF8StringEncoding] autorelease];
     return toc && [toc containsString:@"<xar>"] && [toc containsString:@"<toc>"] &&
@@ -43,7 +43,7 @@ static BOOL disk_image(int fd, off_t size, const void *mounts, size_t length) {
     if (!offset || !bytes || bytes > 4194304 || offset > (uint64_t)size-512 ||
         bytes > (uint64_t)size-512-offset || !length) return NO;
     NSMutableData *data = [NSMutableData dataWithLength:bytes];
-    if (pread(fd,data.mutableBytes,bytes,offset) != bytes) return NO;
+    if (pread(fd,data.mutableBytes,bytes,offset) != (ssize_t)bytes) return NO;
     id meta = plist(data);
     if (![meta isKindOfClass:NSDictionary.class] ||
         ![meta[@"resource-fork"] isKindOfClass:NSDictionary.class]) return NO;
@@ -72,7 +72,7 @@ int drift_installer(const unsigned char *bytes, size_t len, uint64_t dev, uint64
     int ok = 0;
     @autoreleasepool {
         if (!fstat(fd,&st) && S_ISREG(st.st_mode) && !(st.st_flags & SF_DATALESS) &&
-            st.st_nlink == 1 && (uint32_t)st.st_dev == dev && st.st_ino == ino && st.st_size == size)
+            st.st_nlink == 1 && (uint32_t)st.st_dev == dev && st.st_ino == ino && st.st_size >= 0 && (uint64_t)st.st_size == size)
             ok = image ? disk_image(fd,st.st_size,mounts,length) : package(fd,st.st_size);
     }
     close(fd);
