@@ -327,3 +327,20 @@ class UsageWorkers(unittest.TestCase):
                 finally:
                     if proc.poll() is None:
                         proc.kill()
+
+    def test_stale_evicted_parent_returns_to_ranked_root(self):
+        base = self.root / "one"
+        deep = base / "two/three/four/five/six"
+        deep.mkdir(parents=True)
+        (deep / "payload").write_bytes(os.urandom(65536))
+        with (self.root / "sparse").open("wb") as file:
+            file.truncate(16 * 1024**2)
+        view = self.browser("usage")
+        view(until="› one/")
+        view(b"\r" * 6, until="› payload")
+        view(b"a", until="ALLOCATED     LOGICAL")
+        (base / "changed").touch()
+        view(b"\x7f" * 5, until="Folder changed or unavailable")
+        root = view(b"\r", until="› sparse")
+        self.assertLess(root.index("› sparse"), root.index("one/"))
+        view(b"q")
