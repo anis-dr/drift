@@ -1,19 +1,19 @@
 namespace drift
 
-priv fn fixture(trees: Vec<Tree>) -> Snapshot {
-    Snapshot { timestamp: "2026-10-20T12:10:03Z", trees: trees.clone() }
+priv fn fixture(folders: Vec<FolderSize>) -> Snapshot {
+    Snapshot { timestamp: "2026-10-20T12:10:03Z", folders: folders.clone() }
 }
 
 priv fn sample() -> Report {
     let old = fixture([
-        Tree { path: "project/removed", bytes: Sizes { other: 20 } },
-        Tree { path: "project/mixed", bytes: Sizes { venv: 10 } },
+        FolderSize { path: "project/removed", parts: [Portion { category: "Files", bytes: 20 }] },
+        FolderSize { path: "project/mixed", parts: [Portion { category: "Logs", bytes: 10 }] },
     ])
     let latest = fixture([
-        Tree { path: "project/mixed", bytes: Sizes { node_modules: 10 } },
-        Tree { path: "project/new", bytes: Sizes { node_modules: 100 } },
+        FolderSize { path: "project/mixed", parts: [Portion { category: "Drawings", bytes: 10 }] },
+        FolderSize { path: "project/new", parts: [Portion { category: "Drawings", bytes: 100 }] },
     ])
-    compare("/root", old, latest)
+    compare("/root", old, latest, true)
 }
 
 test "rank changes including removals and zero-net replacements" {
@@ -23,22 +23,22 @@ test "rank changes including removals and zero-net replacements" {
     assert report.changes[0].path == "project/new"
     assert report.changes[1].delta_bytes == 0
     assert report.changes[2].delta_bytes == -20
-    assert plain(report).contains(".venv  -10 B")
-    assert driver(report.changes[2].delta) is .Other
+    assert plain(report).contains("Logs  -10 B")
+    assert report.changes[2].before_bytes == 20
 }
 
-test "the dependency and worktree views explain the same bytes" {
+test "the category and folder views explain the same bytes" {
     let report = sample()
     let tools = summary(report, true)
     assert tools.len() == 3
-    assert tools[0].label == "node_modules"
+    assert tools[0].label == "Drawings"
     assert change(tools[0]) == 110
     let paths = detail(report, true, 0, tools[0])
     assert paths.len() == 2
     assert paths[0].label == "project/new"
     assert paths[1].hint == "0 B → 10 B"
-    let python = detail(report, true, 1, tools[1])
-    assert python[0].bucket is .Python
+    let logs = detail(report, true, 1, tools[1])
+    assert logs[0].label == "project/mixed"
     let trees = summary(report, false)
     let parts = detail(report, false, 1, trees[1])
     assert parts.len() == 2
@@ -46,8 +46,8 @@ test "the dependency and worktree views explain the same bytes" {
 }
 
 test "unchanged files disappear from both views" {
-    let snapshot = fixture([Tree { path: "a/b", bytes: Sizes { venv: 1 } }])
-    let report = compare("/root", snapshot, snapshot)
+    let snapshot = fixture([FolderSize { path: "a/b", parts: [Portion { category: "Logs", bytes: 1 }] }])
+    let report = compare("/root", snapshot, snapshot, false)
     assert report.logical_delta_bytes == 0
     assert summary(report, false).is_empty()
     assert summary(report, true).is_empty()
@@ -72,7 +72,7 @@ test "keyboard navigation keeps the parent selection and resets on tab" {
     navigate(mut view, '\r', 1)
     assert view.cursor == 1 && view.parent.is_none()
     navigate(mut view, '\t', 2)
-    assert view.dependencies && view.cursor == 0
+    assert view.grouped && view.cursor == 0
 }
 
 test "narrow reports fit terminal cells and keep the selected tab without color" {
@@ -90,7 +90,7 @@ test "narrow reports fit terminal cells and keep the selected tab without color"
             for y in 0..grid.rows {
                 for x in 0..grid.cols { text.push(terminal.cell_text(grid, x, y)) }
             }
-            assert text.contains("[Worktrees]")
+            assert text.contains("[Folders]")
             assert page.y < 14 && page.x <= width
         }
     }

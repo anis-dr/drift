@@ -10,7 +10,9 @@ priv struct Markers {
     cargo: bool = false
     swift: bool = false
     gradle: bool = false
+    // An unverified marker still blocks cleanup. Only verified metadata labels a checkout.
     git: bool = false
+    checkout: bool = false
     linked: bool = false
     python: bool = false
     conda: bool = false
@@ -22,7 +24,7 @@ priv fn markers(entries: Vec<std.sys.DirEntry>) -> Markers {
     let m = Markers {}
     for entry in entries {
         let name = entry.name
-        if name == ".git" && (entry.kind is .File || entry.kind is .Dir) { m.git = true; m.linked = entry.kind is .File }
+        if name == ".git" && (entry.kind is .File || entry.kind is .Dir) { m.git = true }
         if name == "conda-meta" && entry.kind is .Dir { m.conda = true }
         if name == "npm-shrinkwrap.json" || name == "yarn.lock" || name == "pnpm-lock.yaml" ||
            name == "bun.lock" || name == "bun.lockb" || name == ".modules.yaml" || name == ".yarn-integrity" {
@@ -64,10 +66,10 @@ priv fn development_rule(path: str, name: str, here: Markers, parent: Markers, g
         info.grouping = .Sealed
         return .Some(info)
     }
-    if here.pyvenv || classify(.Other, name) is .Python {
+    if here.pyvenv || name == ".venv" {
         return .Some(dependency("Python environment", .Environment, "No verified record of installed packages and local changes"))
     }
-    if classify(.Other, name) is .Node {
+    if name == "node_modules" {
         return .Some(dependency("Node.js dependencies", .Dependencies, if npm_layout(here, parent) {
                 "npm records present · preview checks lock agreement and signs of local edits"
             } else { "Missing or unsupported install evidence · inspect local edits manually" }))

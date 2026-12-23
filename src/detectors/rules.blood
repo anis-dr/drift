@@ -52,12 +52,13 @@ priv fn directory_rule(path: str, name: str, here: Markers, parent: Markers, gra
         info.grouping = .Sealed
         return .Some(info)
     }
+    if here.checkout {
+        let owner = if here.linked { "Linked Git worktree" } else { "Git worktree" }
+        return .Some(mixed(rule(owner, .Worktree, PROTECT, "Git checkout metadata", "Check local commits and untracked files.")))
+    }
     if development_rule(path, name, here, parent, grand) is .Some(info) { return .Some(info.clone()) }
     if mcp_context(here, name) {
         return .Some(mixed(keep("MCP workspace", "MCP directory or configuration present. Creator unverified.")))
-    }
-    if p.contains("/worktrees/") && (here.git || path.split("/").len() == 4) {
-        return .Some(mixed(rule("Agent worktree", .Worktree, PROTECT, "Worktree path", "Check local commits and untracked files.")))
     }
     if name == "Downloads" { return .Some(mixed(keep("Downloads", name))) }
     .None

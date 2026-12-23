@@ -1,0 +1,75 @@
+namespace drift
+
+priv struct Row {
+    label: str
+    key: str
+    hint: str
+    before: i64
+    after: i64
+}
+
+priv fn change(row: Row) -> i64 { row.after - row.before }
+
+priv fn rank(mut rows: Vec<Row>) {
+    rows.sort_by { a, b =>
+        if change(a) > change(b) { .Less }
+        else if change(a) < change(b) { .Greater }
+        else { std.text.cmp(a.label, b.label) }
+    }
+}
+
+// In a plain comparison group siblings by their actual parent, at any depth.
+priv fn comparison_key(report: Report, item: Change, part: PortionChange) -> str {
+    if report.classified { return part.category.clone() }
+    let parent = std.path.parent(item.path) ?? "."
+    if parent.is_empty() { "." } else { parent }
+}
+
+priv fn summary(report: Report, grouped: bool) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let totals: Map<str, Row> = Map.new()
+    for item in report.changes {
+        if !grouped {
+            let hint = if item.categories.len() == 1 { visible(item.categories[0].category) }
+                       else { "${item.categories.len()} categories" }
+            rows.push(Row {
+                label: visible(item.path), key: item.path.clone(), hint
+                before: item.before_bytes, after: item.after_bytes
+            })
+            continue
+        }
+        for part in item.categories {
+            let key = comparison_key(report, item, part)
+            let row = totals.remove(key) ?? Row {
+                label: visible(key), key: key.clone(), hint: "Changed paths", before: 0, after: 0
+            }
+            row.before += part.before_bytes
+            row.after += part.after_bytes
+            totals.insert(key, move row)
+        }
+    }
+    if grouped {
+        totals.for_each { _key, row => rows.push(row.clone()) }
+        rank(mut rows)
+    }
+    rows
+}
+
+priv fn detail(report: Report, grouped: bool, index: u64, selected: Row) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for i in 0..report.changes.len() {
+        if !grouped && i != index { continue }
+        let item = report.changes[i]
+        for part in item.categories {
+            if grouped && selected.key != comparison_key(report, item, part) { continue }
+            let label = if grouped { item.path.clone() } else { part.category.clone() }
+            rows.push(Row {
+                label: visible(label), key: label
+                hint: "${readable(part.before_bytes, false)} → ${readable(part.after_bytes, false)}"
+                before: part.before_bytes, after: part.after_bytes
+            })
+        }
+    }
+    rank(mut rows)
+    rows
+}

@@ -3,7 +3,7 @@ namespace drift
 @derive(cli.Command)
 @cli.Command(name: "drift", version: "drift 3.0.0",
     about: "Start with your home directory or saved locations. Run drift for a guided overview.",
-    after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nScan uses saved locations or home. Snapshot and diff compare worktrees.\nGenerate shell completions with drift --completions bash|zsh|fish.")
+    after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nScan uses saved locations or home. Use snapshot twice, then compare to browse changes or diff for text and JSON.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
     @cli.Command(value_name: "DIR", complete: "dirs", help: "Choose a directory, overriding DRIFT_ROOT and command defaults")
     root: Option<str>
@@ -16,13 +16,13 @@ priv enum Action {
     Browse { output: Output },
     @cli.Command(help: "Show locations, protections and mutes. Add or remove one location")
     Settings { change: LocationOptions, output: Output },
-    @cli.Command(help: "Browse changes between the last two worktree scans")
-    Worktrees,
-    @cli.Command(help: "Save a complete worktree snapshot")
-    Snapshot,
+    @cli.Command(help: "Browse changes between the last two folder snapshots")
+    Compare,
+    @cli.Command(help: "Save a complete snapshot of any folder")
+    Snapshot { options: SnapshotOptions },
     @cli.Command(help: "Scan selected locations and save a general storage inventory")
     Scan { discovery: Discovery, output: Output },
-    @cli.Command(help: "Compare the last two complete worktree scans")
+    @cli.Command(help: "Compare the last two complete folder snapshots")
     Diff { output: Output },
     @cli.Command(help: "Browse disk usage. Count hard links and verified full clone allocation once per selection")
     Usage {
@@ -248,6 +248,11 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
                 fail cli.invalid(m, cmd, "samples", "${sampling.samples}", "1 to 3600 intervals", "")
             }
         },
+        .Snapshot { options } => {
+            if options.detectors is .Some(file) && (file.is_empty() || file.starts_with("-")) {
+                fail cli.invalid(m, cmd, "detectors", file, "a detector file path", "")
+            }
+        },
         .Discover { discovery, .. } => {
             if discovery.detectors is .Some(file) && (file.is_empty() || file.starts_with("-")) {
                 fail cli.invalid(m, cmd, "detectors", file, "a detector file path", "")
@@ -281,4 +286,14 @@ priv struct LocationOptions {
     add: Option<str>
     @cli.Command(value_name: "DIR", complete: "dirs", help: "Forget this location. Removing the last restores the home default")
     remove: Option<str>
+}
+
+@derive(cli.Command)
+priv struct SnapshotOptions {
+    @cli.Command(help: "Group recognized stores and label file types using built-in detectors")
+    classify: bool
+    @cli.Command(value_name: "FILE", complete: "files", help: "Include custom detectors and enable classification")
+    detectors: Option<str>
+    @cli.Command(help: "Replace this root's comparison history with a new complete baseline")
+    reset: bool
 }

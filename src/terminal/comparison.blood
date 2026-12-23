@@ -2,7 +2,7 @@ namespace drift
 
 priv fn row_text(mut out: Page, row: Row, peak: u64, selected: bool, width: u64, detail_mode: bool) {
     let n = change(row)
-    let style = if n < 0 { Ink.Warning } else if n == 0 { Ink.Bold } else if row.bucket is .Python { Ink.Blue } else { Ink.Mint }
+    let style = if n < 0 { Ink.Warning } else if n == 0 { Ink.Bold } else { Ink.Mint }
     let size = readable(n, true)
     let pad = std.text.repeat(" ", 11 - size.len())
     tint(mut out, .Mint, if selected { "› " } else { "  " })
@@ -33,7 +33,7 @@ priv fn row_text(mut out: Page, row: Row, peak: u64, selected: bool, width: u64,
 
 @derive(Copy)
 priv struct View {
-    dependencies: bool = false
+    grouped: bool = false
     cursor: u64 = 0
     parent: Option<u64> = .None
 }
@@ -71,15 +71,16 @@ priv fn frame(mut out: Page, report: Report, root: str, rows: Vec<Row>, view: Vi
     newline(mut out)
     newline(mut out)
     let nested = view.parent.is_some()
+    let alternate = if report.classified { "Categories" } else { "Parents" }
     if nested {
         tint(mut out, .Dim, "↳ ")
         tint(mut out, Ink.Bold, fit(selected, width - 2))
     } else if !color {
-        put(mut out, if view.dependencies { " Worktrees    [Dependencies]" } else { "[Worktrees]    Dependencies" })
+        put(mut out, if view.grouped { " Folders    [$alternate]" } else { "[Folders]    $alternate" })
     } else {
-        tint(mut out, if view.dependencies { Ink.Dim } else { Ink.Mint }, "Worktrees")
+        tint(mut out, if view.grouped { Ink.Dim } else { Ink.Mint }, "Folders")
         put(mut out, "   ")
-        tint(mut out, if view.dependencies { Ink.Mint } else { Ink.Dim }, "Dependencies")
+        tint(mut out, if view.grouped { Ink.Mint } else { Ink.Dim }, alternate)
     }
     newline(mut out)
     newline(mut out)
@@ -115,7 +116,7 @@ priv fn frame(mut out: Page, report: Report, root: str, rows: Vec<Row>, view: Vi
 
 priv fn navigate(mut view: View, key: u32, count: u64) {
     if key == '\t' {
-        view = View { dependencies: !view.dependencies }
+        view = View { grouped: !view.grouped }
     } else if key == 'k' && view.cursor > 0 {
         view.cursor -= 1
     } else if key == 'j' && view.cursor + 1 < count {
@@ -133,10 +134,10 @@ priv fn navigate(mut view: View, key: u32, count: u64) {
 
 priv fn browse(report: Report)
     needs { std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
-    with_terminal() { mut host, mut out => worktree_loop(report, mut host, mut out)? }?
+    with_terminal() { mut host, mut out => comparison_loop(report, mut host, mut out)? }?
 }
 
-priv fn worktree_loop(report: Report, mut host: terminal.Host, mut out: Page)
+priv fn comparison_loop(report: Report, mut host: terminal.Host, mut out: Page)
     needs { std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
     let root = short_root(report.root)
     let view = View {}
@@ -155,9 +156,9 @@ priv fn worktree_loop(report: Report, mut host: terminal.Host, mut out: Page)
             if key == '\t' || old != view.parent {
                 if view.parent is .Some(index) {
                     selected = rows[index].label.clone()
-                    rows = detail(report, view.dependencies, index, rows[index])
+                    rows = detail(report, view.grouped, index, rows[index])
                 } else {
-                    rows = summary(report, view.dependencies)
+                    rows = summary(report, view.grouped)
                 }
             }
         }

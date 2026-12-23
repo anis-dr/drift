@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(Copy, Eq)
-priv enum Mode { Worktrees, Inventory, Live, Usage }
+priv enum Mode { Comparison, Inventory, Live, Usage }
 
 priv struct Collector {
     mode: Mode
@@ -10,7 +10,8 @@ priv struct Collector {
     usage: UsageLedger = UsageLedger {}
     detectors: Vec<Detector> = []
     boundaries: Vec<Boundary> = []
-    trees: Vec<Tree> = []
+    classify: bool = false
+    folders_measured: Vec<FolderSize> = []
     findings: Vec<Finding> = []
     apps: Map<str, str> = Map.new()
     files: Map<str, FileSample> = Map.new()
@@ -18,8 +19,6 @@ priv struct Collector {
 
 @derive(Copy)
 priv struct Scope {
-    depth: u64 = 0
-    bucket: Bucket = .Other
     parent: Markers = Markers {}
     grand: Markers = Markers {}
     sealed: bool = false
@@ -42,7 +41,7 @@ priv struct Aggregate {
     sharing_uncertain: bool = false
     bytes: i64 = 0
     newest: i64 = 0
-    parts: Sizes = Sizes {}
+    parts: Vec<Portion> = []
     signatures: Vec<str> = []
 }
 
@@ -54,9 +53,6 @@ priv fn combine(mut sum: Aggregate, part: Aggregate) {
     for member in part.members { sum.members.push(member.clone()) }
     for row in part.entries { sum.entries.push(row.clone()) }
     sum.newest = std.num.max(sum.newest, part.newest)
-    sum.parts.node_modules += part.parts.node_modules
-    sum.parts.venv += part.parts.venv
-    sum.parts.other += part.parts.other
     for sig in part.signatures { sum.signatures.push(sig.clone()) }
 }
 
@@ -64,19 +60,22 @@ priv fn excluded(output: Collector, name: str) -> bool {
     (output.mode is .Live | .Inventory) && (name == ".Trash" || name == ".Trashes")
 }
 
-priv fn enter(output: Collector, parent: Scope, path: str, name: str, entries: Vec<std.sys.DirEntry>) -> Folder {
+priv fn enter(output: Collector, parent: Scope, path: str, name: str, entries: Vec<std.sys.DirEntry>, fd: i32) -> Folder needs { CatalogInfo } {
     if output.mode is .Live | .Usage { return Folder { scope: parent } }
-    if output.mode is .Worktrees {
-        return Folder { scope: Scope { depth: parent.depth + 1, bucket: classify(parent.bucket, name) } }
-    }
+    if output.mode is .Comparison && (!output.classify || parent.grouped) { return Folder { scope: parent } }
     let scope = parent
     let detected: Option<Rule> = .None
     if !parent.sealed {
         let here = markers(entries)
+        if here.git {
+            let metadata = CatalogInfo.checkout(fd)
+            here.checkout = metadata > 0
+            here.linked = metadata == 2
+        }
         scope.parent = here
         scope.grand = parent.parent
         scope.mcp = parent.mcp || mcp_context(here, name)
-        if !path.is_empty() {
+        if !path.is_empty() || here.checkout {
             detected = directory_rule(path, name, here, parent.parent, parent.grand)
             if detected.is_none() { detected = review_directory(path, name) }
             detected = resolve_rule(detected, extension_rule(output.detectors, path, true))
@@ -88,7 +87,7 @@ priv fn enter(output: Collector, parent: Scope, path: str, name: str, entries: V
         }
     }
     let signatures: Vec<str> = []
-    if scope.environment && name == "site-packages" {
+    if output.mode is .Inventory && scope.environment && name == "site-packages" {
         for entry in entries {
             if entry.kind is .Dir && entry.name.ends_with(".dist-info") { signatures.push(entry.name.clone()) }
         }
@@ -122,12 +121,8 @@ priv layer BasicFiles: FileVisitor {
             output.files.insert(std.path.join(path, name), FileSample { bytes, modified_ns: meta.modified.ns })
             return
         }
-        if output.mode is .Worktrees {
-            match folder.scope.bucket {
-                .Node => sum.parts.node_modules += bytes,
-                .Python => sum.parts.venv += bytes,
-                .Other => sum.parts.other += bytes,
-            }
+        if output.mode is .Comparison {
+            comparison_file(output, folder, mut sum, path, name, bytes)
             return
         }
     }
@@ -165,26 +160,20 @@ priv fn leave(mut output: Collector, folder: Folder, path: str, name: str, meta:
               move sum: Aggregate, complete: bool) -> Aggregate {
     if output.mode is .Usage { return usage_folder(mut output, path, name, move sum, complete) }
     if output.mode is .Live { return Aggregate {} }
-    if output.mode is .Worktrees {
-        if folder.scope.depth <= 3 && folder.scope.bucket is .Other {
-            if total(sum.parts) > 0 {
-                output.trees.push(Tree { path: if path.is_empty() { "." } else { path.clone() }, bytes: sum.parts })
-            }
-            return Aggregate {}
-        }
-        return sum
+    if output.mode is .Comparison {
+        return comparison_folder(mut output, folder, path, move sum)
     }
     if restricted_child(output.detectors, path, true) { sum.restricted = true }
     let here = folder.scope.parent
     let manifest = here.package || here.swift || here.gradle || here.cargo || here.python
-    if !folder.scope.sealed && (here.git || manifest) {
+    if !folder.scope.sealed && (here.checkout || manifest) {
         output.boundaries.push(Boundary { path: if path.is_empty() { "." } else { path.clone() },
-                                          git: here.git, linked: here.linked, manifest })
+                                          git: here.checkout, linked: here.linked, manifest })
     }
     for sig in folder.signatures { sum.signatures.push(sig.clone()) }
     if folder.detected is .Some(info) {
         if sum.bytes > 0 || !complete || info.kind is .Environment || info.kind is .Dependencies {
-            emit_item(mut output, path, meta, restrict_group(info, sum.restricted), sum, complete, folder.scope)
+            emit_item(mut output, if path.is_empty() { "." } else { path.clone() }, meta, restrict_group(info, sum.restricted), sum, complete, folder.scope)
         }
         return Aggregate { newest: sum.newest, restricted: sum.restricted }
     }

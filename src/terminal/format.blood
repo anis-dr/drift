@@ -34,7 +34,7 @@ priv fn fit(text: str, width: u64) -> str {
     let cells = std.text.str_width(text)
     if cells <= width { return "${text}${std.text.repeat(" ", width - cells)}" }
     if width == 0 { return "" }
-    // Keep the worktree suffix visible when two branches share a long prefix.
+    // Keep the final component visible when paths share a long prefix.
     let tail = text.len()
     let suffix: u64 = 0
     while tail > 0 {

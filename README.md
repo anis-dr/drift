@@ -189,23 +189,39 @@ drift storage
 Scan uses saved locations or Home. `discover` is an alias. To track a smaller
 directory, use the same `--root DIR` or `DRIFT_ROOT` for each command.
 
-### Compare worktrees
+### Compare any folder
 
-Choose the directory that contains your projects in the layout
-`<root>/<project>/<worktree>`. Replace the example path below with that
-directory and keep Drift's state outside it. Take one snapshot before a
-work session and another afterward, using the same root both times.
+Choose a directory and keep Drift's state outside it. Replace the example
+path below. Take the first snapshot before a change, then run the second
+snapshot afterward with the same root.
 
 ```bash
-root="/path/to/worktrees"
+root="/path/to/photos"
 drift snapshot --root "$root"
-# After your work session
+# After importing photos
 drift snapshot --root "$root"
-drift worktrees --root "$root"
+drift compare --root "$root"
 ```
 
-To print the same comparison, run `drift diff --root "$root"`. Add
-`--json` for a machine-readable report.
+**Folders** ranks paths by their change in logical bytes. Each folder owns
+its direct files, including small files at any depth. A dot represents the
+root's own files. Press **Enter** to see before and after sizes and **Tab**
+to group siblings by parent. Open a parent to inspect changed paths.
+Equal-size replacements within one folder can go undetected.
+
+For a breakdown by type, add `--classify` to both snapshots. **Tab** then
+groups changes by category. The same detectors used in discovery recognize
+items such as videos, logs, build caches and Python environments. A grouped
+store collects nested files once at its outer match. Mixed folders still
+show individual subfolders. Use `--detectors tools.json` on both snapshots
+to include [custom rules](#extend-discovery) and enable classification.
+These comparison options are independent of saved inventory settings.
+
+Use `drift diff --root "$root"` for text or add `--json` for a report.
+Older comparison formats and changed detector settings require a fresh
+pair. Use `drift snapshot --reset --root "$root"` with the desired options
+to replace the old pair after a successful scan, then take the second
+snapshot without `--reset`. This leaves general inventory history alone.
 
 ### Did the folder come back?
 
@@ -357,9 +373,9 @@ drift watch --root . --interval 3 --samples 5 --processes --json
 | `drift` | Open the overview and choose a section |
 | `drift settings` | Inspect locations, protections and mutes |
 | `drift usage [PATH]` | Browse home or a chosen directory with no baseline |
-| `drift snapshot --root DIR` | Save a complete worktree snapshot |
-| `drift worktrees --root DIR` | Browse changes between the last two worktree scans, or print them when piped |
-| `drift diff --root DIR` | Print the same worktree comparison as text or JSON |
+| `drift snapshot --root DIR` | Save a complete folder snapshot |
+| `drift compare --root DIR` | Browse changes between the last two folder snapshots, or print them when piped |
+| `drift diff --root DIR` | Print the same folder comparison as text or JSON |
 | `drift scan` | Save and show a general inventory with findings, skipped paths and growth |
 | `drift storage` | Reopen the latest inventory without scanning |
 | `drift alerts` | Show findings with unusual activity or possible duplication |
@@ -399,9 +415,11 @@ drift storage --since 2 --json
 
 ## Read the evidence
 
-Worktree scans assume `<root>/<project>/<worktree>`. Files above that level
-appear under the project or `.`. The outermost `node_modules` or `.venv`
-owns nested files. A worktree can change categories with no net growth.
+`drift diff --json` reports a signed `logical_delta_bytes` and one row per
+changed path in `changes`. Each row includes `before_bytes`, `after_bytes`,
+`delta_bytes` and the changed `categories` with their own signed deltas.
+Category changes can offset each other. The folder and category views
+explain the same bytes.
 
 Discovery recognizes project dependencies, Python and Conda environments,
 compiler and package caches, Xcode data, simulators, Docker storage, models,
@@ -465,9 +483,13 @@ under `~/.config/drift`, independently of the selected history directory.
 
 After `drift scan`, run `drift purge`. **Tab** cycles through artifacts,
 projects, worktrees and repositories. Project boundaries follow the nearest
-recognized manifest or Git root. Linked worktrees use Git's common directory
-when available. Missing evidence falls back to separate path labels. Refresh
-discovery to record boundaries for older inventories.
+recognized manifest or Git root. Only checkouts with Git metadata appear in
+the worktree and repository views. Drift checks HEAD, objects and refs.
+For a linked checkout, it reads the Git directory pointer, common directory
+and reciprocal pointer to the same marker. These small metadata files can
+be outside the chosen root. Incomplete or symlinked metadata can prevent
+identification. A checkout label says nothing about which tool created it.
+Refresh older inventories with `drift scan` to collect Git evidence.
 
 Use **/** to filter and **e** to show eligible items. Group totals reflect
 the filter. **Enter** opens a group and **Backspace** goes up. **Space**
@@ -594,13 +616,13 @@ filename. Kinds are `cache`, `log`, `archive` and `data`. Conflicting rules reta
   device and inode. The first sorted path gets the bytes. Link changes can
   shift attribution. APFS clones and sparse files may share or omit physical
   storage. Walks are live and support UTF-8 names. Non-UTF-8 names are skipped.
-- Worktree scan errors return 2 and preserve the prior pair. Discovery saves
+- Snapshot errors return 2 and preserve the prior pair. Discovery saves
   partial results and lists skipped paths. A partial report or watch returns
   2. Net comparisons require complete endpoints. A missing finding can
   mean removal, regrouping or a threshold crossing. Unknown deltas stay
   null. Invalid arguments, unavailable baselines and failed actions return 1.
 - History lives in `$XDG_STATE_HOME/drift` (default `$HOME/.local/state/drift`)
-  or `DRIFT_STATE_DIR`. Use a private location outside worktree roots.
+  or `DRIFT_STATE_DIR`. Use a private location outside snapshot roots.
   Discovery excludes its state directory and Trash. Scans store paths,
   timestamps, sizes and classification evidence locally. Changing detector
   rules starts a new history for that root. Watch saves no history.
@@ -619,7 +641,7 @@ All sources share one Blood package.
 | [catalog](src/catalog), [apps](src/apps), [duplicates](src/duplicates) | File reviews, ownership associations and content comparisons |
 | [config](src/config), [safety](src/safety), [history](src/history) | Locations, restrictions and saved observations |
 | [usage](src/usage) | Shared accounting, selection, reports and interactive drill-down |
-| [worktrees](src/worktrees) | Worktree snapshots and change calculations |
+| [comparison](src/comparison) | Folder snapshots and change calculations |
 | [analysis](src/analysis) | History, growth windows, notification cooldown and volume forecasts |
 | [daemon](src/daemon) | User LaunchAgent, FSEvents, directory index and background reports |
 | [monitoring](src/monitoring) | Foreground sampling and the macOS process bridge |
@@ -630,7 +652,7 @@ All sources share one Blood package.
 | [tests](tests) | Python CLI and pseudo-terminal tests, helpers and benchmarks |
 
 The walker delegates file handling to a feature-specific visitor. Inventory
-alone needs bundle metadata, usage needs clone information, and worktree
+alone needs bundle metadata, usage needs clone information, and snapshot
 and foreground watch scans need neither. Cleanup policy runs outside the walk.
 Blood discovers `*_tests.blood` across this package. Native tests and proofs
 use its private functions and stay out of production builds.

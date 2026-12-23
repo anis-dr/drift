@@ -77,7 +77,7 @@ modeled every relevant hazard. Review the model and adapter together.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 27 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 28 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
@@ -100,6 +100,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Daemon lifecycle](proofs/daemon_tests.blood) | 7 | 63 | Proved | Proved |
 | [Forecasts](proofs/forecast_tests.blood) | 897 | 896 | Proved | Proved |
 | [Saved locations](proofs/locations_tests.blood) | 33 | 32 | Proved | Proved |
+| [Folder attribution and Git evidence](proofs/attribution_tests.blood) | 129 | 128 | Proved | Proved |
 | [Detector isolation and content restrictions](proofs/isolation_tests.blood) | 129 | 128 | Proved | Proved |
 | [Personal data and locality](proofs/personal_tests.blood) | 65 | 64 | Proved | Proved |
 | [Quiet selection and cloud paths](proofs/review_tests.blood) | 97 | 96 | Proved | Proved |
@@ -127,6 +128,13 @@ No claim extends to arbitrary filesystems, input sizes or OS behavior.
   paths and supplied identities. The CLI checks live directories and
   excludes missing or changed ones. Combined measurements also check
   single-link file identities for firmlink overlap.
+- Folder attribution crosses verified Git metadata, the linked flag, a
+  misleading path, classification, a custom file rule, a grouped ancestor
+  and a previously charged link. It checks the production rule and folder
+  collector against independent labels and totals. The model assumes the
+  metadata adapter and incoming byte charges are accurate. [Filesystem
+  tests](tests/test_comparison.py) use real Git checkouts, a copied marker,
+  unrelated folders, nested custom stores, stale history and terminal views.
 - Isolation crosses built-in protection, two custom matches, protected
   ancestors and descendants, placeholder state and cloud context. A
   detector cannot grant permission. The group review graph crosses
@@ -283,7 +291,7 @@ native test profiles, the proof gate, `python3 tests/contracts.py` and
 and a user login session for isolated launch agents.
 
 On this Apple silicon Mac, five-run medians over 12,020 files were 0.267 s
-for worktree snapshots, 0.231 s for usage JSON, 0.260 s for general inventory
+for the earlier snapshot format, 0.231 s for usage JSON, 0.260 s for general inventory
 and 0.016 s for comparison with the oldest retained scan. A separate
 50,000-file run added 4,096 clones and reached the first terminal view in
 0.186 s. Ten seconds of churn produced 8,000 writes and six batches.

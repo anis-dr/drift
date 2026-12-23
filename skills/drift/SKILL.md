@@ -1,6 +1,6 @@
 ---
 name: drift
-description: Investigate missing macOS disk space and explain growth with the local Drift CLI. Use when someone asks why they lost space this week, what grew overnight, which project or tool accounts for storage, whether worktrees or Python environments multiplied, or what Drift can safely preview before cleanup.
+description: Investigate missing macOS disk space and explain growth with the local Drift CLI. Use when someone asks why they lost space this week, what grew overnight, which folders, apps or projects account for storage, or what Drift can safely preview before cleanup.
 ---
 
 # Investigate disk growth
@@ -33,7 +33,7 @@ The home screen, `drift --json` and `drift settings --json` show scope
 without a scan. Check unavailable locations before interpreting gaps.
 Monitor status can be a single object or a list of jobs. Filter by root.
 `drift scan` saves general inventories and `drift snapshot` writes a
-worktree baseline. Explain these commands when history is missing.
+folder baseline. Explain these commands when history is missing.
 Leave state writes to the user.
 
 ## Follow the available evidence
@@ -59,11 +59,14 @@ Leave state writes to the user.
   Report path, time and confidence from `writers`, disclose `writer_status`
   and avoid attributing bytes to a process or inferring inactivity from
   missing evidence.
-- **Worktrees** use the directory the user chose for both snapshots
-  (`<root>/<project>/<worktree>`). Run `drift diff --root "$root" --json`
-  and verify the reported `root`, `from` and `to`. Compare
-  `changes[].delta` for `node_modules`, `venv` and `other`. A path, package
-  signature or MCP marker can suggest an owner without identifying a writer.
+- **Folder comparisons** use `drift diff --root "$root" --json` for the
+  user's chosen directory. Check `root`, `from`, `to` and `classified`.
+  Compare `changes[].delta_bytes` with `logical_delta_bytes`. Each path
+  normally measures direct files. Classified snapshots can group entire
+  stores. Use `categories[].delta_bytes` to explain each row, never add
+  categories to the row total. Git metadata can identify a checkout
+  without identifying its creator. For incompatible snapshots explain
+  that a new pair is needed. Never reset history on the user's behalf.
 - **Current sizes** use `drift usage "$root" --json` within the agreed scope.
   Narrow expensive scans to relevant folders. For `--cached`, disclose
   `measured`. Use `drift downloads --root "$HOME/Downloads" --json` for old

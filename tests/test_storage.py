@@ -153,12 +153,14 @@ class Storage(unittest.TestCase):
         self.assertTrue((self.root / cache["path"]).is_dir())
 
     def test_nested_attribution_in_both_scan_modes(self):
-        self.cli("snapshot")
+        self.cli("snapshot", "--classify")
         self.make("p/w/node_modules/dep/.venv/lib", 2)
         self.make("p/w/.venv/sub/node_modules/file", 1)
-        self.cli("snapshot")
-        tree, = json.loads(self.cli("diff", "--json"))["changes"]
-        self.assertEqual(tree["delta"], {"node_modules": 2 * MIB, "venv": MIB, "other": 0})
+        self.cli("snapshot", "--classify")
+        changes = json.loads(self.cli("diff", "--json"))["changes"]
+        self.assertEqual([(c["path"], c["categories"][0]["category"], c["delta_bytes"]) for c in changes],
+                         [("p/w/node_modules", "Node.js dependencies", 2*MIB),
+                          ("p/w/.venv", "Python environment", MIB)])
         items = self.inventory()["findings"]
         self.assertEqual([(i["rule"]["kind"], i["logical_bytes"]) for i in items],
                          [("Dependencies", 2 * MIB), ("Environment", MIB)])
@@ -223,9 +225,9 @@ class Storage(unittest.TestCase):
         self.assertIn("Possibly abandoned", str(self.inventory()))
         self.assertFalse(json.loads(self.cli("clean", "tools/0/node_modules", "--json"))["eligible"])
 
-    def test_default_discovery_and_worktree_roots_stay_separate(self):
+    def test_default_discovery_and_snapshot_roots_stay_separate(self):
         del self.env["DRIFT_ROOT"]
-        trees = self.home / ".t3/worktrees"
+        trees = self.home / "Archive/Personal photos"
         trees.mkdir(parents=True)
         self.env["DRIFT_ROOT"] = str(trees)
         self.cli("snapshot")
@@ -236,7 +238,7 @@ class Storage(unittest.TestCase):
         result = json.loads(self.cli("diff", "--json"))
         self.assertEqual(result["root"], str(trees))
         self.assertEqual(result["logical_delta_bytes"], 4)
-        self.assertEqual(self.cli("worktrees"), self.cli("diff"))
+        self.assertEqual(self.cli("compare"), self.cli("diff"))
         del self.env["DRIFT_ROOT"]
         self.assertEqual(self.inventory()["root"], str(self.home))
 

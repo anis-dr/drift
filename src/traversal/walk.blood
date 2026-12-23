@@ -78,7 +78,7 @@ priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
     } }
     entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
     if prior == walk.skipped.len() { observe_parent(mut walk.follow, observed_key(meta), path, dir) }
-    let folder = enter(walk.output, parent, path, name, entries)
+    let folder = enter(walk.output, parent, path, name, entries, dir.raw_fd())
     let result = Aggregate { newest: meta.modified.ns }
     for entry in entries {
         if progress.enabled {

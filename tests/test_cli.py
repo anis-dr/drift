@@ -25,7 +25,7 @@ class DriftCLI(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
-        self.root = self.base / "worktrees"
+        self.root = self.base / "Family archive"
         self.root.mkdir()
         self.state = self.base / "state"
 
@@ -51,7 +51,7 @@ class DriftCLI(unittest.TestCase):
 
     def test_generated_help_version_and_completions(self):
         help_text = self.cli("--help")
-        for verb in ("monitor", "media", "apps", "duplicates", "files", "settings", "junk", "installers", "watch", "daemon", "history", "storage", "alerts", "discover", "clean", "scan", "snapshot", "diff", "worktrees", "usage"):
+        for verb in ("monitor", "media", "apps", "duplicates", "files", "settings", "junk", "installers", "watch", "daemon", "history", "storage", "alerts", "discover", "clean", "scan", "snapshot", "diff", "compare", "usage"):
             self.assertRegex(help_text, rf"(?m)^  {verb} +")
             page = self.cli(verb, "-h")
             self.assertIn(f"Usage: drift {verb}", page)
@@ -69,7 +69,7 @@ class DriftCLI(unittest.TestCase):
         self.assertEqual(self.cli("--version").strip(), "drift 3.0.0")
         for shell in ("bash", "zsh", "fish"):
             script = self.cli("--completions", shell)
-            for word in ("drift", "discover", "detectors", "clean", "apply", "watch", "worktrees", "usage", "logical", "daemon", "notify"):
+            for word in ("drift", "discover", "detectors", "clean", "apply", "watch", "compare", "usage", "logical", "daemon", "notify"):
                 self.assertIn(word, script)
         self.assertFalse(self.state.exists())
 
@@ -98,7 +98,7 @@ class DriftCLI(unittest.TestCase):
             self.assertEqual(self.cli("--since", "1", "--json", verb), self.cli(verb, "--json", "--since", "1"))
 
     def test_first_scan_growth_and_no_change(self):
-        self.assertIn("No baseline", self.cli("worktrees", status=1))
+        self.assertIn("No baseline", self.cli("compare", status=1))
         self.cli("snapshot")
         self.assertIn("again", self.cli("diff", status=1))
         self.file("project-a/feature-auth/node_modules/pkg/index", 10 * MIB)
@@ -107,11 +107,11 @@ class DriftCLI(unittest.TestCase):
         result = self.diff()
         self.assertEqual(result["logical_delta_bytes"], 14 * MIB)
         first, second = result["changes"]
-        self.assertEqual(first["path"], "project-a/feature-auth")
-        self.assertEqual(first["delta"]["node_modules"], 10 * MIB)
-        self.assertEqual(second["delta"]["venv"], 4 * MIB)
-        self.assertEqual(self.cli("worktrees"), self.cli("diff"))
-        self.assertNotIn("\x1b", self.cli("worktrees"))
+        self.assertEqual(first["path"], "project-a/feature-auth/node_modules/pkg")
+        self.assertEqual(first["categories"], [dict(category="Files", before_bytes=0, after_bytes=10*MIB, delta_bytes=10*MIB)])
+        self.assertEqual(second["delta_bytes"], 4 * MIB)
+        self.assertEqual(self.cli("compare"), self.cli("diff"))
+        self.assertNotIn("\x1b", self.cli("compare"))
         self.cli("snapshot")
         self.assertEqual(self.diff()["changes"], [])
         self.assertEqual(self.diff()["logical_delta_bytes"], 0)
@@ -126,7 +126,7 @@ class DriftCLI(unittest.TestCase):
         (self.root / "outside").symlink_to(self.state)
         self.cli("snapshot")
         self.assertEqual(self.diff()["logical_delta_bytes"], 237)
-        self.assertEqual(self.diff()["changes"][0]["delta"]["node_modules"], 200)
+        self.assertEqual(self.diff()["changes"][0]["delta_bytes"], 200)
         self.cli("snapshot")
         self.assertEqual(self.diff()["changes"], [])
         self.assertEqual(source.stat().st_nlink, 2)
@@ -137,7 +137,7 @@ class DriftCLI(unittest.TestCase):
         subprocess.run(["cp", "-c", source, source.with_name("copy")], check=True)
         self.cli("snapshot")
         self.assertEqual(self.diff()["logical_delta_bytes"], 8192)
-        self.assertIn("Recoverable space unknown", self.cli("worktrees"))
+        self.assertIn("Recoverable space unknown", self.cli("compare"))
 
     @unittest.skipIf(os.getuid() == 0, "root can read mode 000")
     def test_partial_scan_preserves_last_pair(self):
@@ -169,17 +169,17 @@ class DriftCLI(unittest.TestCase):
         self.cli("snapshot", "--root", f"{alias}/", status=1)
 
     def test_interactive_navigation_and_terminal_restore(self):
-        self.cli("snapshot")
+        self.cli("snapshot", "--classify")
         self.file("one/auth/node_modules/index", 10 * MIB)
         self.file("two/api/.venv/bin", 4 * MIB)
-        self.cli("snapshot")
+        self.cli("snapshot", "--classify")
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 80, 0, 0))
         mode = termios.tcgetattr(slave)
         proc = subprocess.Popen(
-            [BINARY, "worktrees"], stdin=slave, stdout=slave, stderr=slave,
+            [BINARY, "compare"], stdin=slave, stdout=slave, stderr=slave,
             env={**os.environ, "HOME": str(self.base), "DRIFT_ROOT": str(self.root), "TERM": "xterm",
                  "NO_COLOR": "1", "DRIFT_STATE_DIR": str(self.state)},
         )
@@ -211,27 +211,27 @@ class DriftCLI(unittest.TestCase):
         self.assertEqual(os.read(slave, 64), b"restored\n")
         self.assertEqual(termios.tcgetattr(slave), mode)
 
-        env = dict(os.environ, DRIFT_ROOT=str(self.root), NO_COLOR="1", DRIFT_STATE_DIR=str(self.state))
-        view = Terminal(self, env, BINARY, "worktrees", cols=80, rows=16)
+        env = dict(os.environ, HOME=str(self.base), DRIFT_ROOT=str(self.root), NO_COLOR="1", DRIFT_STATE_DIR=str(self.state))
+        view = Terminal(self, env, BINARY, "compare", cols=80, rows=16)
         self.assertIn("+14 MiB", view())
         self.assertIn("› two/api", view(b"\x1b[B"))
         self.assertIn("0 B → 4 MiB", view(b"\r"))
-        self.assertIn("[Dependencies]", view(b"\t"))
+        self.assertIn("[Categories]", view(b"\t"))
         self.assertIn("› one/auth", view(b"\r"))
-        self.assertIn("[Dependencies]", view(b"\r"))
+        self.assertIn("[Categories]", view(b"\r"))
         self.assertIn("Enlarge terminal", view.resize(32, 10, "Enlarge terminal"))
-        self.assertIn("[Dependencies]", view.resize(80, 16, "[Dependencies]"))
+        self.assertIn("[Categories]", view.resize(80, 16, "[Categories]"))
         view(b"q")
 
     def test_names_and_corrupt_history(self):
         self.cli("snapshot")
         self.file("project/bad\n\x1b[2J/file", 4)
         self.cli("snapshot")
-        self.assertIn("project/bad??[2J", self.cli("worktrees"))
+        self.assertIn("project/bad??[2J", self.cli("compare"))
         self.assertEqual(self.diff()["changes"][0]["path"], "project/bad\n\x1b[2J")
         file, = self.state.glob("*.json")
         history = json.loads(file.read_text())
-        history["latest"]["trees"][0]["bytes"]["other"] = -1
+        history["latest"]["folders"][0]["parts"][0]["bytes"] = -1
         file.write_text(json.dumps(history))
         self.cli("diff", status=1)
         file.write_text("{")

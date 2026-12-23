@@ -17,7 +17,7 @@ def export(out):
     out.mkdir()
     with tempfile.TemporaryDirectory(dir="/private/tmp") as d:
         home = Path(d)
-        root = home / "worktrees"
+        root = home / "projects"
         state = home / "state"
         env = dict(os.environ, DRIFT_ROOT=str(root), DRIFT_STATE_DIR=str(state), HOME=d)
         (home / ".Trash").mkdir()
@@ -29,7 +29,7 @@ def export(out):
             result = json.loads(cli(*args, "--json"))
             if name == "status":
                 result["volume"] = "fixture"
-            data = json.dumps(result, indent=2).replace(str(root), "/demo/worktrees").replace(d, "/demo")
+            data = json.dumps(result, indent=2).replace(str(root), "/demo/projects").replace(d, "/demo")
             (out / (name + ".json")).write_text(data + "\n")
             return result
 
@@ -50,7 +50,7 @@ def export(out):
             if i == 0:
                 cli("mute", root / quiet)
             if i != 1:
-                cli("snapshot")
+                cli("snapshot", "--classify")
             cli("discover", "--json")
         for file in state.glob("*.json"):
             raw = json.loads(file.read_text())

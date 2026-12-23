@@ -59,13 +59,11 @@ priv fn assign_groups(mut rows: Vec<Artifact>, inv: Inventory) needs { std.sys.P
     for row in mut rows {
         let path = row.project.clone()
         let found = false
-        row.checkout = path.clone()
         loop {
             if markers.lookup(path) is .Some(i) {
                 let boundary = inv.boundaries[i]
                 if !found && (boundary.manifest || boundary.git) {
                     row.project = path.clone()
-                    row.checkout = path.clone()
                     found = true
                 }
                 if boundary.git {
@@ -83,8 +81,10 @@ priv fn assign_groups(mut rows: Vec<Artifact>, inv: Inventory) needs { std.sys.P
         }
         row.repository = repositories.lookup(row.checkout) ?? row.checkout.clone()
         add_group(mut projects, row.project, row)
-        add_group(mut checkouts, row.checkout, row)
-        add_group(mut repos, row.repository, row)
+        if !row.checkout.is_empty() {
+            add_group(mut checkouts, row.checkout, row)
+            add_group(mut repos, row.repository, row)
+        }
     }
     for row in mut rows {
         row.project_total = projects.lookup(row.project) ?? GroupSize {}
@@ -118,6 +118,7 @@ priv fn grouped_rows(rows: Vec<Artifact>, mode: u64, inside: str, only: bool, qu
         let row = rows[i]
         if only && !row.plan.eligible { continue }
         let key = group_name(row, mode)
+        if key.is_empty() { continue }
         if !inside.is_empty() && key != inside { continue }
         if !search_match(row.path, query) && !search_match(key, query) { continue }
         let name = if inside.is_empty() { key.clone() } else { row.path.clone() }

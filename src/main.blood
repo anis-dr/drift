@@ -9,7 +9,7 @@ priv fn run(options: Invocation) -> u8
         .Protect { rule } | .Mute { rule } => return change_rules(rule, command is .Mute)?,
         _ => (),
     }
-    let worktrees = command is .Worktrees | .Snapshot | .Diff
+    let comparison = command is .Compare | .Snapshot | .Diff
     let root_arg = options.root.clone() ?? ""
     if command is .Usage { path: .Some(dir), .. } { root_arg = dir.clone() }
     if root_arg.is_empty() { root_arg = std.sys.Env.var("DRIFT_ROOT") ?? "" }
@@ -113,17 +113,17 @@ priv fn run(options: Invocation) -> u8
         }
     }
     if command is .Watch { sampling, output } { return watch(root, state, sampling, output.json)? }
-    if !worktrees { return storage(command, root, state, default_root)? }
+    if !comparison { return storage(command, root, state, default_root)? }
     let file = std.path.join(state, "${std.hash.fnv1a(root)}.json")
-    if command is .Snapshot {
+    if command is .Snapshot { options: capture } {
         if contains_state(root, state)? {
             std.sys.Stdio.eprintln("Set DRIFT_STATE_DIR outside the scan root")
             return 1
         }
         std.sys.Fs.make_dir_all(state)?
-        return std.sys.Fs.with_lock("${file}.lock", .Exclusive) { save_scan(root, file)? }?
+        return std.sys.Fs.with_lock("${file}.lock", .Exclusive) { save_scan(root, file, capture)? }?
     }
-    let .Some(history) = load_history(file, root)? else {
+    let .Some(history) = load_history(file, root, false)? else {
         std.sys.Stdio.eprintln("No baseline for ${visible(root)}. Run drift snapshot first.")
         return 1
     }
@@ -131,10 +131,10 @@ priv fn run(options: Invocation) -> u8
         std.sys.Stdio.eprintln("Baseline saved. Run drift snapshot again to compare.")
         return 1
     }
-    let report = compare(root, previous, history.latest)
+    let report = compare(root, previous, history.latest, history.classified)
     if command is .Diff { output } && output.json {
         std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
-    } else if command is .Worktrees && interactive() {
+    } else if command is .Compare && interactive() {
         browse(report)?
     } else {
         std.sys.Stdio.write_out(plain(report))?

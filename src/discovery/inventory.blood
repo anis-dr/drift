@@ -37,6 +37,7 @@ priv struct Inventory {
     skipped: Vec<str> = []
     docker: Vec<str> = []
     boundaries: Vec<Boundary> = []
+    verified_checkouts: bool = false
 }
 
 
@@ -56,7 +57,7 @@ priv fn discover(root: str, directory: str, state: Option<std.sys.FileId>, detec
         else { std.text.cmp(a.path, b.path) }
     }
     let result = Inventory {
-        detectors: detectors.clone(), ruleset: std.hash.fnv1a("drift-2/${std.json.encode(detectors)}"), root: root.clone(), timestamp: std.time.format_rfc3339(at)
+        detectors: detectors.clone(), verified_checkouts: true, ruleset: std.hash.fnv1a("drift-2/${std.json.encode(detectors)}"), root: root.clone(), timestamp: std.time.format_rfc3339(at)
         logical_bytes: std.i64.MAX - walk.account.remaining, skipped: walk.skipped
         boundaries: walk.output.boundaries, findings: walk.output.findings
     }

@@ -1,0 +1,40 @@
+namespace drift
+
+// Metadata, linked flag, deceptive name, classification, custom file rule,
+// grouped ancestor and a second (already charged) hard link.
+priv fn expect_attribution(i: u64) -> i64 {
+    let git = if !bit(i, 1) { 0 } else if bit(i, 2) { 2 } else { 1 }
+    let custom = bit(i, 8) && bit(i, 16) && !bit(i, 32)
+    let bytes: i64 = if bit(i, 64) { 3 } else { 7 }
+    git + 4 * flag(custom) + bytes * 8
+}
+
+priv fn observe_attribution(i: u64) -> i64 {
+    let path = if bit(i, 4) { "shelf/worktrees/book/volume" } else { "volume" }
+    let here = Markers { git: true, checkout: bit(i, 1), linked: bit(i, 2) }
+    let git: i64 = 0
+    if directory_rule(path, "volume", here, Markers {}, Markers {}) is .Some(info) {
+        let item = Finding { path: path.clone(), rule: info.clone(), logical_bytes: 3, modified_ns: 1 }
+        if !(info.kind is .Worktree) || info.risk != PROTECT || supported(item) { return -1 }
+        git = if info.owner == "Linked Git worktree" { 2 } else if info.owner == "Git worktree" { 1 } else { 3 }
+    }
+    let output = Collector { mode: .Comparison, classify: bit(i, 8) }
+    if bit(i, 16) {
+        output.detectors.push(Detector { owner: "Art", suffix: ".paint", target: "file", kind: "data", impact: "Review" })
+    }
+    let folder = Folder { scope: Scope { grouped: bit(i, 32) } }
+    let sum = Aggregate {}
+    comparison_file(output, folder, mut sum, path, "a.paint", 3)
+    comparison_file(output, folder, mut sum, path, "b.paint", if bit(i, 64) { 0 } else { 4 })
+    let child = comparison_folder(mut output, folder, path, move sum)
+    let parent = Folder { scope: Scope {}, detected: .Some(keep("Store", "test")) }
+    let _ = comparison_folder(mut output, parent, "", child)
+    if output.folders_measured.len() != 1 { return -1 }
+    let row = output.folders_measured[0]
+    if row.parts.len() != 1 || (row.path == ".") != bit(i, 32) { return -1 }
+    git + 4 * flag(row.parts[0].category == "Art") + 8 * row.parts[0].bytes
+}
+
+test "exhaustive folder attribution requires metadata and conserves charged bytes" {
+    assert prove_cases(.Attribution, 128) == 129
+}

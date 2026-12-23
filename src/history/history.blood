@@ -89,5 +89,15 @@ priv fn inventory_read(file: str, root: str) -> Option<Journal>
             budget -= p.bytes
         }
     }
+    // Old inventories retain their measurements but have no validated Git evidence.
+    if !journal.latest.verified_checkouts {
+        for boundary in mut journal.latest.boundaries { boundary.git = false; boundary.linked = false }
+        for item in mut journal.latest.findings {
+            if item.rule.kind is .Worktree {
+                item.rule = rule("Unverified folder", .Collection, PROTECT,
+                    "Older detector evidence. Run drift scan to check Git metadata.", "Keep and inspect the folder.")
+            }
+        }
+    }
     .Some(journal)
 }

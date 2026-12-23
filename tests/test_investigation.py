@@ -12,15 +12,15 @@ class Investigation(unittest.TestCase):
     make = test_storage.Storage.make
     inventory = test_storage.Storage.inventory
 
-    def test_worktree_growth_without_volume_evidence(self):
+    def test_dependency_growth_without_volume_evidence(self):
         relative = "web/feature one/node_modules"
         payload = relative + "/pkg/data"
         growth = 40 * 1024**3
         self.make(payload, 1)
-        self.cli("snapshot")
+        self.cli("snapshot", "--classify")
         self.inventory()
         self.make(payload, 1 + 40 * 1024)
-        self.cli("snapshot")
+        self.cli("snapshot", "--classify")
         self.inventory()
 
         def snapshot():
@@ -48,7 +48,8 @@ class Investigation(unittest.TestCase):
         self.assertEqual(finding["rule"]["owner"], "Node.js dependencies")
         diff = report("diff")
         self.assertEqual(diff["logical_delta_bytes"], growth)
-        self.assertEqual(diff["changes"][0]["delta"]["node_modules"], growth)
+        self.assertEqual(diff["changes"][0]["categories"][0]["category"], "Node.js dependencies")
+        self.assertEqual(diff["changes"][0]["categories"][0]["delta_bytes"], growth)
         sizes = json.loads(self.cli("usage", self.root, "--json"))
         self.assertLess(sizes["allocated_bytes"], growth)
         self.assertIsNone(sizes["recoverable_bytes"])

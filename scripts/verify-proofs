@@ -10,6 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "drift.exhaustive folder attribution requires metadata and conserves charged bytes",
     "drift.exhaustive group consent isolates volumes operations and all keepers",
     "drift.exhaustive permanent scope partial outcomes and independent volume observations",
     "drift.exhaustive duplicate pair requires independent live copies and an unselected keeper",
