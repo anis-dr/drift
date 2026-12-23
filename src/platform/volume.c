@@ -45,7 +45,7 @@ int drift_volume(const unsigned char *path, size_t length, uint64_t *out, size_t
 #include <time.h>
 
 int drift_system_reading(uint64_t *out, size_t count) {
-    if (count != 6) return 0;
+    if (count != 7) return 0;
     long cores = sysconf(_SC_NPROCESSORS_ONLN);
     long page = sysconf(_SC_PAGESIZE);
     double load;
@@ -63,5 +63,8 @@ int drift_system_reading(uint64_t *out, size_t count) {
     out[3] = cores;
     out[4] = (uint64_t)(load * 100.0 + 0.5);
     out[5] = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1000000000;
+    // Memory that apps hold, without what macOS can drop at once.
+    uint64_t apps = vm.internal_page_count > vm.purgeable_count ? vm.internal_page_count - vm.purgeable_count : 0;
+    out[6] = apps * page;
     return 1;
 }

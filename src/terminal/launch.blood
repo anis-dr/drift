@@ -3,7 +3,7 @@ namespace drift
 priv fn launch_actions() -> Vec<Choice> {
     [option("Clean", "Free up disk space"),
      option("Uninstall", "Review apps for removal"),
-     option("Optimize", "Check caches and projects"),
+     option("Optimize", "Check and maintain your Mac"),
      option("Analyze", "Explore disk usage"),
      option("Status", "Check system health")]
 }

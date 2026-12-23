@@ -1,0 +1,100 @@
+namespace drift
+
+priv fn same_task(prior: TaskCheck, fresh: TaskCheck) -> bool {
+    prior.id == fresh.id && std.json.encode(prior.work) == std.json.encode(fresh.work) &&
+        std.json.encode(prior.evidence) == std.json.encode(fresh.evidence)
+}
+
+// Applied needs consent, every required step, and a second look that agrees.
+priv fn task_outcome(authorized: bool, done: u64, count: u64, settled: bool) -> TaskState
+    ensures { value => !(value is .Applied) || (authorized && done == count && count > 0 && settled) } {
+    if !authorized { return .Skipped }
+    if done == count && count > 0 && settled { .Applied } else { .Failed }
+}
+
+priv fn past_note(id: str, prior: TaskCheck) -> str {
+    match id {
+        "finder-cache" => "Quick Look thumbnails and previews refreshed",
+        "dns-cache" => "DNS cache refreshed",
+        "databases" => "Compacted ${plural(prior.evidence.len(), "database", "databases")}",
+        "ds-store" => "No more .DS_Store files on network and USB volumes",
+        "legacy-overrides" => "Restored ${plural(prior.work.len(), "macOS default", "macOS defaults")}",
+        "network-stack" => "Routes and ARP cache refreshed",
+        "permissions" => "Home folder permissions reset",
+        "spotlight" => "Index rebuild started, it continues in the background",
+        "periodic" => "macOS maintenance scripts finished",
+        "quarantine" => prior.note.replace("Delete", "Deleted"),
+        _ => prior.note.clone(),
+    }
+}
+
+priv fn result_of(prior: TaskCheck, state: TaskState, note: str) -> TaskCheck {
+    TaskCheck { id: prior.id.clone(), label: prior.label.clone(), state, note: note.clone() }
+}
+
+// Old window states use Clean's plan, locks, revalidation and receipts.
+priv fn apply_states(ctx: TaskContext, prior: TaskCheck, confirmed: bool, control: SweepControl, lock: str) -> TaskCheck
+    needs { ActivityInfo, CacheRemoval, CloneInfo, BundleInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs }
+    fails { std.sys.IoError } {
+    let plan = SweepPlan { state: ctx.cache.state.clone(), home: ctx.cache.home.clone(), root: ctx.cache.root.clone(), review: std.sys.Clock.wall().ns }
+    for text in prior.evidence {
+        plan.targets.push(std.json.decode<CacheTarget>(text) catch { _ => return result_of(prior, .Failed, "review could not be read") })
+    }
+    let feed = std.sync.Mutex.new(SweepFeed {})
+    defer { let _ = std.sync.Mutex.into_inner(move feed) }
+    let swept = commit_sweep(plan, confirmed, control, feed, lock)?
+    let done: u64 = 0
+    let bytes: i64 = 0
+    for job in swept.jobs { done += job.done; bytes += job.allocated_bytes }
+    if done == 0 && swept.accepted { return result_of(prior, .Skipped, "changed since the check") }
+    let state = task_outcome(swept.accepted, done, plan.targets.len(), true)
+    result_of(prior, state, "Removed ${plural(done, "window state", "window states")}, ${compact(bytes)}")
+}
+
+// Check again, record a durable intent, run the fixed steps, then look again.
+// A crash leaves the record unknown and nothing resumes it.
+priv fn apply_task(ctx: TaskContext, prior: TaskCheck, confirmed: bool, control: SweepControl, lock: str) -> TaskCheck
+    needs { ActivityInfo, CacheRemoval, CloneInfo, BundleInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError } {
+    let state = ctx.cache.state
+    if prior.id == "app-state" { return apply_states(ctx, prior, confirmed, control, lock)? }
+    std.sys.Fs.make_dir_all(state)?
+    std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
+        let _ = ActivityInfo.refresh()
+        let fresh = check_task(ctx, prior.id, control)
+        if control.cancelled.load(.Relaxed) { return result_of(prior, .Skipped, "stopped before it started") }
+        if !action_allowed(confirmed, fresh.state is .Ready, same_task(prior, fresh)) {
+            return result_of(prior, .Skipped, if fresh.state is .Ready { "changed since the check" } else { fresh.note })
+        }
+        let rows = activity_records(state)?
+        let batch = std.sys.Clock.wall().ns
+        if !reserve_batch(mut rows, batch, ACTIVITY_LIMIT) { fail std.sys.io(.Invalid, "Activity journal full") }
+        let row = ActivityRecord { batch, batch_id: "$batch", original: "Optimize · ${prior.label}", action: "maintenance", category: "maintenance",
+            device: 0, inode: 0, parent: 0, logical_bytes: 0, digest: std.hash.fnv1a(std.json.encode(fresh)), reviewed_entries: fresh.work.len(),
+            state: "unknown", reason: "Interrupted. The step may have finished. Never resumed." }
+        rows.push(row.clone())
+        persist_activity(state, rows)?
+        let done: u64 = 0
+        let refused = false
+        for step in fresh.work {
+            if control.cancelled.load(.Relaxed) { break }
+            let run = run_tool(ctx.place, step)
+            if !run.ok && !step.optional { break }
+            if !run.ok { refused = true }
+            done += 1
+        }
+        let settled = done == fresh.work.len() && (!fresh.settles || check_task(ctx, prior.id, control).state is .Unchanged)
+        let end = task_outcome(true, done, fresh.work.len(), settled)
+        let note = if end is .Applied { past_note(prior.id, prior) }
+                   else if control.cancelled.load(.Relaxed) { "stopped after $done of ${fresh.work.len()} steps" }
+                   else if done < fresh.work.len() { "macOS refused step ${done + 1} of ${fresh.work.len()}" }
+                   else { "macOS did not keep the change" }
+        if end is .Applied && refused { note.push(", the resolver kept its own copy") }
+        row.completed_entries = recorded_prefix(done, row.reviewed_entries)
+        row.state = if end is .Applied { "applied" } else if done > 0 { "partial" } else { "failed" }
+        row.reason = if end is .Applied { "" } else { note.clone() }
+        rows[rows.len() - 1] = row
+        persist_activity(state, rows)?
+        result_of(prior, end, note)
+    }?
+}

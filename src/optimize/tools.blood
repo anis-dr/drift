@@ -1,0 +1,70 @@
+namespace drift
+
+// Fixed Apple programs with fixed arguments. Nothing here goes through a
+// shell and no argument comes from a file Drift has not checked.
+@derive(std.Json)
+priv struct ToolCall {
+    program: str
+    args: Vec<str>
+    admin: bool = false
+    account: str = ""
+    expect: str = ""
+    optional: bool = false
+    seconds: u64 = 60
+}
+
+priv struct ToolRun {
+    ran: bool = false
+    ok: bool = false
+    late: bool = false
+    text: str = ""
+}
+
+priv fn has_tool(place: SystemScope, program: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.exists("${place.prefix}$program")) == Result.Ok(true)
+}
+
+priv fn run_tool(place: SystemScope, call: ToolCall) -> ToolRun needs { std.sys.Process } {
+    let program = "${place.prefix}${call.program}"
+    let cmd = std.sys.command(if call.admin { "${place.prefix}/usr/bin/sudo" } else { program })
+    if call.admin {
+        cmd.args = ["-n"]
+        if !call.account.is_empty() { cmd.args.push("-u"); cmd.args.push(call.account.clone()) }
+        cmd.args.push("--")
+        cmd.args.push(program)
+    }
+    for arg in call.args { cmd.args.push(arg.clone()) }
+    cmd.cwd = "/"
+    std.sys.timeout(mut cmd, call.seconds * 1000000000)
+    let done = std.sys.run_bytes(cmd, 1048576) catch { std.sys.IoError { .. } => return ToolRun {} }
+    if done.spawn.is_some() { return ToolRun {} }
+    let text = "${std.text.from_utf8_slice(done.stdout) ?? ""}${std.text.from_utf8_slice(done.stderr) ?? ""}"
+    let good = !done.timed_out && !done.truncated && done.status == .Code(0)
+    ToolRun { ran: true, late: done.timed_out, ok: good && (call.expect.is_empty() || text.trim() == call.expect), text }
+}
+
+priv fn ask_tool(place: SystemScope, program: str, args: Vec<str>) -> ToolRun needs { std.sys.Process } {
+    run_tool(place, ToolCall { program: program.clone(), args: args.clone(), seconds: 10 })
+}
+
+// The interface that carries the default route, or nothing when offline.
+priv fn default_interface(text: str) -> str {
+    for line in text.split("\n") {
+        let row = line.trim()
+        if row.starts_with("interface:") { return row[10..row.len()].trim().clone() }
+    }
+    ""
+}
+
+@derive(Copy)
+priv enum Tunnel { None, Active, Unknown }
+
+// macOS creates utun interfaces for its own features, so a bare interface
+// says nothing. A connected service or a default route through one does.
+priv fn tunnel_state(services: ToolRun, route: ToolRun) -> Tunnel {
+    if !services.ok { return .Unknown }
+    for line in services.text.split("\n") { if line.starts_with("* (Connected)") { return .Active } }
+    if !route.ok { return if route.ran && !route.late && route.text.contains("not in table") { .None } else { .Unknown } }
+    let link = default_interface(route.text)
+    if link.is_empty() { .Unknown } else if link.starts_with("utun") { .Active } else { .None }
+}

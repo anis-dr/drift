@@ -18,8 +18,12 @@ priv enum Action {
     Analyze { output: Output },
     @cli.Command(help: "Select apps for checked removal. Piped and JSON output only preview")
     Uninstall { output: Output },
-    @cli.Command(help: "Diagnose storage and review cache and project cleanup opportunities")
-    Optimize { output: Output },
+    @cli.Command(help: "Check this Mac and apply safe maintenance after one review. Piped and JSON output only preview")
+    Optimize {
+        @cli.Command(help: "Show what would change without asking to apply it")
+        dry_run: bool,
+        output: Output,
+    },
     @cli.Command(help: "Show locations and protections. Add or remove one location")
     Settings { change: LocationOptions, output: Output },
     @cli.Command(help: "Scan current storage by source and project")

@@ -239,7 +239,7 @@ priv fn apply_session(mut ui: Inline, ctx: CacheContext, scope_: SystemScope, gr
     let jobs: Vec<SweepJobResult> = []
     if !groups.is_empty() {
         let opened = false
-        let allowed = authorize_system(mut ui, scope_, mut opened)?
+        let allowed = authorize_system(mut ui, scope_, "System files", mut opened)?
         defer { if opened { let _ = sudo_status(scope_, ["-k"], false) } }
         if !allowed {
             begin_section(mut ui, "Cleaning")

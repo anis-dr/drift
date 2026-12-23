@@ -1,10 +1,10 @@
 namespace drift
 
 @derive(Copy)
-priv enum CleanMode { Clean, Projects, Optimize }
+priv enum CleanMode { Review, Projects }
 
 priv fn mode_title(mode: CleanMode) -> str {
-    match mode { .Optimize => "Optimize", .Projects => "Projects", .Clean => "Clean" }
+    match mode { .Projects => "Projects", .Review => "Review" }
 }
 
 @derive(std.Json)
@@ -42,63 +42,12 @@ priv fn summarize_group(rows: Vec<Candidate>, group: CleanSection) -> CleanupGro
     result
 }
 
-priv fn diagnosis_page(mut out: Page, report: CleanReport, groups: Vec<CleanupGroup>, tab: u64,
-                       basket: Vec<ReviewedItem>, multiple: bool, message: str, capacity: str, w: u64, h: u64)
-    needs { std.sys.Env } {
-    tint(mut out, .Mint, "Optimize   ")
-    tint(mut out, .Dim, fit(short_root(report.root), w - 11))
-    newline(mut out)
-    tint(mut out, .Bold, "Diagnosis complete · read only")
-    newline(mut out)
-    tint(mut out, .Blue, "Storage   $capacity")
-    newline(mut out)
-    if !report.complete { tint(mut out, .Warning, "Partial · ${report.skipped.len()} skipped · s details") }
-    else { tint(mut out, .Dim, "No system settings changed") }
-    divider(mut out, w)
-    if groups.is_empty() {
-        put(mut out, "No cache or project candidates found.")
-        newline(mut out)
-        tint(mut out, .Dim, "Use Analyze to inspect other storage.")
-    } else {
-        for i in 0..groups.len() {
-            let g = groups[i]
-            let size = measured_text(g.allocated_bytes)
-            tint(mut out, if i == tab { .Mint } else { .Plain }, if i == tab { "➤ " } else { "  " })
-            tint(mut out, .Bold, fit("${g.name} · ${g.count}", w - 13))
-            tint(mut out, .Blue, "${std.text.repeat(" ", 11 - size.len())}$size")
-            newline(mut out)
-        }
-        let g = groups[tab]
-        tint(mut out, .Dim, fit("${g.ready} ready · ${g.blocked} blocked · ${g.unchecked} unchecked", w))
-        newline(mut out)
-        let text = if g.name == "Projects" { "Check build outputs and dependencies. Keep anything you cannot rebuild." }
-                   else { "Review inactive app caches and old logs. Keep logs needed for troubleshooting." }
-        let lines: Vec<str> = []
-        wrapped(mut lines, text, w)
-        for i in 0..std.num.min(lines.len(), h - 13) { put(mut out, lines[i]); newline(mut out) }
-    }
-    out.y = h - 4
-    out.x = 0
-    tint(mut out, .Dim, "Allocated · recoverable space unknown")
-    newline(mut out)
-    if !message.is_empty() { tint(mut out, .Warning, fit(message, w)) }
-    else if !basket.is_empty() { tint(mut out, .Mint, fit("${basket.len()} selected · ${selection_label(selection_size(basket), basket.len())}", w)) }
-    if multiple { newline(mut out); tint(mut out, .Dim, "l Switch location") }
-    out.y = h - 1
-    out.x = 0
-    tint(mut out, .Bold, if groups.is_empty() { "q back" } else { "↑↓  Enter open Clean  v review  q back" })
-}
-
 priv fn clean_summary(mut out: Page, report: CleanReport, mode: CleanMode, groups: Vec<CleanupGroup>,
                       tab: u64, basket: Vec<ReviewedItem>, multiple: bool, message: str, capacity: str) needs { std.sys.Env } {
     begin_page(mut out)
     let w = std.num.min(out.screen.cols.to_u64(), 96u64)
     let h = out.screen.rows.to_u64()
     if w < 40 || h < 15 { put(mut out, "Enlarge terminal · q back"); return }
-    if mode is .Optimize {
-        diagnosis_page(mut out, report, groups, tab, basket, multiple, message, capacity, w, h)
-        return
-    }
     let title = mode_title(mode)
     tint(mut out, .Mint, "$title   ")
     tint(mut out, .Dim, fit(short_root(report.root), w - title.len() - 3))
@@ -156,36 +105,4 @@ priv fn clean_summary(mut out: Page, report: CleanReport, mode: CleanMode, group
     let drill = if groups.is_empty() { "" } else if w >= 58 { "↑↓  Enter open group  " } else { "Enter open  " }
     let more = if multiple && w < 49 { "  m" } else { "  m more" }
     tint(mut out, .Dim, "${drill}v review$more$location  q back")
-}
-
-@derive(std.Json)
-priv struct DiagnosisReport {
-    root: str
-    read_only: bool = true
-    complete: bool
-    skipped: Vec<str>
-    capacity: Capacity
-    groups: Vec<CleanupGroup> = []
-}
-
-priv fn optimize(root: str, state: str, locations: HomeLocations, json: bool) -> u8
-    needs { BulkInfo, AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
-    fails { std.sys.IoError } {
-    if !json && interactive() { return clean_browser(root, state, locations, .Optimize)? }
-    let (inv, files) = find_cleanup(root, excluded_state(root, state)?, configured_detectors(root)?, WalkProgress { cleaning: true }, usage_workers(), std.sys.Clock.wall())?
-    let list = mode_rows(move inv, move files, .Optimize)?
-    let _ = check_page(mut list, state) { _, _ => true }?
-    let report = DiagnosisReport { root: root.clone(), complete: list.report.complete, skipped: list.report.skipped.clone(), capacity: read_capacity(root)? }
-    for group in clean_sections(list.report.entries) { report.groups.push(summarize_group(list.report.entries, group)) }
-    if json { std.sys.Stdio.write_out("${std.json.encode(report)}\n")? }
-    else {
-        std.sys.Stdio.write_out("Optimize · read only · ${visible(root)}\n${std.text.join(capacity_lines(report.capacity), "\n")}\n")?
-        if report.groups.is_empty() { std.sys.Stdio.write_out("No cleanup candidates found here.\n")? }
-        for g in report.groups {
-            std.sys.Stdio.write_out("${g.name} · ${allocation_label(g.allocated_bytes)} · ${g.ready} ready · ${g.blocked} blocked · ${g.unchecked} unchecked\n${g.advice}\n")?
-        }
-        for path in report.skipped { std.sys.Stdio.write_out("Partial · skipped ${visible(path)}\n")? }
-        std.sys.Stdio.write_out("Review with drift clean. Groups can overlap. Recoverable space unknown.\n")?
-    }
-    if report.complete { 0 } else { 2 }
 }

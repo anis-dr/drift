@@ -24,6 +24,7 @@ priv struct SystemReading {
     memory_bytes: i64
     wired_bytes: i64
     compressor_bytes: i64
+    app_bytes: i64
     logical_cpus: u64
     load_1m_hundredths: u64
     uptime_seconds: u64

@@ -145,6 +145,9 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
             let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
             return clean_caches(std.sys.Fs.resolve(home)?, std.sys.Fs.resolve(fallback)?, state, defaults, false, false)?
         }
+        if section == "Optimize" {
+            return optimize(std.sys.Fs.resolve(fallback)?, state, defaults, false, false)?
+        }
         if roots.is_empty() { read_panel(section, ["No saved location is available. Review Settings."])?; continue }
         if section == "Duplicates" {
             if choose("Compare local file contents?", "${roots.len()} available locations · read only · cloud folders skipped",
@@ -171,8 +174,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
                 "Analyze" => { let _ = analyze(root, state, false)? },
                 "Uninstall" => { let _ = uninstall(root, state, false, defaults && preferences()?.locations.is_empty())? },
                 "Status" => { let _ = capacity_status(root, false)? },
-                "Optimize" => { let _ = optimize(root, state, locations, false)? },
-                "Review" | "Projects" => { let _ = clean_browser(root, state, locations, if section == "Projects" { .Projects } else { .Clean })? },
+                "Review" | "Projects" => { let _ = clean_browser(root, state, locations, if section == "Projects" { .Projects } else { .Review })? },
                 "Downloads" => {
                     let dir = if defaults && preferences()?.locations.is_empty() { std.path.join(root, "Downloads") } else { root.clone() }
                     let _ = review_files([dir], state, "downloads", all_files(), false)?

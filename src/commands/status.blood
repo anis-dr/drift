@@ -22,10 +22,10 @@ priv fn capacity_lines(result: Capacity) -> Vec<str> {
 
 priv fn status_reading(root: str) -> Capacity needs { VolumeInfo, std.sys.Clock } fails { std.sys.IoError } {
     let result = read_capacity(root)?
-    let v: [u64; 6] = [0; 6]
+    let v: [u64; 7] = [0; 7]
     if VolumeInfo.system(mut v) == 1 {
         result.system = .Some(SystemReading { memory_bytes: v[0].to_i64(), wired_bytes: v[1].to_i64(),
-            compressor_bytes: v[2].to_i64(), logical_cpus: v[3], load_1m_hundredths: v[4], uptime_seconds: v[5] })
+            compressor_bytes: v[2].to_i64(), app_bytes: v[6].to_i64(), logical_cpus: v[3], load_1m_hundredths: v[4], uptime_seconds: v[5] })
     }
     result
 }

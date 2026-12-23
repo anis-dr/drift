@@ -1,0 +1,254 @@
+namespace drift
+
+@derive(std.Json)
+priv struct OptimizeReport {
+    read_only: bool = true
+    complete: bool
+    capacity: Capacity
+    tasks: Vec<TaskCheck>
+}
+
+priv struct TaskFeed {
+    label: str = ""
+    finished: Vec<TaskCheck> = []
+}
+
+priv fn state_mark(state: TaskState) -> (Hue, str) {
+    match state {
+        .Applied | .Unchanged => (.Green, "✓"),
+        .Ready => (.Blue, "→"),
+        .Skipped | .Unavailable => (.Gray, "◎"),
+        .Attention | .Failed => (.Yellow, "◎"),
+    }
+}
+
+priv fn print_task(mut ui: Inline, task: TaskCheck) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let (ink, icon) = state_mark(task.state)
+    say(mut ui, "")?
+    say(mut ui, hue(ui, .Blue, "➤ ${task.label}"))?
+    let note = match task.state {
+        .Skipped => "Skipped, ${task.note}", .Unavailable => "Unavailable, ${task.note}", .Failed => "Failed, ${task.note}",
+        _ => task.note.clone(),
+    }
+    let admin = if task.admin && task.state is .Ready { hue(ui, .Gray, " · needs administrator access") } else { "" }
+    say(mut ui, "  ${hue(ui, ink, icon)} ${if task.state is .Skipped | .Unavailable { hue(ui, .Gray, note) } else { note }}$admin")?
+    for line in task.detail { say(mut ui, "    ${hue(ui, .Gray, line)}")? }
+}
+
+priv fn check_all(ctx: TaskContext, control: SweepControl, feed: std.sync.Mutex<TaskFeed>)
+    needs { ActivityInfo, CloneInfo, BundleInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    defer { control.done.store(true, .Release) }
+    let _ = ActivityInfo.refresh()
+    for (id, label) in task_names() {
+        if control.cancelled.load(.Relaxed) { return }
+        feed.with { mut f => f.label = "Checking $label" }
+        let task = check_task(ctx, id, control)
+        if control.cancelled.load(.Relaxed) { return }
+        feed.with { mut f => f.finished.push(task.clone()) }
+    }
+}
+
+priv fn apply_all(ctx: TaskContext, tasks: Vec<TaskCheck>, granted: bool, control: SweepControl, feed: std.sync.Mutex<TaskFeed>, lock: str)
+    needs { ActivityInfo, CacheRemoval, CloneInfo, BundleInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError } {
+    defer { control.done.store(true, .Release) }
+    for task in tasks {
+        if control.cancelled.load(.Relaxed) { return }
+        feed.with { mut f => f.label = task.label.clone() }
+        let done = if task.admin && !granted { result_of(task, .Skipped, "no administrator access") }
+                   else { apply_task(ctx, task, true, control, lock)? }
+        feed.with { mut f => f.finished.push(done.clone()) }
+    }
+}
+
+priv fn watch_tasks(mut ui: Inline, control: SweepControl, feed: std.sync.Mutex<TaskFeed>, mut tasks: Vec<TaskCheck>)
+    needs { TtySession, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        let last = control.done.load(.Acquire)
+        let (finished, label) = feed.with { mut f => (std.mem.take(mut f.finished), f.label.clone()) }
+        for task in move finished { print_task(mut ui, task)?; tasks.push(task) }
+        if last { return }
+        spinner_line(mut ui, if control.cancelled.load(.Relaxed) { "Stopping after this step..." } else if label.is_empty() { "Checking running apps..." } else { "$label..." })?
+        if ui.tty {
+            let key = TtySession.key(80)
+            if key == 27 || key == 'q' || key == 3 || key == -2 || TtySession.stopped() != 0 { control.cancelled.store(true, .Relaxed) }
+        } else { std.sys.Clock.sleep(std.time.millis(10)) }
+    }
+}
+
+// The busiest process in two samples half a second apart. One reading alone
+// would report every short burst.
+priv fn processor_use(place: SystemScope) -> Map<str, u64> needs { std.sys.Process } {
+    let rows: Map<str, u64> = Map.new()
+    let run = ask_tool(place, "/bin/ps", ["-Aceo", "pcpu=,comm="])
+    for line in run.text.split("\n") {
+        let row = line.trim().clone()
+        let at = row.find(" ") ?? continue
+        let part = row[0..at].clone()
+        let whole = std.text.parse_u64(part[0..part.find(".") ?? part.len()]) ?? continue
+        let name = row[at..row.len()].trim().clone()
+        rows.insert(name.clone(), (rows.lookup(name) ?? 0u64) + whole)
+    }
+    rows
+}
+
+priv fn busiest(first: Map<str, u64>, second: Map<str, u64>) -> Option<(str, u64)> {
+    let best: Option<(str, u64)> = .None
+    first.for_each { name, a =>
+        let use_ = (a + (second.lookup(name) ?? 0u64)) / 2
+        if use_ >= 80 && name != "ps" {
+            if best is .Some((_, top)) { if use_ > top { best = .Some((name.clone(), use_)) } } else { best = .Some((name.clone(), use_)) }
+        }
+    }
+    best
+}
+
+priv fn whole_gb(bytes: i64) -> i64 { (bytes + 500000000) / 1000000000 }
+
+priv fn optimize_header(mut ui: Inline, reading: Capacity, dry_run: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    say(mut ui, "")?
+    say(mut ui, hue(ui, .Purple, "Optimize"))?
+    if dry_run { say(mut ui, "${hue(ui, .Yellow, "◎")} Dry run, nothing will be changed")? }
+    let disk = "${whole_gb(reading.current.used_bytes)}/${whole_gb(reading.current.capacity_bytes)} GB Disk"
+    if reading.system is .Some(v) {
+        let used = v.app_bytes + v.wired_bytes + v.compressor_bytes
+        let gib: i64 = 1073741824
+        say(mut ui, "${hue(ui, .Blue, "⚙")} System  ${(used + gib / 2) / gib}/${v.memory_bytes / gib} GB RAM | $disk | Uptime ${v.uptime_seconds / 86400}d")?
+    } else { say(mut ui, "${hue(ui, .Blue, "⚙")} System  $disk")? }
+}
+
+priv fn count_state(tasks: Vec<TaskCheck>, wanted: fn(TaskState) -> bool) -> u64 {
+    let n: u64 = 0
+    for task in tasks { if wanted(task.state) { n += 1 } }
+    n
+}
+
+priv fn outcome_line(tasks: Vec<TaskCheck>) -> str {
+    let parts: Vec<str> = []
+    let same = count_state(tasks) { s => s is .Unchanged }
+    let skipped = count_state(tasks) { s => s is .Skipped }
+    let missing = count_state(tasks) { s => s is .Unavailable }
+    let attention = count_state(tasks) { s => s is .Attention }
+    let failed = count_state(tasks) { s => s is .Failed }
+    if same > 0 { parts.push("$same unchanged") }
+    if skipped > 0 { parts.push("$skipped skipped") }
+    if missing > 0 { parts.push("$missing unavailable") }
+    if attention > 0 { parts.push("$attention need attention") }
+    if failed > 0 { parts.push("$failed failed") }
+    std.text.join(parts, " | ")
+}
+
+priv fn optimize(home: str, state: str, whole: bool, dry_run: bool, json: bool) -> u8
+    needs { ActivityInfo, CacheRemoval, CloneInfo, BundleInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
+        terminal.HostSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let place = system_scope(home, whole)
+    if !place.available { fail std.sys.io(.Invalid, "Optimize works on your own account, without --root") }
+    let ctx = TaskContext { cache: cache_context(home, home, state)?, place, uid: std.os.current_euid() ?? 0 }
+    if ctx.uid == 0 { fail std.sys.io(.Invalid, "Run Drift without sudo. It asks when a step needs it") }
+    let reading = status_reading(home)?
+    if json {
+        let control = SweepControl {}
+        let feed = std.sync.Mutex.new(TaskFeed {})
+        check_all(ctx, control, feed)
+        let tasks = std.sync.Mutex.into_inner(move feed).finished
+        let complete = count_state(tasks) { s => s is .Failed } == 0
+        std.sys.Stdio.write_out("${std.json.encode(OptimizeReport { complete, capacity: reading, tasks })}\n")?
+        return if complete { 0 } else { 2 }
+    }
+    let ui = open_inline()
+    let outcome = try optimize_session(mut ui, ctx, reading, dry_run || !ui.tty)
+    match move outcome {
+        .Ok(end) => { let caught = close_inline(mut ui, end.state); if caught != 0 { (128 + caught).to_u8() } else { end.code } },
+        .Err(e) => { let _ = close_inline(mut ui, .Failed); fail e },
+    }
+}
+
+priv fn optimize_session(mut ui: Inline, ctx: TaskContext, reading: Capacity, dry_run: bool) -> SessionEnd
+    needs { ActivityInfo, CacheRemoval, CloneInfo, BundleInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
+        std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    optimize_header(mut ui, reading, dry_run)?
+    say(mut ui, "")?
+    say(mut ui, hue(ui, .Blue, "Performance diagnosis"))?
+    spinner_line(mut ui, "Sampling processor use...")?
+    let first = processor_use(ctx.place)
+    std.sys.Clock.sleep(std.time.millis(500))
+    match busiest(first, processor_use(ctx.place)) {
+        .Some((name, use_)) => say(mut ui, "  ${hue(ui, .Yellow, "◎")} ${visible(name)} is using $use_% of one core")?,
+        .None => say(mut ui, "  ${hue(ui, .Green, "✓")} No sustained high-CPU bottleneck detected")?,
+    }
+    let tasks: Vec<TaskCheck> = []
+    let control = SweepControl {}
+    let feed = std.sync.Mutex.new(TaskFeed {})
+    defer { let _ = std.sync.Mutex.into_inner(move feed) }
+    scope {
+        let worker = fork { check_all(ctx, control, feed) }
+        defer {
+            if !control.done.load(.Acquire) { control.cancelled.store(true, .Relaxed) }
+            std.tasks.Task.join_ok(move worker)
+        }
+        watch_tasks(mut ui, control, feed, mut tasks)?
+    }
+    if control.cancelled.load(.Relaxed) || TtySession.stopped() != 0 {
+        summary_block(mut ui, "Optimization cancelled", .Yellow, ["Nothing was changed."])?
+        return SessionEnd { state: .Idle, code: 130 }
+    }
+    let ready = tasks.filter { task => task.state is .Ready }
+    let rest = tasks.filter { task => !(task.state is .Ready) }
+    let code: u8 = if (count_state(rest) { s => s is .Failed }) > 0 { 2 } else { 0 }
+    if dry_run {
+        summary_block(mut ui, "Dry run complete, no changes made", .Blue,
+            ["Would apply ${hue(ui, .Yellow, "${ready.len()}")} ${if ready.len() == 1 { "optimization" } else { "optimizations" }}", outcome_line(rest), "Apply with: drift optimize"])?
+        return SessionEnd { state: .Done, code }
+    }
+    if ready.is_empty() {
+        summary_block(mut ui, "Already optimized", .Blue, [outcome_line(rest)])?
+        return SessionEnd { state: .Done, code }
+    }
+    let stamp = std.hash.fnv1a(std.json.encode(ready))
+    report_state(ui, .Permission)
+    say(mut ui, "")?
+    let reply = ask_line(mut ui, "${hue(ui, .Purple, "➤")} Apply ${plural(ready.len(), "optimization", "optimizations")} marked ${hue(ui, .Blue, "→")}? Type ${hue(ui, .Green, "yes")} to apply, Enter to cancel: ")?
+    report_state(ui, .Working)
+    if !consent(ui.tty, stamp, std.hash.fnv1a(std.json.encode(ready)), "yes", "${reply ?? ""}\n") || TtySession.stopped() != 0 {
+        summary_block(mut ui, "Optimization cancelled", .Yellow, ["Nothing was changed."])?
+        return SessionEnd { state: .Idle, code: if TtySession.stopped() != 0 { 130 } else { 0 } }
+    }
+    apply_tasks(mut ui, ctx, ready, rest)?
+}
+
+priv fn apply_tasks(mut ui: Inline, ctx: TaskContext, ready: Vec<TaskCheck>, rest: Vec<TaskCheck>) -> SessionEnd
+    needs { ActivityInfo, CacheRemoval, CloneInfo, BundleInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
+        std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let opened = false
+    let admin = false
+    for task in ready { if task.admin { admin = true } }
+    let granted = admin && authorize_system(mut ui, ctx.place, "Some steps", mut opened)?
+    defer { if opened { let _ = sudo_status(ctx.place, ["-k"], false) } }
+    let control = SweepControl {}
+    let feed = std.sync.Mutex.new(TaskFeed {})
+    defer { let _ = std.sync.Mutex.into_inner(move feed) }
+    let lock = guard_lock()?
+    let done: Vec<TaskCheck> = []
+    if TtySession.stopped() == 0 {
+        let result = scope {
+            let worker = fork { apply_all(ctx, ready, granted, control, feed, lock)? }
+            let drawn = try watch_tasks(mut ui, control, feed, mut done)
+            if drawn is .Err(_) { control.cancelled.store(true, .Relaxed) }
+            std.tasks.Task.join(move worker)
+        }
+        if result is .Err(e) { fail e.clone() }
+    }
+    let applied = count_state(done) { s => s is .Applied }
+    let failed = count_state(done) { s => s is .Failed }
+    let stopped = control.cancelled.load(.Relaxed) || TtySession.stopped() != 0
+    let all = rest.clone()
+    for task in done { if !(task.state is .Applied) { all.push(task.clone()) } }
+    let lines: Vec<str> = ["Applied ${hue(ui, .Green, "$applied")} ${if applied == 1 { "optimization" } else { "optimizations" }}"]
+    if done.len() < ready.len() { lines.push("${ready.len() - done.len()} not started") }
+    let tail = outcome_line(all)
+    if !tail.is_empty() { lines.push(tail) }
+    summary_block(mut ui, if stopped { "Optimization interrupted" } else { "Optimization complete" }, if stopped || failed > 0 { .Yellow } else { .Blue }, lines)?
+    if stopped { return SessionEnd { state: .Idle, code: 130 } }
+    if failed > 0 { return SessionEnd { state: .Failed, code: 1 } }
+    SessionEnd { state: .Done, code: 0 }
+}

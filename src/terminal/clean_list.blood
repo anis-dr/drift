@@ -38,7 +38,6 @@ priv fn check_visible(mut list: CleanList, state: str, title: str, mut host: ter
 priv fn mode_rows(move inv: Inventory, move files: Vec<Candidate>, mode: CleanMode) -> CleanList
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     if mode is .Projects { files = [] }
-    if mode is .Optimize { files.retain { row => row.kind == "junk" } }
     cleanup_rows(move inv, move files)?
 }
 
@@ -96,7 +95,7 @@ priv fn clean_page(mut out: Page, report: CleanReport, groups: Vec<CleanSection>
     let h = out.screen.rows.to_u64()
     if w < 40 || h < 15 { put(mut out, "Enlarge terminal · q back"); return }
     tint(mut out, .Mint, "≋ drift   ")
-    tint(mut out, .Bold, "Clean   ")
+    tint(mut out, .Bold, "Review   ")
     tint(mut out, .Dim, fit(short_root(report.root), w - 19))
     newline(mut out)
     if groups.is_empty() {
@@ -165,7 +164,7 @@ priv fn clean_page(mut out: Page, report: CleanReport, groups: Vec<CleanSection>
     newline(mut out)
     tint(mut out, .Bold, "v review")
     if w >= 65 { tint(mut out, .Dim, "   ${measured_text(size.logical)} logical") }
-    let tools = if extra { "" } else if mode is .Optimize { if multiple { "   l root" } else { "" } } else if multiple && w >= 65 { "   m more   l Switch location" }
+    let tools = if extra { "" } else if multiple && w >= 65 { "   m more   l Switch location" }
                 else if multiple { "   m more   l root" } else { "   m more" }
     tint(mut out, .Dim, "$tools   q back")
     newline(mut out)
@@ -224,7 +223,7 @@ priv fn clean_keys(mut pos: CleanPosition, mut list: CleanList, state: str, mut 
             }
             if out.screen.cols < 40 || out.screen.rows < 15 { continue }
             if key == 'v' && basket.is_empty() { message = "Space marks an eligible row for review"; continue }
-            if key == 'v' || (key == 's' && !list.report.complete) || (!extra && ((key == 'm' && !(mode is .Optimize)) || (multiple && key == 'l'))) {
+            if key == 'v' || (key == 's' && !list.report.complete) || (!extra && (key == 'm' || (multiple && key == 'l'))) {
                 action = key
                 break
             }
@@ -337,7 +336,7 @@ priv fn clean_browser(root: str, state: str, locations: HomeLocations, mode: Cle
             let lines: Vec<str> = [row.path.clone(), allocation_label(row.allocated_bytes), "${readable(row.logical_bytes, false)} logical", row.reason.clone(), row.consequence.clone()]
             if !row.keeper.is_empty() { lines.push("Keep ${row.keeper}") }
             lines.push(if row.eligible { "Space marks this item from the list." } else { "Blocked · no action" })
-            read_panel("Clean · ${row.group}", lines)?
+            read_panel("Review · ${row.group}", lines)?
         } else if saved.is_some() {
             list = match move saved { .Some(parent) => parent, .None => return 0 }
             saved = .None

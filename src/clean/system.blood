@@ -115,13 +115,13 @@ priv fn sudo_status(scope: SystemScope, args: Vec<str>, shown: bool) -> bool nee
 
 // Ask only when something needs it. True means sudo can run without another
 // prompt. opened tells the caller to withdraw a permission it caused.
-priv fn authorize_system(mut ui: Inline, scope: SystemScope, mut opened: bool) -> bool
+priv fn authorize_system(mut ui: Inline, scope: SystemScope, what: str, mut opened: bool) -> bool
     needs { TtySession, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if !ui.tty { return false }
     if sudo_status(scope, ["-n", "-v"], false) { return true }
     report_state(ui, .Permission)
     say(mut ui, "")?
-    std.sys.Stdio.write_out("${hue(ui, .Purple, "➤")} System files need administrator access. ${hue(ui, .Green, "Enter")} continue, ${hue(ui, .Gray, "Space")} skip: ")?
+    std.sys.Stdio.write_out("${hue(ui, .Purple, "➤")} $what need administrator access. ${hue(ui, .Green, "Enter")} continue, ${hue(ui, .Gray, "Space")} skip: ")?
     let _ = TtySession.flush()
     let agreed = false
     loop {

@@ -37,12 +37,11 @@ priv fn run(options: Invocation) -> u8
     if command is .Browse { output } {
         return overview(root_arg, state, output.json, default_root)?
     }
-    if command is .Analyze | .Uninstall | .Optimize {
+    if command is .Analyze | .Uninstall {
         let locations = home_locations(root_arg, default_root)?
         let json = match command {
             .Analyze { output } => output.json,
             .Uninstall { output } => output.json,
-            .Optimize { output } => output.json,
             _ => false,
         }
         let roots = locations.available
@@ -52,8 +51,7 @@ priv fn run(options: Invocation) -> u8
         }
         let .Some(root) = choose_root(roots)? else { return 0 }
         if command is .Analyze { return analyze(root, state, json)? }
-        if command is .Uninstall { return uninstall(root, state, json, default_root && preferences()?.locations.is_empty())? }
-        return optimize(root, state, locations, json)?
+        return uninstall(root, state, json, default_root && preferences()?.locations.is_empty())?
     }
     if command is .Usage { logical, output, .. } { return usage(root_arg, logical, output.json, false)? }
     if command is .Duplicates { output } {
@@ -80,6 +78,9 @@ priv fn run(options: Invocation) -> u8
         if all { return review_files([root_arg.clone()], state, "downloads", all_files(), output.json)? }
         return usage(root_arg, false, output.json, true)?
     }
+    if command is .Optimize { dry_run, output } {
+        return optimize(std.sys.Fs.resolve(root_arg)?, state, default_root, dry_run, output.json)?
+    }
     if command is .Status { output } { return capacity_status(root_arg, output.json)? }
     if command is .Receipts { output } { return activity(state, output.json)? }
     if command is .Clean { request } && (request.target.is_none() || request.kind == .Some("cache")) {
@@ -101,7 +102,7 @@ priv fn run(options: Invocation) -> u8
         let locations = home_locations(root_arg, default_root)?
         if locations.available.is_empty() { fail std.sys.io(.Invalid, "No available locations · review Settings") }
         let .Some(selected) = choose_root(locations.available)? else { return 0 }
-        return clean_browser(selected, state, locations, .Clean)?
+        return clean_browser(selected, state, locations, .Review)?
     }
     if command is .Discover { discovery, output } {
         let roots = active_roots(root_arg, default_root)?
