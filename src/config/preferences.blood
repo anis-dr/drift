@@ -39,3 +39,8 @@ priv fn preferences() -> Preferences needs { std.sys.Fs, std.sys.Env } fails { s
     }
     prefs
 }
+
+priv fn removal_path(input: str, saved: Vec<Guard>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    for rule in saved { if input == rule.path { return input.clone() } }
+    std.sys.pal_watch_darwin_canonical(input) ?? std.sys.Fs.resolve(input)?
+}

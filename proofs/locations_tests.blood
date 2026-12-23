@@ -2,7 +2,7 @@ namespace drift
 
 priv fn expect_locations(i: u64) -> i64 {
     // independent roots survive if devices differ or neither overlap nor alias
-    if bit(i, 4) || (i % 4 >= 2 && !bit(i, 8)) { 2 } else { 1 }
+    if i % 4 != 0 && (bit(i, 4) || (i % 4 >= 2 && !bit(i, 8))) { 2 } else { 1 }
 }
 
 priv fn observe_locations(i: u64) -> i64 {
@@ -14,6 +14,10 @@ priv fn observe_locations(i: u64) -> i64 {
     if bit(i, 16) { include_location(mut roots, next); include_location(mut roots, first) }
     else { include_location(mut roots, first); include_location(mut roots, next) }
     if i % 4 == 1 && !bit(i, 4) && !bit(i, 8) && roots[0].path != "/a" { return -1 }
+    if i % 4 == 0 {
+        let wanted = if bit(i, 16) { first.clone() } else { next.clone() }
+        if !guarded_identity(roots[0], wanted.device, wanted.inode) { return -1 }
+    }
     roots.len().to_i64()
 }
 

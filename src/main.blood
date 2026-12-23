@@ -50,6 +50,9 @@ priv fn run(options: Invocation) -> u8
     if command is .Installers { output } {
         return review_files(active_roots(root_arg, default_root)?, state, "installers", all_files(), output.json)?
     }
+    if command is .Media { output } {
+        return review_files(active_roots(root_arg, default_root)?, state, "media", all_files(), output.json)?
+    }
     if command is .Junk { output } {
         return review_files(active_roots(root_arg, default_root)?, state, "junk", all_files(), output.json)?
     }

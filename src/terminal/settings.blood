@@ -5,11 +5,6 @@ priv struct HomeLocations {
     unavailable: Vec<str> = []
 }
 
-priv fn location_available(entry: Guard) -> bool needs { std.sys.Fs } {
-    let .Ok(now) = try location(entry.path) else { return false }
-    now.path == entry.path && guarded_identity(entry, now.device, now.inode)
-}
-
 priv fn home_locations(fallback: str, defaults: bool) -> HomeLocations
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let result = HomeLocations {}
@@ -40,6 +35,7 @@ priv fn path_input(title: str) -> Option<str>
             newline(mut out)
             tint(mut out, .Dim, "Enter save   Esc cancel")
             present(mut host, mut out)?
+            out.accept_path = true
             let .Some(key) = next_key(mut host, mut out, true) else { continue }
             if key == 27 || key == CANCEL_KEY { break }
             if key == '\r' {
@@ -48,7 +44,7 @@ priv fn path_input(title: str) -> Option<str>
             }
             if key == terminal.KEY_BACKSPACE && !path.is_empty() {
                 path = path[0..std.text.prev_grapheme(path, path.len())].clone()
-            } else if key >= 32 && key < 57344 && key != 127 && path.len() < 4096 {
+            } else if key >= 32 && !(key >= 57344 && key <= 63743) && key != 127 && key <= 1114111 {
                 std.text.push_char(mut path, std.text.Char(key))
             }
         }

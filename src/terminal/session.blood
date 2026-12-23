@@ -52,6 +52,22 @@ priv fn input_codes(mut host: terminal.Host, mut page: Page, deadline: u64) -> V
     loop {
         let event = page.screen.read_event_at(buf[0..n.to_u64()], host.now())
         if event is .None { break }
+        if page.accept_path && event is .Paste { span } {
+            let off = span.off.to_u64()
+            let end = off + span.len.to_u64()
+            if end > page.screen.rx.len() { return [CANCEL_KEY] }
+            let text = std.text.from_utf8_slice(page.screen.rx.view_of()[off..end]) ?? ""
+            if visible(text) != text || text.is_empty() { return [CANCEL_KEY] }
+            let at = off
+            while at < end {
+                let d = std.bytes.decode_utf8_at(page.screen.rx.view_of(), at) catch { _ => return [CANCEL_KEY] }
+                let code: u32 = d.c
+                if code >= 57344 && code <= 63743 { return [CANCEL_KEY] }
+                result.push(code)
+                at += d.len
+            }
+            continue
+        }
         let .Key { code, mods, kind, .. } = event else { continue }
         if kind == terminal.KEY_RELEASE { continue }
         if mods == terminal.MOD_CTRL && (code == 'c' || code == 'd') { return [CANCEL_KEY] }

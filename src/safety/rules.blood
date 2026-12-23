@@ -45,10 +45,10 @@ priv fn guarded(target: str, rules: Vec<Guard>) -> bool needs { std.sys.Fs } fai
 
 priv fn edit_guard(path: str, mute: bool, remove: bool)
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let canonical = std.sys.pal_watch_darwin_canonical(path) ?? std.sys.Fs.resolve(path)?
     let _ = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
         let prefs = preferences()?
         let group = if mute { prefs.muted.clone() } else { prefs.protected.clone() }
+        let canonical = if remove { removal_path(path, group)? } else { location(path)?.path.clone() }
         let filtered = group.filter { item => item.path != canonical }
         if remove && group.len() == filtered.len() { fail std.sys.io(.Invalid, "No exact rule found") }
         if !remove {
@@ -59,7 +59,7 @@ priv fn edit_guard(path: str, mute: bool, remove: bool)
         if mute { prefs.muted = filtered } else { prefs.protected = filtered }
         let body = std.json.encode(prefs)
         if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
-        std.sys.write_text("${settings_dir()?}/rules.json", body)?
+        std.sys.Fs.write_durable("${settings_dir()?}/rules.json", body, .Stable)?
         true
     }?
 }

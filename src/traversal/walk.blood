@@ -49,6 +49,7 @@ priv fn charge(mut account: Accounting, raw: std.sys.CStat, st: std.sys.Stat, pa
 }
 
 priv struct Walk {
+    visited: Set<FileKey> = Set.new()
     account: Accounting = Accounting { links: Set.new() }
     strict: bool
     one_volume: bool = false
@@ -105,6 +106,7 @@ priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
             if walk.exclude.is_some() && st.file_id() == walk.exclude { continue }
             if excluded(walk.output, entry.name) { continue }
             let next = std.path.join(path, entry.name)
+            if !walk.visited.insert(observed_key(st)) { continue }
             let child = dir.open_dir_at_nofollow(entry.name) catch { e => {
                 gap(mut walk, next, e)?
                 unavailable(walk.output, mut result, path, entry.name)
@@ -129,5 +131,6 @@ priv fn measured_walk(root: str, mut walk: Walk, progress: WalkProgress) needs {
     let dir = std.os.DirFd.open_dir_nofollow(root) catch { e => fail std.sys.io_of(e.code, root) }
     defer std.os.DirFd.close_quiet(move dir)
     let meta = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }
+    let _ = walk.visited.insert(observed_key(std.sys.stat_meta(meta)))
     let _ = walk_dir(dir, "", "", std.sys.stat_meta(meta), Scope {}, mut walk, progress)?
 }

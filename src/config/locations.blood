@@ -3,6 +3,7 @@ namespace drift
 // Only canonical, identity-checked directories enter a scan. Selecting
 // a parent replaces its children, independent of the order of selection.
 priv fn include_location(mut locations: Vec<Guard>, candidate: Guard) {
+    locations = locations.filter { entry => entry.path != candidate.path }
     for existing in locations {
         if guarded_identity(existing, candidate.device, candidate.inode) ||
            (existing.device == candidate.device && within(candidate.path, existing.path)) { return }
@@ -24,7 +25,7 @@ priv fn active_roots(fallback: str, use_settings: bool) -> Vec<str>
     if !use_settings { return [fallback.clone()] }
     let roots: Vec<Guard> = []
     for entry in preferences()?.locations {
-        let now = location(entry.path)?
+        let now = location(entry.path) catch { _ => fail std.sys.io(.Invalid, "Location unavailable · review drift settings · ${entry.path}") }
         if now.path != entry.path || !guarded_identity(entry, now.device, now.inode) {
             fail std.sys.io(.Invalid, "Location changed · review drift settings · ${entry.path}")
         }
@@ -41,9 +42,23 @@ priv fn edit_locations(change: LocationOptions) needs { std.sys.Env, std.sys.Fs 
     let _ = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
         let prefs = preferences()?
         if change.add is .Some(path) {
-            include_location(mut prefs.locations, location(path)?)
+            let candidate = location(path)?
+            let kept: Vec<Guard> = []
+            let offline: Vec<Guard> = []
+            for entry in prefs.locations {
+                if entry.path == candidate.path { continue }
+                if !location_available(entry) { offline.push(entry.clone()); continue }
+                if entry.device == candidate.device {
+                    if contains_state(entry.path, candidate.path)? { return true }
+                    if contains_state(candidate.path, entry.path)? { continue }
+                }
+                kept.push(entry.clone())
+            }
+            include_location(mut kept, candidate)
+            for entry in offline { kept.push(entry.clone()) }
+            prefs.locations = kept
         } else if change.remove is .Some(path) {
-            let value = std.sys.pal_watch_darwin_canonical(path) ?? path.clone()
+            let value = removal_path(path, prefs.locations)?
             let keep = prefs.locations.filter { entry => entry.path != value }
             if keep.len() == prefs.locations.len() { fail std.sys.io(.Invalid, "Unknown location") }
             prefs.locations = keep
@@ -75,4 +90,9 @@ priv fn show_settings(change: LocationOptions, json: bool) -> u8
     let body = if json { std.json.encode(prefs) } else { std.text.join(settings_lines(prefs), "\n") }
     std.sys.Stdio.write_out("$body\n")?
     0
+}
+
+priv fn location_available(entry: Guard) -> bool needs { std.sys.Fs } {
+    let .Ok(now) = try location(entry.path) else { return false }
+    now.path == entry.path && guarded_identity(entry, now.device, now.inode)
 }

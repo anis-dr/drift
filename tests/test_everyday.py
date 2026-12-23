@@ -52,6 +52,32 @@ class Everyday(unittest.TestCase):
         self.root.mkdir()
         self.assertIn("Location changed", self.cli("scan", "--json", status=1))
 
+        self.cli("settings", "--add", self.root)
+        self.assertEqual(json.loads(self.cli("scan", "--json"))["root"], str(self.root))
+
+    def test_remove_stale_rule_without_following_replacement(self):
+        old = self.home / "old"
+        old.mkdir()
+        for path in (old, self.root):
+            self.cli("protect", path)
+        old.rmdir()
+        old.symlink_to(self.root)
+        self.cli("protect", "--remove", old)
+        rules = json.loads(self.cli("settings", "--json"))["protected"]
+        self.assertEqual([r["path"] for r in rules], [str(self.root)])
+
+    def test_media_is_metadata_only(self):
+        for name in ["x.heic", "x.cr3", "Exports/x.mov", "Recordings/x.m4a", "a.pages",
+                     "x.photoslibrary/db", "MobileSync/Backup/x", ".snapshots/x",
+                     "Library/CloudStorage/GoogleDrive-user/object"]:
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes(b"abc")
+        data = json.loads(self.cli("media", "--json"))
+        self.assertTrue(data["review_only"])
+        self.assertEqual({e["kind"] for e in data["entries"]}, {"photo", "raw", "video", "audio", "document",
+                         "photo-library", "device-backup", "snapshot-backup", "cloud"})
+
     def test_home_scan_without_worktrees(self):
         (self.root / "note").write_text("Hello")
         report = json.loads(self.cli("scan", "--json"))
@@ -76,7 +102,7 @@ class Everyday(unittest.TestCase):
         view(b"j\r", until="Add location")
         self.assertEqual(len(json.loads(self.cli("settings", "--json"))["locations"]), 1)
         view(b"j\r", until="Enter save")
-        view(os.fsencode(self.root) + b"\r", until="Protected")
+        view(b"\x1b[200~" + os.fsencode(self.root) + b"\x1b[201~\r", until="Protected")
         self.assertEqual(json.loads(self.cli("settings", "--json"))["protected"][0]["path"], str(self.root))
         view(b"q", until="Explore")
         view(b"q")

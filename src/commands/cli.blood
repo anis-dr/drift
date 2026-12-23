@@ -41,6 +41,8 @@ priv enum Action {
     },
     @cli.Command(help: "Find installers, including verified local installer ZIP directories")
     Installers { output: Output },
+    @cli.Command(help: "Review media, documents, backups and cloud metadata")
+    Media { output: Output },
     @cli.Command(help: "Review cache, log, crash report and temporary files")
     Junk { output: Output },
     @cli.Command(help: "Inspect applications, associated storage and review-only uninstall plans")
@@ -146,7 +148,7 @@ priv struct Output {
 priv struct Discovery {
     @cli.Command(help: "Include separate Docker Desktop usage")
     docker: bool
-    @cli.Command(value_name: "FILE", complete: "files", help: "Load extra detectors from a JSON file")
+    @cli.Command(value_name: "FILE", complete: "files", help: "Replace saved detectors with JSON rules (use [] to clear)")
     detectors: Option<str>
 }
 

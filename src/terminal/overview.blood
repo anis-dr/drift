@@ -78,6 +78,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         option("Downloads", "Identify archives and downloaded files"),
         option("Installers", "Inspect packages, images and local ZIPs"),
         option("Caches & Logs", "Review temporary files and crash reports"),
+        option("Media & Backups", "Photos, videos, documents and cloud storage"),
         option("History", "Compare scans and review Trash moves"),
         option("Undo", "Review a Trash batch and restore it"),
         option("Settings", "Locations, protection and muted paths"),
@@ -90,7 +91,8 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         let roots = locations.available
         if !roots.contains(root) { root = if roots.is_empty() { "" } else { roots[0].clone() } }
         let capacity: Option<Capacity> = if !root.is_empty() && (try read_capacity(root, state, false)) is .Ok(c) { .Some(c.clone()) } else { .None }
-        let saved = inventory_read("$state/storage-${std.hash.fnv1a(root)}.json", root)?
+        let corrupt = false
+        let saved = inventory_read("$state/storage-${std.hash.fnv1a(root)}.json", root) catch { _ => { corrupt = true; .None } }
         let summary: Option<Summary> = .None
         if saved is .Some(journal) { summary = .Some(summarize(journal.latest)) }
         let meter: Option<Reading> = .None
@@ -100,7 +102,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
             meter = .Some(v)
             title = "${readable(v.available_bytes, false)} available  ·  ${readable(v.capacity_bytes, false)} total"
         }
-        let label = if summary is .Some(s) { "${s.timestamp} · ${s.skipped} skipped" } else { "No scan yet" }
+        let label = if summary is .Some(s) { "${s.timestamp} · ${s.skipped} skipped" } else if corrupt { "Scan history unreadable" } else { "No scan yet" }
         let context = if locations.unavailable.is_empty() { "${short_root(root)}   ·   $label" }
                       else { "${locations.unavailable.len()} unavailable · review Settings · ${short_root(root)}" }
         if json || !interactive() {
@@ -114,8 +116,8 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         let .Some(i) = choose(title, context, sections, cursor, meter)? else { return 0 }
         cursor = i
         let section = sections[i].label
-        if section == "Settings" { configure()?; continue }
-        if section == "Undo" { undo_menu(state)?; continue }
+        if section == "Settings" { configure() catch { e => read_panel("Settings unavailable", [visible(e.path)])? }; continue }
+        if section == "Undo" { undo_menu(state) catch { e => read_panel("Undo unavailable", [visible(e.path)])? }; continue }
         if roots.is_empty() { read_panel(section, ["No saved location is available. Review Settings."])?; continue }
         if section == "Duplicates" {
             if choose("Compare local file contents?", "${roots.len()} available locations · read only · cloud folders skipped",
@@ -145,8 +147,8 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
                     let dir = if defaults && preferences()?.locations.is_empty() { std.path.join(root, "Downloads") } else { root.clone() }
                     let _ = review_files([dir], state, "downloads", all_files(), false)?
                 },
-                "Installers" | "Large & Old Files" | "Caches & Logs" => {
-                    let mode = if section == "Installers" { "installers" } else if section == "Caches & Logs" { "junk" } else { "files" }
+                "Media & Backups" | "Installers" | "Large & Old Files" | "Caches & Logs" => {
+                    let mode = if section == "Media & Backups" { "media" } else if section == "Installers" { "installers" } else if section == "Caches & Logs" { "junk" } else { "files" }
                     let selection: Option<FileFilters> = if mode == "files" { choose_filters()? } else { .Some(all_files()) }
                     if selection is .Some(filter) { let _ = review_files([root.clone()], state, mode, filter, false)? }
                 },
