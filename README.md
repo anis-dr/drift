@@ -8,22 +8,25 @@ disk blocks** by default. Worktree comparisons and discovery history track
 
 ## Get started
 
-Build with Blood 0.0.19 and the macOS Command Line Tools on Apple silicon.
-Selecting Apple Clang keeps the linker and SDK together.
+Run `drift` from any directory after installation. It opens your home
+directory in the disk usage browser. No baseline is required. Pipe the
+output to get the same plain report as `drift usage`.
 
 ```bash
-export BLOOD_CC=/usr/bin/clang
-blood pkg fetch
-blood build
-./drift usage .
+drift
+drift usage .          # Current directory
+drift usage Downloads  # Downloads under the current directory
+drift --help
 ```
 
 ## See what takes space now
 
 `drift usage [PATH]` scans once, without reading or writing history. It ranks
 immediate children by the allocated sizes of their regular files, including
-small and unrecognized files. Choose a directory with PATH or `--root`.
-If you supply neither, Drift uses `DRIFT_ROOT` or the current directory.
+small and unrecognized files. Give either PATH or `--root DIR` to override
+`DRIFT_ROOT`. Relative paths start in the current directory. Without an
+override, both `drift` and `drift usage` start at home. Large directories
+can take time to scan and macOS may ask for access.
 
 - **Enter** opens the selected directory. **Backspace** goes up. **a** changes
   the size metric and reorders the list. **s** shows any skipped paths.
@@ -39,35 +42,51 @@ If you supply neither, Drift uses `DRIFT_ROOT` or the current directory.
   This view never offers cleanup, even inside a recognized project.
 
 ```bash
-./drift usage "$HOME/Downloads" --logical
-./drift usage --root "$HOME/Projects" --json
+drift usage --logical
+drift usage --root . --json
 ```
 
 ## Track changes over time
 
 ```bash
-./drift discover --root "$HOME/Projects"
+drift discover
 # After a build or another work session
-./drift discover --root "$HOME/Projects"
-./drift storage --root "$HOME/Projects"
+drift discover
+drift storage
 ```
 
-Use `--root DIR` or `DRIFT_ROOT` consistently. Discovery defaults to your home
-directory. Start with a smaller root to limit work and macOS privacy prompts.
-Drift never requests elevated access or installs a background service.
+Discovery starts at home. To track a smaller directory, use the same
+`--root DIR` or `DRIFT_ROOT` for each command. For T3 worktrees, run
+`drift scan` twice with a work session in between, then open `drift worktrees`.
+
+## Watch live changes
+
+`drift watch` monitors your home directory in the foreground. It takes an
+initial sample, then reports three intervals with a two-second pause before
+each scan. Press **Ctrl-C** to stop early. It saves no history, installs no
+daemon and never starts at login. Process attribution is opt-in.
+
+Watch tracks up to 250,000 regular files. If you reach that limit, change
+to a smaller directory and run `drift watch --root .`.
+
+```bash
+drift watch
+drift watch --root . --interval 3 --samples 5 --processes --json
+```
 
 ## Choose a report
 
 | Command | Result |
 | --- | --- |
-| `drift usage [PATH]` | Inspect the current directory or a chosen tree, with no baseline |
-| `drift scan` | Save a complete worktree snapshot, defaulting to `$HOME/.t3/worktrees` |
-| `drift` or `drift diff` | Browse or print changes between the last two worktree scans |
+| `drift` or `drift usage [PATH]` | Browse home or a chosen directory, with no baseline |
+| `drift scan` | Save a complete worktree snapshot, defaulting to `~/.t3/worktrees` |
+| `drift worktrees` | Browse changes between the last two worktree scans, or print them when piped |
+| `drift diff` | Print the same worktree comparison as text or JSON |
 | `drift discover` | Save and show a general inventory with findings, skipped paths and growth |
 | `drift storage` | Reopen the latest inventory without scanning |
 | `drift alerts` | Show findings with unusual activity or possible duplication |
 | `drift history` | List up to 12 inventories in UTC and compare their totals |
-| `drift watch --root DIR` | Observe changes over three two-second intervals in the foreground |
+| `drift watch` | Observe changes over three two-second intervals in the foreground |
 | `drift clean PATH` | Check one exact relative path from the latest discovery and show a preview |
 
 **Terminal controls** · Move with ↑/↓ or **j/k**, inspect or go back with
@@ -85,10 +104,8 @@ Use `storage --since N --json` or `alerts --since N --json` for per-path
 changes against N scans ago. The default is the immediately preceding scan.
 
 ```bash
-export DRIFT_ROOT="$HOME/Projects"
-./drift history
-./drift storage --since 2 --json
-./drift watch --root "$DRIFT_ROOT/web" --interval 3 --samples 5 --processes --json
+drift history
+drift storage --since 2 --json
 ```
 
 ## Read the evidence
@@ -121,8 +138,8 @@ container counts through the local socket. These figures can overlap VM files.
   verify a fix. Inspect alternatives and tradeoffs before changing retention,
   rotation or environment reuse. Drift never edits configuration.
 
-Watch samples file lengths and modification times under an explicit root
-(up to 250,000 regular files, 1–3,600 intervals of 1–3,600 seconds).
+Watch samples file lengths and modification times. Both `--samples` and
+`--interval` (seconds) accept values from 1 to 3,600.
 `--processes` uses macOS `lsof` and a small native process bridge for visible
 writable handles, parents and process-wide disk write counters. A handle
 suggests a possible writer. Counters can include unrelated files. Short-lived
@@ -136,9 +153,9 @@ local edits or unique contents are possible. **Protected** and **Unknown**
 have no assisted action. No label guarantees safe removal.
 
 ```bash
-./drift clean web/.next/cache --json
+drift clean web/.next/cache --json
 # Only after reviewing the exact path, evidence and consequences
-./drift clean web/.next/cache --apply
+drift clean web/.next/cache --apply
 ```
 
 Only `clean --apply` can move a directory. It requires an interactive
@@ -216,6 +233,28 @@ All sources share one Blood package.
 | [tests](tests) | Black-box CLI and pseudo-terminal tests |
 
 Blood unit tests live next to the code they exercise.
+
+## Build and install locally
+
+Build with Blood 0.0.19 and the macOS Command Line Tools on Apple silicon.
+Selecting Apple Clang keeps the linker and SDK together.
+
+```bash
+export BLOOD_CC=/usr/bin/clang
+blood pkg fetch
+blood build
+./drift --version
+```
+
+Run `./drift` from the project directory or copy the executable to a
+directory on your PATH. For a first install with `~/.local/bin` on PATH,
+check `command -v drift` for an existing command before copying.
+
+```bash
+mkdir -p ~/.local/bin
+cp -n ./drift ~/.local/bin/drift
+drift --version
+```
 
 ## Check a change
 

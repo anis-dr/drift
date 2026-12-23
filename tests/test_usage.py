@@ -29,7 +29,10 @@ class Usage(unittest.TestCase):
                         DRIFT_STATE_DIR=str(self.state), TERM="xterm", NO_COLOR="1")
 
     def run_usage(self, *args, status=0):
-        result = subprocess.run([BINARY, "usage", *args], cwd=self.root, env=self.env,
+        return self.cli("usage", *args, status=status)
+
+    def cli(self, *args, status=0):
+        result = subprocess.run([BINARY, *args], cwd=self.root, env=self.env,
                                 text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, status, result)
         return result.stdout if result.stdout else result.stderr
@@ -89,8 +92,36 @@ class Usage(unittest.TestCase):
         self.run_usage("data/nested/loop/", status=1)
         self.run_usage("--apply", status=1)
         self.run_usage("--since", "1", status=1)
+        self.assertFalse(self.state.exists())
+
+    def test_default_home_in_terminal_and_pipe_without_history(self):
         del self.env["DRIFT_ROOT"]
-        self.assertEqual(json.loads(self.run_usage("--json"))["root"], str(self.root))
+        self.populate()
+        plain = self.cli()
+        self.assertEqual(plain, self.run_usage())
+        self.assertIn(f"drift usage  {self.home}\n", plain)
+        self.assertIn("sample/", plain)
+        self.assertNotIn("\x1b", plain)
+        self.assertEqual(json.loads(self.run_usage("--json"))["root"], str(self.home))
+        view = Terminal(self, self.env, BINARY)
+        self.assertIn("› sample/", view())
+        self.assertIn("› data/", view(b"\r"))
+        view(b"q")
+        self.assertFalse(self.state.exists())
+
+    def test_relative_paths_and_overrides_from_a_different_directory(self):
+        (self.root / "Downloads").mkdir()
+        (self.home / "Downloads").mkdir()
+        self.env["DRIFT_ROOT"] = str(self.home / "Downloads")
+        self.assertEqual(self.cli(), self.run_usage(self.home / "Downloads"))
+        self.assertEqual(self.cli("--root", "."), self.run_usage(self.root))
+        self.assertEqual(self.run_usage("--root", "Downloads"), self.run_usage(self.root / "Downloads"))
+        for override in (True, False):
+            if not override:
+                del self.env["DRIFT_ROOT"]
+            for path in (".", "Downloads"):
+                report = json.loads(self.run_usage(path, "--json"))
+                self.assertEqual(report["root"], str(self.root / path))
         self.assertFalse(self.state.exists())
 
     @unittest.skipIf(os.getuid() == 0, "root bypasses permissions")

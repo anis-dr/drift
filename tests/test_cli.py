@@ -51,19 +51,25 @@ class DriftCLI(unittest.TestCase):
 
     def test_generated_help_version_and_completions(self):
         help_text = self.cli("--help")
-        for verb in ("watch", "history", "storage", "alerts", "discover", "clean", "scan", "diff", "usage"):
+        for verb in ("watch", "history", "storage", "alerts", "discover", "clean", "scan", "diff", "worktrees", "usage"):
             self.assertRegex(help_text, rf"(?m)^  {verb} +")
             page = self.cli(verb, "-h")
             self.assertIn(f"Usage: drift {verb}", page)
             self.assertIn("--root", page)
             self.assertEqual("--apply" in page, verb == "clean")
             self.assertEqual("--samples" in page, verb == "watch")
-        self.assertIn("[default: 3]", self.cli("watch", "--help"))
-        self.assertIn("[default: 2]", self.cli("watch", "--help"))
+        self.assertIn("home directory", help_text)
+        self.assertIn("drift usage .", help_text)
+        self.assertIn("DRIFT_ROOT or home", self.cli("usage", "--help"))
+        watch = self.cli("watch", "--help")
+        for hint in ("foreground", "Ctrl-C", "250,000", "drift watch --root ."):
+            self.assertIn(hint, watch)
+        self.assertIn("[default: 3]", watch)
+        self.assertIn("[default: 2]", watch)
         self.assertEqual(self.cli("--version").strip(), "drift 1.0.0")
         for shell in ("bash", "zsh", "fish"):
             script = self.cli("--completions", shell)
-            for word in ("drift", "discover", "detectors", "clean", "apply", "watch", "usage", "logical"):
+            for word in ("drift", "discover", "detectors", "clean", "apply", "watch", "worktrees", "usage", "logical"):
                 self.assertIn(word, script)
         self.assertFalse(self.state.exists())
 
@@ -92,7 +98,7 @@ class DriftCLI(unittest.TestCase):
             self.assertEqual(self.cli("--since", "1", "--json", verb), self.cli(verb, "--json", "--since", "1"))
 
     def test_first_scan_growth_and_no_change(self):
-        self.assertIn("No baseline", self.cli(status=1))
+        self.assertIn("No baseline", self.cli("worktrees", status=1))
         self.cli("scan")
         self.assertIn("again", self.cli("diff", status=1))
         self.file("project-a/feature-auth/node_modules/pkg/index", 10 * MIB)
@@ -104,8 +110,8 @@ class DriftCLI(unittest.TestCase):
         self.assertEqual(first["path"], "project-a/feature-auth")
         self.assertEqual(first["delta"]["node_modules"], 10 * MIB)
         self.assertEqual(second["delta"]["venv"], 4 * MIB)
-        self.assertEqual(self.cli(), self.cli("diff"))
-        self.assertNotIn("\x1b", self.cli())
+        self.assertEqual(self.cli("worktrees"), self.cli("diff"))
+        self.assertNotIn("\x1b", self.cli("worktrees"))
         self.cli("scan")
         self.assertEqual(self.diff()["changes"], [])
         self.assertEqual(self.diff()["logical_delta_bytes"], 0)
@@ -131,7 +137,7 @@ class DriftCLI(unittest.TestCase):
         subprocess.run(["cp", "-c", source, source.with_name("copy")], check=True)
         self.cli("scan")
         self.assertEqual(self.diff()["logical_delta_bytes"], 8192)
-        self.assertIn("Recoverable space unknown", self.cli())
+        self.assertIn("Recoverable space unknown", self.cli("worktrees"))
 
     @unittest.skipIf(os.getuid() == 0, "root can read mode 000")
     def test_partial_scan_preserves_last_pair(self):
@@ -173,7 +179,7 @@ class DriftCLI(unittest.TestCase):
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 80, 0, 0))
         mode = termios.tcgetattr(slave)
         proc = subprocess.Popen(
-            [BINARY], stdin=slave, stdout=slave, stderr=slave,
+            [BINARY, "worktrees"], stdin=slave, stdout=slave, stderr=slave,
             env={**os.environ, "DRIFT_ROOT": str(self.root), "TERM": "xterm",
                  "NO_COLOR": "1", "DRIFT_STATE_DIR": str(self.state)},
         )
@@ -206,7 +212,7 @@ class DriftCLI(unittest.TestCase):
         self.assertEqual(termios.tcgetattr(slave), mode)
 
         env = dict(os.environ, DRIFT_ROOT=str(self.root), NO_COLOR="1", DRIFT_STATE_DIR=str(self.state))
-        view = Terminal(self, env, BINARY, cols=80, rows=16)
+        view = Terminal(self, env, BINARY, "worktrees", cols=80, rows=16)
         self.assertIn("+14 MiB", view())
         self.assertIn("› two/api", view(b"\x1b[B"))
         self.assertIn("0 B → 4 MiB", view(b"\r"))
@@ -221,7 +227,7 @@ class DriftCLI(unittest.TestCase):
         self.cli("scan")
         self.file("project/bad\n\x1b[2J/file", 4)
         self.cli("scan")
-        self.assertIn("project/bad??[2J", self.cli())
+        self.assertIn("project/bad??[2J", self.cli("worktrees"))
         self.assertEqual(self.diff()["changes"][0]["path"], "project/bad\n\x1b[2J")
         file, = self.state.glob("*.json")
         history = json.loads(file.read_text())

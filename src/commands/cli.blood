@@ -2,10 +2,10 @@ namespace drift
 
 @derive(cli.Command)
 @cli.Command(name: "drift", version: "drift 1.0.0",
-    about: "See where storage goes on your Mac. Run drift alone to browse worktree changes.",
-    after_help: "Worktrees default to ~/.t3/worktrees. Discovery defaults to home. Watch needs a root.\nGenerate shell completions with drift --completions bash|zsh|fish.")
+    about: "Run drift to browse disk usage in your home directory. No baseline required.",
+    after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nWorktrees, scan and diff use ~/.t3/worktrees. Other commands start at home.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
-    @cli.Command(value_name: "DIR", complete: "dirs", help: "Override the scan directory set by DRIFT_ROOT")
+    @cli.Command(value_name: "DIR", complete: "dirs", help: "Choose a directory, overriding DRIFT_ROOT and command defaults")
     root: Option<str>
     action: Action
 }
@@ -14,19 +14,21 @@ priv struct Invocation {
 priv enum Action {
     @cli.Command(root: true)
     Browse,
+    @cli.Command(help: "Browse changes between the last two worktree scans")
+    Worktrees,
     @cli.Command(help: "Save a complete worktree snapshot")
     Scan,
     @cli.Command(help: "Compare the last two complete worktree scans")
     Diff { output: Output },
-    @cli.Command(help: "Rank immediate children by disk usage without saving a scan")
+    @cli.Command(help: "Browse disk usage without saving a scan")
     Usage {
-        @cli.Command(positional: true, complete: "dirs", help: "Directory to inspect (defaults to DRIFT_ROOT or the current directory)")
+        @cli.Command(positional: true, complete: "dirs", help: "Directory to inspect (defaults to DRIFT_ROOT or home)")
         path: Option<str>,
         @cli.Command(help: "Rank by logical length instead of allocated disk blocks")
         logical: bool,
         output: Output,
     },
-    @cli.Command(help: "Inventory storage and flag unusual growth")
+    @cli.Command(help: "Inventory storage and flag unusual growth (defaults to home)")
     Discover { discovery: Discovery, output: Output },
     @cli.Command(help: "Browse findings and compare earlier scans")
     Storage { comparison: Comparison, output: Output },
@@ -34,7 +36,7 @@ priv enum Action {
     Alerts { comparison: Comparison, output: Output },
     @cli.Command(help: "List up to 12 inventories and compare their totals")
     History { comparison: Comparison, output: Output },
-    @cli.Command(help: "Sample in the foreground with --root or DRIFT_ROOT. JSON emits one object per interval.")
+    @cli.Command(help: "Sample home in the foreground. Ctrl-C stops early.\nLimit of 250,000 files. Try drift watch --root . to narrow the scan.\nJSON emits one object per interval. Writers require --processes.")
     Watch { sampling: Sampling, output: Output },
     @cli.Command(help: "Preview one directory. Applying requires typed terminal confirmation.")
     Clean { request: Cleanup },

@@ -6,6 +6,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import signal
 import subprocess
 import tempfile
 import time
@@ -207,6 +208,36 @@ class Storage(unittest.TestCase):
         os.utime(path, (old, old))
         self.assertIn("Possibly abandoned", str(self.inventory()))
         self.assertFalse(json.loads(self.cli("clean", "tools/0/node_modules", "--json"))["eligible"])
+
+    def test_default_discovery_and_worktree_roots_stay_separate(self):
+        del self.env["DRIFT_ROOT"]
+        trees = self.home / ".t3/worktrees"
+        trees.mkdir(parents=True)
+        self.cli("scan")
+        (trees / "project/branch").mkdir(parents=True)
+        (trees / "project/branch/file").write_bytes(b"tree")
+        self.make("unrelated", 1)
+        self.cli("scan")
+        result = json.loads(self.cli("diff", "--json"))
+        self.assertEqual(result["root"], str(trees))
+        self.assertEqual(result["logical_delta_bytes"], 4)
+        self.assertEqual(self.cli("worktrees"), self.cli("diff"))
+        self.assertEqual(self.inventory()["root"], str(self.home))
+
+    def test_home_watch_is_bounded_and_interruptible(self):
+        del self.env["DRIFT_ROOT"]
+        events = [json.loads(line) for line in self.cli("watch", "--json").splitlines()]
+        self.assertEqual(len(events), 3)
+        for event in events:
+            self.assertEqual(event["root"], str(self.home))
+            self.assertIn("disabled", event["attribution"])
+        with subprocess.Popen([BINARY, "watch"], env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as proc:
+            self.assertIn("foreground", proc.stderr.readline())
+            proc.send_signal(signal.SIGINT)
+            proc.communicate(timeout=3)
+            self.assertIn(proc.returncode, (-signal.SIGINT, 130))
+        self.assertFalse(self.state.exists())
 
     def test_foreground_watch_process_and_parent(self):
         file = self.make("writer.log")

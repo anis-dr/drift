@@ -4,17 +4,10 @@ priv fn run(options: Invocation) -> u8
     needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
     fails { std.sys.IoError } {
     let command = options.action
-    let worktrees = command is .Browse | .Scan | .Diff
+    let worktrees = command is .Worktrees | .Scan | .Diff
     let root_arg = options.root.clone() ?? ""
     if command is .Usage { path: .Some(dir), .. } { root_arg = dir.clone() }
     if root_arg.is_empty() { root_arg = std.sys.Env.var("DRIFT_ROOT") ?? "" }
-    if command is .Usage { logical, output, .. } {
-        return usage(if root_arg.is_empty() { "." } else { root_arg.clone() }, logical, output.json)?
-    }
-    if command is .Watch && root_arg.is_empty() {
-        std.sys.Stdio.eprintln("Choose a watch directory with --root or DRIFT_ROOT")
-        return 1
-    }
     if root_arg.is_empty() {
         let .Some(home) = std.sys.home_dir() else {
             std.sys.Stdio.eprintln("Set --root or DRIFT_ROOT")
@@ -22,6 +15,8 @@ priv fn run(options: Invocation) -> u8
         }
         root_arg = if worktrees { std.path.join(home, ".t3/worktrees") } else { home.clone() }
     }
+    if command is .Browse { return usage(root_arg, false, false)? }
+    if command is .Usage { logical, output, .. } { return usage(root_arg, logical, output.json)? }
     let state_arg = std.sys.Env.var("DRIFT_STATE_DIR") ?? ""
     if state_arg.is_empty() {
         let .Some(state_home) = std.sys.state_dir() else {
@@ -64,7 +59,7 @@ priv fn run(options: Invocation) -> u8
     let report = compare(root, previous, history.latest)
     if command is .Diff { output } && output.json {
         std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
-    } else if command is .Browse && interactive() {
+    } else if command is .Worktrees && interactive() {
         browse(report)?
     } else {
         std.sys.Stdio.write_out(plain(report))?

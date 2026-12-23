@@ -106,7 +106,9 @@ priv fn collect_file(mut output: Collector, folder: Folder, mut sum: Aggregate, 
     }
     let bytes = size.logical
     if output.mode is .Live {
-        if output.files.len() >= 250000 { fail std.sys.io(.Invalid, "Watch limit of 250000 files reached. Choose a smaller root") }
+        if output.files.len() >= 250000 {
+            fail std.sys.io(.Invalid, "Watch limit of 250,000 files reached. Try drift watch --root . in a smaller directory")
+        }
         output.files.insert(std.path.join(path, name), FileSample { bytes, modified_ns: meta.modified.ns })
         return
     }

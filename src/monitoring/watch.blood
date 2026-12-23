@@ -101,8 +101,12 @@ priv fn watch(root: str, state: str, options: Sampling, json: bool) -> u8
     needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, Darwin }
     fails { std.sys.IoError } {
     let exclude: Option<std.sys.FileId> = if std.sys.Fs.exists(state)? { std.sys.Fs.stat(state)?.file_id() } else { .None }
+    let notice = "Monitoring ${visible(root)} in foreground · Ctrl-C stops sampling"
+    let terminal = std.sys.Stdio.is_tty(2)
+    if terminal { std.sys.Stdio.eprintln(notice) }
     let first = sample_files(root, options.processes, exclude)?
-    std.sys.Stdio.eprintln("Monitoring ${visible(root)} in foreground · Ctrl-C stops sampling")
+    // Piped clients use this message as a signal that the baseline is ready.
+    if !terminal { std.sys.Stdio.eprintln(notice) }
     let code: u8 = 0
     for i in 0..options.samples {
         std.sys.Clock.sleep(std.time.Duration { ns: options.interval.to_i64() * 1000000000 })
