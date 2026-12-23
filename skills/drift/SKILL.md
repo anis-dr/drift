@@ -44,8 +44,9 @@ overlapping groups or totals repeated on each member. Check
 Use `drift clean --json` for caches and logs in the user's home. Entries in
 the group `Other apps` were found by location, not by a rule for the app.
 Name each of those apps to the user before asking for approval, and offer to
-exclude any of them. For `other-app-web-caches` only the listed cache folders
-are meant, never the app's support folder.
+exclude any of them. `other-app-web-caches` means only the listed cache folders
+and `other-app-crash-reports` only finished crash reports. Say which one it is.
+Neither takes the app's support folder.
 Every entry was checked live and lists its `job`, `kind`, `eligible`,
 `reason` and `unknown`. `unknown: true` means that a check gave no answer.
 Report it as unchecked, never as safe, idle or protected. Entries of kind `system` have absolute paths and need the user's own

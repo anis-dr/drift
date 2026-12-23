@@ -276,8 +276,8 @@ Press **Enter** on **Clean** or run `drift clean`. Output stays in the
 terminal's scrollback. Drift checks 89 named jobs in fixed locations
 under your home folder and never walks the rest of it. Named jobs cover app
 caches and logs, browsers, cloud and office apps, developer tools, package
-managers, utilities and virtual machines. Three more jobs look for the caches
-and logs of every other app.
+managers, utilities and virtual machines. Four more jobs look for the caches,
+logs and crash reports of every other app.
 Personal files, projects, installers and duplicates are never part of Clean.
 Use `drift review` for those.
 
@@ -288,11 +288,16 @@ work by location and leave out what could be more than a cache:
 | --- | --- |
 | Other app caches | Folders and files in `~/Library/Caches` |
 | Other app logs | Folders and files in `~/Library/Logs` |
-| Other app web caches | `Cache`, `Code Cache`, `GPUCache` and similar folders of a web engine in `~/Library/Application Support`, also for each partition. Nothing else there |
+| Other app web caches | `Cache`, `Code Cache`, `GPUCache` and similar folders of a web engine in `~/Library/Application Support`, also for each partition |
+| Other app crash reports | Finished `.dmp` reports in a web engine's `Crashpad/completed` folder in `~/Library/Application Support` |
 
-The list shows every app that these jobs matched, before Drift asks. Type
-**e** to keep one of them. An app that a named job covers stays with that job,
-so its age limit, running programs and exclusion hold for its other caches too.
+The last two take nothing else from `~/Library/Application Support`. Each line
+says which of them it means. The job of a named app can include its logs and
+finished crash reports too. The list shows every app that these jobs matched,
+before Drift asks. Type **e** to keep one of them. That keeps everything Clean
+found in the app's folder, both web caches and crash reports. An app that a
+named job covers stays with that job, so its age limit, running programs and
+exclusion hold for its other caches too.
 
 Drift keeps the folders of macOS, password managers, licences, security and
 VPN software, mail, notes and messages, offline media, sync and backup tools,
@@ -357,8 +362,8 @@ covers everything in it. Capitals, accents typed in another form, links and
 renames that macOS treats as the same name make no difference. If Drift cannot
 look up a saved location, it removes nothing and says so. Rules from earlier
 versions keep their meaning, even for jobs that no longer exist. Excluding
-`other-app-caches`, `other-app-logs` or `other-app-web-caches` keeps all apps
-that have no named job.
+`other-app-caches`, `other-app-logs`, `other-app-web-caches` or
+`other-app-crash-reports` keeps that kind for all apps without a named job.
 Built-in protections always apply and cannot be turned off.
 
 Two groups of system files need administrator access: system crash reports

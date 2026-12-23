@@ -2,6 +2,7 @@
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -95,11 +96,11 @@ class Other(unittest.TestCase):
         self.assertEqual([name for name in gone if not any(t == name or t.startswith(name + "/") for t in taken)], [])
         # The folder of an app in the support folder always stays.
         self.assertTrue((self.home / SUPPORT / "New App/Code Cache").is_dir())
-        for text in ("Other apps", "Other app caches", "Other app logs", "Other app web caches", f"~/{CACHES}/{NEW}", f"~/{SUPPORT}/New App \u00b7 web caches only \u00b7", "Other apps: 7 locations without a rule"):
+        for text in ("Other apps", "Other app caches", "Other app logs", "Other app web caches", "Other app crash reports", f"~/{CACHES}/{NEW}", f"~/{SUPPORT}/New App \u00b7 web caches only \u00b7", f"~/{SUPPORT}/New App \u00b7 crash reports only \u00b7", "Other apps: 7 locations without a rule"):
             self.assertIn(text, view.text)
         journal = json.loads((self.home / "state/activity.json").read_text())
         self.assertEqual({row["state"] for row in journal}, {"deleted"})
-        self.assertLessEqual({"Other apps \u00b7 other-app-caches", "Other apps \u00b7 other-app-logs", "Other apps \u00b7 other-app-web-caches"}, {row["original"] for row in journal})
+        self.assertLessEqual({"Other apps \u00b7 other-app-caches", "Other apps \u00b7 other-app-logs", "Other apps \u00b7 other-app-web-caches", "Other apps \u00b7 other-app-crash-reports"}, {row["original"] for row in journal})
 
     def test_every_app_is_named_before_the_question(self):
         names = [f"com.example.app{number:02}" for number in range(40)]
@@ -114,8 +115,47 @@ class Other(unittest.TestCase):
         self.assertEqual([name for name in names if name not in dry], [])
         self.assertTrue(all((self.home / CACHES / name / "data").exists() for name in names))
 
+    def test_the_preview_says_what_it_takes_from_a_support_folder(self):
+        web, dump = "Code Cache/js/index", "Crashpad/completed/a.dmp"
+        apps = {"Web": [web], "Dump": [dump], "Mixed": [web, dump]}
+        # More than twelve, so that some are only named in the grouped line.
+        apps.update({f"Small{number:02}": [web, dump] for number in range(14)})
+        for app, names in apps.items():
+            for name in names:
+                self.mac.file(f"{SUPPORT}/{app}/{name}", 4096 if app.startswith("Small") else 90000)
+                self.mac.file(f"{SUPPORT}/{app}/state.json")
+        for cols in (48, 100):
+            view = self.clean(reply=b"\r", cols=cols)
+            shown = view.text.split("Other app web caches", 1)[1].split("Other apps:")[0]
+            caches, reports = shown.split("Other app crash reports")
+            for text, scope, inside, outside in ((caches, "web caches only", "Web", "Dump"), (reports, "crash reports only", "Dump", "Web")):
+                rows = [line for line in text.splitlines() if "~/" in line]
+                self.assertEqual(len(rows), 12, text)
+                self.assertTrue(all(f"\u00b7 {scope} \u00b7" in line for line in rows), rows)
+                self.assertIn(f"and 4 smaller \u00b7 {scope}:", text)
+                self.assertTrue(all(name in text for name in apps if name != outside), text)
+                self.assertNotIn(f"/{outside} ", text)
+                self.assertIn(f"/{inside} ", text)
+        # The picker has one row for an app and says all that it keeps.
+        for app, scope in (("Web", "web caches"), ("Dump", "crash reports"), ("Mixed", "web caches + crash reports")):
+            view = Session(self, self.env, BINARY, "clean")
+            view.expect(ASK, b"e")
+            view.expect("e", b"\r").expect("Exclusions", f"/{app}\r".encode()).expect(f"\u00b7 {scope}", b"q")
+            view.expect(ASK, b"\r")
+            view.finish()
+            self.assertRegex(view.text, rf"/{app} +\d+KB \u00b7 {re.escape(scope)}(?! \+)")
+        self.rules("job:other-app-crash-reports")
+        self.assertEqual({name.rsplit("/", 1)[0] for name in self.eligible() if "Crashpad" in name}, set())
+        self.rules("job:other-app-web-caches")
+        self.assertEqual(self.eligible(), {f"{SUPPORT}/{app}/{dump}" for app, names in apps.items() if dump in names})
+        self.rules()
+        self.clean()
+        left = [name for name, names in apps.items() if any((self.home / SUPPORT / name / item).exists() for item in names)]
+        self.assertEqual(left, [])
+        self.assertTrue(all((self.home / SUPPORT / name / "state.json").exists() for name in apps))
+
     def test_exclusion_picker_keeps_one_app(self):
-        first = [self.mac.file(f"{SUPPORT}/New App/{name}", 50000) for name in ("Code Cache/js/index", "GPUCache/data_0")]
+        first = [self.mac.file(f"{SUPPORT}/New App/{name}", 50000) for name in ("Code Cache/js/index", "GPUCache/data_0", "Crashpad/completed/a.dmp")]
         second = self.mac.file(f"{CACHES}/{NEW}/data")
         view = Session(self, self.env, BINARY, "clean")
         view.expect(ASK, b"e")

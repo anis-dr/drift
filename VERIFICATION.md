@@ -31,7 +31,7 @@ python3 tests/contracts.py
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 128 individually registered critical cases against the exported
+3. Run the 129 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests and [gate regressions](tests/test_verification.py).
@@ -158,22 +158,24 @@ them, every `--kind` refuses them, and a job that once listed them still
 covers them when it is excluded. Matching
 patterns without the other rules must fail conformance.
 
-Three jobs take caches and logs of apps that no named job knows. Their model
-crosses 16 app names with 24 places and 10 catalogs: as shipped, six wider
-patterns, a named job that claims every cache, no named jobs and no job for
-other apps. Whole folders may open only in the cache and log folders, and in
-the support folder only what lies in a web engine's folder. A named app, a
-kept app and an installed tool must stay closed under any letter case.
-Patterns without the reserved folders must fail conformance. The model decides
-from names. It does not show that a list of names is complete, and an unknown
-app can use a cache folder in ways that no name shows.
-[Cases for other apps](tests/test_other.py) compare a whole disposable home
-around a confirmed run. They cover databases beside a reply cache in all three
-places, private and executable content, folders under another name or behind a
-link, a moved Deno folder, saved rules of this and earlier releases, programs
-that only resemble the folder's name, changes after the review, unreadable
-folders and exact paths. The preview must name each of 40 apps on a narrow
-and a wide terminal. All of them fail on the release before this change.
+Four jobs take caches, logs and crash reports of apps that no named job knows.
+Their model crosses 16 app names with 24 places and 10 catalogs: as shipped,
+six wider patterns, a named job that claims every cache, no named jobs and no
+job for other apps. Whole folders may open only in the cache and log folders,
+and in the support folder only what lies in a web engine's folder. The model
+also states which job takes each place, since its label is what the preview
+shows. A named app, a kept app and an installed tool must stay closed under
+any letter case. Patterns without the reserved folders must fail conformance.
+The model decides from names. It does not show that a list of names is
+complete, and an unknown app can use a cache folder in ways that no name
+shows. [Cases for other apps](tests/test_other.py) compare a whole disposable
+home around a confirmed run. They cover databases beside a reply cache in all
+three places, private and executable content, folders under another name or
+behind a link, a moved Deno folder, saved rules of this and earlier releases,
+programs that only resemble the folder's name, changes after the review,
+unreadable folders and exact paths. The preview must name each of 40 apps on a
+narrow and a wide terminal. All of them fail on the release before this
+change.
 
 `meets` is the only comparison between a target and a saved, protected or
 private location. `place_of` gives it every name of both sides, as written and

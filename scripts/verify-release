@@ -109,6 +109,7 @@ REQUIRED = {
     "test_permanent.Permanent.test_a_file_opened_during_removal_stops_the_rest",
     "test_other.Other.test_unknown_apps_are_cleaned_and_nothing_else",
     "test_other.Other.test_every_app_is_named_before_the_question",
+    "test_other.Other.test_the_preview_says_what_it_takes_from_a_support_folder",
     "test_other.Other.test_exclusion_picker_keeps_one_app",
     "test_other.Other.test_named_jobs_reserve_their_folders",
     "test_other.Other.test_exclusions_old_and_new_reach_unknown_apps",

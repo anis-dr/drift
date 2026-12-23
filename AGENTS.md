@@ -45,9 +45,11 @@ Never compare two paths as text to decide that something may go. Build both
 with `place_of`, and treat an unknown answer as a refusal.
 Clean takes caches and logs of apps that it does not know by default. The
 user chose this over a list of named apps only. It works by exclusion and has
-three jobs in `other_jobs`, whose shapes `other_pattern` fixes: whole folders
-in `~/Library/Caches` and `~/Library/Logs`, and web engine caches in
-`~/Library/Application Support`. Never widen them to a whole support folder,
+four jobs in `other_jobs`, whose shapes `other_pattern` fixes: whole folders
+in `~/Library/Caches` and `~/Library/Logs`, and web engine caches and finished
+crash reports in `~/Library/Application Support`. A job that takes part of an
+app's folder needs a `scope`, and the preview may promise nothing else.
+Never widen them to a whole support folder,
 containers, temporary folders or the home folder. A named job always wins and
 reserves the app's folder. Its owners, age and exclusion also hold for the
 app's other caches (`related_jobs`). Do not skip an app because no rule names

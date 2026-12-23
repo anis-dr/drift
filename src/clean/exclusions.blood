@@ -4,6 +4,8 @@ priv struct ExclusionRow {
     key: str
     label: str
     note: str = ""
+    // What is kept, for a folder that also holds other data.
+    scope: str = ""
     nested: bool = false
 }
 
@@ -18,14 +20,30 @@ priv fn exclusion_rows(ctx: CacheContext, reports: Vec<JobReport>, saved: Vec<st
         let key = "job:${job_id(item)}"
         let _ = shown.insert(key.clone())
         rows.push(ExclusionRow { key, label: item.label.clone(), note: compact(total_allocated(report.ready)) })
-        // One choice for everything of an app that no named job knows.
-        let places: Vec<(str, i64)> = []
-        if item.other { for app in app_rows(report.ready) { places.push((app.place.clone(), app.bytes)) } }
-        else { for row in report.ready { places.push((row.relative.clone(), row.allocated_bytes)) } }
-        for (place, bytes) in places {
-            let path = "path:$place"
+        if item.other {
+            // One choice keeps everything of an app that no named job knows,
+            // so it names what every job found in that folder.
+            for app in app_rows(report.ready) {
+                let path = "path:${app.place}"
+                if !shown.insert(path.clone()) { continue }
+                let bytes: i64 = 0
+                let scopes: Vec<str> = []
+                for other in reports {
+                    if !ctx.jobs[other.index].other { continue }
+                    for same in app_rows(other.ready) {
+                        if same.place != app.place { continue }
+                        bytes += same.bytes
+                        if !ctx.jobs[other.index].scope.is_empty() { scopes.push(ctx.jobs[other.index].scope.clone()) }
+                    }
+                }
+                rows.push(ExclusionRow { key: path, label: rule_name(path), note: compact(bytes), scope: std.text.join(scopes, " + "), nested: true })
+            }
+            continue
+        }
+        for row in report.ready {
+            let path = "path:${row.relative}"
             let _ = shown.insert(path.clone())
-            rows.push(ExclusionRow { key: path, label: rule_name(path), note: compact(bytes), nested: true })
+            rows.push(ExclusionRow { key: path, label: rule_name(path), note: compact(row.allocated_bytes), nested: true })
         }
     }
     for item in ctx.jobs {
@@ -95,8 +113,12 @@ priv fn edit_exclusions(ctx: CacheContext, reports: Vec<JobReport>) -> Vec<str>
                     tint(mut out, if on { .Mint } else { .Dim }, if on { "● " } else { "○ " })
                     if row.nested { put(mut out, "  ") }
                     let lead: u64 = if row.nested { 6 } else { 4 }
-                    tint(mut out, if i == cursor { .Mint } else if row.nested { .Plain } else { .Bold }, fit(row.label, w - lead - 22))
-                    tint(mut out, .Dim, "  ${row.note}")
+                    let note = if row.scope.is_empty() { row.note.clone() } else { "${row.note} · ${row.scope}" }
+                    // The path matters more than its scope on a narrow screen.
+                    if lead + std.text.str_width(row.label) + 2 + std.text.str_width(note) > w { note = row.note.clone() }
+                    let side = std.num.max(22, std.text.str_width(note) + 2)
+                    tint(mut out, if i == cursor { .Mint } else if row.nested { .Plain } else { .Bold }, fit(row.label, w - lead - side))
+                    tint(mut out, .Dim, "  $note")
                     newline(mut out)
                 }
                 out.x = 0

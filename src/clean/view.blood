@@ -37,20 +37,17 @@ priv fn app_rows(rows: Vec<CacheTarget>) -> Vec<AppRow> {
 
 priv const APP_LINES: u64 = 12
 
-// In the support folder only what a web engine rebuilds is meant, never the
-// folder of the app that is named.
-priv fn cache_scope(place: str) -> str { if place.starts_with("$SUPPORT/") { " · web caches only" } else { "" } }
-
 // These were found by location, so the reader has to see every one of them
 // before the question. The largest have a line each and the rest are named.
-priv fn print_apps(mut ui: Inline, rows: Vec<CacheTarget>) needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn print_apps(mut ui: Inline, item: CleanJob, rows: Vec<CacheTarget>) needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
     let apps = app_rows(rows)
+    let scope = if item.scope.is_empty() { "" } else { " · ${item.scope} only" }
     let lines = std.num.min(apps.len(), APP_LINES)
-    for i in 0..lines { say(mut ui, "      ${visible("~/${apps[i].place}")}${hue(ui, .Gray, cache_scope(apps[i].place))} ${hue(ui, .Gray, "·")} ${size_text(ui, apps[i].bytes)}")? }
+    for i in 0..lines { say(mut ui, "      ${visible("~/${apps[i].place}")}${hue(ui, .Gray, scope)} ${hue(ui, .Gray, "·")} ${size_text(ui, apps[i].bytes)}")? }
     if apps.len() == lines { return }
     let columns = TtySession.columns()
     let room = if ui.tty && columns >= 36 { std.num.min(100, columns.to_u64()) - 8 } else { 80 }
-    let text = "and ${apps.len() - lines} smaller${cache_scope(apps[lines].place)}:"
+    let text = "and ${apps.len() - lines} smaller$scope:"
     for i in lines..apps.len() {
         let name = "${visible(app_leaf(apps[i].place))}${if i + 1 < apps.len() { "," } else { "" }}"
         if std.text.str_width(text) + 1 + std.text.str_width(name) > room { say(mut ui, "      ${hue(ui, .Gray, text)}")?; text = name } else { text.push(" $name") }
@@ -63,7 +60,7 @@ priv fn print_job(mut ui: Inline, item: CleanJob, report: JobReport) needs { Tty
     if !report.ready.is_empty() {
         row_line(mut ui, .Green, "✓", item.label,
             "${plural(report.ready.len(), "item", "items")}, ${size_text(ui, total_allocated(report.ready))}${if item.admin { hue(ui, .Gray, " · needs administrator access") } else { "" }}")?
-        if item.other { print_apps(mut ui, report.ready)? }
+        if item.other { print_apps(mut ui, item, report.ready)? }
     }
     let late = report.skipped.filter { row => row.reason == LATE }
     let unsure = report.skipped.filter { row => row.unknown && row.reason != LATE }

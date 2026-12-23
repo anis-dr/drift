@@ -16,6 +16,8 @@ priv struct CleanJob {
     admin: bool = false
     // Matches apps that no named job knows, by location alone.
     other: bool = false
+    // All that is meant in a folder that also holds other data.
+    scope: str = ""
     paths: Vec<str>
 }
 
@@ -222,13 +224,16 @@ priv fn web_folders() -> Vec<str> { with_paths(["Cache", "CachedData"], engine_f
 
 priv fn other_jobs() -> Vec<CleanJob> {
     let web = with_paths(each("$SUPPORT/*", web_folders()), each("$SUPPORT/*/Partitions/*", web_folders()))
-    web.push("$SUPPORT/*/Crashpad/completed/*.dmp")
     let rows: Vec<CleanJob> = [
         job("Other apps", "Other app caches", "", 0, ["$CACHES/*"]),
         job("Other apps", "Other app logs", "", 0, ["$LOGS/*"]),
         job("Other apps", "Other app web caches", "", 0, web),
+        job("Other apps", "Other app crash reports", "", 0, ["$SUPPORT/*/Crashpad/completed/*.dmp"]),
     ]
     for item in mut rows { item.other = true }
+    // These name an app by its support folder and never take that folder.
+    rows[2].scope = "web caches"
+    rows[3].scope = "crash reports"
     rows
 }
 
@@ -297,7 +302,8 @@ priv fn pattern_allowed(pattern: str) -> bool {
 
 // The only shapes a job for other apps may have. Whole folders come from the
 // cache and log folders alone. The support folder holds real data, so there it
-// is only what lies inside a folder that a web engine rebuilds.
+// is only what lies inside a folder that a web engine rebuilds, or a crash
+// report that the engine has finished with.
 priv fn other_pattern(pattern: str) -> bool {
     if pattern == "$CACHES/*" || pattern == "$LOGS/*" { return true }
     if !pattern.starts_with("$SUPPORT/*/") { return false }

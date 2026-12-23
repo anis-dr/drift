@@ -16,14 +16,15 @@ test "a location belongs to the one job that lists it exactly" {
     assert governing_job(jobs, "Library/Caches/../Caches/com.other/x").is_none() && covering_job(jobs, "Documents/com.other/x").is_none()
 }
 
-test "jobs for other apps have three shapes and never a named app" {
+test "jobs for other apps have four shapes and never a named app" {
     let jobs = all_jobs(SystemScope {})
     let others = other_jobs()
-    assert others.len() == 3 && std.text.join(others.map { item => job_id(item) }, " ") == "other-app-caches other-app-logs other-app-web-caches"
+    assert others.len() == 4 && std.text.join(others.map { item => job_id(item) }, " ") == "other-app-caches other-app-logs other-app-web-caches other-app-crash-reports"
     for item in others {
         assert item.other && item.days == 0 && item.section == "Other apps" && other_job(jobs, job_id(item)) && !retired_job(job_id(item))
         assert exclusion_rule(job_id(item)) == .Some("job:${job_id(item)}")
-        for path in item.paths { assert other_pattern(path) }
+        // A job that takes a part of an app's folder has to say which part.
+        for path in item.paths { assert other_pattern(path) && item.scope.is_empty() == !path.starts_with("$SUPPORT/") && path.contains("/Crashpad/") == (item.scope == "crash reports") }
     }
     assert !other_job(jobs, "vlc-cache") && !other_job(jobs, "")
     for pattern in ["*", "Library/*", "Library/Caches", "Library/Caches/*/*", "Library/Caches/com.example", "Library/Application Support/*", "Library/Application Support/*/*", "Library/Application Support/*/Cache",
