@@ -132,6 +132,7 @@ priv fn commit_batch(plan: BatchPlan, confirmed: bool) -> BatchResult
         persist_activity(state, rows)?
         let start = rows.len() - plan.items.len()
         let waited: i64 = 0
+        let halted = EXPIRED_LATER.clone()
         for i in 0..plan.items.len() {
             let m = plan.items[i]
             let context = BatchPlan { state: state.clone(), review: plan.review, root: plan.root.clone(),
@@ -143,14 +144,16 @@ priv fn commit_batch(plan: BatchPlan, confirmed: bool) -> BatchResult
             let asked = std.sys.Clock.wall().ns
             let step = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
                 waited = waited_since(waited, asked, std.sys.Clock.wall().ns)
-                if !review_current(plan.review, batch + waited) { Option<ActivityRecord>.None } else {
+                if !review_current(plan.review, batch + waited) { Option<ActivityRecord>.None }
+                else if (try preferences()) is .Err(e) { halted = "${settings_refusal(e)} The rest was not started."; Option<ActivityRecord>.None }
+                else {
                     let current = current_review(context, std.sys.Fs.resolve(context.root)?, configured_detectors(context.root)?)
                     Option<ActivityRecord>.Some(journal_item(context, m, start + i, mut rows, confirmed && current, paths.slice(i, paths.len()))?)
                 }
             }?
             let .Some(record) = step else {
-                result.reason = EXPIRED_LATER
-                for j in (start + i)..rows.len() { rows[j].reason = EXPIRED_LATER; result.outcomes.push(rows[j].clone()) }
+                result.reason = halted.clone()
+                for j in (start + i)..rows.len() { rows[j].reason = halted.clone(); result.outcomes.push(rows[j].clone()) }
                 persist_activity(state, rows)?
                 break
             }

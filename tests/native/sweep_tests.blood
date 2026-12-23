@@ -21,8 +21,7 @@ test "jobs for other apps have four shapes and never a named app" {
     let others = other_jobs()
     assert others.len() == 4 && std.text.join(others.map { item => job_id(item) }, " ") == "other-app-caches other-app-logs other-app-web-caches other-app-crash-reports"
     for item in others {
-        assert item.other && item.days == 0 && item.section == "Other apps" && other_job(jobs, job_id(item)) && !retired_job(job_id(item))
-        assert exclusion_rule(job_id(item)) == .Some("job:${job_id(item)}")
+        assert item.other && item.days == 0 && item.section == "Other apps" && other_job(jobs, job_id(item))
         // A job that takes a part of an app's folder has to say which part.
         for path in item.paths { assert other_pattern(path) && item.scope.is_empty() == !path.starts_with("$SUPPORT/") && path.contains("/Crashpad/") == (item.scope == "crash reports") }
     }
@@ -70,9 +69,7 @@ test "the catalog lists exact owners and never any app" {
     let jobs = clean_jobs()
     for i in 0..jobs.len() {
         let item = jobs[i]
-        // A name may only return when it kept some of its old places.
-        let kept = job_id(item) == "npm-cache" || job_id(item) == "node-build-cache"
-        assert ids.insert(job_id(item)) && retired_job(job_id(item)) == kept
+        assert ids.insert(job_id(item))
         assert !item.section.is_empty() && !item.paths.is_empty() && item.days >= 0 && !item.owner.is_empty()
         for name in item.owner.split("|") { assert !name.is_empty() && !name.contains("*") }
         for path in item.paths {
@@ -138,18 +135,6 @@ test "one rule decides exclusions for every command" {
     }
 }
 
-test "a rule for a retired job keeps covering its places" {
-    provide { PathNames, std.sys.Host } {
-        let home = "/h"
-        for (id, path) in [("user-app-cache", "Library/Caches/com.openai.chat/Cache.db"), ("user-app-logs", "Library/Logs/Zed/a.log"), ("sandboxed-app-cache", "Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari/Cache.db"),
-            ("sandboxed-app-temporary-files", "Library/Containers/com.app/Data/tmp/x"), ("app-support-cache", "Library/Application Support/Slack/Cache/Cache_Data"),
-            ("saved-app-states", "Library/Saved Application State/com.app.savedState"), ("messages-preview-cache", "Library/Messages/Caches/Previews/Attachments/a")] {
-            assert retired_job(id) && kept_by_user(["job:$id"], "job:other", "$home/$path", home, []) && !kept_by_user(["job:$id"], "job:npm-cache", "/h/.npm/_cacache/x", home, [])
-        }
-        assert kept_by_user(["job:shared-temporary-files"], "", "/Library/Caches/a.tmp", home, []) && !kept_by_user(["job:shared-temporary-files"], "", "/h/Library/Caches/a", home, [])
-    }
-}
-
 // Interactive review, purge and uninstall all end in this commit. It must
 // refuse by itself, because the answer may come long after the question.
 test "an old review never reaches a removal" {
@@ -194,14 +179,44 @@ test "one exit status covers every removal" {
     assert outcome_code(["partial"]) == 2 && outcome_code([]) == 1
 }
 
-test "a saved rule keeps its kind and an old one keeps its meaning" {
-    for (saved, typed) in [("npm-cache", "job:npm-cache"), ("user-app-cache", "job:user-app-cache"), ("system-crash-reports", "job:system-crash-reports"), ("databases", "task:databases"),
-        (".npm", "path:.npm"), ("Library/Caches/app", "path:Library/Caches/app"), ("Projects", "path:Projects"), ("/Library/Logs/DiagnosticReports/a.ips", "path:/Library/Logs/DiagnosticReports/a.ips"),
-        ("job:gone", "job:gone"), ("path:npm-cache", "path:npm-cache"), ("task:databases", "task:databases")] {
-        assert exclusion_rule(saved) == .Some(typed.clone())
-        assert exclusion_rule(typed) == .Some(typed.clone())
+test "saved rules have one format and name only what exists" {
+    let names = rule_names()
+    let jobs = all_jobs(SystemScope { available: true })
+    // The jobs for system files count also where a run cannot reach them, and
+    // no two jobs or tasks share a rule.
+    assert names.len() == jobs.len() + task_names().len() && names.contains("job:system-crash-reports") && names.contains("job:rotated-system-logs")
+    for item in jobs { assert exclusion_valid("job:${job_id(item)}", names) && !exclusion_valid(job_id(item), names) && !exclusion_valid("task:${job_id(item)}", names) }
+    for (id, _) in task_names() { assert exclusion_valid("task:$id", names) && !exclusion_valid(id, names) && !exclusion_valid("job:$id", names) }
+    for good in ["path:.npm", "path:Library/Caches/app", "path:npm-cache", "path:Projects/~", "path:~notes", "path:/Library/Logs/DiagnosticReports/a.ips"] {
+        assert exclusion_valid(good, names)
+        let bare = good[5..good.len()].clone()
+        assert !exclusion_valid(bare, names)
     }
-    for bad in ["", "/", "../up", "/Library/../etc", "job:", "job:a/b", "path:", "path:../x", "task:"] { assert exclusion_rule(bad).is_none() }
+    // Names of earlier releases, wrong kinds and places that cannot be meant.
+    for bad in ["", "/", "../up", "job:", "job:a/b", "job:gone", "task:", "task:gone", "path:", "path:/", "path:../x", "path:/Library/../etc", "path:a//b", "path:~", "path:~/Library", "Path:Projects", " job:npm-cache",
+        "job:NPM-cache", "job:user-app-cache", "job:user-app-logs", "job:app-support-cache", "job:sandboxed-app-cache", "job:sandboxed-app-logs", "job:sandboxed-app-temporary-files", "job:saved-app-states",
+        "job:messages-preview-cache", "job:shared-temporary-files", "job:yarn-cache", "job:bun-cache", "job:corepack-cache"] { assert !exclusion_valid(bad, names) }
+    assert exclusions_refusal(["job:npm-cache", "path:.npm"], "F") == "" && exclusions_refusal([], "F") == ""
+    let told = exclusions_refusal(["job:npm-cache", "npm-cache", "a\nb"], "F")
+    assert told.starts_with("2 saved exclusions are not valid: \"npm-cache\", \"a?b\". Edit F.")
+    assert exclusions_refusal(["1", "2", "3", "4", "5", "6", "7"], "F").contains("\"5\" and 2 more.")
+}
+
+test "settings with anything unknown in them are refused whole and left alone" {
+    provide { std.os.Libc, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-format")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let file = std.path.join(tmp.path(), "rules.json")
+        for (body, told) in [("{\"excluded\":[\"job:npm-cache\",\"npm-cache\"]}", "\"npm-cache\""), ("{\"excluded\":[\"job:user-app-cache\"]}", "\"job:user-app-cache\""),
+            ("{\"exclude\":[\"job:npm-cache\"]}", "\"exclude\""), ("{\"excluded\":[],\"muted\":[]}", "\"muted\""), ("{\"excluded\":[\"job:npm-cache\"],\"excluded\":[]}", "\"excluded\""),
+            ("[]", "not valid"), ("{", "not valid"), ("", "not valid"), ("{\"excluded\":\"job:npm-cache\"}", "not valid"), ("{\"protected\":[{\"path\":\"a\",\"device\":1,\"inode\":1}]}", "not valid")] {
+            std.sys.write_text(file, body)?
+            let why = match (try read_preferences(file)) { .Ok(_) => "", .Err(e) => settings_refusal(e) }
+            assert why.contains(told) && why.contains(file) && (std.sys.Fs.read_regular_bounded_nofollow(file, 4096)?.to_str() ?? "?") == body
+        }
+        std.sys.write_text(file, "{\"excluded\":[\"job:npm-cache\",\"task:databases\",\"path:.npm\"]}")?
+        assert read_preferences(file)?.excluded == ["job:npm-cache", "task:databases", "path:.npm"]
+    }
 }
 
 test "sizes use decimal units and never round up a unit" {

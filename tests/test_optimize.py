@@ -199,8 +199,8 @@ class Optimize(unittest.TestCase):
         view.expect("skip: ", b"\r").expect("Password:")
         path = self.home / ".config/drift/rules.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        # One rule of an earlier release and one in another case.
-        path.write_text(json.dumps({"protected": [], "locations": [], "excluded": ["legacy-overrides", "path:library/preferences/COM.apple.desktopservices.plist"]}))
+        # One rule by name and one in another case.
+        path.write_text(json.dumps({"protected": [], "locations": [], "excluded": ["task:legacy-overrides", "path:library/preferences/COM.apple.desktopservices.plist"]}))
         os.write(view.fd, b"ok\r")
         self.assertEqual(view.finish(), 2)
         self.assertFalse(any(call.startswith("defaults write") or call.startswith("defaults delete") for call in self.mac.calls()))
@@ -238,12 +238,42 @@ class Optimize(unittest.TestCase):
         (self.home / "Library").mkdir(mode=0o500)
         self.addCleanup(os.chmod, self.home / "Library", 0o700)
         # Neither names a folder, so neither stops the repair of the home folder.
-        rules.write_text(json.dumps({"excluded": ["npm-cache", "job:vlc-cache", "databases"]}))
+        rules.write_text(json.dumps({"excluded": ["job:npm-cache", "job:vlc-cache", "task:databases"]}))
         saved = json.loads(subprocess.run([BINARY, "clean", "--exclusions", "--json"], env=self.env, text=True, capture_output=True, check=True).stdout)
         self.assertEqual(saved, ["job:npm-cache", "job:vlc-cache", "task:databases"])
         tasks = self.report()
         self.assertEqual(tasks["databases"]["note"], "excluded by you")
         self.assertIn(tasks["permissions"]["state"], ("Ready", "Skipped"))
+
+    def test_rules_that_break_during_a_run_stop_the_rest(self):
+        self.seed()
+        (self.home / "defaults/-g.NSAppSleepDisabled").write_text("1\n")
+        rules = self.home / ".config/drift/rules.json"
+        rules.parent.mkdir(parents=True)
+        broken = json.dumps({"excluded": ["legacy-overrides"]})
+        # The first change that Drift makes to the overrides breaks the rules.
+        tool = self.mac.root / "usr/bin/defaults"
+        self.mac.tool("usr/bin/defaults", tool.read_text().split("\n", 2)[2].replace(' delete) rm "$file";;', f""" delete) rm "$file"; echo '{broken}' > "{rules}";;"""))
+        view = self.open()
+        view.expect(ASK, b"yes\r").expect("skip: ", b"\r").expect("Password:", b"ok\r")
+        self.assertEqual(view.finish(), 1, view.text)
+        self.assertIn("stopped after 1 of 2 steps, 1 saved exclusion is not valid", view.text)
+        self.assertEqual(sum(call.startswith("defaults delete") for call in self.mac.calls()), 1)
+        self.assertEqual(self.journal()["Optimize \u00b7 Legacy Overrides"]["state"], "partial")
+        self.assertEqual(rules.read_text().strip(), broken)
+        # Rules that are already broken leave nothing to start with.
+        calls = len(self.writes())
+        run = subprocess.run([BINARY, "optimize", "--json"], env=self.env, text=True, capture_output=True, timeout=30)
+        self.assertEqual((run.returncode, run.stdout), (1, ""), run)
+        self.assertIn('"legacy-overrides"', run.stderr)
+        rules.unlink()
+        view = self.open()
+        view.expect(ASK, b"yes\r").expect("skip: ", b"\r").expect("Password:")
+        rules.write_text(broken)
+        os.write(view.fd, b"ok\r")
+        self.assertEqual(view.finish(), 2, view.text)
+        self.assertIn("Nothing was changed", view.text)
+        self.assertEqual([call for call in self.writes()[calls:] if not call.startswith("sudo")], [])
 
     def test_uncertain_or_unsafe_state_is_never_ready(self):
         self.seed()

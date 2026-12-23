@@ -142,8 +142,8 @@ class Guards(unittest.TestCase):
                 # Chrome may be open on this Mac. The exclusion decides first.
                 self.assertEqual((name, preview["reason"]), (CHROME, "Kept by Clean: app is running"))
             phrases[name] = preview["confirmation"] or f"DELETE {time.time_ns()} {'0' * 64}"
-        for excluded in (["vlc-cache", "chrome-cache", VLC, CHROME], ["job:vlc-cache", "job:chrome-cache"], [f"path:{VLC}", f"path:{CHROME}"],
-                         ["user-app-cache"], [f"path:{VLC.upper()}", "path:library/caches/google"]):
+        for excluded in (["job:vlc-cache", "job:chrome-cache"], [f"path:{VLC}", f"path:{CHROME}"],
+                         ["path:Library/Caches"], [f"path:{VLC.upper()}", "path:library/caches/google"]):
             self.rules(excluded=excluded)
             before = self.mac.everything()
             for name in files:
@@ -188,6 +188,61 @@ class Guards(unittest.TestCase):
                 self.assertNotEqual(run.returncode, 0, (damage, run))
                 self.assertNotIn('"eligible":true', run.stdout)
         self.assertEqual(self.mac.everything(), before)
+
+    def test_a_saved_rule_has_one_format(self):
+        """Every spelling that an earlier release read, or that somebody could
+        type by mistake, stops Clean and names itself."""
+        self.mac.file(f"{LIMA}/one/data")
+        self.mac.file(".npm/_npx/0a1b/data", days=400)
+        for rule in ("lima-download-cache", "user-app-cache", "job:user-app-cache", "job:app-support-cache", "job:yarn-cache", "job:gone", "job:databases", "job:LIMA-download-cache",
+                     "databases", "task:npm-cache", LIMA, f"path:~/{LIMA}", "path:", "path:../x", "path:/", "Path:Downloads", "", "job:"):
+            with self.subTest(rule=rule):
+                path = self.rules(excluded=["job:npm-cache", rule])
+                saved = path.read_bytes()
+                before = self.mac.everything()
+                run = self.run_drift("clean", "--json")
+                self.assertEqual((run.returncode, run.stdout), (1, ""), run)
+                self.assertIn(f'1 saved exclusion is not valid: "{rule}". Edit {path}.', run.stderr)
+                self.assertEqual((path.read_bytes(), self.mac.everything()), (saved, before))
+        for key in ("exclude", "muted"):
+            self.rules(**{"excluded": [], key: []})
+            self.assertIn(f'"{key}"', self.run_drift("clean", "--json").stderr)
+        # The same three kinds of rule in the one format. A job for system
+        # files is valid also where Clean cannot reach them.
+        current = ["job:lima-download-cache", "job:system-crash-reports", "job:other-app-logs", "task:databases", f"path:{VLC}", "path:/Library/Logs"]
+        self.rules(excluded=current)
+        self.assertEqual(self.json("clean", "--exclusions"), current)
+        self.assertEqual(self.eligible(), set())
+
+    def test_rules_that_cannot_be_used_stop_every_command(self):
+        self.mac.file(f"{LIMA}/one/data")
+        self.mac.file(VLC, days=120)
+        self.mac.file("Downloads/film.mov")
+        (self.home / "Applications").mkdir()
+        phrase = f"DELETE {time.time_ns()} {'0' * 64}"
+        path = self.rules(excluded=["job:lima-download-cache", "user-app-cache"])
+        saved, before = path.read_bytes(), self.mac.everything()
+        commands = [("clean",), ("clean", "--json"), ("clean", "--dry-run"), ("clean", "--exclusions"), ("clean", "--exclusions", "--json"), ("purge", "--json"), ("review", "--json"),
+                    ("optimize",), ("optimize", "--json"), ("optimize", "--dry-run"), ("uninstall", "--json"), ("apps", "--json"), ("settings",), ("settings", "--json"),
+                    ("settings", "--add", "Downloads"), ("settings", "--remove", "Downloads"), ("protect", "Downloads"), ("protect", "--list"), ("junk", "--json"), ("--json",)]
+        for args in commands:
+            with self.subTest(args=args):
+                run = self.run_drift(*args)
+                self.assertEqual(run.returncode, 1, run)
+                self.assertIn('"user-app-cache"', run.stderr)
+        for name, kind in ((f"{LIMA}/one", "cache"), (VLC, "junk"), ("Downloads/film.mov", "personal")):
+            for args in (("--json",), ("--apply", "--json", "--confirm", phrase)):
+                with self.subTest(name=name, args=args):
+                    run = self.run_drift("clean", name, "--kind", kind, *args)
+                    self.assertNotEqual(run.returncode, 0, run)
+                    self.assertIn("user-app-cache", run.stdout + run.stderr)
+                    self.assertNotIn('"eligible":true', run.stdout)
+        for args in (("clean",), ("clean", "--exclusions"), ()):
+            view = Session(self, self.env, BINARY, *args)
+            self.assertEqual(view.finish(), 1, view.text)
+            self.assertIn('"user-app-cache"', view.text)
+        self.assertEqual((path.read_bytes(), self.mac.everything()), (saved, before))
+        self.assertFalse((self.home / "state").exists())
 
     def test_a_tool_inside_an_interpreter_counts_as_running(self):
         composer, pods = ".composer/cache/repo", "Library/Caches/CocoaPods/Pods"

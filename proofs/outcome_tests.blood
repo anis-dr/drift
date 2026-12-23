@@ -78,7 +78,7 @@ priv fn expect_exclusion(i: u64) -> i64 {
     // unrelated download and the cache of an app that no job names. A longer
     // name and another job are no match, and a job for other apps never
     // reaches one that is named.
-    let reach: Vec<Vec<u64>> = [[1, 3, 4, 5, 8], [1, 3, 4, 5, 6, 8], [1, 3, 4, 5, 6, 7, 8, 9, 11, 12], [], [4, 8, 11]]
+    let reach: Vec<Vec<u64>> = [[1, 3, 4, 5], [1, 3, 4, 5, 6], [1, 3, 4, 5, 6, 7, 8, 9, 11, 12], [], [4, 11]]
     flag(reach[place].contains(rule))
 }
 
@@ -101,7 +101,7 @@ priv fn model_rule(path: str, rest: str, lost: bool) -> RulePlace {
 
 priv fn observe_exclusion(i: u64, names_only: bool) -> i64 {
     let file = "Library/Caches/org.videolan.vlc/part.cache"
-    let rules = ["", "job:vlc-cache", "task:vlc-cache", "path:$file", "path:Library/Caches", "path:$file/inner", "path:${file}2", "job:npm-cache", "job:user-app-cache", "path:vlc-cache", "task:permissions", "job:other-app-caches", "job:other-app-logs"]
+    let rules = ["", "job:vlc-cache", "task:vlc-cache", "path:$file", "path:Library/Caches", "path:$file/inner", "path:${file}2", "job:npm-cache", "job:other-app-web-caches", "path:vlc-cache", "task:permissions", "job:other-app-caches", "job:other-app-logs"]
     let places = ["/Home/$file", "/Home/Library/Caches/org.videolan.vlc", "/Home", "/Home/Downloads/a.dmg", "/Home/Library/Caches/com.example.new"]
     let target = model_place(places[i / 13 % 5])
     let saved: Vec<str> = if i % 13 == 0 { [] } else { [rules[i % 13].clone()] }

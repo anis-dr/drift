@@ -118,7 +118,7 @@ priv fn qualify(root: str, state: str, detectors: Vec<Detector>, item: Finding, 
     let kind = plan.category.clone()
     if !safe_relative(item.path) || !within(path, root) || visible(path) != path || forbidden_name(path) ||
        (kind == "duplicate") != !plan.keeper.is_empty() { return }
-    let prefs = preferences()?
+    let prefs = preferences() catch { e => { plan.unknown = true; plan.reason = settings_refusal(e); return } }
     let owner_home = std.sys.Fs.resolve(std.sys.home_dir() ?? "/")?
     let rules = location_rules(prefs, owner_home, all_jobs(SystemScope { available: true }), [state.clone(), settings_dir()?], std.sys.Env.var("DENO_DIR") ?? "")
     let place = place_of(path)

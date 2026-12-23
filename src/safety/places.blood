@@ -239,7 +239,7 @@ priv fn deno_place(root: str) -> Option<RulePlace> needs { PathNames, std.sys.Fs
 priv fn location_rules(prefs: Preferences, home: str, jobs: Vec<CleanJob>, own: Vec<str>, deno: str = "", whole: bool = false) -> LocationRules needs { PathNames, std.sys.Fs } {
     let rules = LocationRules { guards: guard_places(prefs.protected), named: prefs.excluded.clone() }
     for path in own { rules.own.push(rule_place(path, "")) }
-    for (_, path) in installed_places() { rules.installed.push(rule_place("$home/$path", "")) }
+    for path in installed_places() { rules.installed.push(rule_place("$home/$path", "")) }
     if deno_place(deno) is .Some(rule) { if rule.base.unsure { rules.reserved.push(rule) } else { rules.installed.push(rule) } }
     for (path, rest) in excluded_places(prefs.excluded, home, jobs) { rules.excluded.push(rule_place(path, rest)) }
     for (path, rest) in other_places(prefs.excluded, home, jobs) { rules.others.push(rule_place(path, rest)) }

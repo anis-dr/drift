@@ -182,7 +182,7 @@ class Other(unittest.TestCase):
         self.assertFalse(any(row["eligible"] for row in rows.values()), rows)
         self.assertEqual(rows[f"{SUPPORT}/RealSlack/Code Cache/js"]["reason"], "protected")
 
-    def test_exclusions_old_and_new_reach_unknown_apps(self):
+    def test_exclusions_reach_unknown_apps(self):
         cache, log, web = f"{CACHES}/Caf\u00e9", f"{LOGS}/New App", f"{SUPPORT}/New App/Code Cache/js"
         part, video = f"{SUPPORT}/New App/Partitions/p/GraphiteDawnCache/data_0", f"{CACHES}/org.videolan.vlc/part.cache"
         known = f"{CACHES}/com.bohemiancoding.sketch3.extra"
@@ -191,7 +191,6 @@ class Other(unittest.TestCase):
         everything = {cache, log, web, part, video, known}
         self.assertEqual({unicodedata.normalize("NFC", name) for name in self.eligible()}, everything)
         for rule, stay in [("job:other-app-caches", {cache, known}), ("job:other-app-logs", {log}), ("job:other-app-web-caches", {web, part}),
-                           ("job:user-app-cache", {cache, known, video}), ("user-app-cache", {cache, known, video}), ("job:user-app-logs", {log}), ("job:app-support-cache", {web, part}),
                            ("job:vlc-cache", {video}), ("job:sketch-cache", {known}), (f"path:{CACHES}/CAFE\u0301", {cache}), (f"path:{SUPPORT}/new app", {web, part}),
                            (f"path:{CACHES}", {cache, known, video}), ("path:Library", everything)]:
             with self.subTest(rule=rule):

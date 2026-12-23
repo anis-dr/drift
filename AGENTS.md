@@ -43,6 +43,13 @@ exclusions, `review_current` for expiry, `still_idle` right before a removal
 and `outcome_code` for the exit status. Never add a second check beside them.
 Never compare two paths as text to decide that something may go. Build both
 with `place_of`, and treat an unknown answer as a refusal.
+Saved exclusions have one format: `job:ID`, `task:ID` or `path:LOCATION`, with
+IDs of the current catalog. `read_preferences` checks it for every command.
+The user wants no backward compatibility here. When a job is renamed or
+removed, its old ID becomes invalid. Do not add an alias, a migration, a list
+of retired jobs or a default for unknown entries. Anything invalid stops the
+command with an error that names it, before any action and again under the
+lock. Never skip such a rule and never rewrite the user's file.
 Clean takes caches and logs of apps that it does not know by default. The
 user chose this over a list of named apps only. It works by exclusion and has
 four jobs in `other_jobs`, whose shapes `other_pattern` fixes: whole folders

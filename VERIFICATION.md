@@ -31,7 +31,7 @@ python3 tests/contracts.py
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 129 individually registered critical cases against the exported
+3. Run the 133 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests and [gate regressions](tests/test_verification.py).
@@ -154,8 +154,7 @@ patterns and asks about 44 personal places and four known caches. A careless
 pattern may never open a personal place or take over a known cache. Four of
 those places are folders where a package manager installs programs and runs
 them from there. `installed_places` lists them once. No pattern may reach
-them, every `--kind` refuses them, and a job that once listed them still
-covers them when it is excluded. Matching
+them, and every `--kind` refuses them without any saved rule. Matching
 patterns without the other rules must fail conformance.
 
 Four jobs take caches, logs and crash reports of apps that no named job knows.
@@ -171,7 +170,7 @@ complete, and an unknown app can use a cache folder in ways that no name
 shows. [Cases for other apps](tests/test_other.py) compare a whole disposable
 home around a confirmed run. They cover databases beside a reply cache in all
 three places, private and executable content, folders under another name or
-behind a link, a moved Deno folder, saved rules of this and earlier releases,
+behind a link, a moved Deno folder, saved rules,
 programs that only resemble the folder's name, changes after the review,
 unreadable folders and exact paths. The preview must name each of 40 apps on a
 narrow and a wide terminal. All of them fail on the release before this
@@ -189,6 +188,18 @@ crosses 12 rules and no rule with five places and three callers. An excluded
 job for other apps reaches an unknown app and never one that a named job knows. The place is
 reached by its own name or by an unrelated one with the same identity, and
 either side may be unknown. Comparing names alone must fail conformance.
+
+`read_preferences` is the only reader of saved rules and accepts one format.
+[Native cases](tests/native/sweep_tests.blood) accept every current job and
+task ID, including the jobs for system files, and refuse each without its kind
+or under the other kind. They also refuse 12 IDs of earlier releases and
+unknown, repeated or malformed entries. [Guard cases](tests/test_guards.py) run 26
+commands against such a file, and each must stop, name the rule and leave the
+file and the home as they were. Clean, Optimize and reviewed items read the
+rules again under the lock. Cases that break the file at the question, in the
+exclusion list, after the first removed job and between two steps must start
+nothing more. These are examples, not a proof over all texts.
+
 Both models use a stated volume, so they do not show that macOS resolves names
 as `place_of` expects. [Native cases](tests/native/places_tests.blood) ask the
 real volume instead: 17 pairs of names must fold alike exactly when they open
@@ -211,12 +222,13 @@ The commit model covers the path from facts to files. It runs the production
 inputs cross a home cache, system file, sandbox container or the cache of an
 unknown app, consent,
 administrator access and a current or expired review with seven rules and
-seven changes. The rules are none, a protection, a job, a location, the form
-of an earlier release, a job that no longer exists and a location in capitals,
+seven changes. The rules are none, a protection, a job, a location, the
+location in capitals, a job without its kind and a job that does not exist,
 all saved after the review. The changes are none, a rewritten, renamed,
 replaced or hard-linked file, a new time or document, and a redirected folder,
 open file or other container owner. Only the unchanged, permitted file may
-disappear, and its record must agree. A cache of macOS, a document in the
+disappear, and its record must agree. With either of the last two rules the run stops before its
+first job, and the record says that the item was not attempted. A cache of macOS, a document in the
 container and a report with another ending must survive every run. System inputs use the real `find`
 behind a stand-in `sudo` that runs the command it receives. A result that
 removed an excluded system file must fail conformance.

@@ -25,7 +25,8 @@ priv fn job(section: str, label: str, owner: str, days: i64, paths: Vec<str>) ->
     CleanJob { section: section.clone(), label: label.clone(), owner: owner.clone(), days, paths: paths.clone() }
 }
 
-// Stable across releases, so a saved exclusion keeps its meaning.
+// Saved exclusions use this name and no other. A rule that names a job this
+// catalog does not have stops every command that reads the settings.
 priv fn job_id(item: CleanJob) -> str { std.text.ascii_lower_str(item.label).replace(" ", "-") }
 
 priv fn each(base: str, names: Vec<str>) -> Vec<str> {
@@ -289,7 +290,7 @@ priv fn pattern_allowed(pattern: str) -> bool {
         above = if above.is_empty() { part.clone() } else { "$above/$part" }
     }
     // Nor may one reach into a folder where a tool installs programs.
-    for (_, path) in installed_places() { if !(fits(pattern, path.split("/")) is .Outside) { return false } }
+    for path in installed_places() { if !(fits(pattern, path.split("/")) is .Outside) { return false } }
     if parts[0].starts_with(".") { return parts.len() > 2 || !shared_folder(parts[0]) }
     if parts.len() < 4 || parts[0] != "Library" { return false }
     match parts[1] {
@@ -334,7 +335,7 @@ priv fn reserved_apps(jobs: Vec<CleanJob>) -> Vec<str> {
             if !place.is_empty() && seen.insert(place.clone()) { places.push(place) }
         }
     }
-    for (_, path) in installed_places() {
+    for path in installed_places() {
         let place = app_place(path)
         if !place.is_empty() && seen.insert(place.clone()) { places.push(place) }
     }

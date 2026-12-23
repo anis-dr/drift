@@ -360,10 +360,18 @@ are saved as `job:ID`, `task:ID` or `path:LOCATION`, so a job and a folder
 with the same name stay apart. A job covers all of its locations, a location
 covers everything in it. Capitals, accents typed in another form, links and
 renames that macOS treats as the same name make no difference. If Drift cannot
-look up a saved location, it removes nothing and says so. Rules from earlier
-versions keep their meaning, even for jobs that no longer exist. Excluding
+look up a saved location, it removes nothing and says so. Excluding
 `other-app-caches`, `other-app-logs`, `other-app-web-caches` or
 `other-app-crash-reports` keeps that kind for all apps without a named job.
+
+These three forms are the only ones. A location is relative to your home
+folder or a full path, and `~` is not expanded. If `rules.json` holds a rule
+in another form, a job or task that this version does not have, or an unknown
+entry, every command that needs the settings stops with an error that names it.
+Drift never guesses what such a rule meant, never skips it and never rewrites
+it. Correct or remove the entry in `~/.config/drift/rules.json`, then choose
+again with `drift clean --exclusions`. If the file becomes invalid while Drift
+is removing, it starts nothing more and lists the rest as not started.
 Built-in protections always apply and cannot be turned off.
 
 Two groups of system files need administrator access: system crash reports

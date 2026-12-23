@@ -53,7 +53,7 @@ class OnDemand(unittest.TestCase):
         guard = dict(path=str(self.root), device=self.root.stat().st_dev, inode=self.root.stat().st_ino)
         rules = self.home / ".config/drift/rules.json"
         rules.parent.mkdir(parents=True)
-        before = json.dumps(dict(protected=[guard], locations=[guard], muted=[guard]))
+        before = json.dumps(dict(protected=[guard], locations=[guard]))
         rules.write_text(before)
         self.assertEqual(json.loads(self.cli("settings", "--json")), dict(protected=[guard], locations=[guard], excluded=[]))
         key = fnv(str(self.root))
@@ -67,6 +67,10 @@ class OnDemand(unittest.TestCase):
             if verb not in ("status", "settings"):
                 self.assertEqual(data["logical_bytes"], len(verb))
         self.assertEqual(rules.read_text(), before)
+        # Settings have one format too. An entry that Drift does not know
+        # could be a misspelled protection.
+        rules.write_text(json.dumps(dict(protected=[guard], muted=[guard])))
+        self.cli("settings", "--json", status=1)
         self.assertEqual(len(list(self.state.iterdir())), 4)
         self.assertTrue(all(p.read_text() == "not valid" for p in self.state.iterdir()))
 

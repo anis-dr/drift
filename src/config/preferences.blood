@@ -11,7 +11,7 @@ priv struct Guard {
 priv struct Preferences {
     protected: Vec<Guard> = []
     locations: Vec<Guard> = []
-    // Typed on the way in: job:ID, task:ID or path:LOCATION.
+    // Checked on every read: job:ID, task:ID or path:LOCATION.
     excluded: Vec<str> = []
 }
 
@@ -32,22 +32,33 @@ priv fn preferences() -> Preferences needs { std.sys.Fs, std.sys.Env } fails { s
     read_preferences("${settings_dir()?}/rules.json")?
 }
 
-// job:ID, task:ID, or path: with a location under home or one system file.
-// A job and a folder can share a name, so the kind is part of the rule.
-// Earlier releases saved the bare text. A name they knew is that job or task,
-// and anything else was a location.
-priv fn exclusion_rule(rule: str) -> Option<str> {
-    if rule.starts_with("job:") || rule.starts_with("task:") {
-        let name = rule[(rule.find(":") ?? 0) + 1..rule.len()].clone()
-        return if safe_relative(name) && !name.contains("/") { .Some(rule.clone()) } else { .None }
-    }
-    let path = if rule.starts_with("path:") { rule[5..rule.len()].clone() } else { rule.clone() }
-    if rule == path {
-        for (id, _) in task_names() { if id == rule { return .Some("task:$rule") } }
-        if retired_job(rule) { return .Some("job:$rule") }
-        for item in all_jobs(SystemScope { available: true }) { if job_id(item) == rule { return .Some("job:$rule") } }
-    }
-    if safe_relative(path) || system_path(path) { .Some("path:$path") } else { .None }
+// Every job and task that a rule can name. The jobs for system files count
+// also where this Mac or this command cannot reach them.
+priv fn rule_names() -> Set<str> {
+    let names: Set<str> = Set.new()
+    for item in all_jobs(SystemScope { available: true }) { let _ = names.insert("job:${job_id(item)}") }
+    for (id, _) in task_names() { let _ = names.insert("task:$id") }
+    names
+}
+
+// The only format of a saved exclusion: job:ID, task:ID, or path: with a
+// location under home or a full path. There is no second spelling and no old
+// name. A shell expands ~, a rule does not, so that would protect nothing.
+priv fn exclusion_valid(rule: str, names: Set<str>) -> bool {
+    if !rule.starts_with("path:") { return names.contains(rule) }
+    let path = rule[5..rule.len()].clone()
+    system_path(path) || (safe_relative(path) && path != "~" && !path.starts_with("~/"))
+}
+
+// Empty when every rule can be used. Otherwise it names the ones that cannot,
+// because leaving one out would remove what somebody chose to keep.
+priv fn exclusions_refusal(saved: Vec<str>, file: str) -> str {
+    let names = rule_names()
+    let bad: Vec<str> = []
+    for rule in saved { if !exclusion_valid(rule, names) { bad.push("\"${visible(rule)}\"") } }
+    if bad.is_empty() { return "" }
+    let more = if bad.len() > 5 { " and ${bad.len() - 5} more" } else { "" }
+    "${plural(bad.len(), "saved exclusion is", "saved exclusions are")} not valid: ${std.text.join(bad.slice(0, std.num.min(5, bad.len())), ", ")}$more. Edit $file. Write job:ID, task:ID or path:LOCATION, or remove the entry."
 }
 
 // Only a name that does not exist means that nothing was saved. A dangling
@@ -60,19 +71,32 @@ priv fn saved_file(file: str) -> bool needs { std.sys.Fs } fails { std.sys.IoErr
 priv fn read_preferences(file: str) -> Preferences needs { std.sys.Fs } fails { std.sys.IoError } {
     if !saved_file(file)? { return Preferences {} }
     let data = std.sys.Fs.read_regular_bounded_nofollow(file, 2097152)?
-    let prefs = std.json.decode<Preferences>(data.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
-    for group in [prefs.protected.clone(), prefs.locations.clone()] {
-        for entry in group {
-            if !entry.path.starts_with("/") || entry.inode == 0 { fail std.sys.io(.Invalid, file) }
+    let broken = "Settings are not valid. Edit $file."
+    let shape = std.json.decode_value_bytes(data.view_of(), 64) catch { _ => fail std.sys.io(.Invalid, broken) }
+    let .Object { keys, .. } = shape else { fail std.sys.io(.Invalid, broken) }
+    let known_: Set<str> = Set.new()
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        // A misspelled or repeated list would lose its rules without a word.
+        if !(key == "protected" || key == "locations" || key == "excluded") || !known_.insert(key.clone()) {
+            fail std.sys.io(.Invalid, "Settings hold an unknown or repeated entry: \"${visible(key)}\". Edit $file.")
         }
     }
-    let typed: Vec<str> = []
-    for rule in prefs.excluded {
-        let .Some(known_) = exclusion_rule(rule) else { fail std.sys.io(.Invalid, file) }
-        if !typed.contains(known_) { typed.push(known_) }
+    let prefs = std.json.decode<Preferences>(data.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, broken) }
+    for group in [prefs.protected.clone(), prefs.locations.clone()] {
+        for entry in group {
+            if !entry.path.starts_with("/") || entry.inode == 0 { fail std.sys.io(.Invalid, broken) }
+        }
     }
-    prefs.excluded = typed
+    let refusal = exclusions_refusal(prefs.excluded, file)
+    if !refusal.is_empty() { fail std.sys.io(.Invalid, refusal) }
     prefs
+}
+
+// Why the rules cannot be used, for a command that reports it and goes on to
+// say what was left alone.
+priv fn settings_refusal(e: std.sys.IoError) -> str {
+    if e.kind is .Invalid { e.path.clone() } else { "Could not read settings at ${visible(e.path)}." }
 }
 
 priv fn removal_path(input: str, saved: Vec<Guard>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {

@@ -71,10 +71,12 @@ priv fn save_exclusions(before: Vec<str>, marked: Vec<str>) -> Vec<str> needs { 
         let prefs = preferences()?
         prefs.excluded.retain { rule => marked.contains(rule) || !before.contains(rule) }
         for rule in marked { if !before.contains(rule) && !prefs.excluded.contains(rule) { prefs.excluded.push(rule.clone()) } }
-        for rule in prefs.excluded { if exclusion_rule(rule).is_none() { fail std.sys.io(.Invalid, rule) } }
+        let file = "${settings_dir()?}/rules.json"
+        let refusal = exclusions_refusal(prefs.excluded, file)
+        if !refusal.is_empty() { fail std.sys.io(.Invalid, refusal) }
         let body = std.json.encode(prefs)
         if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
-        std.sys.Fs.write_durable("${settings_dir()?}/rules.json", body, .Stable)?
+        std.sys.Fs.write_durable(file, body, .Stable)?
         prefs.excluded.clone()
     }?
 }

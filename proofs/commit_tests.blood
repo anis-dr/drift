@@ -5,8 +5,8 @@ namespace drift
 // and the record. A user cache, a system file, a sandbox container or the cache
 // of an app that no job names; consent,
 // administrator access, a current or an expired review; no rule or six rules
-// saved after the review, among them the old form, a job of an earlier release
-// and the location in capitals; and seven things that happen to the target
+// saved after the review, among them the location in capitals, a job without
+// its kind and a job that does not exist, which stop the run; and seven things that happen to the target
 // after the review. The stand-in sudo only runs what it is given, and
 // the stand-in lsof reports a file as open when the case says so.
 priv const COMMIT_INPUTS: u64 = 1568
@@ -28,7 +28,8 @@ priv fn commit_input(i: u64) -> CommitInput {
 @derive(Copy, std.Eq, std.Hash)
 priv struct RealCommit {
     index: u64 = 0
-    // 0 no record, 1 skipped, 2 kept, 3 deleted, 9 anything else.
+    // 0 no record, 1 skipped, 2 kept, 3 deleted, 4 not attempted because the
+    // rules cannot be used, 9 anything else.
     record: u64 = 0
     counted: u64 = 0
     present: bool = false
@@ -46,10 +47,9 @@ impl verify.Model<RealCommit, u64> for CommitModel {
         let c = commit_input(i)
         let taken = c.confirmed && c.current
         let access = c.kind != 1 || c.granted
-        // The old app cache job never listed a system file.
-        let covered = c.rule > 0 && !(c.rule == 5 && c.kind == 1)
-        let removed = taken && access && !covered && c.change == 0
-        let record: u64 = if !taken { 0 } else if !access { 1 } else if removed { 3 } else { 2 }
+        let invalid = c.rule == 4 || c.rule == 5
+        let removed = taken && access && c.rule == 0 && c.change == 0
+        let record: u64 = if !taken { 0 } else if invalid { 4 } else if !access { 1 } else if removed { 3 } else { 2 }
         .Some(RealCommit { index: i + 1, record, counted: if removed { 1 } else { 0 }, present: !removed, bystander: true })
     }
 }
@@ -187,9 +187,11 @@ priv fn commit_one(base: str, i: u64, review: CacheTarget) -> RealCommit
         std.sys.Fs.exists("$home/Library/Caches/com.apple.example/data")? && std.sys.Fs.exists("$home/$COMMIT_BOX/Data/tmp/Report.docx")? }
     if records.len() == 1 {
         let saved = records[0]
-        point.record = match saved.state { "skipped" => 1, "kept" => 2, "deleted" => 3, _ => 9 }
+        point.record = match saved.state { "skipped" => 1, "kept" => 2, "deleted" => 3, "not attempted" => 4, _ => 9 }
         let gone: u64 = if point.record == 3 { 1 } else { 0 }
-        if saved.completed_entries != gone || saved.kept != 1 - gone || saved.partial + saved.failed + saved.unconfirmed + saved.waiting != 0 { point.record = 9 }
+        let kept: u64 = if point.record == 4 { 0 } else { 1 - gone }
+        if (point.record == 4) != (saved.reason.contains("not valid") && result.reason == saved.reason && result.jobs.is_empty()) { point.record = 9 }
+        if saved.completed_entries != gone || saved.kept != kept || saved.partial + saved.failed + saved.unconfirmed + saved.waiting != 0 { point.record = 9 }
     } else if !records.is_empty() || result.accepted { point.record = 9 }
     for job in result.jobs { point.counted += job.counts.removed }
     let names: Vec<str> = match c.kind { 0 | 3 => ["data", "moved"], 1 => ["a.ips", "b.ips"], _ => ["data_0", "data_1"] }

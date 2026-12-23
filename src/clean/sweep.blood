@@ -219,13 +219,12 @@ priv fn sweep_target(ctx: CacheContext, prior: CacheTarget, confirmed: bool, tem
 // leaves the record unknown and it is never resumed. Each location uses its
 // own temporary name with the prefix in the record.
 priv fn sweep_job(plan: SweepPlan, first: u64, end: u64, index: u64, mut rows: Vec<ActivityRecord>, confirmed: bool,
-                  control: SweepControl, feed: std.sync.Mutex<SweepFeed>, lock: str, place: SystemScope) -> SweepJobResult
+                  control: SweepControl, feed: std.sync.Mutex<SweepFeed>, settings: str, prefs: Preferences, place: SystemScope) -> SweepJobResult
     needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let result = SweepJobResult { job: plan.targets[first].job.clone(), section: plan.targets[first].section.clone(), count: end - first }
-    let settings = std.path.parent(lock) ?? ""
     let ctx = CacheContext { home: plan.home.clone(), root: plan.root.clone(), state: plan.state.clone(), jobs: all_jobs(place),
         prefs: Preferences {}, settings: settings.clone(), place: place.clone() }
-    use_rules(mut ctx, read_preferences("$settings/rules.json")?, other_job(ctx.jobs, result.job))
+    use_rules(mut ctx, prefs, other_job(ctx.jobs, result.job))
     let admin = plan.targets[first].admin
     let authorized = sweep_authorized(confirmed, admin, place.granted)
     let row = rows[index].clone()
@@ -303,18 +302,25 @@ priv fn commit_sweep(plan: SweepPlan, confirmed: bool, control: SweepControl, fe
         persist_activity(plan.state, rows)?
         let start = rows.len() - edges.len()
         let waited: i64 = 0
+        let settings = std.path.parent(lock) ?? ""
+        let halted = EXPIRED_LATER.clone()
         for i in 0..edges.len() {
             let end = if i + 1 < edges.len() { edges[i + 1] } else { plan.targets.len() }
             if control.cancelled.load(.Relaxed) { break }
             let asked = std.sys.Clock.wall().ns
             let swept = std.sys.Fs.with_lock(lock, .Exclusive) {
                 waited = waited_since(waited, asked, std.sys.Clock.wall().ns)
-                if !review_current(plan.review, batch + waited) { Option<SweepJobResult>.None }
-                else { Option<SweepJobResult>.Some(sweep_job(plan, edges[i], end, start + i, mut rows, confirmed, control, feed, lock, place)?) }
+                if !review_current(plan.review, batch + waited) { Option<SweepJobResult>.None } else {
+                    // The rules as they are now. Without them nothing more may go.
+                    match (try read_preferences("$settings/rules.json")) {
+                        .Ok(prefs) => Option<SweepJobResult>.Some(sweep_job(plan, edges[i], end, start + i, mut rows, confirmed, control, feed, settings, prefs, place)?),
+                        .Err(e) => { halted = "${settings_refusal(e)} The rest was not started."; Option<SweepJobResult>.None },
+                    }
+                }
             }?
             let .Some(done) = swept else {
-                result.reason = EXPIRED_LATER
-                for j in (start + i)..rows.len() { rows[j].reason = EXPIRED_LATER }
+                result.reason = halted.clone()
+                for j in (start + i)..rows.len() { rows[j].reason = halted.clone() }
                 persist_activity(plan.state, rows)?
                 break
             }

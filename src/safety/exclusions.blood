@@ -1,40 +1,11 @@
 namespace drift
 
-// Jobs of earlier releases, with the places they listed. Named jobs list some
-// of these places now, so a rule saved for one of them keeps covering them.
-priv fn retired_jobs() -> Vec<(str, Vec<str>)> {
-    [
-        ("user-app-cache", ["Library/Caches/*"]),
-        ("user-app-logs", ["Library/Logs/*"]),
-        ("saved-app-states", ["Library/Saved Application State/*.savedState"]),
-        ("sandboxed-app-cache", ["Library/Containers/*/Data/Library/Caches/*"]),
-        ("sandboxed-app-logs", ["Library/Containers/*/Data/Library/Logs/*"]),
-        ("sandboxed-app-temporary-files", ["Library/Containers/*/Data/tmp/*"]),
-        ("app-support-cache", ["Library/Application Support/*/Cache/*", "Library/Application Support/*/Code Cache/*",
-            "Library/Application Support/*/GPUCache/*", "Library/Application Support/*/DawnCache/*",
-            "Library/Application Support/*/DawnGraphiteCache/*", "Library/Application Support/*/DawnWebGPUCache/*",
-            "Library/Application Support/*/GrShaderCache/*", "Library/Application Support/*/ShaderCache/*",
-            // Folders of the same kind that only a later release looks at.
-            "Library/Application Support/*/GraphiteDawnCache/*", "Library/Application Support/*/CachedData/*",
-            "Library/Application Support/*/Partitions/*/*/*", "Library/Application Support/*/Crashpad/completed/*"]),
-        ("messages-preview-cache", ["Library/Messages/Caches/Previews/*/*"]),
-        ("shared-temporary-files", ["/Library/Caches"]),
-    ]
-}
-
 // Folders where a package manager installs or unpacks programs and runs them
 // from there. An installed program may keep the only copy of its data beside
 // its code, and the tool never says which copies are still in use, so nothing
-// here is a cache. Each one names the job that listed it before.
-priv fn installed_places() -> Vec<(str, str)> {
-    [("npm-cache", ".npm/_npx"), ("yarn-cache", "$CACHES/Yarn"), ("bun-cache", ".bun/install"), ("corepack-cache", ".cache/node/corepack"),
-     ("node-build-cache", "$CACHES/typescript"), ("node-build-cache", ".cache/typescript")]
-}
-
-priv fn retired_job(id: str) -> bool {
-    for (name, _) in retired_jobs() { if name == id { return true } }
-    for (name, _) in installed_places() { if name == id { return true } }
-    false
+// here is a cache. Every command keeps them, with or without a saved rule.
+priv fn installed_places() -> Vec<str> {
+    [".npm/_npx", "$CACHES/Yarn", ".bun/install", ".cache/node/corepack", "$CACHES/typescript", ".cache/typescript"]
 }
 
 // The fixed folders of a pattern, and what is left from its first wildcard.
@@ -60,10 +31,6 @@ priv fn excluded_places(saved: Vec<str>, home: str, jobs: Vec<CleanJob>) -> Vec<
         }
         if !rule.starts_with("job:") { continue }
         let name = rule[4..rule.len()].clone()
-        for (old, patterns) in retired_jobs() {
-            if old == name { for pattern in patterns { places.push(split_pattern(pattern, home)) } }
-        }
-        for (old, path) in installed_places() { if old == name { places.push(("$home/$path", "")) } }
         for item in jobs {
             if !item.other && job_id(item) == name { for pattern in item.paths { places.push(split_pattern(pattern, home)) } }
         }

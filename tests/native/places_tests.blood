@@ -97,11 +97,8 @@ test "no command treats a folder of installed programs as a cache" {
         let rules = location_rules(Preferences {}, "/h", jobs, [])
         for path in programs { assert protected_place(place_of("/h/$path"), rules) is .Yes && protected_place(place_of("/h/${std.text.ascii_upper_str(path)}"), rules) is .Yes }
         assert protected_place(place_of("/h/.npm"), rules) is .Yes && protected_place(place_of("/h/.npm/_cacache/index-v5"), rules) is .No && place_refusal(place_of("/h/.npm/_npx/x"), rules).reason.starts_with("Holds installed programs")
-        // A job that was excluded keeps covering what it once listed.
-        for (id, path) in installed_places() {
-            let saved = location_rules(Preferences { excluded: ["job:$id"] }, "/h", jobs, [])
-            assert exclusion_rule(id) == .Some("job:$id") && excluded_by_user(place_of("/h/$path/x"), "", saved) is .Yes
-        }
+        // No rule is needed for them, and a rule for a job adds only its places.
+        for path in installed_places() { assert protected_place(place_of("/h/$path/x"), rules) is .Yes && excluded_by_user(place_of("/h/$path/x"), "", rules) is .No }
         let saved = location_rules(Preferences { excluded: ["job:npm-cache"] }, "/h", jobs, [])
         assert excluded_by_user(place_of("/h/.npm/_cacache/index-v5"), "", saved) is .Yes
     }
@@ -204,6 +201,35 @@ test "a review of single items also ends while waiting for the rules" {
                 for row in result.outcomes { assert row.state == (if late { "not attempted" } else { "skipped" }) && (row.reason == EXPIRED_LATER) == late }
                 assert outcome_code(record_states(result.outcomes)) == 1
             }
+            assert std.sys.Fs.exists("$home/Downloads/one.mov")? && std.sys.Fs.exists("$home/Downloads/two.mov")?
+        }
+    }
+}
+
+test "rules that cannot be used stop reviewed items before the first removal" {
+    provide { PathNames, ActivityInfo, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-broken")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = location(tmp.path())?.path
+        provide { HomeAt(home.clone()) } {
+            std.sys.Fs.make_dir_all("$home/Downloads")?
+            std.sys.Fs.make_dir_all("$home/state")?
+            let items: Vec<ReviewedItem> = []
+            for name in ["one.mov", "two.mov"] {
+                let path = "$home/Downloads/$name"
+                std.sys.write_text(path, "only copy")?
+                let st = std.sys.Fs.lstat(path)?
+                let member = Member { path: path.clone(), device: st.dev, inode: st.inode, parent: 1, changed: 1, modified: 1, directory: false, bytes: st.len }
+                items.push(ReviewedItem { item: Finding { path: "Downloads/$name", rule: rule("personal", .File, REVIEW, "", ""), logical_bytes: 9, modified_ns: 0 },
+                    plan: Preview { target: path.clone(), category: "personal", reason: "", eligible: true, members: [member] } })
+            }
+            let _ = guard_lock()?
+            let file = "$home/.config/drift/rules.json"
+            std.sys.write_text(file, "{\"excluded\":[\"user-app-cache\"]}")?
+            let result = commit_batch(BatchPlan { state: "$home/state", root: home.clone(), review: std.sys.Clock.wall().ns, items: items.clone() }, true)?
+            assert result.accepted && result.done == 0 && result.outcomes.len() == 2 && result.reason.contains("\"user-app-cache\"") && result.reason.ends_with("The rest was not started.")
+            for row in result.outcomes { assert row.state == "not attempted" && row.reason == result.reason }
+            assert outcome_code(record_states(result.outcomes)) == 1 && (std.sys.Fs.read_regular_bounded_nofollow(file, 4096)?.to_str() ?? "?") == "{\"excluded\":[\"user-app-cache\"]}"
             assert std.sys.Fs.exists("$home/Downloads/one.mov")? && std.sys.Fs.exists("$home/Downloads/two.mov")?
         }
     }

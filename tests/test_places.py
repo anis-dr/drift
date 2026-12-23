@@ -97,13 +97,12 @@ class Places(unittest.TestCase):
         (self.home / "loop").symlink_to("loop")
         kept = inner.read_bytes()
         nfd = unicodedata.normalize("NFD", folder)
-        for rule in (f"path:{nfd}", f"path:{nfd}/de\u0301ja\u0300/DATA", f"path:{folder.upper()}/later/file", f"path:shortcut/d\u00e9j\u00c0", "path:SHORTCUT",
-                     f"{nfd}/de\u0301ja\u0300", folder.lower()):
+        for rule in (f"path:{nfd}", f"path:{nfd}/de\u0301ja\u0300/DATA", f"path:{folder.upper()}/later/file", f"path:shortcut/d\u00e9j\u00c0", "path:SHORTCUT"):
             self.rules(excluded=[rule])
             self.assertEqual(self.eligible(), {other}, rule)
             self.refused(folder, "excluded by you")
             self.refused(f"{folder}/D\u00e9j\u00e0/data")
-        for rule in (f"path:{LIMA.upper()}", "path:library", "job:lima-download-cache", "lima-download-cache", "user-app-cache"):
+        for rule in (f"path:{LIMA.upper()}", "path:library", "job:lima-download-cache", "path:library/caches"):
             self.rules(excluded=[rule])
             self.assertEqual(self.eligible(), set(), rule)
             self.refused(folder, "excluded by you")
@@ -213,12 +212,12 @@ class Places(unittest.TestCase):
         after = self.mac.everything()
         self.assertEqual({name: after.get(name) for name in kept}, kept)
         self.assertFalse((self.home / LIMA / "two").exists())
-        for rule in ("npm-cache", "job:npm-cache"):
-            self.rules(excluded=[rule])
-            self.assertFalse(any(row["relative"].startswith(".npm") for row in self.json("clean")["entries"]))
-            for name in (memory, ".npm/_cacache/index-v5"):
-                self.refused(name)
-            self.assertEqual(self.json("clean", program, "--kind", "personal")["reason"], "Excluded by you")
+        self.rules(excluded=["job:npm-cache"])
+        self.assertFalse(any(row["relative"].startswith(".npm") for row in self.json("clean")["entries"]))
+        for name in (memory, ".npm/_cacache/index-v5"):
+            self.refused(name)
+        # The rule covers the job's own places. The programs need no rule.
+        self.assertEqual(self.json("clean", program, "--kind", "personal")["reason"], "Holds installed programs. Remove them with the tool that installed them.")
 
     def test_an_npx_install_is_no_project(self):
         """The same tree with the same records, once as somebody's project and

@@ -308,7 +308,7 @@ class Sweep(unittest.TestCase):
         self.cli("protect", self.reports)
         os.write(view.fd, b"yes\r")
         view.expect("skip: ", b"\r").expect("Password:")
-        self.rules(excluded=["rotated-system-logs"])
+        self.rules(excluded=["job:rotated-system-logs"])
         os.write(view.fd, b"ok\r")
         self.assertEqual(view.finish(), 2)
         self.assertTrue(report.exists() and log.exists())
@@ -317,6 +317,43 @@ class Sweep(unittest.TestCase):
         self.assertIn("excluded by you", view.text)
         self.assertFalse(any("find" in call for call in self.mac.calls("sudo")))
         self.assertFalse(any(row["eligible"] for row in json.loads(self.cli("clean", "--json"))["entries"]))
+
+    def test_rules_that_break_late_stop_the_rest(self):
+        """Broken at the question, in the list of exclusions, and by the first
+        removal itself. Nothing after that moment may go."""
+        caches = self.caches()
+        path = self.home / ".config/drift/rules.json"
+        view = self.open()
+        view.expect(ASK)
+        self.rules(excluded=["lima-download-cache"])
+        saved = path.read_bytes()
+        os.write(view.fd, b"yes\r")
+        self.assertEqual(view.finish(), 1, view.text)
+        for text in ("Cleanup interrupted", "Removed: 0B", "Not started: 2 items", '1 saved exclusion is not valid: "lima-download-cache"', "The rest was not started."):
+            self.assertIn(text, view.text)
+        self.assertEqual({row["state"] for row in self.journal()}, {"not attempted"})
+        path.unlink()
+        view = self.open()
+        view.expect(ASK)
+        path.write_bytes(saved)
+        os.write(view.fd, b"e\r")
+        self.assertEqual(view.finish(), 1, view.text)
+        self.assertIn('"lima-download-cache"', view.text)
+        self.assertEqual(path.read_bytes(), saved)
+        path.unlink()
+        # System files go first, with the stand-in for find.
+        report = self.crash()
+        self.mac.tool("usr/bin/find", f'cp "{self.home}/broken" "{path}"\nexec /usr/bin/find "$@"')
+        (self.home / "broken").write_bytes(saved)
+        view = self.open()
+        view.expect(ASK, b"yes\r")
+        self.assertEqual(self.granted(view).finish(), 2, view.text)
+        self.assertFalse(report.exists())
+        self.assertTrue(all(item.exists() for item in caches))
+        for text in ("Cleanup interrupted", "1 item", "Not started: 2 items", "The rest was not started."):
+            self.assertIn(text, view.text)
+        self.assertEqual([row["state"] for row in self.journal()][-2:], ["deleted", "not attempted"])
+        self.assertEqual(path.read_bytes(), saved)
 
     def test_system_files_are_bound_to_their_reviewed_identity(self):
         names = ["renamed.ips", "touched.ips", "replaced.ips", "linked.ips", "missing.ips", "held.ips", "odd[1]*?.ips", "plain.ips"]

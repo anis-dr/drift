@@ -82,7 +82,10 @@ priv fn apply_task(ctx: TaskContext, prior: TaskCheck, review: i64, confirmed: b
             let batch = std.sys.Clock.wall().ns
             if !review_current(review, batch) { return result_of(prior, .Skipped, "review expired") }
             let now = ctx.clone()
-            use_rules(mut now.cache, read_preferences(rules)?)
+            match (try read_preferences(rules)) {
+                .Ok(prefs) => { use_rules(mut now.cache, prefs) },
+                .Err(e) => { let left = result_of(prior, .Skipped, settings_refusal(e)); left.partial = true; return left },
+            }
             let access = sweep_authorized(confirmed, prior.admin, ctx.place.granted)
             let fresh = if access { check_task(now, prior.id) } else { result_of(prior, .Skipped, NO_ADMIN) }
             if control.cancelled.load(.Relaxed) { return result_of(prior, .Skipped, "stopped before it started") }
@@ -102,7 +105,10 @@ priv fn apply_task(ctx: TaskContext, prior: TaskCheck, review: i64, confirmed: b
                 for step in fresh.work {
                     if control.cancelled.load(.Relaxed) { break }
                     if run.done > 0 {
-                        use_rules(mut now.cache, read_preferences(rules)?)
+                        match (try read_preferences(rules)) {
+                            .Ok(prefs) => { use_rules(mut now.cache, prefs) },
+                            .Err(e) => { stale = settings_refusal(e); break },
+                        }
                         let again = check_task(now, prior.id)
                         if !step_current(prior, again, step) {
                             stale = if again.state is .Ready { "changed since the check" } else { again.note.clone() }
