@@ -14,7 +14,7 @@ import time
 import unittest
 
 
-BINARY = Path(__file__).resolve().with_name("drift")
+BINARY = Path(__file__).resolve().parents[1] / "drift"
 MIB = 1024 * 1024
 
 

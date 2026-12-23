@@ -4,6 +4,6 @@ Package {
     entry: "drift.main"
     ffi: Ffi {
         symbols: ["renameatx_np", "drift_usage", "drift_name"]
-        macos: Link { c_sources: ["macos.c"] }
+        macos: Link { c_sources: ["src/monitoring/macos.c"] }
     }
 }
