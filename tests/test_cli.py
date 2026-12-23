@@ -51,7 +51,7 @@ class DriftCLI(unittest.TestCase):
 
     def test_generated_help_version_and_completions(self):
         help_text = self.cli("--help")
-        for verb in ("watch", "history", "storage", "alerts", "discover", "clean", "scan", "diff"):
+        for verb in ("watch", "history", "storage", "alerts", "discover", "clean", "scan", "diff", "usage"):
             self.assertRegex(help_text, rf"(?m)^  {verb} +")
             page = self.cli(verb, "-h")
             self.assertIn(f"Usage: drift {verb}", page)
@@ -63,7 +63,7 @@ class DriftCLI(unittest.TestCase):
         self.assertEqual(self.cli("--version").strip(), "drift 1.0.0")
         for shell in ("bash", "zsh", "fish"):
             script = self.cli("--completions", shell)
-            for word in ("drift", "discover", "detectors", "clean", "apply", "watch"):
+            for word in ("drift", "discover", "detectors", "clean", "apply", "watch", "usage", "logical"):
                 self.assertIn(word, script)
         self.assertFalse(self.state.exists())
 

@@ -1,0 +1,231 @@
+namespace drift
+
+priv fn scanning(mut out: Page, root: str, visited: u64) {
+    begin_page(mut out)
+    let width = out.screen.cols.to_u64()
+    tint(mut out, .Mint, "≋ drift  ·  Measuring disk usage")
+    divider(mut out, width)
+    put(mut out, fit(root, width))
+    newline(mut out)
+    put(mut out, "$visited entries inspected")
+    newline(mut out)
+    tint(mut out, .Dim, "q cancel  ·  read only")
+}
+
+priv fn scan_interactive(mut host: terminal.Host, mut out: Page, root: str) -> Option<UsageTree>
+    needs { std.tasks.Tasks, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    fails { std.sys.IoError } {
+    let progress = WalkProgress { enabled: true }
+    let label = short_root(root)
+    scanning(mut out, label, 0)
+    present(mut host, mut out)?
+    scope {
+        let worker = fork {
+            defer { progress.done.store(true, .Release) }
+            measure_usage(root, true, progress)?
+        }
+        let error: Option<std.sys.IoError> = .None
+        while !progress.done.load(.Acquire) {
+            let input = keys(mut host, mut out, host.now() + 60000000)
+            if input.contains('q') || input.contains(27) {
+                progress.cancelled.store(true, .Relaxed)
+                break
+            }
+            scanning(mut out, label, progress.visited.load(.Relaxed))
+            present(mut host, mut out) catch { e => {
+                error = .Some(e)
+                progress.cancelled.store(true, .Relaxed)
+                break
+            } }
+        }
+        let result = std.tasks.Task.join(move worker)
+        if error is .Some(e) { fail e.clone() }
+        if progress.cancelled.load(.Relaxed) { .None }
+        else {
+            match move result {
+                .Ok(tree) => .Some(tree),
+                .Err(e) => fail e,
+            }
+        }
+    }
+}
+
+priv fn browse_usage(root: str, logical: bool) -> u8
+    needs { std.tasks.Tasks, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    fails { std.sys.IoError } {
+    let status: u8 = 130
+    with_terminal() { mut host, mut out =>
+        let measured = scan_interactive(mut host, mut out, root)?
+        if move measured is .Some(tree) {
+            status = if tree.skipped.is_empty() { 0 } else { 2 }
+            usage_loop(mut host, mut out, mut tree, logical)?
+        }
+    }?
+    status
+}
+
+
+@derive(Copy)
+priv struct Location {
+    folder: u64
+    cursor: u64 = 0
+    logical: bool
+    skipped: bool = false
+    offset: u64 = 0
+}
+
+priv fn usage_row(mut out: Page, item: UsageEntry, selected: bool, logical: bool, total: i64, width: u64) {
+    let size = amount_for(item, logical)
+    let share = portion(size, total)
+    let bar = if width >= 82 { 14u64 } else if width >= 56 { 8u64 } else { 0u64 }
+    let both = width >= 72
+    let room = width - 22 - bar - (if both { 12 } else { 0 })
+    tint(mut out, .Mint, if selected { "› " } else { "  " })
+    let ink = if !item.complete { Ink.Warning } else if selected { Ink.Bold }
+              else if item.directory { Ink.Blue } else { Ink.Plain }
+    tint(mut out, ink, fit(usage_name(item), room))
+    if bar > 0 {
+        let units = if total == 0 { 0 } else {
+            (size.to_f64() / total.to_f64() * (8 * bar).to_f64() + 0.5).to_u64()
+        }
+        let pen = if out.color { style(if selected { .Mint } else { .Blue }) } else { terminal.default_style() }
+        for i in 0..bar {
+            let eighths = if units <= 8 * i { 0 } else { std.num.min(8, units - 8 * i) }
+            terminal.put_eighth_h(mut out.screen.grid, out.x, out.y, eighths.to_u8(), pen)
+            out.x += 1
+        }
+    }
+    let ratio = percent(share)
+    tint(mut out, .Dim, "${std.text.repeat(" ", 8 - ratio.len())}$ratio")
+    if both {
+        let other = readable(amount_for(item, !logical), false)
+        tint(mut out, .Dim, "${std.text.repeat(" ", 12 - other.len())}$other")
+    }
+    let text = readable(size, false)
+    tint(mut out, if selected { .Mint } else { .Bold }, "${std.text.repeat(" ", 12 - text.len())}$text")
+    newline(mut out)
+}
+
+priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str) -> u64 {
+    begin_page(mut out)
+    let width = std.num.min(150, out.screen.cols.to_u64())
+    let height = out.screen.rows.to_u64()
+    if width < 36 || height < 12 {
+        put(mut out, "Enlarge terminal · q quit")
+        return 0
+    }
+    let listing = tree.folders[location.folder]
+    let logical = location.logical
+    let path = if listing.path.is_empty() { root.clone() } else { std.path.join(root, listing.path) }
+    tint(mut out, .Mint, "≋ drift  ")
+    tint(mut out, .Bold, "Usage  ")
+    tint(mut out, .Dim, fit(path, width - 16))
+    divider(mut out, width)
+    let count = listing.entries.len()
+    let total = if logical { listing.logical_bytes } else { listing.allocated_bytes }
+    let title = if width >= 58 { totals(listing) } else { "${readable(total, false)} ${metric(logical)}" }
+    tint(mut out, .Mint, title)
+    if width >= 78 { tint(mut out, .Dim, "  ·  $count entries") }
+    newline(mut out)
+    newline(mut out)
+    let cap = height - 9
+    let limit = if tree.skipped.len() > cap { tree.skipped.len() - cap } else { 0 }
+    if location.skipped {
+        tint(mut out, .Warning, "Skipped paths · partial coverage")
+        newline(mut out)
+        let start = std.num.min(location.offset, limit)
+        for i in start..std.num.min(start + cap, tree.skipped.len()) {
+            put(mut out, fit(visible(tree.skipped[i]), width))
+            newline(mut out)
+        }
+    } else {
+        let other = if width < 72 { "" } else if logical { "   ALLOCATED" } else { "     LOGICAL" }
+        let main = if logical { "     LOGICAL" } else { "   ALLOCATED" }
+        let tail = "   SHARE$other$main"
+        tint(mut out, .Dim, "${fit("  NAME", width - tail.len())}   SHARE$other")
+        tint(mut out, .Mint, main)
+        newline(mut out)
+        let start = if location.cursor >= cap { location.cursor + 1 - cap } else { 0 }
+        for i in start..std.num.min(count, start + cap) {
+            usage_row(mut out, listing.entries[i], location.cursor == i, logical, total, width)
+        }
+        if count == 0 {
+            put(mut out, "  No measurable entries")
+            newline(mut out)
+        }
+    }
+    divider(mut out, width)
+    if !tree.skipped.is_empty() {
+        tint(mut out, .Warning, "Partial · ${tree.skipped.len()} skipped · s toggle")
+    } else {
+        tint(mut out, .Dim, "Recoverable space unknown")
+        if width >= 64 { tint(mut out, .Dim, "  ·  Read only  ·  One volume") }
+    }
+    newline(mut out)
+    let keys = if location.skipped { "↑↓ scroll  s back  q quit" }
+               else if width >= 65 { "↑↓ move   Enter open   Backspace up   a size   q quit" }
+               else { "↑↓ Enter  Backspace  a size  q quit" }
+    tint(mut out, .Dim, keys)
+    limit
+}
+
+priv fn rerank(mut listing: Listing, mut loc: Location, logical: bool) {
+    let name = if listing.entries.is_empty() { "" } else { listing.entries[loc.cursor].name.clone() }
+    loc.logical = logical
+    rank_usage(mut listing, logical)
+    for i in 0..listing.entries.len() {
+        if listing.entries[i].name == name {
+            loc.cursor = i
+            break
+        }
+    }
+}
+
+priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, logical: bool)
+    needs { std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
+    let root = short_root(tree.root)
+    let indices: Map<str, u64> = Map.new()
+    for i in 0..tree.folders.len() { indices.insert(tree.folders[i].path.clone(), i) }
+    let trail: Vec<Location> = []
+    let loc = Location { folder: tree.folders.len() - 1, logical }
+    rank_usage(mut tree.folders[loc.folder], logical)
+    loop {
+        let limit = usage_page(mut out, tree, loc, root)
+        present(mut host, mut out)?
+        for key in keys(mut host, mut out, 0) {
+            if key == 'q' { return }
+            if key == 's' && !tree.skipped.is_empty() {
+                loc.skipped = !loc.skipped
+                loc.offset = 0
+                continue
+            }
+            if loc.skipped {
+                if key == 'j' && loc.offset < limit { loc.offset += 1 }
+                if key == 'k' && loc.offset > 0 { loc.offset -= 1 }
+                if key == 127 || key == 27 { loc.skipped = false }
+                continue
+            }
+            let count = tree.folders[loc.folder].entries.len()
+            if key == 'j' && loc.cursor + 1 < count { loc.cursor += 1 }
+            else if key == 'k' && loc.cursor > 0 { loc.cursor -= 1 }
+            else if key == 'a' {
+                let next = !loc.logical
+                rerank(mut tree.folders[loc.folder], mut loc, next)
+            } else if key == '\r' && count > 0 {
+                let current = tree.folders[loc.folder]
+                let entry = current.entries[loc.cursor]
+                if !entry.directory { continue }
+                let .Some(child) = indices.lookup(std.path.join(current.path, entry.name)) else { continue }
+                trail.push(loc)
+                loc = Location { folder: child, logical: loc.logical }
+                rank_usage(mut tree.folders[child], loc.logical)
+            } else if key == 127 || key == 27 {
+                if !trail.is_empty() {
+                    let current_metric = loc.logical
+                    loc = trail.pop() ?? loc
+                    if current_metric != loc.logical { rerank(mut tree.folders[loc.folder], mut loc, current_metric) }
+                } else if key == 27 { return }
+            }
+        }
+    }
+}

@@ -1,10 +1,12 @@
 namespace drift
 
 @derive(Copy, Eq)
-priv enum Mode { Worktrees, Inventory, Live }
+priv enum Mode { Worktrees, Inventory, Live, Usage }
 
 priv struct Collector {
     mode: Mode
+    retain_children: bool = false
+    folders: Vec<Listing> = []
     detectors: Vec<Detector> = []
     trees: Vec<Tree> = []
     findings: Vec<Finding> = []
@@ -30,6 +32,8 @@ priv struct Folder {
 }
 
 priv struct Aggregate {
+    entries: Vec<UsageEntry> = []
+    allocated: i64 = 0
     bytes: i64 = 0
     newest: i64 = 0
     parts: Sizes = Sizes {}
@@ -38,6 +42,8 @@ priv struct Aggregate {
 
 priv fn combine(mut sum: Aggregate, part: Aggregate) {
     sum.bytes += part.bytes
+    sum.allocated += part.allocated
+    for row in part.entries { sum.entries.push(row.clone()) }
     sum.newest = std.num.max(sum.newest, part.newest)
     sum.parts.node_modules += part.parts.node_modules
     sum.parts.venv += part.parts.venv
@@ -46,11 +52,11 @@ priv fn combine(mut sum: Aggregate, part: Aggregate) {
 }
 
 priv fn excluded(output: Collector, name: str) -> bool {
-    !(output.mode is .Worktrees) && (name == ".Trash" || name == ".Trashes")
+    (output.mode is .Live | .Inventory) && (name == ".Trash" || name == ".Trashes")
 }
 
 priv fn enter(output: Collector, parent: Scope, path: str, name: str, entries: Vec<std.sys.DirEntry>) -> Folder {
-    if output.mode is .Live { return Folder { scope: parent } }
+    if output.mode is .Live | .Usage { return Folder { scope: parent } }
     if output.mode is .Worktrees {
         return Folder { scope: Scope { depth: parent.depth + 1, bucket: classify(parent.bucket, name) } }
     }
@@ -93,7 +99,12 @@ priv fn emit_item(mut output: Collector, path: str, meta: std.sys.Stat, rule: Ru
 }
 
 priv fn collect_file(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str,
-                     name: str, meta: std.sys.Stat, bytes: i64) fails { std.sys.IoError } {
+                     name: str, meta: std.sys.Stat, size: Charge) fails { std.sys.IoError } {
+    if output.mode is .Usage {
+        usage_file(mut sum, name, size, output.retain_children || path.is_empty())
+        return
+    }
+    let bytes = size.logical
     if output.mode is .Live {
         if output.files.len() >= 250000 { fail std.sys.io(.Invalid, "Watch limit of 250000 files reached. Choose a smaller root") }
         output.files.insert(std.path.join(path, name), FileSample { bytes, modified_ns: meta.modified.ns })
@@ -121,8 +132,9 @@ priv fn collect_file(mut output: Collector, folder: Folder, mut sum: Aggregate, 
 }
 
 // A nested finding consumes its own bytes. Only residual bytes bubble up.
-priv fn leave(mut output: Collector, folder: Folder, path: str, meta: std.sys.Stat,
+priv fn leave(mut output: Collector, folder: Folder, path: str, name: str, meta: std.sys.Stat,
               move sum: Aggregate, complete: bool) -> Aggregate {
+    if output.mode is .Usage { return usage_folder(mut output, path, name, move sum, complete) }
     if output.mode is .Live { return Aggregate {} }
     if output.mode is .Worktrees {
         if folder.scope.depth <= 3 && folder.scope.bucket is .Other {
@@ -146,4 +158,12 @@ priv fn leave(mut output: Collector, folder: Folder, path: str, meta: std.sys.St
         return Aggregate { newest: sum.newest }
     }
     sum
+}
+
+priv fn unavailable(output: Collector, mut sum: Aggregate, path: str, name: str) {
+    if output.mode is .Usage && (output.retain_children || path.is_empty()) {
+        sum.entries.push(UsageEntry {
+            name: name.clone(), directory: true, logical_bytes: 0, allocated_bytes: 0, complete: false
+        })
+    }
 }

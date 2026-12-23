@@ -1,0 +1,76 @@
+namespace drift
+
+@derive(std.Json)
+priv struct UsageReport {
+    root: str
+    metric: str
+    logical_bytes: i64
+    allocated_bytes: i64
+    recoverable_bytes: Option<i64> = .None
+    complete: bool
+    skipped: Vec<str>
+    entries: Vec<UsageEntry>
+}
+
+priv fn metric(logical: bool) -> str {
+    if logical { "logical" } else { "allocated" }
+}
+
+priv fn portion(bytes: i64, total: i64) -> u64 {
+    if total == 0 { return 0 }
+    (bytes.to_f64() / total.to_f64() * 1000.0 + 0.5).to_u64()
+}
+
+priv fn percent(share: u64) -> str {
+    "${share / 10}.${share % 10}%"
+}
+
+priv fn usage_name(item: UsageEntry) -> str {
+    let prefix = if item.complete { "" } else { "? " }
+    let suffix = if item.directory { "/" } else { "" }
+    "$prefix${visible(item.name)}$suffix"
+}
+
+priv fn totals(listing: Listing) -> str {
+    "${readable(listing.allocated_bytes, false)} allocated · ${readable(listing.logical_bytes, false)} logical"
+}
+
+priv fn usage_text(tree: UsageTree, listing: Listing, logical: bool) -> str {
+    let text = "drift usage  ${visible(tree.root)}\n${totals(listing)} · recoverable space unknown\n"
+    let total = if logical { listing.logical_bytes } else { listing.allocated_bytes }
+    text.push("\nAllocated    Logical      Share (${metric(logical)})\n")
+    for item in listing.entries {
+        let share = portion(amount_for(item, logical), total)
+        let count = (share * 12 + 500) / 1000
+        text.push(fit(readable(item.allocated_bytes, false), 13))
+        text.push(fit(readable(item.logical_bytes, false), 13))
+        text.push(fit(percent(share), 8))
+        text.push("${std.text.repeat("▮", count)}${std.text.repeat("·", 12 - count)}  ${usage_name(item)}\n")
+    }
+    if listing.entries.is_empty() { text.push("No measurable entries\n") }
+    for path in tree.skipped { text.push("Skipped · ${visible(path)}\n") }
+    text
+}
+
+priv fn usage(dir: str, logical: bool, json: bool) -> u8
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    fails { std.sys.IoError } {
+    let path = dir.clone()
+    while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if !(std.sys.Fs.lstat(path)?.kind is .Dir) { fail std.sys.io(.NotDir, path) }
+    let root = std.sys.Fs.resolve(path)?
+    if !json && interactive() { return browse_usage(root, logical)? }
+    if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Measuring ${visible(root)} · Ctrl-C cancels") }
+    let tree = measure_usage(root, false, WalkProgress {})?
+    rank_usage(mut tree.folders[0], logical)
+    let listing = tree.folders[0]
+    let complete = tree.skipped.is_empty()
+    if json {
+        let report = UsageReport {
+            root, metric: metric(logical), logical_bytes: listing.logical_bytes, allocated_bytes: listing.allocated_bytes
+            complete, skipped: tree.skipped, entries: listing.entries.clone()
+        }
+        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+    } else { std.sys.Stdio.write_out(usage_text(tree, listing, logical))? }
+    if complete { 0 } else { 2 }
+}

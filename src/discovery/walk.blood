@@ -9,27 +9,44 @@ priv struct FileKey {
 priv struct Accounting {
     links: Set<FileKey>
     remaining: i64 = std.i64.MAX
+    track_blocks: bool = false
+    remaining_blocks_bytes: i64 = std.i64.MAX
 }
 
+@derive(Copy)
+priv struct Charge {
+    logical: i64 = 0
+    allocated: i64 = 0
+}
 
-// Only multiply linked files need an entry in the identity set. Both scans
+priv struct WalkProgress {
+    enabled: bool = false
+    visited: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    done: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+}
+
+// Only multiply linked files need an entry in the identity set. All scans
 // visit names in byte order and charge shared bytes to the first path.
 priv fn charge(mut account: Accounting, raw: std.sys.CStat, st: std.sys.Stat, path: str)
-    -> i64 fails { std.sys.IoError } {
+    -> Charge fails { std.sys.IoError } {
     if std.sys.stat_nlink(raw) > 1 {
         let id = FileKey { device: st.dev, inode: st.inode }
-        if !account.links.insert(id) { return 0 }
+        if !account.links.insert(id) { return Charge {} }
     }
     let n = st.len.to_i64()
     if n > account.remaining { fail std.sys.io(.Invalid, path) }
+    let blocks = if account.track_blocks { std.sys.stat_blocks(raw) } else { 0 }
+    if blocks < 0 || blocks > account.remaining_blocks_bytes / 512 { fail std.sys.io(.Invalid, path) }
     account.remaining -= n
-    n
+    account.remaining_blocks_bytes -= blocks * 512
+    Charge { logical: n, allocated: blocks * 512 }
 }
-
 
 priv struct Walk {
     account: Accounting = Accounting { links: Set.new() }
     strict: bool
+    one_volume: bool = false
     exclude: Option<std.sys.FileId> = .None
     skipped: Vec<str> = []
     output: Collector
@@ -44,22 +61,31 @@ priv fn gap(mut walk: Walk, path: str, error: std.os.Errno) fails { std.sys.IoEr
 // The traversal owns all filesystem I/O. Collectors see sorted metadata,
 // uniquely charged file lengths and the coverage of each completed subtree.
 priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
-                 parent: Scope, mut walk: Walk) -> Aggregate
+                 parent: Scope, mut walk: Walk, progress: WalkProgress) -> Aggregate
     needs { std.os.Libc } fails { std.sys.IoError } {
     let prior = walk.skipped.len()
     let entries = dir.list_dir() catch { e => {
         gap(mut walk, path, e)?
-        return Aggregate {}
+        []
     } }
     entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
     let folder = enter(walk.output, parent, path, name, entries)
     let result = Aggregate { newest: meta.modified.ns }
     for entry in entries {
+        if progress.enabled {
+            if progress.cancelled.load(.Relaxed) { break }
+            let _ = progress.visited.fetch_add(1, .Relaxed)
+        }
         let raw = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => {
             gap(mut walk, std.path.join(path, entry.name), e)?
             continue
         } }
         let st = std.sys.stat_meta(raw)
+        if walk.one_volume && st.dev != meta.dev {
+            walk.skipped.push("${std.path.join(path, entry.name)} (mount boundary)")
+            if st.kind is .Dir { unavailable(walk.output, mut result, path, entry.name) }
+            continue
+        }
         if st.kind is .File {
             let size = charge(mut walk.account, raw, st, path)?
             collect_file(mut walk.output, folder, mut result, path, entry.name, st, size)?
@@ -70,19 +96,24 @@ priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
             let next = std.path.join(path, entry.name)
             let child = dir.open_dir_at_nofollow(entry.name) catch { e => {
                 gap(mut walk, next, e)?
+                unavailable(walk.output, mut result, path, entry.name)
                 continue
             } }
             defer std.os.DirFd.close_quiet(move child)
-            let part = walk_dir(child, next, entry.name, st, folder.scope, mut walk)?
+            let part = walk_dir(child, next, entry.name, st, folder.scope, mut walk, progress)?
             combine(mut result, part)
         }
     }
-    leave(mut walk.output, folder, path, meta, move result, prior == walk.skipped.len())
+    leave(mut walk.output, folder, path, name, meta, move result, prior == walk.skipped.len())
 }
 
 priv fn traverse(root: str, mut walk: Walk) needs { std.os.Libc } fails { std.sys.IoError } {
+    measured_walk(root, mut walk, WalkProgress {})?
+}
+
+priv fn measured_walk(root: str, mut walk: Walk, progress: WalkProgress) needs { std.os.Libc } fails { std.sys.IoError } {
     let dir = std.os.DirFd.open_dir_nofollow(root) catch { e => fail std.sys.io_of(e.code, root) }
     defer std.os.DirFd.close_quiet(move dir)
     let meta = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }
-    let _ = walk_dir(dir, "", "", std.sys.stat_meta(meta), Scope {}, mut walk)?
+    let _ = walk_dir(dir, "", "", std.sys.stat_meta(meta), Scope {}, mut walk, progress)?
 }

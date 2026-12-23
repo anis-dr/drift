@@ -18,6 +18,14 @@ priv enum Action {
     Scan,
     @cli.Command(help: "Compare the last two complete worktree scans")
     Diff { output: Output },
+    @cli.Command(help: "Rank immediate children by disk usage without saving a scan")
+    Usage {
+        @cli.Command(positional: true, complete: "dirs", help: "Directory to inspect (defaults to DRIFT_ROOT or the current directory)")
+        path: Option<str>,
+        @cli.Command(help: "Rank by logical length instead of allocated disk blocks")
+        logical: bool,
+        output: Output,
+    },
     @cli.Command(help: "Inventory storage and flag unusual growth")
     Discover { discovery: Discovery, output: Output },
     @cli.Command(help: "Browse findings and compare earlier scans")
@@ -122,6 +130,12 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
         fail cli.invalid(m, cli.ROOT_CMD, "root", root, "a directory path", "")
     }
     match invocation.action {
+        .Usage { path, .. } => {
+            if path.is_some() && invocation.root.is_some() {
+                fail cli.refuse("error: choose either PATH or --root for drift usage")
+            }
+            if path == .Some("") { fail cli.invalid(m, cmd, "path", "", "a directory path", "") }
+        },
         .Watch { sampling, .. } => {
             if sampling.interval == 0 || sampling.interval > 3600 {
                 fail cli.invalid(m, cmd, "interval", "${sampling.interval}", "1 to 3600 seconds", "")

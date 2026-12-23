@@ -2,7 +2,9 @@
 
 Drift 1.0 is a native macOS terminal tool for finding what grew, which
 project or tool might account for it, and what to check before removing it.
-It measures **logical bytes**. Recoverable disk space stays unknown.
+The usage browser ranks files and directories by **allocated
+disk blocks** by default. Worktree comparisons and discovery history track
+**logical bytes**. Recoverable disk space stays unknown.
 
 ## Get started
 
@@ -13,6 +15,37 @@ Selecting Apple Clang keeps the linker and SDK together.
 export BLOOD_CC=/usr/bin/clang
 blood pkg fetch
 blood build
+./drift usage .
+```
+
+## See what takes space now
+
+`drift usage [PATH]` scans once, without reading or writing history. It ranks
+immediate children by the allocated sizes of their regular files, including
+small and unrecognized files. Choose a directory with PATH or `--root`.
+If you supply neither, Drift uses `DRIFT_ROOT` or the current directory.
+
+- **Enter** opens the selected directory. **Backspace** goes up. **a** changes
+  the size metric and reorders the list. **s** shows any skipped paths.
+- **q** cancels a scan or exits the browser. Cancellation takes effect between
+  filesystem calls. A stalled directory read can delay it. The interactive
+  view keeps the tree in memory so opening a folder uses the same measurements.
+- Allocated bytes come from 512-byte filesystem blocks. Logical bytes measure
+  file lengths. The share uses the selected metric. Neither figure predicts
+  what deleting a file would recover. Directory metadata and symlinks are
+  excluded. Hard links count once, at the first sorted path.
+- The walk stays on the starting device. Mount boundaries and unreadable
+  paths mark the report partial (exit 2). Interactive cancellation exits 130.
+  This view never offers cleanup, even inside a recognized project.
+
+```bash
+./drift usage "$HOME/Downloads" --logical
+./drift usage --root "$HOME/Projects" --json
+```
+
+## Track changes over time
+
+```bash
 ./drift discover --root "$HOME/Projects"
 # After a build or another work session
 ./drift discover --root "$HOME/Projects"
@@ -27,6 +60,7 @@ Drift never requests elevated access or installs a background service.
 
 | Command | Result |
 | --- | --- |
+| `drift usage [PATH]` | Inspect the current directory or a chosen tree, with no baseline |
 | `drift scan` | Save a complete worktree snapshot, defaulting to `$HOME/.t3/worktrees` |
 | `drift` or `drift diff` | Browse or print changes between the last two worktree scans |
 | `drift discover` | Save and show a general inventory with findings, skipped paths and growth |
@@ -45,7 +79,7 @@ Blood generates help and completions from the same command definitions. Try
 `drift watch --help` or `drift --completions zsh` (also `bash` and `fish`).
 
 **Scripts** · Piping a report gives plain text. Add `--json` to `diff`,
-`discover`, `storage`, `alerts`, `history`, `watch` or a cleanup preview.
+`usage`, `discover`, `storage`, `alerts`, `history`, `watch` or a cleanup preview.
 Watch writes one object per interval. History JSON is an array of summaries.
 Use `storage --since N --json` or `alerts --since N --json` for per-path
 changes against N scans ago. The default is the immediately preceding scan.
@@ -149,7 +183,7 @@ priority. Extensions cannot authorize cleanup or execute code.
 
 ## Coverage and privacy
 
-- Both scans skip symlinks and count each hard-linked regular file once by
+- Scans skip symlinks and count each hard-linked regular file once by
   device and inode. The first sorted path gets the bytes. Link changes can
   shift attribution. APFS clones and sparse files may share or omit physical
   storage. Walks are live and support UTF-8 names. Non-UTF-8 names are skipped.
@@ -173,6 +207,7 @@ All sources share one Blood package.
 | --- | --- |
 | [commands](src/commands) | Storage commands and the independent cleanup policy |
 | [discovery](src/discovery) | Filesystem walk, metadata collectors, detectors and inventory |
+| [usage](src/usage) | Live disk usage totals, reports and interactive drill-down |
 | [worktrees](src/worktrees) | T3 snapshots and change calculations |
 | [analysis](src/analysis) | History, behavior alerts and prevention advice |
 | [monitoring](src/monitoring) | Foreground sampling and the macOS process bridge |

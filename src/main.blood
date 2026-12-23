@@ -1,12 +1,16 @@
 namespace drift
 
 priv fn run(options: Invocation) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
+    needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
     fails { std.sys.IoError } {
     let command = options.action
     let worktrees = command is .Browse | .Scan | .Diff
     let root_arg = options.root.clone() ?? ""
+    if command is .Usage { path: .Some(dir), .. } { root_arg = dir.clone() }
     if root_arg.is_empty() { root_arg = std.sys.Env.var("DRIFT_ROOT") ?? "" }
+    if command is .Usage { logical, output, .. } {
+        return usage(if root_arg.is_empty() { "." } else { root_arg.clone() }, logical, output.json)?
+    }
     if command is .Watch && root_arg.is_empty() {
         std.sys.Stdio.eprintln("Choose a watch directory with --root or DRIFT_ROOT")
         return 1
@@ -69,7 +73,7 @@ priv fn run(options: Invocation) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, MacTrash, Darwin } {
+    provide { std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, MacTrash, Darwin } {
         let invocation = read_command() catch { usage => {
             // Exit 2 is reserved for a partial scan.
             return if cli.report(move usage) == 0 { 0 } else { 1 }

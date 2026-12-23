@@ -1,0 +1,78 @@
+namespace drift
+
+@derive(std.Json)
+priv struct UsageEntry {
+    name: str
+    directory: bool
+    logical_bytes: i64
+    allocated_bytes: i64
+    complete: bool
+    share_percent: f64 = 0.0
+}
+
+priv struct Listing {
+    path: str
+    logical_bytes: i64
+    allocated_bytes: i64
+    entries: Vec<UsageEntry>
+}
+
+priv struct UsageTree {
+    root: str
+    folders: Vec<Listing>
+    skipped: Vec<str>
+}
+
+// Script output needs only one level. In the browser, retain child lists so
+// opening a directory preserves this walk's hard-link attribution.
+priv fn usage_file(mut sum: Aggregate, name: str, size: Charge, retain: bool) {
+    sum.bytes += size.logical
+    sum.allocated += size.allocated
+    if retain {
+        sum.entries.push(UsageEntry {
+            name: name.clone(), directory: false, logical_bytes: size.logical
+            allocated_bytes: size.allocated, complete: true
+        })
+    }
+}
+
+priv fn usage_folder(mut output: Collector, path: str, name: str, move sum: Aggregate, complete: bool) -> Aggregate {
+    let up = Aggregate { bytes: sum.bytes, allocated: sum.allocated }
+    if output.retain_children || path.is_empty() {
+        output.folders.push(Listing {
+            path: path.clone(), logical_bytes: sum.bytes, allocated_bytes: sum.allocated
+            entries: sum.entries
+        })
+    }
+    if !path.is_empty() && (output.retain_children || !path.contains("/")) {
+        up.entries.push(UsageEntry {
+            name: name.clone(), directory: true, logical_bytes: up.bytes
+            allocated_bytes: up.allocated, complete
+        })
+    }
+    up
+}
+
+priv fn measure_usage(root: str, interactive_mode: bool, progress: WalkProgress) -> UsageTree
+    needs { std.os.Libc } fails { std.sys.IoError } {
+    let walk = Walk { strict: false, one_volume: true, output: Collector { mode: .Usage, retain_children: interactive_mode } }
+    walk.account.track_blocks = true
+    measured_walk(root, mut walk, progress)?
+    UsageTree { root: root.clone(), folders: walk.output.folders, skipped: walk.skipped }
+}
+
+priv fn amount_for(item: UsageEntry, logical: bool) -> i64 {
+    if logical { item.logical_bytes } else { item.allocated_bytes }
+}
+
+priv fn rank_usage(mut listing: Listing, logical: bool) {
+    let total = if logical { listing.logical_bytes } else { listing.allocated_bytes }
+    for item in mut listing.entries {
+        item.share_percent = portion(amount_for(item, logical), total).to_f64() / 10.0
+    }
+    listing.entries.sort_by { a, b =>
+        let left = amount_for(a, logical)
+        let right = amount_for(b, logical)
+        if left > right { .Less } else if left < right { .Greater } else { std.text.cmp(a.name, b.name) }
+    }
+}

@@ -43,15 +43,19 @@ def main():
             if "--json" in args:
                 result = json.loads(output)
                 assert result["logical_bytes"] == expected
-                assert len(result["findings"]) == 1120
+                if args[0] == "usage":
+                    assert len(result["entries"]) == 3 and result["complete"]
+                else:
+                    assert len(result["findings"]) == 1120
                 assert not result["skipped"]
             return elapsed
 
         print(f"12,020 files, {expected:,} logical bytes, 1,120 findings")
         run("scan")
+        run("usage", "--json")
         for _ in range(12):
             run("discover", "--json")
-        for args in [("scan",), ("discover", "--json"), ("storage", "--since", "11", "--json")]:
+        for args in [("scan",), ("usage", "--json"), ("discover", "--json"), ("storage", "--since", "11", "--json")]:
             times = [run(*args) for _ in range(5)]
             print(f"{' '.join(args)} median {median(times):.3f}s, range {min(times):.3f}–{max(times):.3f}s")
 
