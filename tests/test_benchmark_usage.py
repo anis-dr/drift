@@ -283,6 +283,12 @@ assert os.read(0, 1) == b'\\r'
         self.assertEqual(len(report["runs"]), 1)
         self.assertIn(b"failed", (output / report["runs"][0]["transcript"]).read_bytes())
 
+    def test_silent_pty_exit_is_reaped_without_timeout(self):
+        with self.assertRaisesRegex(ValueError, "exit 3"):
+            self.child("pty", "raise SystemExit(3)")
+        self.assertEqual(self.result["status"], 3)
+        self.assertIn("peak_rss_bytes", self.result)
+
     def test_hung_child_is_reaped(self):
         with self.assertRaises(TimeoutError):
             self.child("pty", "import time; time.sleep(60)", timeout=0.1)

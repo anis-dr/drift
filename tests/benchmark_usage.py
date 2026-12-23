@@ -303,6 +303,23 @@ def next_key(frame, root, tree, elapsed, result):
         return b"q"
 
 
+def initial_output(proc, master, deadline):
+    # On Darwin, closing the last slave can discard a fast failure's
+    # diagnostic before the parent reads it. Retain our slave through the
+    # first read. A silent exit must still be reaped with resource usage.
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("scan")
+        if select.select([master], [], [], min(remaining, 0.05))[0]:
+            return os.read(master, 65536), None
+        pid, status, stats = os.wait4(proc.pid, os.WNOHANG)
+        if pid:
+            proc.returncode = os.waitstatus_to_exitcode(status)
+            output = os.read(master, 65536) if select.select([master], [], [], 0)[0] else b""
+            return output, stats
+
+
 def run_child(command, home, root, tree, timeout, result, transcript):
     interactive = result["mode"] != "json"
     drilldown = result["mode"] == "drilldown"
@@ -318,19 +335,25 @@ def run_child(command, home, root, tree, timeout, result, transcript):
         proc = subprocess.Popen(command, cwd=home, env=env, start_new_session=True,
                                 stdin=slave if interactive else subprocess.DEVNULL, stdout=slave, stderr=slave)
         try:
+            deadline = start + timeout
+            first, usage = initial_output(proc, master, deadline) if interactive else (None, None)
             os.close(slave)
             slave = None
-            deadline = start + timeout
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
-                    raise TimeoutError(phase)
-                try:
-                    chunk = os.read(master, 65536)
-                except OSError as exc:
-                    if not interactive or exc.errno != errno.EIO:
-                        raise
-                    chunk = b""
+            if usage is not None:
+                transcript.extend(first)
+            while proc.returncode is None:
+                if first is not None:
+                    chunk, first = first, None
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                        raise TimeoutError(phase)
+                    try:
+                        chunk = os.read(master, 65536)
+                    except OSError as exc:
+                        if not interactive or exc.errno != errno.EIO:
+                            raise
+                        chunk = b""
                 elapsed = time.monotonic() - start
                 if not chunk:
                     while True:

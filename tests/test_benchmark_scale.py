@@ -113,6 +113,15 @@ class Scale(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "identity"):
             bench.benchmark(SimpleNamespace(output=self.base.parent / "unused"), self.base)
 
+    def test_terminal_error_is_retained_even_if_child_exits_before_read(self):
+        raw = bytearray()
+        run = dict(mode="scan-pty", variant="drift")
+        with self.assertRaisesRegex(ValueError, "exit 3"):
+            bench.measure(["/bin/sh", "-c", "echo failed; exit 3"], self.base, self.root,
+                          self.tree, 5, run, raw)
+        self.assertEqual(raw.strip(), b"failed")
+        self.assertEqual(run["status"], 3)
+
     def test_mutation_rejects_symlinks_and_hard_links(self):
         self.root.mkdir()
         target = self.base / "untouched"

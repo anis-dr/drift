@@ -450,19 +450,25 @@ def measure(argv, home, root, tree, timeout, run, raw):
         proc = subprocess.Popen(argv, cwd=home, env=env, start_new_session=True,
                                 stdin=slave if interactive else subprocess.DEVNULL, stdout=slave, stderr=slave)
         try:
+            deadline = start + timeout
+            first, stats = usage.initial_output(proc, master, deadline) if interactive else (None, None)
             os.close(slave)
             slave = None
-            deadline = start + timeout
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
-                    raise TimeoutError("quit" if "fresh_s" in run else "scan")
-                try:
-                    chunk = os.read(master, 65536)
-                except OSError as exc:
-                    if not interactive or exc.errno != errno.EIO:
-                        raise
-                    chunk = b""
+            if stats is not None:
+                raw.extend(first)
+            while proc.returncode is None:
+                if first is not None:
+                    chunk, first = first, None
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                        raise TimeoutError("quit" if "fresh_s" in run else "scan")
+                    try:
+                        chunk = os.read(master, 65536)
+                    except OSError as exc:
+                        if not interactive or exc.errno != errno.EIO:
+                            raise
+                        chunk = b""
                 elapsed = time.monotonic() - start
                 if not chunk:
                     while True:
