@@ -62,7 +62,7 @@ priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
         let st = std.sys.stat_meta(raw)
         if st.kind is .File {
             let size = charge(mut walk.account, raw, st, path)?
-            collect_file(mut walk.output, folder, mut result, path, entry.name, st, size)
+            collect_file(mut walk.output, folder, mut result, path, entry.name, st, size)?
             result.newest = std.num.max(result.newest, st.modified.ns)
         } else if st.kind is .Dir {
             if walk.exclude.is_some() && st.file_id() == walk.exclude { continue }

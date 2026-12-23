@@ -2,5 +2,8 @@ Package {
     name: "drift"
     version: "0.5.0"
     entry: "drift.main"
-    ffi: Ffi { symbols: ["renameatx_np"] }
+    ffi: Ffi {
+        symbols: ["renameatx_np", "drift_usage", "drift_name"]
+        macos: Link { c_sources: ["macos.c"] }
+    }
 }

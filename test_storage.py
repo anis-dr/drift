@@ -179,6 +179,42 @@ class Storage(unittest.TestCase):
         self.assertIn("Possibly abandoned", str(self.inventory()))
         self.assertFalse(json.loads(self.cli("clean", "tools/0/node_modules", "--json"))["eligible"])
 
+    def test_foreground_watch_process_and_parent(self):
+        file = self.make("writer.log")
+        self.make("closed.log")
+        with file.open("ab") as out, subprocess.Popen(
+            [BINARY, "watch", "--processes", "--interval", "1", "--samples", "1", "--json"],
+            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        ) as proc:
+            self.assertIn("foreground", proc.stderr.readline())
+            out.write(b"event" * 1000)
+            out.flush()
+            os.fsync(out.fileno())
+            raw, error = proc.communicate(timeout=20)
+            self.assertEqual(proc.returncode, 0, error)
+            event = json.loads(raw)
+            self.assertEqual(event["net_logical_bytes"], 5000)
+            row, = event["changes"]
+            self.assertEqual(row["path"], "writer.log")
+            self.assertEqual(row["logical_delta_bytes"], 5000)
+            self.assertIn("inferred", event["attribution"])
+            actor = next(a for a in row["possible_writers"] if a["pid"] == os.getpid())
+            self.assertEqual(actor["parent_pid"], os.getppid())
+            self.assertIn("process_write_bytes", actor)
+        self.assertFalse(self.state.exists())
+
+    def test_watch_without_process_visibility(self):
+        with subprocess.Popen(
+            [BINARY, "watch", "--interval", "1", "--samples", "1", "--json"],
+            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        ) as proc:
+            self.assertIn("foreground", proc.stderr.readline())
+            self.make("new", 1)
+            event = json.loads(proc.communicate(timeout=5)[0])
+            self.assertEqual(event["changes"][0]["possible_writers"], [])
+            self.assertIn("disabled", event["attribution"])
+        self.assertFalse(self.state.exists())
+
     def project(self):
         self.target = "app/node_modules"
         file = self.make("app/node_modules/pkg/file", 1)

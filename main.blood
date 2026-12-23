@@ -93,6 +93,9 @@ priv struct Options {
     docker: bool = false
     detectors: str = ""
     since: u64 = 0
+    samples: u64 = 0
+    interval: u64 = 0
+    processes: bool = false
 }
 
 priv fn parse(args: Vec<str>) -> Option<Options> {
@@ -104,7 +107,16 @@ priv fn parse(args: Vec<str>) -> Option<Options> {
         if arg == "--root" && opt.root.is_empty() && i < args.len() && !args[i].is_empty() && !args[i].starts_with("-") {
             opt.root = args[i].clone()
             i += 1
-        } else if arg == "--since" && opt.since == 0 && i < args.len() {
+        } else if arg == "--samples" && opt.samples == 0 && i < args.len() {
+            opt.samples = std.num.parse_u64(args[i]) ?? 0
+            if opt.samples == 0 || opt.samples > 3600 { return .None }
+            i += 1
+        } else if arg == "--interval" && opt.interval == 0 && i < args.len() {
+            opt.interval = std.num.parse_u64(args[i]) ?? 0
+            if opt.interval == 0 || opt.interval > 3600 { return .None }
+            i += 1
+        } else if arg == "--processes" && !opt.processes { opt.processes = true }
+        else if arg == "--since" && opt.since == 0 && i < args.len() {
             opt.since = std.num.parse_u64(args[i]) ?? 0
             if opt.since == 0 { return .None }
             i += 1
@@ -118,13 +130,14 @@ priv fn parse(args: Vec<str>) -> Option<Options> {
             opt.target = arg.clone()
         } else if opt.command.is_empty() {
             match arg {
-                "scan" | "diff" | "discover" | "storage" | "alerts" | "clean" | "history" => opt.command = arg.clone(),
+                "scan" | "diff" | "discover" | "storage" | "alerts" | "clean" | "history" | "watch" => opt.command = arg.clone(),
                 _ => return .None,
             }
         } else { return .None }
     }
     if opt.json && (opt.command.is_empty() || opt.command == "scan" || opt.apply) { return .None }
     if opt.since > 0 && opt.command != "storage" && opt.command != "alerts" && opt.command != "history" { return .None }
+    if opt.command != "watch" && (opt.processes || opt.interval > 0 || opt.samples > 0) { return .None }
     if opt.apply && opt.command != "clean" { return .None }
     if (opt.docker || !opt.detectors.is_empty()) && opt.command != "discover" { return .None }
     if opt.command == "clean" && opt.target.is_empty() { return .None }
@@ -136,7 +149,7 @@ priv fn interactive() -> bool needs { std.sys.Env, std.sys.Stdio } {
 }
 
 priv fn run(args: Vec<str>) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.sys.Process, std.os.Libc, MacTrash, Darwin }
     fails { std.sys.IoError } {
     if args.contains("--help") || args.contains("-h") {
         std.sys.Stdio.write_out("$HELP\n")?
@@ -154,6 +167,10 @@ priv fn run(args: Vec<str>) -> u8
     let worktrees = command.is_empty() || command == "scan" || command == "diff"
     let root_arg = options.root.clone()
     if root_arg.is_empty() { root_arg = std.sys.Env.var("DRIFT_ROOT") ?? "" }
+    if command == "watch" && root_arg.is_empty() {
+        std.sys.Stdio.eprintln("Choose a watch directory with --root or DRIFT_ROOT")
+        return 1
+    }
     if root_arg.is_empty() {
         let .Some(home) = std.sys.home_dir() else {
             std.sys.Stdio.eprintln("Set --root or DRIFT_ROOT")
@@ -175,12 +192,13 @@ priv fn run(args: Vec<str>) -> u8
     }
     let root = std.sys.Fs.resolve(root_arg)?
     let state = std.sys.Fs.resolve(state_arg)?
-    if command == "scan" || command == "discover" || command == "clean" {
+    if command == "scan" || command == "discover" || command == "clean" || command == "watch" {
         if !(std.sys.Fs.lstat(root_arg)?.kind is .Dir) {
             std.sys.Stdio.eprintln("Choose a directory as the scan root, without a trailing symlink")
             return 1
         }
     }
+    if command == "watch" { return watch(root, state, options)? }
     if !worktrees { return storage(options, root, state)? }
     let file = std.path.join(state, "${std.hash.fnv1a(root)}.json")
     if command == "scan" {
@@ -211,7 +229,7 @@ priv fn run(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, MacTrash } {
+    provide { std.sys.Host, std.os.Libc, MacTrash, Darwin } {
         run(std.os.args()) catch { e => {
             std.sys.Stdio.eprintln("drift · ${visible(e.path)} · ${std.text.show(e.kind)}")
             1

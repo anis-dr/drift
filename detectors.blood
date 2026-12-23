@@ -46,13 +46,14 @@ priv fn extension_rule(rules: Vec<Detector>, value: str, directory: bool) -> Opt
 }
 
 @derive(Copy, Eq)
-priv enum Mode { Worktrees, Inventory }
+priv enum Mode { Worktrees, Inventory, Live }
 
 priv struct Collector {
     mode: Mode
     detectors: Vec<Detector> = []
     trees: Vec<Tree> = []
     findings: Vec<Finding> = []
+    files: Map<str, FileSample> = Map.new()
 }
 
 @derive(Copy)
@@ -90,10 +91,11 @@ priv fn combine(mut sum: Aggregate, part: Aggregate) {
 }
 
 priv fn excluded(output: Collector, name: str) -> bool {
-    output.mode is .Inventory && (name == ".Trash" || name == ".Trashes")
+    !(output.mode is .Worktrees) && (name == ".Trash" || name == ".Trashes")
 }
 
 priv fn enter(output: Collector, parent: Scope, path: str, name: str, entries: Vec<std.sys.DirEntry>) -> Folder {
+    if output.mode is .Live { return Folder { scope: parent } }
     if output.mode is .Worktrees {
         return Folder { scope: Scope { depth: parent.depth + 1, bucket: classify(parent.bucket, name) } }
     }
@@ -143,7 +145,12 @@ priv fn emit_item(mut output: Collector, path: str, meta: std.sys.Stat, rule: Ru
 }
 
 priv fn collect_file(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str,
-                     name: str, meta: std.sys.Stat, bytes: i64) {
+                     name: str, meta: std.sys.Stat, bytes: i64) fails { std.sys.IoError } {
+    if output.mode is .Live {
+        if output.files.len() >= 250000 { fail std.sys.io(.Invalid, "Watch limit of 250000 files reached. Choose a smaller root") }
+        output.files.insert(std.path.join(path, name), FileSample { bytes, modified_ns: meta.modified.ns })
+        return
+    }
     if output.mode is .Worktrees {
         match folder.scope.bucket {
             .Node => sum.parts.node_modules += bytes,
@@ -168,6 +175,7 @@ priv fn collect_file(mut output: Collector, folder: Folder, mut sum: Aggregate, 
 // A nested finding consumes its own bytes. Only residual bytes bubble up.
 priv fn leave(mut output: Collector, folder: Folder, path: str, meta: std.sys.Stat,
               move sum: Aggregate, complete: bool) -> Aggregate {
+    if output.mode is .Live { return Aggregate {} }
     if output.mode is .Worktrees {
         if folder.scope.depth <= 3 && folder.scope.bucket is .Other {
             if total(sum.parts) > 0 {
