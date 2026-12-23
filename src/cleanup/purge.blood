@@ -9,7 +9,6 @@ priv struct Artifact {
     project_total: GroupSize = GroupSize {}
     checkout_total: GroupSize = GroupSize {}
     repository_total: GroupSize = GroupSize {}
-    delta_bytes: Option<i64> = .None
     path: str
     age_days: Option<i64> = .None
     activity: str
@@ -17,9 +16,9 @@ priv struct Artifact {
     plan: Preview
 }
 
-priv fn quiet_artifact(eligible: bool, newest: i64, now: i64, changed: bool) -> bool
-    ensures { ok => !ok || (eligible && newest > 0 && !changed) } {
-    eligible && !changed && newest > 0 && now >= newest && now - newest >= 7 * DAY
+priv fn quiet_artifact(eligible: bool, newest: i64, now: i64) -> bool
+    ensures { ok => !ok || (eligible && newest > 0) } {
+    eligible && newest > 0 && now >= newest && now - newest >= 7 * DAY
 }
 
 priv fn artifacts(inv: Inventory, state: str) -> Vec<Artifact>
@@ -36,15 +35,13 @@ priv fn artifacts(inv: Inventory, state: str) -> Vec<Artifact>
         let age: Option<i64> = if item.modified_ns > 0 && item.modified_ns <= now {
             .Some((now - item.modified_ns) / 86400000000000)
         } else { .None }
-        let quiet = quiet_artifact(plan.eligible, plan.newest_ns, now, item.delta_bytes.is_some() && item.delta_bytes != .Some(0))
-        let activity = if quiet { "Quiet · no change for 7 days" }
+        let quiet = quiet_artifact(plan.eligible, plan.newest_ns, now)
+        let activity = if quiet { "Quiet · metadata at least 7 days old" }
                        else if plan.eligible && plan.newest_ns > now - 7 * DAY { "Recent · select individually" }
-                       else if item.delta_bytes.is_some() && item.delta_bytes != .Some(0) { "Size changed between recorded scans" }
                        else if (age ?? 99) < 7 { "Recent modification at scan" }
-                       else if item.delta_bytes == .Some(0) { "Same size · activity unknown" }
                        else { "Activity unknown" }
         if !plan.eligible && plan.consequence.is_empty() { plan.consequence = item.rule.impact.clone() }
-        rows.push(Artifact { project: parent, delta_bytes: item.delta_bytes, path: item.path.clone(), age_days: age, activity, quiet, plan })
+        rows.push(Artifact { project: parent, path: item.path.clone(), age_days: age, activity, quiet, plan })
     }
     assign_groups(mut rows, inv)
     rows.sort_by { a, b => std.text.cmp(a.path, b.path) }
@@ -85,7 +82,6 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
                 newline(mut out)
                 put(mut out, fit("     ${readable(size.logical_bytes, false)} logical  ·  ${size.eligible}/${size.count} eligible (${readable(size.eligible_bytes, false)})", width))
                 newline(mut out)
-                tint(mut out, .Dim, fit("     ${size.changed} changed between scans  ·  ${size.unknown} without comparison", width))
                 newline(mut out)
                 continue
             }

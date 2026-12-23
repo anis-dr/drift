@@ -1,6 +1,6 @@
 namespace drift
 
-// Keep per-root history independent even when a hard link crosses roots.
+// Keep per-root totals independent even when a hard link crosses roots.
 priv struct RootTotals {
     combine: bool = false
     links: Set<FileKey> = Set.new()
@@ -29,22 +29,16 @@ priv struct LocationScan {
 }
 
 priv fn scan_locations(roots: Vec<str>, state: str, options: Discovery, json: bool) -> u8
-    needs { ChangeInfo, BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc }
+    needs { BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc }
     fails { std.sys.IoError } {
     let totals = RootTotals { combine: true }
     let results: Vec<Inventory> = []
     let complete = true
-    std.sys.Fs.make_dir_all(state)?
     for root in roots {
-        if contains_state(state, root)? { fail std.sys.io(.Invalid, root) }
-        let file = std.path.join(state, "storage-${std.hash.fnv1a(root)}.json")
-        let journal = std.sys.Fs.with_lock("${file}.lock", .Exclusive) {
-            refresh(root, state, file, options, mut totals)?
-        }?
-        let inventory = review_inventory(journal, 0)?
+        let inventory = current_inventory(root, state, options, mut totals)?
         rank_inventory(mut inventory, options.logical)
         if !inventory.skipped.is_empty() { complete = false }
-        if !json { print_inventory(inventory, false, false)? }
+        if !json { print_inventory(inventory, false)? }
         else { results.push(inventory) }
     }
     let report = LocationScan { logical_bytes: totals.bytes, allocated_bytes: totals.allocated,

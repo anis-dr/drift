@@ -22,15 +22,15 @@ priv fn leftover_hint(check: OwnershipCheck) -> bool
 
 priv fn app_metadata(mut apps: Map<str, str>, path: str, fd: i32) needs { BundleInfo } {
     if !path.ends_with(".app/Contents") || !"/$path".contains("/Applications/") { return }
-    let bundle = path[0..path.len() - 9]
+    let bundle = path[0..path.len() - 9].clone()
     let buf: [u8; 512] = [0; 512]
     let n = BundleInfo.identifier(fd, mut buf)
     if n <= 0 { return }
     let id = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
     if id.is_empty() || visible(id) != id { return }
-    apps.insert(std.text.ascii_lower_str(id), bundle.clone())
+    remember_app(mut apps, std.text.ascii_lower_str(id), bundle)
     if (try bundle.rsplit_once("/")) is .Ok(pair) {
-        apps.insert(std.text.ascii_lower_str(pair.after[0..pair.after.len() - 4].clone()), bundle.clone())
+        remember_app(mut apps, std.text.ascii_lower_str(pair.after[0..pair.after.len() - 4].clone()), bundle)
     }
 }
 
@@ -106,4 +106,8 @@ priv fn review_evidence(mut findings: Vec<Finding>, apps: Map<str, str>, now: i6
             item.rule.evidence = "Old installer or disk image · no recorded modification for 90 days. Installation status unknown."
         }
     }
+}
+
+priv fn remember_app(mut apps: Map<str, str>, key: str, path: str) {
+    if std.text.cmp(apps.get(key) ?? "", path) is .Less { apps.insert(key.clone(), path.clone()) }
 }

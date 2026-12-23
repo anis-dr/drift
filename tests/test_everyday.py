@@ -109,7 +109,7 @@ class Everyday(unittest.TestCase):
         report = json.loads(self.cli("scan", "--json"))
         self.assertEqual(report["root"], str(self.home))
         self.assertEqual(report["logical_bytes"], 5)
-        self.assertEqual(json.loads(self.cli("scan", "--json"))["net_logical_bytes"], 0)
+        self.assertEqual(json.loads(self.cli("scan", "--json"))["logical_bytes"], 5)
 
     def test_overview_recovers_missing_drive_and_edits_rules(self):
         self.cli("settings", "--add", self.root)
@@ -141,9 +141,9 @@ class Everyday(unittest.TestCase):
         (self.root / "sample.dmg").write_bytes(b"binary")
         view = Terminal(self, self.env, BINARY)
         view()
-        self.assertIn("allocated", view(b"\r", until="[Storage]"))
+        self.assertIn("allocated", view(b"\r", until="Recoverable space unknown"))
         view(b"q", until="Explore")
-        self.assertTrue(list(self.state.glob("storage-*.json")))
+        self.assertFalse(self.state.exists())
         view(b"q")
 
     def test_installer_scope_and_caches(self):

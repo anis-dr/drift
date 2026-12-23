@@ -1,4 +1,4 @@
-"""End-to-end tests with isolated roots, history, home and Trash."""
+"""End-to-end tests with isolated roots, home and Trash."""
 
 import json
 import os
@@ -80,17 +80,6 @@ class Storage(unittest.TestCase):
         self.inventory()
         self.assertFalse(self.preview()["eligible"])
 
-    def test_corrupt_observations_cannot_override_saved_history(self):
-        self.make("worker.log", 12)
-        self.inventory()
-        file, = self.state.glob("storage-*.json")
-        raw = json.loads(file.read_text())
-        raw["latest"]["findings"][0]["observations"] = [1, 2, 3]
-        file.write_text(json.dumps(raw))
-        self.cli("storage", "--json", status=1)
-        self.cli("discover", "--json", status=1)
-        self.assertEqual(json.loads(file.read_text()), raw)
-
     def test_repeated_environments_and_attribution_limits(self):
         self.inventory()
         for i in range(5):
@@ -99,19 +88,16 @@ class Storage(unittest.TestCase):
             self.make(f"{name}/lib/site-packages/requests-2.dist-info/METADATA", 1)
         self.make("unrelated/.venv/pyvenv.cfg")
         self.inventory()
-        flagged = json.loads(self.cli("alerts", "--json"))["findings"]
+        flagged = json.loads(self.cli("scan", "--json"))["findings"]
         self.assertEqual(len(flagged), 6)
-        self.assertTrue(all("Burst" in f["alerts"][0] for f in flagged))
         self.assertEqual(sum(bool(f["context"]) for f in flagged), 5)
-        self.assertEqual(sum(any("Repeated" in a for a in f["alerts"]) for f in flagged), 5)
-        self.assertIn("creator unverified", self.cli("alerts"))
-        self.cli("mute", self.root / ".mcp")
-        muted = json.loads(self.cli("alerts", "--json"))["findings"]
-        repeated = [row for row in muted if row["path"].startswith(".mcp/")]
+        self.assertEqual(sum(any("Repeated" in a for a in f["notes"]) for f in flagged), 5)
+        self.assertIn("creator unverified", self.cli("scan"))
+        repeated = [row for row in flagged if row["path"].startswith(".mcp/")]
         self.assertEqual(len(repeated), 5)
         for row in repeated:
-            self.assertEqual(len(row["alerts"]), 1)
-            self.assertIn("Repeated environment", row["alerts"][0])
+            self.assertEqual(len(row["notes"]), 1)
+            self.assertIn("Repeated environment", row["notes"][0])
 
     @unittest.skipIf(os.getuid() == 0, "root bypasses permissions")
     def test_coverage_gap(self):
@@ -122,13 +108,9 @@ class Storage(unittest.TestCase):
             inv = self.inventory(status=2)
             self.assertTrue(inv["skipped"])
             self.assertFalse(inv["findings"][0]["complete"])
-            self.assertIsNone(inv["findings"][0]["delta_bytes"])
         finally:
             folder.chmod(0o700)
-        item = self.inventory()["findings"][0]
-        # Only the preceding complete scan became a baseline.
-        self.assertEqual(item["delta_bytes"], 0)
-        self.assertFalse(item["alerts"])
+        self.assertTrue(self.inventory()["findings"][0]["complete"])
 
     def test_detector_extension_and_independent_policy(self):
         rules = self.home / "tools.json"
@@ -147,21 +129,14 @@ class Storage(unittest.TestCase):
         self.assertEqual(cache["rule"]["owner"], "Demo compiler")
         self.assertEqual(cache["logical_bytes"], 160 * MIB)
         self.assertTrue(log["rule"]["extension"])
-        self.assertIn("growth", log["alerts"][0])
-        self.assertIn("Check trace retention", self.cli("alerts"))
+        self.assertIn("Check trace retention", self.cli("scan"))
         self.assertFalse(json.loads(self.cli("clean", cache["path"], "--json"))["eligible"])
         self.cli("clean", cache["path"], "--apply", status=1)
         self.assertTrue((self.root / cache["path"]).is_dir())
 
-    def test_nested_attribution_in_both_scan_modes(self):
-        self.cli("snapshot", "--classify")
+    def test_nested_attribution(self):
         self.make("p/w/node_modules/dep/.venv/lib", 2)
         self.make("p/w/.venv/sub/node_modules/file", 1)
-        self.cli("snapshot", "--classify")
-        changes = json.loads(self.cli("diff", "--json"))["changes"]
-        self.assertEqual([(c["path"], c["categories"][0]["category"], c["delta_bytes"]) for c in changes],
-                         [("p/w/node_modules", "Node.js dependencies", 2*MIB),
-                          ("p/w/.venv", "Python environment", MIB)])
         items = self.inventory()["findings"]
         self.assertEqual([(i["rule"]["kind"], i["logical_bytes"]) for i in items],
                          [("Dependencies", 2 * MIB), ("Environment", MIB)])
@@ -174,125 +149,29 @@ class Storage(unittest.TestCase):
             self.make(f"conda/{i}/conda-meta/info", 1)
         inventory = self.inventory()
         self.assertEqual(len(inventory["findings"]), 5)
-        text = self.cli("alerts")
+        text = self.cli("scan")
         for item in inventory["findings"]:
-            self.assertEqual(item["alerts"], ["Burst · 5 new environments since baseline"])
-        self.assertEqual(text.count("5 new environments"), 5)
-        self.assertNotIn("5 new Python", text)
-        self.assertNotIn("5 new Conda", text)
+            self.assertIn(item["path"], text)
 
-    def test_history_growth_recurrence_and_threshold_gaps(self):
-        for value in (12, 25, 290, 40, 280, 270):
-            self.make("server.log", value)
-            result = self.inventory()
-            if value == 290:
-                self.assertIn("Sustained growth", str(result))
-        row, = result["findings"]
-        self.assertIn("Recurrence", str(row["alerts"]))
-        self.assertIn("Churn", str(row["alerts"]))
-        self.assertIn("rotation", row["diagnosis"]["prevention"])
-        earlier = json.loads(self.cli("storage", "--since", "5", "--json"))
-        self.assertEqual(earlier["net_logical_bytes"], 258 * MIB)
-        self.assertEqual(earlier["findings"][0]["delta_bytes"], 258 * MIB)
-        self.make("server.log", 1)
-        self.assertEqual(self.inventory()["unlisted"], ["server.log"])
-        self.make("server.log", 20)
-        row, = self.inventory()["findings"]
-        self.assertIsNone(row["delta_bytes"])
-        self.assertNotIn("Recurrence", str(row["alerts"]))
-        for _ in range(6):
-            self.inventory()
-        self.assertEqual(len(json.loads(self.cli("history", "--json"))), 12)
-        self.cli("storage", "--since", "12", status=1)
 
-    def test_accumulation_duplicates_and_stale_artifacts(self):
+    def test_duplicates_and_stale_artifacts(self):
         for i in range(3):
             self.make(f"backups/{i}/notes.zip", 102)
             self.make(f"tools/{i}/node_modules/test", 1)
             result = self.inventory()
-        self.assertIn("Accumulation", str(result))
         self.assertIn("Possible duplicate", str(result))
-        self.cli("mute", self.root / "backups")
-        findings = json.loads(self.cli("alerts", "--json"))["findings"]
+        findings = json.loads(self.cli("scan", "--json"))["findings"]
         duplicates = [f for f in findings if f["path"].startswith("backups/")]
         self.assertEqual(len(duplicates), 3)
         for row in duplicates:
-            self.assertEqual(len(row["alerts"]), 1)
-            self.assertIn("Possible duplicate", row["alerts"][0])
+            self.assertEqual(len(row["notes"]), 1)
+            self.assertIn("Possible duplicate", row["notes"][0])
         old = time.time() - 100 * 86400
         path = self.root / "tools/0/node_modules"
         os.utime(path / "test", (old, old))
         os.utime(path, (old, old))
         self.assertIn("Possibly abandoned", str(self.inventory()))
         self.assertFalse(json.loads(self.cli("clean", "tools/0/node_modules", "--json"))["eligible"])
-
-    def test_default_discovery_and_snapshot_roots_stay_separate(self):
-        del self.env["DRIFT_ROOT"]
-        trees = self.home / "Archive/Personal photos"
-        trees.mkdir(parents=True)
-        self.env["DRIFT_ROOT"] = str(trees)
-        self.cli("snapshot")
-        (trees / "project/branch").mkdir(parents=True)
-        (trees / "project/branch/file").write_bytes(b"tree")
-        self.make("unrelated", 1)
-        self.cli("snapshot")
-        result = json.loads(self.cli("diff", "--json"))
-        self.assertEqual(result["root"], str(trees))
-        self.assertEqual(result["logical_delta_bytes"], 4)
-        self.assertEqual(self.cli("compare"), self.cli("diff"))
-        del self.env["DRIFT_ROOT"]
-        self.assertEqual(self.inventory()["root"], str(self.home))
-
-    def test_home_watch_is_bounded_and_interruptible(self):
-        del self.env["DRIFT_ROOT"]
-        events = [json.loads(line) for line in self.cli("watch", "--json").splitlines()]
-        self.assertEqual(len(events), 3)
-        for event in events:
-            self.assertEqual(event["root"], str(self.home))
-            self.assertIn("disabled", event["attribution"])
-        with subprocess.Popen([BINARY, "watch"], env=self.env, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True) as proc:
-            self.assertIn("foreground", proc.stderr.readline())
-            proc.send_signal(signal.SIGINT)
-            proc.communicate(timeout=3)
-            self.assertIn(proc.returncode, (-signal.SIGINT, 130))
-        self.assertFalse(self.state.exists())
-
-    def test_foreground_watch_process_and_parent(self):
-        file = self.make("writer.log")
-        self.make("closed.log")
-        with file.open("ab") as out, subprocess.Popen(
-            [BINARY, "watch", "--processes", "--interval", "1", "--samples", "1", "--json"],
-            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-        ) as proc:
-            self.assertIn("foreground", proc.stderr.readline())
-            out.write(b"event" * 1000)
-            out.flush()
-            os.fsync(out.fileno())
-            raw, error = proc.communicate(timeout=20)
-            self.assertEqual(proc.returncode, 0, error)
-            event = json.loads(raw)
-            self.assertEqual(event["net_logical_bytes"], 5000)
-            row, = event["changes"]
-            self.assertEqual(row["path"], "writer.log")
-            self.assertEqual(row["logical_delta_bytes"], 5000)
-            self.assertIn("inferred", event["attribution"])
-            actor = next(a for a in row["possible_writers"] if a["pid"] == os.getpid())
-            self.assertEqual(actor["parent_pid"], os.getppid())
-            self.assertIn("process_write_bytes", actor)
-        self.assertFalse(self.state.exists())
-
-    def test_watch_without_process_visibility(self):
-        with subprocess.Popen(
-            [BINARY, "watch", "--interval", "1", "--samples", "1", "--json"],
-            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-        ) as proc:
-            self.assertIn("foreground", proc.stderr.readline())
-            self.make("new", 1)
-            event = json.loads(proc.communicate(timeout=5)[0])
-            self.assertEqual(event["changes"][0]["possible_writers"], [])
-            self.assertIn("disabled", event["attribution"])
-        self.assertFalse(self.state.exists())
 
     def project(self):
         self.target = "app/node_modules"
@@ -366,17 +245,10 @@ class Storage(unittest.TestCase):
         self.assertTrue(plan["eligible"])
         # This fixture orders sparse dependencies by logical length.
         screen = Terminal(self, self.env, BINARY, "storage", "--logical")
-        self.assertIn("› Node.js dependencies", screen())
+        self.assertIn("› Node.js dependencies", screen(until="Recoverable space unknown"))
         self.assertIn("› Node.js dependencies", screen(b"a"))
         self.assertIn("› Node.js dependencies", screen(b"a"))
         self.assertIn(plan["reason"], screen(b"p"))
-        self.assertNotIn("Permanent deletion", screen(b"\t"))
-        self.assertIn("Scan history", screen(b"\t"))
-        self.assertIn("› -2", screen(b"["))
-        self.assertIn("› Node.js dependencies", screen(b"\t"))
-        self.assertIn("Permanent deletion", screen(b"p"))
-        self.assertNotIn("Permanent deletion", screen(b"]"))
-        self.assertIn("Permanent deletion", screen(b"p"))
         self.assertNotIn("Permanent deletion", screen(b"\r"))
         self.assertIn("› Python environment", screen(b"j"))
         blocked = screen(b"p")
@@ -393,28 +265,6 @@ class Storage(unittest.TestCase):
         screen(b"q")
         self.assertTrue(file.exists())
         self.assertFalse(list(self.trash.iterdir()))
-
-    def test_terminal_history_alerts_and_text_match_json(self):
-        for n in [12, 28, 60]:
-            self.make("logs/server.log", n)
-            self.inventory()
-        value = json.loads(self.cli("alerts", "--json", "--since", "2"))
-        item, = value["findings"]
-        self.assertEqual(item["delta_bytes"], 48 * MIB)
-        self.assertIn(item["diagnosis"]["prevention"], self.cli("alerts"))
-        screen = self.terminal("alerts")
-        self.assertIn("+32 MiB", screen())
-        self.assertIn("+48 MiB", screen(b"["))
-        detail = screen(b"\r")
-        self.assertIn(item["path"], detail)
-        self.assertIn(item["alerts"][0], detail)
-        self.assertIn(item["diagnosis"]["prevention"], detail)
-        self.assertIn("Net logical change · +48 MiB", screen(b"\t"))
-        screen(b"q")
-        narrow = self.terminal(cols=40)
-        self.assertIn("logs/server.log", narrow())
-        self.assertIn("Prevention", narrow(b"\r"))
-        narrow(b"q")
 
     def test_blocked_cleanup(self):
         file = self.project()
@@ -468,7 +318,7 @@ class Storage(unittest.TestCase):
         self.assertEqual(self.confirm(), 0)
         self.assertFalse(file.exists())
         self.assertEqual(list(self.trash.iterdir()), [])
-        self.assertEqual(json.loads(self.cli("clean", "history", "--json"))[-1]["state"], "deleted")
+        self.assertEqual(json.loads(self.cli("receipts", "--json"))[-1]["state"], "deleted")
         self.assertTrue((self.root / "app/package.json").exists())
 
 

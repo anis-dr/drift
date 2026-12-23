@@ -5,50 +5,43 @@ priv struct Overview {
     locations: Vec<str>
     unavailable: Vec<str>
     capacity: Option<Capacity>
-    last_scan: Option<Summary>
     sections: Vec<str>
 }
 
-priv fn scan_overview(root: str, state: str, options: Discovery, mut focus: StorageFocus) -> Option<Journal>
-    needs { ChangeInfo, BulkInfo, std.sys.Process, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
+priv fn scan_overview(root: str, state: str, options: Discovery, mut focus: StorageFocus) -> Option<Inventory>
+    needs { BulkInfo, std.sys.Process, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
     fails { std.sys.IoError } {
     if !(std.sys.Fs.lstat(root)?.kind is .Dir) { fail std.sys.io(.NotDir, root) }
-    std.sys.Fs.make_dir_all(state)?
-    if contains_state(state, root)? { fail std.sys.io(.Invalid, root) }
-    let file = "$state/storage-${std.hash.fnv1a(root)}.json"
-    let previous = inventory_read(file, root)?
-    let original = saved_detectors(previous)
-    let detectors = if options.detectors is .Some(path) { load_detectors(path)? } else { original.clone() }
-    let live = if previous is .Some(j) { j.latest.clone() } else { Inventory { root: root.clone(), timestamp: "" } }
+    let exclude = excluded_state(root, state)?
+    let detectors = scan_detectors(root, options)?
+    let live = Inventory { root: root.clone(), timestamp: "" }
     focus.logical = options.logical
     rank_inventory(mut live, focus.logical)
     let panel = Panel {}
-    let exclude = std.sys.Fs.stat(state)?.file_id()
     let shared = std.sync.Mutex.new(ScanState {})
     defer { let _ = std.sync.Mutex.into_inner(move shared) }
     let workers = usage_workers()
     let progress = WalkProgress { enabled: true }
     let at = std.sys.Clock.wall()
-    let result: Option<Journal> = .None
+    let result: Option<Inventory> = .None
     with_terminal() { mut host, mut out =>
         scope {
             let worker = fork {
                 defer { progress.done.store(true, .Release) }
                 let totals = RootTotals {}
-                discover(root, state, exclude, detectors, mut totals, workers, progress, shared, at)?
+                discover(root, exclude, detectors, mut totals, workers, progress, shared, at)?
             }
             let error: Option<std.sys.IoError> = .None
             while !progress.done.load(.Acquire) {
-                let batch = shared.with { mut slot => std.mem.take(mut slot.preview) }
+                let (reset, batch) = shared.with { mut slot => (std.mem.replace(mut slot.reset, false), std.mem.take(mut slot.preview)) }
+                if reset { live.findings = []; panel = Panel {} }
                 if !batch.is_empty() {
-                    if !live.timestamp.is_empty() { live = Inventory { root: root.clone(), timestamp: "" } }
                     live.findings.append_move(move batch)
                     rank_inventory(mut live, focus.logical)
                     restore_row(mut panel, live.findings, focus)
                 }
-                panel.live = if live.timestamp.is_empty() { "Scanning · ${progress.visited.load(.Relaxed)} entries inspected · read only" }
-                             else { "Last scan · ${live.timestamp} · refreshing" }
-                let scroll = storage_page(mut out, live, ["Storage"], [], panel, std.num.min(150, out.screen.cols.to_u64()), out.screen.rows.to_u64(), out.color, [])
+                panel.live = "Scanning · ${progress.visited.load(.Relaxed)} entries inspected · read only"
+                let scroll = storage_page(mut out, live, ["Storage"], panel, std.num.min(150, out.screen.cols.to_u64()), out.screen.rows.to_u64(), out.color)
                 present(mut host, mut out) catch { e => { error = .Some(e); progress.cancelled.store(true, .Relaxed); break } }
                 let input = keys(mut host, mut out, host.now() + 60000000)
                 if input.contains('q') || input.contains(27) || input.contains(CANCEL_KEY) {
@@ -59,7 +52,6 @@ priv fn scan_overview(root: str, state: str, options: Discovery, mut focus: Stor
                     if live.findings.is_empty() { break }
                     if key == 'a' {
                         focus.logical = !focus.logical
-                        focus.changed = true
                         rank_inventory(mut live, focus.logical)
                         restore_row(mut panel, live.findings, focus)
                     } else if key == '\r' || key == '\n' || (panel.detail && key == 127) {
@@ -81,18 +73,7 @@ priv fn scan_overview(root: str, state: str, options: Discovery, mut focus: Stor
             if !progress.cancelled.load(.Relaxed) {
                 let inv = match move scanned { .Ok(value) => value, .Err(e) => fail e }
                 include_docker(mut inv, options)?
-                result = .Some(std.sys.Fs.with_lock("$file.lock", .Exclusive) {
-                    let saved = inventory_read(file, root)?
-                    if std.json.encode(saved_detectors(saved)) != std.json.encode(original) {
-                        fail std.sys.io(.Invalid, "Detector settings changed. Scan again.")
-                    }
-                    if saved is .Some(old) && (std.time.parse_rfc3339(old.latest.timestamp) ?? at).ns > at.ns {
-                        fail std.sys.io(.Invalid, "A newer scan is already saved")
-                    }
-                    let journal = append_scan(saved, inv.clone())
-                    if journal.latest.skipped.is_empty() { std.sys.write_text(file, std.json.encode(journal))? }
-                    journal
-                }?)
+                result = .Some(review_inventory(move inv)?)
             }
         }
     }?
@@ -109,10 +90,10 @@ priv fn choose_root(roots: Vec<str>) -> Option<str>
 }
 
 priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
-    needs { ChangeInfo, BulkInfo, Darwin, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO }
+    needs { BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO }
     fails { std.sys.IoError } {
     let sections: Vec<Choice> = [
-        option("Scan", "Measure a location and save a baseline"),
+        option("Scan", "Find large items and project dependencies"),
         option("Explore", "Browse folders by size"),
         option("Clean Up", "Guided review of files, apps and projects"),
         option("Applications", "Versions, shared storage and possible leftovers"),
@@ -122,23 +103,16 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         option("Installers", "Inspect packages, images and local ZIPs"),
         option("Caches & Logs", "Review temporary files and crash reports"),
         option("Media & Backups", "Photos, videos, documents and cloud storage"),
-        option("History", "Compare scans and review cleanup"),
-        option("Activity", "Review permanent actions and interruptions"),
-        option("Monitor", "Background activity and optional notifications"),
-        option("Settings", "Locations, protection and muted paths"),
+        option("Receipts", "Review permanent actions and interruptions"),
+        option("Settings", "Locations and protected paths"),
     ]
     let cursor: u64 = 0
     let root = ""
-    let live = CacheOptions { cached: false, refresh: false, invalidate: false }
     loop {
         let locations = home_locations(fallback, defaults)?
         let roots = locations.available
         if !roots.contains(root) { root = if roots.is_empty() { "" } else { roots[0].clone() } }
-        let capacity: Option<Capacity> = if !root.is_empty() && (try read_capacity(root, state, false)) is .Ok(c) { .Some(c.clone()) } else { .None }
-        let corrupt = false
-        let saved = inventory_read("$state/storage-${std.hash.fnv1a(root)}.json", root) catch { std.sys.IoError { .. } => { corrupt = true; .None } }
-        let summary: Option<Summary> = .None
-        if saved is .Some(journal) { summary = .Some(summarize(journal.latest)) }
+        let capacity: Option<Capacity> = if !root.is_empty() && (try read_capacity(root)) is .Ok(c) { .Some(c.clone()) } else { .None }
         let meter: Option<Reading> = .None
         let title = "Storage · capacity unavailable"
         if capacity is .Some(report) {
@@ -146,13 +120,12 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
             meter = .Some(v)
             title = "${readable(v.available_bytes, false)} available  ·  ${readable(v.capacity_bytes, false)} total"
         }
-        let label = if summary is .Some(s) { "${s.timestamp} · ${s.skipped} skipped" } else if corrupt { "Scan history unreadable" } else { "No scan yet" }
-        let context = if locations.unavailable.is_empty() { "${short_root(root)}   ·   $label" }
+        let context = if locations.unavailable.is_empty() { "${short_root(root)}" }
                       else { "${locations.unavailable.len()} unavailable · review Settings · ${short_root(root)}" }
         if json || !interactive() {
             let labels: Vec<str> = []
             for section in sections { labels.push(section.label.clone()) }
-            let data = Overview { locations: roots.clone(), unavailable: locations.unavailable.clone(), capacity, last_scan: summary, sections: labels }
+            let data = Overview { locations: roots.clone(), unavailable: locations.unavailable.clone(), capacity, sections: labels }
             let body = if json { std.json.encode(data) } else { "drift   $title\n$context\n${std.text.join(data.sections, "  ·  ")}\nRun drift scan to measure storage." }
             std.sys.Stdio.write_out("$body\n")?
             return 0
@@ -160,12 +133,8 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         let .Some(i) = choose(title, context, sections, cursor, meter)? else { return 0 }
         cursor = i
         let section = sections[i].label
-        if section == "Monitor" {
-            monitor_menu(roots, state) catch { e => read_panel("Monitor unavailable", [visible(e.path)])? }
-            continue
-        }
         if section == "Settings" { configure() catch { e => read_panel("Settings unavailable", [visible(e.path)])? }; continue }
-        if section == "Activity" { read_panel("Activity", activity_lines(activity_records(state)?))?; continue }
+        if section == "Receipts" { read_panel("Receipts", activity_lines(activity_records(state)?))?; continue }
         if roots.is_empty() { read_panel(section, ["No saved location is available. Review Settings."])?; continue }
         if section == "Duplicates" {
             if choose("Compare local file contents?", "${roots.len()} available locations · read only · cloud folders skipped",
@@ -185,11 +154,11 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
                 "Scan" => {
                     let focus = StorageFocus {}
                     let options = Discovery { logical: false, docker: false, detectors: .None }
-                    if scan_overview(root, state, options, mut focus)? is .Some(journal) {
-                        browse_storage(journal, 0, false, focus.logical, state, [], focus)?
+                    if scan_overview(root, state, options, mut focus)? is .Some(inv) {
+                        browse_storage(inv, focus.logical, state, focus)?
                     }
                 },
-                "Explore" => { let _ = usage(root, false, false, live, state, false)? },
+                "Explore" => { let _ = usage(root, false, false, false)? },
                 "Clean Up" => { let _ = cleanup_guide(root, state, defaults && preferences()?.locations.is_empty(), false, locations.unavailable, roots)? },
                 "Downloads" => {
                     let dir = if defaults && preferences()?.locations.is_empty() { std.path.join(root, "Downloads") } else { root.clone() }
@@ -199,18 +168,6 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
                     let mode = if section == "Media & Backups" { "media" } else if section == "Installers" { "installers" } else if section == "Caches & Logs" { "junk" } else { "files" }
                     let selection: Option<FileFilters> = if mode == "files" { choose_filters()? } else { .Some(all_files()) }
                     if selection is .Some(filter) { let _ = review_files([root.clone()], state, mode, filter, false)? }
-                },
-                "History" => {
-                    let lines: Vec<str> = []
-                    if inventory_read("$state/storage-${std.hash.fnv1a(root)}.json", root)? is .Some(journal) {
-                        lines = history_lines(review_inventory(journal, 0)?)
-                    } else { lines.push("No saved scan for this location.") }
-                    for line in growth_lines(periods_for("$state/monitor", root, false)?, false) { lines.push(line.clone()) }
-                    lines.push("Cleanup activity · permanent deletions cannot be undone")
-                    for row in activity_records(state)? {
-                        if within(row.original, root) { lines.push("${row.batch}  ${row.state}  ${row.original}") }
-                    }
-                    read_panel(section, lines)?
                 },
                 _ => (),
             }

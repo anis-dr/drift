@@ -266,5 +266,5 @@ def inventory(root, tree):
     boundaries.sort(key=lambda b: b["path"])
     return dict(root=str(root), metric="allocated", logical_bytes=sum(s for s, _ in seen.values()),
                 allocated_bytes=sum(a for _, a in seen.values()), findings=findings,
-                skipped=sorted(skipped), boundaries=boundaries, docker=[], detectors=[],
+                complete=not skipped, skipped=sorted(skipped), boundaries=boundaries, docker=[], detectors=[],
                 allocation_note="Allocated estimate · APFS clones can share blocks. Recoverable space unknown")

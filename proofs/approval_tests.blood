@@ -1,0 +1,45 @@
+namespace drift
+
+// Four clock boundaries, two action families and independent disturbances.
+// The spec accepts only a single unchanged, eligible item within five minutes.
+priv fn expect_approval(i: u64) -> i64 {
+    let timely = i % 4 == 1 || i % 4 == 2
+    flag(timely && i / 8 == 0)
+}
+
+priv fn observe_approval(i: u64, ignore_scope: bool) -> i64 {
+    let times: Vec<i64> = [99, 100, 300000000100, 300000000101]
+    let member = Member { path: "/root/item", device: 1, parent: 2, inode: 3, changed: 1,
+                          modified: 1, directory: false, bytes: 4 }
+    let item = Finding { path: "item", rule: keep("example", "fixture"), modified_ns: 1, logical_bytes: 4 }
+    let preview = Preview { target: "/root/item", reason: "fixture", eligible: true,
+        category: if bit(i, 4) { "cloud" } else { "personal" }, members: [member] }
+    let batch = BatchPlan { root: "/root", state: "/state", review: 100, items: [ReviewedItem { item, plan: preview }] }
+    let phrase = approval_phrase(batch)
+    if bit(i, 8) { batch.items[0].plan.members[0].changed += 1 }
+    if bit(i, 16) { batch.items[0].plan.category = if bit(i, 4) { "personal" } else { "cloud" } }
+    if bit(i, 32) { batch.items[0].plan.eligible = false }
+    if bit(i, 64) { batch.state = "/different" }
+    if bit(i, 128) { phrase.push(" ") }
+    if bit(i, 256) { batch.items[0].plan.keeper = "/root/another" }
+    if bit(i, 512) { batch.items.push(batch.items[0].clone()) }
+    let confirmed = scoped_approval(batch, if ignore_scope { approval_phrase(batch) } else { phrase }, times[i % 4])
+    let prior = batch.items[0].plan
+    let live = prior.clone()
+    if bit(i, 1024) { live.members[0].inode += 1 }
+    if bit(i, 2048) { live.eligible = false }
+    flag(action_allowed(confirmed, live.eligible, same_preview(prior, live)))
+}
+
+test "exhaustive scoped approval binds actions identities and expiry" {
+    assert prove_cases(.Approval, 4096) == 4097
+    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .Approval, count: 4096 })
+    let graph = sp.try_explore(.{ name: "approval mutation" })
+    graph.verdict.assert_proved()
+    let broken = CaseAdapter { domain: .Approval, ignore_scope: true }
+    let rejected = sp.try_conform(graph.space, mut broken, .{ name: "substitute new approval" })
+    assert match rejected {
+        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 1,
+        _ => false,
+    }
+}

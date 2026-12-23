@@ -1,22 +1,18 @@
 namespace drift
 
 @derive(Copy, Eq)
-priv enum Mode { Comparison, Inventory, Live, Usage }
+priv enum Mode { Inventory, Usage }
 
 priv struct Collector {
     mode: Mode
-    retain_children: bool = false
     lazy: bool = false
     stamps: Vec<FolderStamp> = []
     folders: Vec<Listing> = []
     usage: UsageLedger = UsageLedger {}
     detectors: Vec<Detector> = []
     boundaries: Vec<Boundary> = []
-    classify: bool = false
-    folders_measured: Vec<FolderSize> = []
     findings: Vec<Finding> = []
     apps: Map<str, str> = Map.new()
-    files: Map<str, FileSample> = Map.new()
 }
 
 @derive(Copy)
@@ -45,7 +41,6 @@ priv struct Aggregate {
     sharing_uncertain: bool = false
     bytes: i64 = 0
     newest: i64 = 0
-    parts: Vec<Portion> = []
     signatures: Vec<str> = []
 }
 
@@ -61,12 +56,11 @@ priv fn combine(mut sum: Aggregate, part: Aggregate) {
 }
 
 priv fn excluded(output: Collector, name: str) -> bool {
-    (output.mode is .Live | .Inventory) && (name == ".Trash" || name == ".Trashes")
+    (output.mode is .Inventory) && (name == ".Trash" || name == ".Trashes")
 }
 
 priv fn enter(output: Collector, parent: Scope, path: str, name: str, entries: Vec<std.sys.DirEntry>, fd: i32) -> Folder needs { CatalogInfo } {
-    if output.mode is .Live | .Usage { return Folder { scope: parent } }
-    if output.mode is .Comparison && (!output.classify || parent.grouped) { return Folder { scope: parent } }
+    if output.mode is .Usage { return Folder { scope: parent } }
     let scope = parent
     let detected: Option<Rule> = .None
     if !parent.sealed {
@@ -102,7 +96,9 @@ priv fn enter(output: Collector, parent: Scope, path: str, name: str, entries: V
 priv fn emit_item(mut output: Collector, path: str, meta: std.sys.Stat, rule: Rule,
                   content: Aggregate, complete: bool, scope: Scope) {
     let fingerprint = if content.signatures.is_empty() { "" } else {
-        "${std.hash.fnv1a(std.json.encode(content.signatures))}"
+        let signatures = content.signatures.clone()
+        signatures.sort()
+        "${std.hash.fnv1a(std.json.encode(signatures))}"
     }
     output.findings.push(Finding {
         path: path.clone(), rule: rule.clone(), logical_bytes: content.bytes, allocated_bytes: .Some(content.allocated)
@@ -115,42 +111,32 @@ priv service FileVisitor {
     fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, sharing_info: Option<Sharing>, fd: i32) fails { std.sys.IoError }
 }
 
-priv layer BasicFiles: FileVisitor {
-    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, _sharing_info: Option<Sharing>, fd: i32) fails { std.sys.IoError } {
-        let bytes = size.logical
-        if output.mode is .Live {
-            if output.files.len() >= 250000 {
-                fail std.sys.io(.Invalid, "Watch limit of 250,000 files reached. Try drift watch --root . in a smaller directory")
-            }
-            output.files.insert(std.path.join(path, name), FileSample { bytes, modified_ns: meta.modified.ns })
-            return
-        }
-        if output.mode is .Comparison {
-            comparison_file(output, folder, mut sum, path, name, bytes)
-            return
+priv fn source_rule(output: Collector, scope: Scope, path: str, name: str, bytes: i64) -> Option<Rule> {
+    if !scope.grouped && !scope.sealed {
+        let review = review_file(path, name)
+        let custom = extension_rule(output.detectors, name, false)
+        if bytes >= LARGE || (bytes >= LOG_LIMIT && name.ends_with(".log")) || custom.is_some() || review.is_some() {
+            let info = review ?? file_rule(name)
+            if custom.is_some() { info = resolve_rule(if info.kind is .File { .None } else { .Some(info.clone()) }, custom) ?? info }
+            return .Some(info)
         }
     }
+    .None
 }
 
 priv layer ScanFiles: FileVisitor needs { BundleInfo, CloneInfo } {
     fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, sharing_info: Option<Sharing>, fd: i32) fails { std.sys.IoError } {
         if output.mode is .Usage {
-            usage_file(mut output.usage, mut sum, name, size, output.retain_children || path.is_empty(), meta, sharing_info, fd)?
+            usage_file(mut output.usage, mut sum, name, size, path.is_empty(), meta, sharing_info, fd)?
             return
         }
         let bytes = size.logical
         if !output.detectors.is_empty() && restricted_child(output.detectors, std.path.join(path, name), false) { sum.restricted = true }
         if name == "Info.plist" { app_metadata(mut output.apps, path, fd) }
-        if !folder.scope.grouped && !folder.scope.sealed {
-            let review = review_file(path, name)
-            let custom = extension_rule(output.detectors, name, false)
-            if bytes >= LARGE || (bytes >= LOG_LIMIT && name.ends_with(".log")) || custom.is_some() || review.is_some() {
-                let info = review ?? file_rule(name)
-                if custom.is_some() { info = resolve_rule(if info.kind is .File { .None } else { .Some(info.clone()) }, custom) ?? info }
-                emit_item(mut output, std.path.join(path, name), meta, info,
-                          Aggregate { bytes, allocated: size.allocated, newest: meta.modified.ns }, true, folder.scope)
-                return
-            }
+        if source_rule(output, folder.scope, path, name, bytes) is .Some(info) {
+            emit_item(mut output, std.path.join(path, name), meta, info,
+                      Aggregate { bytes, allocated: size.allocated, newest: meta.modified.ns }, true, folder.scope)
+            return
         }
         sum.bytes += bytes
         sum.allocated += size.allocated
@@ -161,10 +147,6 @@ priv layer ScanFiles: FileVisitor needs { BundleInfo, CloneInfo } {
 priv fn leave(mut output: Collector, folder: Folder, path: str, name: str, meta: std.sys.Stat,
               move sum: Aggregate, complete: bool) -> Aggregate {
     if output.mode is .Usage { return usage_folder(mut output, path, name, meta, move sum, complete) }
-    if output.mode is .Live { return Aggregate {} }
-    if output.mode is .Comparison {
-        return comparison_folder(mut output, folder, path, move sum)
-    }
     if restricted_child(output.detectors, path, true) { sum.restricted = true }
     let here = folder.scope.parent
     let manifest = here.package || here.swift || here.gradle || here.cargo || here.python
@@ -188,7 +170,7 @@ priv fn leave(mut output: Collector, folder: Folder, path: str, name: str, meta:
 }
 
 priv fn unavailable(output: Collector, mut sum: Aggregate, path: str, name: str) {
-    if output.mode is .Usage && (output.retain_children || output.lazy || path.is_empty()) {
+    if output.mode is .Usage && (output.lazy || path.is_empty()) {
         sum.entries.push(UsageEntry {
             name: name.clone(), directory: true, logical_bytes: 0, standalone_logical_bytes: 0, allocated_bytes: 0, complete: false
         })

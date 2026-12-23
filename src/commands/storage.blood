@@ -10,114 +10,56 @@ priv fn include_docker(mut result: Inventory, options: Discovery)
     }
 }
 
-priv fn refresh(root: str, state: str, file: str, options: Discovery, mut totals: RootTotals) -> Journal
-    needs { ChangeInfo, BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
-    let previous = inventory_read(file, root)?
-    let detectors = if options.detectors is .Some(path) { load_detectors(path)? } else { saved_detectors(previous) }
-    let shared = std.sync.Mutex.new(ScanState {})
-    defer { let _ = std.sync.Mutex.into_inner(move shared) }
-    let result = discover(root, state, std.sys.Fs.stat(state)?.file_id(), detectors, mut totals, usage_workers(), WalkProgress {}, shared, std.sys.Clock.wall())?
-    include_docker(mut result, options)?
-    let journal = append_scan(previous, move result)
-    if journal.latest.skipped.is_empty() { std.sys.write_text(file, std.json.encode(journal))? }
-    journal
+priv fn excluded_state(root: str, state: str) -> Option<std.sys.FileId> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(state)? { return .None }
+    if contains_state(state, root)? { fail std.sys.io(.Invalid, "Choose a root outside Drift's state directory") }
+    std.sys.Fs.stat(state)?.file_id()
 }
 
-priv fn storage(command: Action, root: str, state: str, default_root: bool) -> u8
-    needs { ChangeInfo, BulkInfo, CatalogInfo, SearchText, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, CloneInfo }
+priv fn current_inventory(root: str, state: str, options: Discovery, mut totals: RootTotals) -> Inventory
+    needs { BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    let exclude = excluded_state(root, state)?
+    let detectors = scan_detectors(root, options)?
+    let shared = std.sync.Mutex.new(ScanState {})
+    defer { let _ = std.sync.Mutex.into_inner(move shared) }
+    let result = discover(root, exclude, detectors, mut totals, usage_workers(), WalkProgress {}, shared, std.sys.Clock.wall())?
+    include_docker(mut result, options)?
+    review_inventory(move result)?
+}
+
+priv fn project_inventory(root: str, state: str) -> Inventory
+    needs { BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    let totals = RootTotals {}
+    let inv = current_inventory(root, state, Discovery { logical: false, docker: false, detectors: .None }, mut totals)?
+    if !inv.skipped.is_empty() { fail std.sys.io(.Invalid, "Partial inventory · narrow the root before cleanup") }
+    inv
+}
+
+priv fn storage(command: Action, root: str, state: str) -> u8
+    needs { BulkInfo, CatalogInfo, SearchText, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, CloneInfo }
     fails { std.sys.IoError } {
-    let file = std.path.join(state, "storage-${std.hash.fnv1a(root)}.json")
     if command is .Clean { request } {
-        let saved = inventory_read(file, root)?
-        let inv = if saved is .Some(j) { j.latest.clone() } else { Inventory { root: root.clone(), timestamp: "" } }
+        let inv = if (request.kind ?? "project") == "project" {
+            project_inventory(root, state) catch { e => return refusal(request, "Cannot verify complete project inventory · ${visible(e.path)}")? }
+        }
+                  else { Inventory { root: root.clone(), timestamp: "", detectors: configured_detectors(root)? } }
         return clean(inv, request, state)?
     }
-    // An explicit monitor request never depends on the manual journal.
-    // When both exist, preserve the original manual JSON and scan offsets.
-    let periods: Vec<GrowthPeriod> = []
-    if command is .History { cleanup: true, output, .. } {
-        let .Some(journal) = inventory_read(file, root)? else { fail std.sys.io(.Invalid, "Run drift scan first") }
-        let lines = effect_lines(journal.latest)
-        let body = if output.json { std.json.encode(journal.latest.cleanup) }
-                   else if lines.is_empty() { "No cleanup observed. Scan again after a deletion." }
-                   else { std.text.join(lines, "\n") }
-        std.sys.Stdio.write_out("$body\n")?
-        return 0
+    if command is .Purge { output } {
+        let basket: Vec<ReviewedItem> = []
+        return purge(project_inventory(root, state)?, state, output.json, false, mut basket)?
     }
-    match command {
-        .Alerts { source, comparison, output } | .History { source, comparison, output, .. } => {
-            let manual = !source.daemon && std.sys.Fs.exists(file)?
-            if comparison.since.is_none() && (!manual || !output.json) {
-                periods = periods_for("$state/monitor", root, default_root) catch { e => {
-                    if !manual { fail e }
-                    std.sys.Stdio.eprintln("Background history unavailable · showing manual scans only")
-                    []
-                } }
-                if source.daemon || (!manual && !periods.is_empty()) {
-                    print_growth(periods, command is .Alerts, output.json)?
-                    return 0
-                }
-            }
-        },
-        _ => (),
+    let .Discover { discovery, output } = command else { fail std.sys.io(.Invalid, root) }
+    if !output.json && interactive() {
+        let focus = StorageFocus {}
+        let .Some(inv) = scan_overview(root, state, discovery, mut focus)? else { return 130 }
+        browse_storage(inv, focus.logical, state, focus)?
+        return if inv.skipped.is_empty() { 0 } else { 2 }
     }
-    let focus = StorageFocus {}
-    let journal = if command is .Discover { discovery, output } {
-        if std.sys.Fs.exists(state)? && contains_state(state, root)? {
-            std.sys.Stdio.eprintln("Choose a root outside Drift's state directory")
-            return 1
-        }
-        std.sys.Fs.make_dir_all(state)?
-        if !output.json && interactive() {
-            let .Some(fresh) = scan_overview(root, state, discovery, mut focus)? else { return 130 }
-            move fresh
-        } else {
-        if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Inspecting ${visible(root)} …") }
-        let totals = RootTotals {}
-        std.sys.Fs.with_lock("${file}.lock", .Exclusive) { refresh(root, state, file, discovery, mut totals)? }?
-        }
-    } else {
-        let .Some(saved) = inventory_read(file, root)? else {
-            std.sys.Stdio.eprintln("Run drift scan for ${visible(root)} first.")
-            return 1
-        }
-        saved
-    }
-    let (since, json) = match command {
-        .Purge { output } => {
-            let inv = review_inventory(journal, 0)?
-            let basket: Vec<ReviewedItem> = []
-            return purge(inv, state, output.json, false, mut basket)?
-        },
-        .Discover { output, .. } => (0u64, output.json),
-        .Storage { comparison, output, .. } | .Alerts { comparison, output, .. } | .History { comparison, output, .. } =>
-            (comparison.since ?? 0, output.json),
-        _ => fail std.sys.io(.Invalid, root),
-    }
-    if since > journal.past.len() {
-        std.sys.Stdio.eprintln("Baseline unavailable · ${journal.past.len()} earlier inventories retained")
-        return 1
-    }
-    let alerts_only = command is .Alerts
-    let logical = match command {
-        .Storage { logical, .. } => logical,
-        .Discover { discovery, .. } => discovery.logical,
-        _ => false,
-    }
-    if !(command is .History) && !json && interactive() {
-        browse_storage(journal, since, alerts_only, if focus.changed { focus.logical } else { logical }, state, periods, focus)?
-        return if journal.latest.skipped.is_empty() { 0 } else { 2 }
-    }
-    let inventory = review_inventory(journal, since)?
-    if command is .History {
-        let body = if json { std.json.encode(inventory.history) }
-                   else { std.text.join(history_lines(inventory), "\n") }
-        std.sys.Stdio.write_out("${body}\n")?
-        if !periods.is_empty() { print_growth(periods, false, false)? }
-        return 0
-    }
-    rank_inventory(mut inventory, logical || alerts_only)
-    print_inventory(inventory, json, alerts_only)?
-    if !periods.is_empty() { print_growth(periods, true, false)? }
-    if inventory.skipped.is_empty() { 0 } else { 2 }
+    if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Inspecting ${visible(root)} …") }
+    let totals = RootTotals {}
+    let inv = current_inventory(root, state, discovery, mut totals)?
+    rank_inventory(mut inv, discovery.logical)
+    print_inventory(inv, output.json)?
+    if inv.skipped.is_empty() { 0 } else { 2 }
 }

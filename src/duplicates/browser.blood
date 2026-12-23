@@ -209,3 +209,25 @@ priv fn duplicates(roots: Vec<str>, state: str, json: bool) -> u8
     std.sys.Stdio.write_out(if json { "${std.json.encode(report)}\n" } else { duplicate_text(report) })?
     if report.complete { 0 } else { 2 }
 }
+
+@derive(Copy)
+priv struct View {
+    cursor: u64 = 0
+    parent: Option<u64> = .None
+}
+
+priv fn navigate(mut view: View, key: u32, count: u64) {
+    if key == 'k' && view.cursor > 0 {
+        view.cursor -= 1
+    } else if key == 'j' && view.cursor + 1 < count {
+        view.cursor += 1
+    } else if (key == '\r' || key == '\n' || key == 127) && count > 0 {
+        if view.parent is .Some(index) {
+            view.cursor = index
+            view.parent = .None
+        } else if key != 127 {
+            view.parent = .Some(view.cursor)
+            view.cursor = 0
+        }
+    }
+}

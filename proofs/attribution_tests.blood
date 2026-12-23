@@ -1,6 +1,6 @@
 namespace drift
 
-// Metadata, linked flag, deceptive name, classification, custom file rule,
+// Metadata, linked flag, deceptive name, unsealed, custom file rule,
 // grouped ancestor and a second (already charged) hard link.
 priv fn expect_attribution(i: u64) -> i64 {
     let git = if !bit(i, 1) { 0 } else if bit(i, 2) { 2 } else { 1 }
@@ -18,21 +18,15 @@ priv fn observe_attribution(i: u64) -> i64 {
         if !(info.kind is .Worktree) || info.risk != PROTECT || supported(item) { return -1 }
         git = if info.owner == "Linked Git worktree" { 2 } else if info.owner == "Git worktree" { 1 } else { 3 }
     }
-    let output = Collector { mode: .Comparison, classify: bit(i, 8) }
+    let output = Collector { mode: .Inventory }
     if bit(i, 16) {
         output.detectors.push(Detector { owner: "Art", suffix: ".paint", target: "file", kind: "data", impact: "Review" })
     }
-    let folder = Folder { scope: Scope { grouped: bit(i, 32) } }
-    let sum = Aggregate {}
-    comparison_file(output, folder, mut sum, path, "a.paint", 3)
-    comparison_file(output, folder, mut sum, path, "b.paint", if bit(i, 64) { 0 } else { 4 })
-    let child = comparison_folder(mut output, folder, path, move sum)
-    let parent = Folder { scope: Scope {}, detected: .Some(keep("Store", "test")) }
-    let _ = comparison_folder(mut output, parent, "", child)
-    if output.folders_measured.len() != 1 { return -1 }
-    let row = output.folders_measured[0]
-    if row.parts.len() != 1 || (row.path == ".") != bit(i, 32) { return -1 }
-    git + 4 * flag(row.parts[0].category == "Art") + 8 * row.parts[0].bytes
+    let scope = Scope { grouped: bit(i, 32), sealed: !bit(i, 8) }
+    let info = source_rule(output, scope, path, "a.paint", 3)
+    let sum = Aggregate { bytes: 3 }
+    combine(mut sum, Aggregate { bytes: if bit(i, 64) { 0 } else { 4 } })
+    git + 4 * flag(info is .Some(r) && r.owner == "Art") + 8 * sum.bytes
 }
 
 test "exhaustive folder attribution requires metadata and conserves charged bytes" {

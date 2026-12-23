@@ -46,9 +46,29 @@ priv fn extension_rule(rules: Vec<Detector>, value: str, directory: bool) -> Opt
     result
 }
 
-priv fn saved_detectors(journal: Option<Journal>) -> Vec<Detector> {
-    if journal is .Some(prior) { return prior.latest.detectors.clone() }
-    []
+// Only an explicit --detectors changes configuration. A scan never supplies
+// cleanup authority. Locked confirmation reads the current policy again.
+priv fn detector_path(root: str) -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    "${settings_dir()?}/detectors-${std.hash.fnv1a(root)}.json"
+}
+
+priv fn configured_detectors(root: str) -> Vec<Detector> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let file = detector_path(root)?
+    if !std.sys.Fs.exists(file)? { return [] }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(file, 2097152)?
+    std.json.decode<Vec<Detector>>(data.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
+}
+
+priv fn scan_detectors(root: str, options: Discovery) -> Vec<Detector> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let .Some(path) = options.detectors else { return configured_detectors(root)? }
+    let rules = load_detectors(path)?
+    let body = std.json.encode(rules)
+    if body.len() > 2097152 { fail std.sys.io(.Invalid, path) }
+    let _ = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+        std.sys.Fs.write_durable(detector_path(root)?, body, .Stable)?
+        true
+    }?
+    rules
 }
 
 priv fn restricted_child(rules: Vec<Detector>, path: str, directory: bool) -> bool {

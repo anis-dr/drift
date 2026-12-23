@@ -21,6 +21,7 @@ priv struct Deliveries {
 
 @derive(Copy)
 priv struct Workers {
+    bulk: bool
     count: u64
     adaptive: bool
 }
@@ -29,37 +30,32 @@ priv fn usage_workers() -> Workers needs { BulkInfo, std.sys.Env, std.tasks.Task
     ensures { n => n.count >= 1 && n.count <= 8 } {
     let value: Option<u64> = try std.num.parse_u64(std.sys.Env.var("DRIFT_WORKERS") ?? std.sys.Env.var("DRIFT_USAGE_WORKERS") ?? "")
     let cap = value ?? BulkInfo.capacity()
-    Workers { count: std.num.max(1u64, std.num.min(std.tasks.Tasks.width(), std.num.min(8u64, cap))), adaptive: value.is_none() }
+    Workers { bulk: std.sys.Env.var("DRIFT_METADATA") != .Some("stat"), count: std.num.max(1u64, std.num.min(std.tasks.Tasks.width(), std.num.min(8u64, cap))), adaptive: value.is_none() }
 }
 
 priv struct ScanState {
-    cursor: str = ""
-    prior: Map<str, Leaf> = Map.new()
-    hits: u64 = 0
-    leaves: Vec<Leaf> = []
+    reset: bool = false
     preview: Vec<Finding> = []
 }
 
 priv struct ScanPlan {
-    indexed: bool = false
-    warm: bool = false
+    bulk: bool
     adaptive: bool = false
     mode: Mode
-    save: bool = false
     exclude: Option<std.sys.FileId> = .None
     detectors: Vec<Detector> = []
 }
 
 priv fn branch_walk(plan: ScanPlan, live: bool) -> Walk {
-    let walk = Walk { strict: false, parallel: true, one_volume: true, exclude: plan.exclude
-        output: Collector { mode: plan.mode, retain_children: plan.save, lazy: live && !plan.save && plan.mode is .Usage, detectors: plan.detectors.clone() } }
+    let walk = Walk { exclude: plan.exclude
+        output: Collector { mode: plan.mode, lazy: live && plan.mode is .Usage, detectors: plan.detectors.clone() } }
     walk.account.track_blocks = true
     walk
 }
 
 // Every opened directory must belong to exactly one branch, including
 // branches already delivered to the terminal. A rename between listings
-// must not double-charge single-link files or produce a reusable cache.
+// must not double-charge single-link files.
 priv fn merge_directories(mut seen: Set<FileKey>, move branch: Set<FileKey>) -> bool {
     let count = seen.len() + branch.len()
     seen.append(move branch)
@@ -89,7 +85,7 @@ priv fn publish(mut box: Deliveries, mut walk: Walk, mut sum: Aggregate) {
         box.findings.append_move(std.mem.take(mut walk.output.findings))
         box.boundaries.append_move(std.mem.take(mut walk.output.boundaries))
         walk.output.apps.for_each { key, path =>
-            if std.text.cmp(box.apps.get(key) ?? "", path) is .Less { box.apps.insert(key.clone(), path.clone()) }
+            remember_app(mut box.apps, key, path)
         }
         box.sum.newest = std.num.max(box.sum.newest, sum.newest)
         box.sum.restricted = box.sum.restricted || sum.restricted
@@ -105,15 +101,21 @@ priv fn publish(mut box: Deliveries, mut walk: Walk, mut sum: Aggregate) {
     box.skipped.append_move(std.mem.take(mut walk.skipped))
     box.stamps.append_move(std.mem.take(mut walk.output.stamps))
     box.folders.append_move(std.mem.take(mut walk.output.folders))
-    walk.output.usage.linked.for_each { inode, file =>
-        if box.links.lookup(inode) is .Some(first) {
+    if !merge_links(mut box.links, walk.output.usage.linked) {
+        box.error = .Some(std.sys.io(.Invalid, "Hard link changed during scan"))
+    }
+}
+
+priv fn merge_links(mut links: Map<u64, LinkedFile>, incoming: Map<u64, LinkedFile>) -> bool {
+    let consistent = true
+    incoming.for_each { inode, file =>
+        if links.lookup(inode) is .Some(first) {
             if first.logical != file.logical || first.allocated != file.allocated ||
                first.info.stream != file.info.stream || first.info.shared != file.info.shared ||
-               first.info.uncertain != file.info.uncertain {
-                box.error = .Some(std.sys.io(.Invalid, "Hard link changed during scan"))
-            }
-        } else { box.links.insert(inode, file.clone()) }
+               first.info.uncertain != file.info.uncertain { consistent = false }
+        } else { links.insert(inode, file.clone()) }
     }
+    consistent
 }
 
 priv fn usage_root(path: str) -> std.os.DirFd needs { CatalogInfo, std.os.Libc } fails { std.sys.IoError } {
@@ -139,6 +141,7 @@ priv fn reserve(progress: WalkProgress, limit: u64) -> u64 {
 priv fn scan_range(dir: std.os.DirFd, meta: std.sys.Stat, path: str, folder: Folder, listing: BulkListing,
                    start: u64, end: u64, plan: ScanPlan, shared: std.sync.Mutex<ScanState>, progress: WalkProgress, mut walk: Walk, mut part: Aggregate)
     needs { BulkInfo, BundleInfo, CloneInfo, CatalogInfo, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    if !progress.enabled && plan.mode is .Usage { let _ = progress.visited.fetch_add(end - start, .Relaxed) }
     provide { ScanFiles } {
         for i in start..end {
             if progress.cancelled.load(.Relaxed) { break }
@@ -200,15 +203,7 @@ priv fn scan_folder(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
                     plan: ScanPlan, shared: std.sync.Mutex<ScanState>, progress: WalkProgress) -> Aggregate
     needs { BulkInfo, BundleInfo, CloneInfo, CatalogInfo, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
     let prior = walk.skipped.len()
-    let start = walk.output.findings.len()
-    let reusable = plan.indexed && !path.is_empty() && (plan.mode is .Usage || (!parent.grouped && !parent.sealed && plan.detectors.is_empty()))
-    if reusable && plan.warm {
-        let folder = enter(walk.output, parent, path, name, [], dir.raw_fd())
-        if folder.detected.is_none() && cached_leaf(dir, path, meta, mut walk, shared) is .Some(sum) {
-            return leave(mut walk.output, folder, path, name, meta, move sum, true)
-        }
-    }
-    let listing = bulk_entries(dir) catch { e => { gap(mut walk, path, e)?; BulkListing {} } }
+    let listing = bulk_entries(dir, plan.bulk) catch { e => { gap(mut walk, path, e); BulkListing {} } }
     let entries = listing.entries
     let folder = enter(walk.output, parent, path, name, entries, dir.raw_fd())
     let part = Aggregate {}
@@ -236,29 +231,15 @@ priv fn scan_folder(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
         walk.skipped.append_move(results.skipped)
         walk.output.findings.append_move(results.findings)
         walk.output.boundaries.append_move(results.boundaries)
-        results.apps.for_each { key, value => walk.output.apps.insert(key.clone(), value.clone()) }
-        let inconsistent = false
-        results.links.for_each { key, file =>
-            if walk.output.usage.linked.lookup(key) is .Some(first) {
-                if first.logical != file.logical || first.allocated != file.allocated ||
-                   first.info.stream != file.info.stream || first.info.shared != file.info.shared ||
-                   first.info.uncertain != file.info.uncertain { inconsistent = true }
-            } else { walk.output.usage.linked.insert(key, file.clone()) }
-        }
-        if inconsistent { fail std.sys.io(.Invalid, "Hard link changed during scan") }
+        results.apps.for_each { key, value => remember_app(mut walk.output.apps, key, value) }
+        if !merge_links(mut walk.output.usage.linked, results.links) { fail std.sys.io(.Invalid, "Hard link changed during scan") }
         walk.output.folders.append_move(results.folders)
         walk.output.stamps.append_move(results.stamps)
         part = results.sum
         part.members.sort_by { a, b => std.text.cmp(a.name, b.name) }
         part.entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
-        part.signatures.sort()
     }
     part.newest = std.num.max(part.newest, meta.modified.ns)
-    if reusable && !dirs && prior == walk.skipped.len() && !progress.cancelled.load(.Relaxed) &&
-       start == walk.output.findings.len() && folder.detected.is_none() &&
-       (plan.mode is .Usage || (folder.scope.parent == Markers {} && !(entries.any { e => e.name == "Info.plist" }))) {
-        remember_leaf(path, meta, listing, part, shared)
-    }
     let before = walk.output.findings.len()
     let up = leave(mut walk.output, folder, path, name, meta, move part, prior == walk.skipped.len())
     if progress.enabled && before < walk.output.findings.len() {
@@ -267,7 +248,7 @@ priv fn scan_folder(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
     up
 }
 
-priv fn usage_pass(root: str, shared: std.sync.Mutex<ScanState>, indexed: bool, warm: bool, save: bool, workers: Workers, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
+priv fn dispatch_usage(root: str, workers: Workers, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
     needs { BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError }
     requires workers.count >= 1 && workers.count <= 8 {
     let prior = CatalogInfo.policy(1)
@@ -278,7 +259,7 @@ priv fn usage_pass(root: str, shared: std.sync.Mutex<ScanState>, indexed: bool, 
     let raw = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }
     if dataless(raw) { fail std.sys.io(.Invalid, "Root is online only") }
     let meta = std.sys.stat_meta(raw)
-    let listing = bulk_entries(dir) catch { e => {
+    let listing = bulk_entries(dir, workers.bulk) catch { e => {
         let reason = std.sys.io_of(e.code, root)
         inbox.with { mut box => box.skipped.push(" (${std.text.show(reason.kind)})") }
         return
@@ -289,29 +270,10 @@ priv fn usage_pass(root: str, shared: std.sync.Mutex<ScanState>, indexed: bool, 
     progress.spare.store(workers.count - 1, .Relaxed)
     let extra = reserve(progress, if (entries.any { e => e.kind is .Dir }) { std.num.min(1, entries.len() - 1) } else { entries.len() - 1 })
 
-    let plan = ScanPlan { mode: .Usage, indexed, warm, adaptive: workers.adaptive, save }
+    let shared = std.sync.Mutex.new(ScanState {})
+    defer { let _ = std.sync.Mutex.into_inner(move shared) }
+    let plan = ScanPlan { bulk: workers.bulk, mode: .Usage, adaptive: workers.adaptive }
     run_level(dir, meta, "", Folder { scope: Scope {} }, listing, plan, shared, progress, extra, inbox)
-}
-
-// Warm scans stage deliveries until a second journal barrier confirms
-// that no new event invalidated a reused leaf. A lost barrier discards the
-// entire attempt, including any lazy page stamps.
-priv fn dispatch_usage(root: str, state: str, shared: std.sync.Mutex<ScanState>, save: bool, workers: Workers, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
-    needs { ChangeInfo, BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
-    let indexed = !save && !within(state, root) && !within(root, state)
-    if indexed && start_index(root, index_path(state, root, "usage"), shared) {
-        let pending = std.sync.Mutex.new(Deliveries {})
-        defer { let _ = std.sync.Mutex.into_inner(move pending) }
-        usage_pass(root, shared, true, true, save, workers, progress, pending)?
-        if progress.cancelled.load(.Relaxed) { return }
-        if stable_refresh(root, shared) {
-            let batch = pending.with { mut box => std.mem.replace(mut box, Deliveries {}) }
-            inbox.with { mut box => box = move batch }
-            return
-        }
-        shared.with { mut box => box = ScanState {} }
-    }
-    usage_pass(root, shared, indexed, false, save, workers, progress, inbox)?
 }
 
 // Rebuild from standalone amounts, including rows already discounted in
@@ -367,20 +329,17 @@ priv fn collect_usage(inbox: std.sync.Mutex<Deliveries>, mut tree: UsageTree, mu
 
 priv fn empty_tree(root: str) -> UsageTree {
     let listing = Listing { path: "", logical_bytes: 0, allocated_bytes: 0, entries: [] }
-    UsageTree { accounting_version: ACCOUNTING_VERSION, root: root.clone(), folders: [listing], skipped: [] }
+    UsageTree { root: root.clone(), folders: [listing], skipped: [] }
 }
 
-priv fn measure_usage(root: str, state: str, save: bool, workers: Workers, progress: WalkProgress) -> UsageTree
-    needs { std.sys.Fs, ChangeInfo, BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+priv fn measure_usage(root: str, workers: Workers, progress: WalkProgress) -> UsageTree
+    needs { BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
     let inbox = std.sync.Mutex.new(Deliveries {})
     defer { let _ = std.sync.Mutex.into_inner(move inbox) }
-    let shared = std.sync.Mutex.new(ScanState {})
-    defer { let _ = std.sync.Mutex.into_inner(move shared) }
-    dispatch_usage(root, state, shared, save, workers, progress, inbox)?
+    dispatch_usage(root, workers, progress, inbox)?
     let tree = empty_tree(root)
     let pages = LivePages {}
     let _ = collect_usage(inbox, mut tree, mut pages, .None)?
-    if tree.skipped.is_empty() { finish_index(root, state, "usage", shared) }
     tree.skipped.sort()
     tree.folders.swap(0, tree.folders.len() - 1)
     tree

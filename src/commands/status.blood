@@ -4,55 +4,25 @@ priv extern service VolumeInfo {
     fn read(root: [u8], mut values: [u64]) -> i32 = "drift_volume"
 }
 
-priv fn readings_for(file: str) -> Vec<Reading> needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !std.sys.Fs.exists(file)? { return [] }
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 131072)?
-    let rows = std.json.decode<Vec<Reading>>(bytes.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
-    if rows.len() > 336 { fail std.sys.io(.Invalid, file) }
-    rows
-}
-
-priv fn read_capacity(root: str, state: str, record: bool) -> Capacity
-    needs { VolumeInfo, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+priv fn read_capacity(root: str) -> Capacity
+    needs { VolumeInfo, std.sys.Clock } fails { std.sys.IoError } {
     let values: [u64; 5] = [0; 5]
     if VolumeInfo.read(root, mut values) == 0 || values[0] == 0 { fail std.sys.io(.Invalid, root) }
     let now = Reading { ns: std.sys.Clock.wall().ns, capacity_bytes: values[0].to_i64(),
                         used_bytes: values[1].to_i64(), available_bytes: values[2].to_i64() }
-    if values[3] == 0 && values[4] == 0 { return forecast("", now, []) }
-    let volume = "${values[3]}-${values[4]}"
-    let file = "$state/volume-$volume.json"
-    if !record { return forecast(volume, now, readings_for(file)?) }
-    std.sys.Fs.make_dir_all(state)?
-    std.sys.Fs.with_lock("$file.lock", .Exclusive) {
-        let rows = readings_for(file)?
-        add_reading(mut rows, now)
-        std.sys.Fs.write_durable(file, std.json.encode(rows), .Stable)?
-        forecast(volume, now, rows)
-    }?
+    Capacity { volume: "${values[3]}-${values[4]}", timestamp: std.time.format_rfc3339(std.time.Timestamp { ns: now.ns }), current: now }
 }
 
 priv fn capacity_lines(result: Capacity) -> Vec<str> {
     let v = result.current
-    let lines: Vec<str> = ["Volume capacity · ${result.timestamp}",
-        "${readable(v.used_bytes, false)} used of ${readable(v.capacity_bytes, false)}  ·  ${readable(v.available_bytes, false)} available",
-        "${result.samples} saved hourly readings"]
-    if result.seven_day_change_bytes is .Some(change) {
-        lines.push("7-day change  ${readable(change, true)}")
-        if result.daily_growth_bytes is .Some(rate) {
-            lines.push("Median daily use change  ${readable(rate, true)} · available loss  ${readable(result.daily_available_loss_bytes ?? 0, true)}")
-        }
-    } else { lines.push("7-day change and daily rate unavailable") }
-    if result.days_until_full is .Some(days) { lines.push("Estimated time to full  ~${days.to_i64()} days") }
-    else { lines.push("Estimated time to full unavailable") }
-    lines.push("Trend confidence · ${result.confidence} · decline in ${result.declining_intervals}/${result.trend_intervals} intervals")
-    lines.push(result.evidence.clone())
-    lines
+    ["Volume capacity · ${result.timestamp}",
+     "${readable(v.used_bytes, false)} used of ${readable(v.capacity_bytes, false)}  ·  ${readable(v.available_bytes, false)} available"]
 }
 
-priv fn capacity_status(root: str, state: str, record: bool, json: bool) -> u8
-    needs { VolumeInfo, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+priv fn capacity_status(root: str, json: bool) -> u8
+    needs { VolumeInfo, std.sys.Clock, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
-    let result = read_capacity(root, state, record)?
+    let result = read_capacity(root)?
     if json { std.sys.Stdio.write_out("${std.json.encode(result)}\n")?; return 0 }
     let lines = capacity_lines(result)
     if !interactive() { std.sys.Stdio.write_out("${std.text.join(lines, "\n")}\n")?; return 0 }
@@ -60,7 +30,7 @@ priv fn capacity_status(root: str, state: str, record: bool, json: bool) -> u8
         loop {
             begin_page(mut out)
             let width = std.num.min(100, out.screen.cols.to_u64())
-            tint(mut out, .Mint, "≋ drift   Volume health")
+            tint(mut out, .Mint, "≋ drift   Volume capacity")
             divider(mut out, width)
             let used = portion(result.current.used_bytes, result.current.capacity_bytes)
             let n = width * used / 1000

@@ -16,16 +16,12 @@ priv struct GroupSize {
     eligible: u64 = 0
     logical_bytes: i64 = 0
     eligible_bytes: i64 = 0
-    changed: u64 = 0
-    unknown: u64 = 0
 }
 
 priv fn add_artifact(mut size: GroupSize, row: Artifact) {
     size.count += 1
     size.logical_bytes += row.plan.logical_bytes
     if row.plan.eligible { size.eligible += 1; size.eligible_bytes += row.plan.logical_bytes }
-    if row.delta_bytes.is_none() { size.unknown += 1 }
-    else if row.delta_bytes != .Some(0) { size.changed += 1 }
 }
 
 priv fn add_group(mut groups: Map<str, GroupSize>, key: str, row: Artifact) {

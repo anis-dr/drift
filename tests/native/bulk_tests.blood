@@ -7,7 +7,7 @@ test "bulk batches preserve sorted no-follow metadata, links and clone measureme
         let path = tmp.path()
         let dir = std.os.DirFd.open_dir_nofollow(path)?
         defer std.os.DirFd.close_quiet(move dir)
-        assert bulk_entries(dir)?.entries.is_empty()
+        assert bulk_entries(dir, true)?.entries.is_empty()
         std.sys.Fs.make_dir_all("$path/folder")?
         std.sys.Fs.symlink("folder", "$path/symlink")?
         std.sys.write_text("$path/empty", "")?
@@ -17,7 +17,7 @@ test "bulk batches preserve sorted no-follow metadata, links and clone measureme
         dir.link_at_bytes("long name across multiple batches 5", dir, "alias", 0)?
         // Refuse a partial listing after at least one full batch.
         assert read_bulk(dir, 125).is_none()
-        let listing = bulk_entries(dir)?
+        let listing = bulk_entries(dir, true)?
         let expected = dir.list_dir()?
         expected.sort_by { a, b => std.text.cmp(a.name, b.name) }
         assert expected.len() == 139

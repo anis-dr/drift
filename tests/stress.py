@@ -1,4 +1,4 @@
-"""Bounded real filesystem and daemon stress. All inputs are disposable."""
+"""Bounded real filesystem stress. All inputs are disposable."""
 
 import argparse
 import fcntl
@@ -16,7 +16,6 @@ import tempfile
 import time
 
 from test_cli import BINARY
-from test_daemon import Monitor
 
 
 def measure(env, *args):
@@ -82,7 +81,6 @@ def scale(count):
                 with open(folder / str(j), "xb") as sample:
                     sample.truncate(4096)
         print(count, "sparse files", flush=True)
-        measure(env, "snapshot")
         for verb in ("usage", "discover"):
             report = measure(env, verb, "--json")
             assert report["logical_bytes"] == count * 4096 and not report["skipped"]
@@ -102,49 +100,7 @@ def scale(count):
             interactive(env)
 
 
-def churn(seconds):
-    case = Monitor()
-    case.setUp()
-    try:
-        case.cli("daemon", "start", "--root", case.root)
-        health = case.ready()
-
-        def sample():
-            return subprocess.check_output(["ps", "-o", "time=,rss=", "-p", str(health["pid"])],
-                                           text=True).strip()
-
-        print("idle CPU time and RSS KiB before", sample(), flush=True)
-        time.sleep(6)
-        print("after 6s idle", sample(), flush=True)
-        start = time.monotonic()
-        writes = 0
-        while time.monotonic() - start < seconds:
-            for i in range(50):
-                folder = case.root / str(i)
-                folder.mkdir(exist_ok=True)
-                with (folder / "changing").open("wb") as handle:
-                    handle.truncate(writes + 1)
-                writes += 1
-            time.sleep(0.05)
-        expected = sum(range(writes - 49, writes + 1))
-        last = case.ready(lambda h: h["logical_bytes"] == expected)
-        print(f"{writes} writes in {seconds}s, {last['batches']} batches, {last['rescans']} rescans, "
-              f"final CPU time and RSS KiB {sample()}", flush=True)
-        case.stop()
-        rows = json.loads(case.cli("history", "--daemon", "--json"))
-        assert sum(row["logical_delta_bytes"] or 0 for row in rows) == expected
-    finally:
-        case.doCleanups()
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--files", type=int, default=50000)
-    parser.add_argument("--churn-seconds", type=int, default=15)
-    options = parser.parse_args()
-    if not 0 <= options.files <= 1000000 or not 0 <= options.churn_seconds <= 120:
-        parser.error("Use 0–1000000 files and 0–120 seconds")
-    if options.files:
-        scale(options.files)
-    if options.churn_seconds:
-        churn(options.churn_seconds)
+    parser.add_argument("--count", type=int, default=10000)
+    scale(parser.parse_args().count)

@@ -7,21 +7,20 @@ priv fn severity(risk: str) -> Ink {
     Ink.Dim
 }
 
-priv fn inventory_row(mut out: Page, item: Finding, selected: bool, width: u64, alerts: bool, logical: bool, peak: i64) {
+priv fn inventory_row(mut out: Page, item: Finding, selected: bool, width: u64, logical: bool, peak: i64) {
     let risk = visible(item.rule.risk)
     let style = severity(risk)
     let owner = visible(item.rule.owner)
     let value = finding_size(item, logical)
     let size = measured_text(value)
-    let delta_value = finding_delta(item, logical)
     tint(mut out, .Mint, if selected { "› " } else { "  " })
-    let note = if alerts && !item.alerts.is_empty() { visible(item.alerts[0]) } else { visible(item.path) }
-    let prefix = if !item.complete { "? " } else if !item.alerts.is_empty() { "! " } else { "  " }
+    let note = visible(item.path)
+    let prefix = if !item.complete { "? " } else if !item.notes.is_empty() { "! " } else { "  " }
     if width >= 78 {
         tint(mut out, if selected { .Bold } else { .Plain }, fit(owner, 24))
         tint(mut out, style, fit(risk, 16))
         tint(mut out, Ink.Warning, prefix)
-        let extra: u64 = if width >= 105 { 22 } else if width >= 88 { 12 } else { 0 }
+        let extra: u64 = if width >= 105 { 10 } else { 0 }
         tint(mut out, .Dim, fit(note, width - 55 - extra))
         if width >= 105 {
             let blocks: u64 = if (value ?? 0) == 0 { 0 } else {
@@ -30,12 +29,6 @@ priv fn inventory_row(mut out: Page, item: Finding, selected: bool, width: u64, 
             put(mut out, "  ")
             tint(mut out, Ink.Blue, std.text.repeat("▮", std.num.min(8, blocks)))
             tint(mut out, .Dim, std.text.repeat("·", 8 - std.num.min(8, blocks)))
-        }
-        if width >= 88 {
-            let delta = if delta_value is .Some(d) { readable(d, true) } else { "—" }
-            let ink = if (delta_value ?? 0) > 0 { Ink.Mint } else if (delta_value ?? 0) < 0 { Ink.Warning } else { Ink.Dim }
-            put(mut out, std.text.repeat(" ", 12 - std.text.str_width(delta)))
-            tint(mut out, ink, delta)
         }
     } else {
         tint(mut out, if selected { .Bold } else { .Plain }, fit(owner, width - 13))
@@ -54,7 +47,6 @@ priv fn inventory_row(mut out: Page, item: Finding, selected: bool, width: u64, 
 priv struct StorageFocus {
     path: str = ""
     detail: bool = false
-    changed: bool = false
     logical: bool = false
 }
 
@@ -81,21 +73,21 @@ priv struct Panel {
 }
 
 priv fn tabs_for(inv: Inventory) -> Vec<str> {
-    let tabs: Vec<str> = ["Storage", "Alerts", "History"]
+    let tabs: Vec<str> = ["Storage"]
     if !inv.docker.is_empty() { tabs.push("Docker") }
     if !inv.skipped.is_empty() { tabs.push("Skipped") }
     tabs
 }
 
-priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec<u64>, panel: Panel,
-                     width: u64, height: u64, color: bool, background: Vec<str>) -> u64 needs { std.sys.Env } {
+priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, panel: Panel,
+                     width: u64, height: u64, color: bool) -> u64 needs { std.sys.Env } {
     begin_page(mut out)
     if width < 36 || height < 12 {
         put(mut out, "Enlarge terminal · q quit")
         return 0
     }
     let title = tabs[panel.tab]
-    let count = if panel.tab == 0 { inv.findings.len() } else { indices.len() }
+    let count = inv.findings.len()
     let size = inventory_size(inv)
     let partial = !inv.skipped.is_empty()
     let status = if partial { " · partial" } else { "" }
@@ -125,13 +117,13 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec
     let showing = !panel.preview_lines.is_empty()
     let maximum: u64 = 0
     let position = ""
-    if showing || panel.detail || panel.tab >= 2 {
+    if showing || panel.detail || panel.tab > 0 {
         let lines: Vec<str> = []
         if showing {
             lines.push("Cleanup preview · read only")
             for line in panel.preview_lines { wrapped(mut lines, line, width) }
         } else if panel.detail {
-            let index = if panel.tab == 0 { panel.cursor } else { indices[panel.cursor] }
+            let index = panel.cursor
             let item = inv.findings[index]
             wrapped(mut lines, "${visible(item.rule.owner)} · ${visible(item.rule.risk)}", width)
             wrapped(mut lines, "${measured_text(item.allocated_bytes)} allocated · ${readable(item.logical_bytes, false)} logical", width)
@@ -139,13 +131,7 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec
             lines.push("")
             for line in describe(item) { wrapped(mut lines, line, width) }
         } else {
-            if title == "History" {
-                lines.push("Scan history · logical · UTC")
-                lines.push("")
-                for line in history_lines(inv) { wrapped(mut lines, line, width) }
-            } else if title == "Background" {
-                for line in background { wrapped(mut lines, line, width) }
-            } else if title == "Docker" {
+            if title == "Docker" {
                 lines.push("Docker · separate totals")
                 for line in inv.docker { wrapped(mut lines, visible(line), width) }
             } else {
@@ -173,8 +159,8 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec
     } else {
         if width >= 88 {
             let left = "  ${fit("SOURCE", 24)}${fit("ASSESSMENT", 18)}"
-            let column = if panel.tab == 1 { "SIGNAL" } else { "PATH" }
-            tint(mut out, .Dim, "${left}${fit(column, width - 67)}      CHANGE       SIZE")
+            let column = "PATH"
+            tint(mut out, .Dim, "${left}${fit(column, width - 55)}       SIZE")
             newline(mut out)
         }
         let cap = if width < 78 { limit / 2 } else if width >= 88 { limit - 1 } else { limit }
@@ -182,98 +168,69 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, indices: Vec
         maximum = count - 1
         position = "${panel.cursor + 1}/$count"
         for i in start..std.num.min(count, start + cap) {
-            let index = if panel.tab == 0 { i } else { indices[i] }
-            inventory_row(mut out, inv.findings[index], panel.cursor == i, width, panel.tab == 1, inv.metric == "logical", std.num.max(1, finding_size(inv.findings[0], inv.metric == "logical") ?? 0))
+            let index = i
+            inventory_row(mut out, inv.findings[index], panel.cursor == i, width, inv.metric == "logical", std.num.max(1, finding_size(inv.findings[0], inv.metric == "logical") ?? 0))
             newline(mut out)
         }
     }
     divider(mut out, width)
     if !panel.live.is_empty() || partial {
-        let note = if partial && panel.live.is_empty() { "Incomplete · unsaved · read only" } else { panel.live.clone() }
+        let note = if partial && panel.live.is_empty() { "Incomplete · read only" } else { panel.live.clone() }
         tint(mut out, .Warning, fit(note, width))
         newline(mut out)
-        tint(mut out, .Dim, fit("↑↓  Enter inspect  a size  q quit", width))
+        tint(mut out, .Dim, fit(if partial { "↑↓  Enter inspect  Tab skipped  a size  q quit" } else { "↑↓  Enter inspect  a size  q quit" }, width))
         return maximum
     }
-    let period = if inv.baseline_scans_ago == 1 { "since last scan" } else { "over ${inv.baseline_scans_ago} scans" }
-    let delta = if inv.metric == "logical" { inv.net_logical_bytes } else { inv.net_allocated_bytes }
-    let net = if delta is .Some(n) { "${readable(n, true)} ${inv.metric} $period  ·  " } else { "" }
-    let footer = if inv.allocated_bytes.is_none() { "Run drift scan · allocation unknown" }
-                 else if width >= 82 { "${net}${indices.len()} flagged  ·  Recoverable space unknown" }
-                 else { "Recoverable space unknown" }
+    let footer = "Recoverable space unknown"
     tint(mut out, .Dim, fit(footer, width - position.len()))
     put(mut out, position)
     newline(mut out)
-    let keys = if panel.tab == 2 && width >= 55 { "[ ] baseline   ↑↓ scroll   Tab switch   q quit" }
-               else if panel.tab == 2 { "[ ] base  ↑↓  Tab view  q quit" }
-               else if panel.tab >= 2 { "↑↓ scroll   Tab switch   q quit" }
+    let more = if tabs.len() > 1 { "Tab view   " } else { "" }
+    let keys = if panel.tab > 0 { "↑↓ scroll   Tab switch   q quit" }
                else if showing { "↑↓ scroll  Enter back  q quit" }
-               else if width < 56 { "↑↓ Enter  p plan  Tab view  q quit" }
-               else if panel.detail { "↑↓ scroll   Enter back   p preview   Tab view   q quit" }
-               else { "↑↓ move   Enter inspect   p preview   Tab view   q quit" }
+               else if width < 56 { "↑↓ Enter  p plan  ${more}q quit" }
+               else if panel.detail { "↑↓ scroll   Enter back   p preview   ${more}q quit" }
+               else { "↑↓ move   Enter inspect   p preview   ${more}q quit" }
     let switch = if inv.metric == "logical" { "allocated" } else { "logical" }
     if panel.tab == 0 && !showing {
-        tint(mut out, .Dim, if width >= 70 { "$keys   a $switch" } else { "a $switch  Enter  p  Tab  q quit" })
+        tint(mut out, .Dim, if width >= 70 { "$keys   a $switch" } else { "a $switch  Enter  p  ${more}q quit" })
     } else { tint(mut out, .Dim, keys) }
     maximum
 }
 
-priv fn flagged(inv: Inventory) -> Vec<u64> {
-    let indices: Vec<u64> = []
-    for i in 0..inv.findings.len() {
-        if !inv.findings[i].alerts.is_empty() { indices.push(i) }
-    }
-    indices
-}
-
-priv fn storage_loop(journal: Journal, since: u64, alerts: bool, logical: bool, state: str, background: Vec<str>, focus: StorageFocus, mut host: terminal.Host, mut out: Page)
+priv fn storage_loop(inventory: Inventory, logical: bool, state: str, focus: StorageFocus, mut host: terminal.Host, mut out: Page)
     needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
-    let inv = review_inventory(journal, since)?
+    let inv = inventory.clone()
     let use_logical = logical
-    rank_inventory(mut inv, alerts || use_logical)
-    let indices = flagged(inv)
+    rank_inventory(mut inv, use_logical)
     let tabs = tabs_for(inv)
-    if !background.is_empty() { tabs.push("Background") }
-    let panel = Panel { tab: if alerts { 1 } else { 0 } }
+    let panel = Panel {}
     restore_row(mut panel, inv.findings, focus)
     loop {
         let width = std.num.min(150, out.screen.cols.to_u64())
         let height = out.screen.rows.to_u64()
         let color = out.color
-        let max_scroll = storage_page(mut out, inv, tabs, indices, panel, width, height, color, background)
+        let max_scroll = storage_page(mut out, inv, tabs, panel, width, height, color)
         present(mut host, mut out)?
         for key in keys(mut host, mut out, 0) {
             if key == CANCEL_KEY || key == 'q' { return }
-            if key == '\t' {
+            if key == '\t' && tabs.len() > 1 {
                 panel = Panel { tab: (panel.tab + 1) % tabs.len() }
-                rank_inventory(mut inv, panel.tab != 0 || use_logical)
-                indices = flagged(inv)
                 continue
             }
             if key == 'a' && panel.tab == 0 && panel.preview_lines.is_empty() {
                 let path = if inv.findings.is_empty() { "" } else { inv.findings[panel.cursor].path.clone() }
                 use_logical = !use_logical
                 rank_inventory(mut inv, use_logical)
-                indices = flagged(inv)
                 for i in 0..inv.findings.len() {
                     if inv.findings[i].path == path { panel.cursor = i; break }
                 }
                 panel.offset = 0
                 continue
             }
-            if key == '[' || key == ']' {
-                let ago = inv.baseline_scans_ago
-                if (key == '[' && ago < journal.past.len()) || (key == ']' && ago > 1) {
-                    inv = review_inventory(journal, if key == '[' { ago + 1 } else { ago - 1 })?
-                    rank_inventory(mut inv, panel.tab != 0 || use_logical)
-                    indices = flagged(inv)
-                    panel = Panel { tab: panel.tab }
-                }
-                continue
-            }
-            let count = if panel.tab == 0 { inv.findings.len() } else { indices.len() }
-            if key == 'p' && inv.skipped.is_empty() && panel.tab < 2 && count > 0 {
-                let index = if panel.tab == 0 { panel.cursor } else { indices[panel.cursor] }
+            let count = inv.findings.len()
+            if key == 'p' && inv.skipped.is_empty() && panel.tab == 0 && count > 0 {
+                let index = panel.cursor
                 let plan = review_selection(inv.root, state, inv.detectors, inv.findings[index], "project", "", [])
                 panel.preview_lines = plan_lines(plan)
                 panel.offset = 0
@@ -283,10 +240,10 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, logical: bool, 
                     panel.offset = 0
                 } else if key == 'j' && panel.offset < max_scroll { panel.offset += 1 }
                 else if key == 'k' && panel.offset > 0 { panel.offset -= 1 }
-            } else if panel.tab < 2 && count > 0 && (key == '\r' || key == '\n' || (key == 127 && panel.detail)) {
+            } else if panel.tab == 0 && count > 0 && (key == '\r' || key == '\n' || (key == 127 && panel.detail)) {
                 panel.detail = !panel.detail
                 panel.offset = 0
-            } else if panel.detail || panel.tab >= 2 {
+            } else if panel.detail || panel.tab > 0 {
                 if key == 'j' && panel.offset < max_scroll { panel.offset += 1 }
                 if key == 'k' && panel.offset > 0 { panel.offset -= 1 }
             } else {
@@ -297,8 +254,7 @@ priv fn storage_loop(journal: Journal, since: u64, alerts: bool, logical: bool, 
     }
 }
 
-priv fn browse_storage(journal: Journal, since: u64, alerts: bool, logical: bool, state: str, periods: Vec<GrowthPeriod>, focus: StorageFocus)
+priv fn browse_storage(inventory: Inventory, logical: bool, state: str, focus: StorageFocus)
     needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.sys.IoError } {
-    let background = if periods.is_empty() { [] } else { growth_lines(periods, true) }
-    with_terminal() { mut host, mut out => storage_loop(journal, since, alerts, logical, state, background, focus, mut host, mut out)? }?
+    with_terminal() { mut host, mut out => storage_loop(inventory, logical, state, focus, mut host, mut out)? }?
 }

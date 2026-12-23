@@ -1,7 +1,6 @@
 namespace drift
 
-// Only live scans use this side index. The on-disk cache remains a full
-// snapshot and never depends on a second filesystem observation.
+// Recheck directory identity and file metadata on each lazy page read.
 @derive(Copy)
 priv struct FolderStamp {
     key: FileKey
@@ -57,7 +56,7 @@ priv fn page_files(root: str, path: str, identity: FileKey, stamp: FolderStamp, 
     if !same_folder(dir, stamp) { fail std.sys.io(.Invalid, path) }
     if stamp.files == 0 { return [] }
     let entries = dir.list_dir() catch { e => fail std.sys.io_of(e.code, path) }
-    let walk = Walk { strict: false, output: Collector { mode: .Usage } }
+    let walk = Walk { output: Collector { mode: .Usage } }
     walk.account.track_blocks = true
     let files = Aggregate {}
     for entry in entries {
@@ -97,13 +96,13 @@ priv fn open_page(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, m
         }
     }
     while scan.page_requested.load(.Acquire) && !scan.done.load(.Acquire) {
-        if !buffer_keys(mut host, mut out, host.now() + 1000000) { return false }
+        if !buffer_keys(mut host, mut out, host.now() + 1000000, ui.typing) { return false }
     }
     let progress = WalkProgress {}
     let loaded = scope {
         let task = fork { page_files(root, path, identity, stamp, progress)? }
         while !progress.done.load(.Acquire) {
-            if !buffer_keys(mut host, mut out, host.now() + 1000000) {
+            if !buffer_keys(mut host, mut out, host.now() + 1000000, ui.typing) {
                 progress.cancelled.store(true, .Relaxed)
                 break
             }

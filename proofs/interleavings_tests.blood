@@ -53,7 +53,7 @@ impl verify.Named<u64> for RaceModel {
 @derive(Copy)
 priv struct RaceAdapter {
     state: Race = Race {}
-    ignore_rescan: bool = false
+    ignore_rules: bool = false
 }
 
 impl verify.Sut<Race, u64> for RaceAdapter {
@@ -78,9 +78,10 @@ impl verify.Sut<Race, u64> for RaceAdapter {
         else if event == 1 {
             if slot % 2 == 1 && consent(true, 9, 9, "DELETE 9", "DELETE 9\n") { slot += 1 }
         } else {
-            let plan = BatchPlan { state: "/state", review: 1, scanned: "initial" }
-            let live = Inventory { root: "/root", timestamp: if slot > 2 { "changed" } else { "initial" } }
-            let current = sut.ignore_rescan || current_review(plan, live)
+            let plan = BatchPlan { state: "/state", review: 1, root: "/root" }
+            let rules: Vec<Detector> = []
+            if slot > 2 { rules.push(Detector { owner: "App", suffix: ".local", target: "file", kind: "data", impact: "keep" }) }
+            let current = sut.ignore_rules || current_review(plan, "/root", rules)
             let allowed = current && action_allowed(slot == 2 || slot == 4, fresh.eligible, same_preview(prior, fresh))
             if event == 2 {
                 slot = 0
@@ -102,7 +103,7 @@ test "exhaustive competing reviews serialize through crashes and rule changes" {
     let proof = sp.try_conform(graph.space, mut sut, .{ name: "competing reviews" })
     proof.assert_proved()
     assert graph.space.states_len() == 120 && graph.space.generated_edges() == 1560
-    let broken = RaceAdapter { ignore_rescan: true }
+    let broken = RaceAdapter { ignore_rules: true }
     let rejected = sp.try_conform(graph.space, mut broken, .{ name: "stale approval" })
     assert match rejected {
         .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 4 && steps.contains(11),

@@ -3,7 +3,7 @@ namespace drift
 @derive(cli.Command)
 @cli.Command(name: "drift", version: "drift 3.3.0",
     about: "Start with your home directory or saved locations. Run drift for a guided overview.",
-    after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nScan uses saved locations or home. Use snapshot twice, then compare to browse changes or diff for text and JSON.\nGenerate shell completions with drift --completions bash|zsh|fish.")
+    after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nUse drift scan --json for current findings. Preview one path with drift clean PATH --json.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
     @cli.Command(value_name: "DIR", complete: "dirs", help: "Choose a directory, overriding DRIFT_ROOT and command defaults")
     root: Option<str>
@@ -14,23 +14,16 @@ priv struct Invocation {
 priv enum Action {
     @cli.Command(root: true)
     Browse { output: Output },
-    @cli.Command(help: "Show locations, protections and mutes. Add or remove one location")
+    @cli.Command(help: "Show locations and protections. Add or remove one location")
     Settings { change: LocationOptions, output: Output },
-    @cli.Command(help: "Browse changes between the last two folder snapshots")
-    Compare,
-    @cli.Command(help: "Save a complete snapshot of any folder")
-    Snapshot { options: SnapshotOptions },
-    @cli.Command(help: "Refresh selected locations and save only complete storage inventories")
+    @cli.Command(help: "Scan current storage by source and project")
     Scan { discovery: Discovery, output: Output },
-    @cli.Command(help: "Compare the last two complete folder snapshots")
-    Diff { output: Output },
-    @cli.Command(help: "Browse live usage with a private index. Count hard links and verified full clone allocation once per selection")
+    @cli.Command(help: "Explore current disk usage. Count hard links and verified full clone allocation once per selection")
     Usage {
         @cli.Command(positional: true, complete: "dirs", help: "Directory to inspect (defaults to DRIFT_ROOT or home)")
         path: Option<str>,
         @cli.Command(help: "Rank by logical length instead of allocated disk blocks")
         logical: bool,
-        cache: CacheOptions,
         output: Output,
     },
     @cli.Command(help: "Show direct files in Downloads last modified at least 90 days ago")
@@ -51,74 +44,20 @@ priv enum Action {
     Duplicates { output: Output },
     @cli.Command(help: "Large or old files. Filters replace the default of 100 MiB or 90 days since modification")
     Files { filters: FileFilters, output: Output },
-    @cli.Command(help: "Save inventory and flag growth, app data and old installers (defaults to home)")
+    @cli.Command(help: "Scan for large files, apps, dependencies and caches")
     Discover { discovery: Discovery, output: Output },
-    @cli.Command(help: "Browse findings and compare earlier scans")
-    Storage {
-        @cli.Command(help: "Rank by logical file length instead of estimated allocated blocks")
-        logical: bool,
-        comparison: Comparison,
-        output: Output,
-    },
-    @cli.Command(help: "Show volume capacity and seven-day trend")
-    Status {
-        @cli.Command(help: "Save an hourly reading for this volume")
-        record: bool,
-        output: Output,
-    },
-    @cli.Command(help: "Manage optional background monitoring at login")
-    Monitor { operation: DaemonAction },
-    @cli.Command(help: "Alias for monitor")
-    Daemon { operation: DaemonAction },
-    @cli.Command(help: "Review anomalies from discovery or background monitoring")
-    Alerts { comparison: Comparison, source: BackgroundSource, output: Output },
-    @cli.Command(help: "Review scan history or background growth windows")
-    History {
-        @cli.Command(conflicts: "daemon", help: "Show results of confirmed deletions as of the latest scan")
-        cleanup: bool,
-        comparison: Comparison, source: BackgroundSource, output: Output,
-    },
-    @cli.Command(help: "Sample home in the foreground. Ctrl-C stops early.\nLimit of 250,000 files. Try drift watch --root . to narrow the scan.\nJSON emits one object per interval. Writers require --processes.")
-    Watch { sampling: Sampling, output: Output },
+    @cli.Command(help: "Inspect current storage by source")
+    Storage { discovery: Discovery, output: Output },
+    @cli.Command(help: "Show current volume capacity and free space")
+    Status { output: Output },
+    @cli.Command(help: "Show cleanup receipts and interrupted actions")
+    Receipts { output: Output },
     @cli.Command(help: "Protect a directory and overlapping paths from all cleanup")
     Protect { rule: RuleRequest },
-    @cli.Command(help: "Mute expected growth in a directory without excluding measurements")
-    Mute { rule: RuleRequest },
     @cli.Command(help: "Review artifacts by project, worktree or repository. Tab changes grouping. Piped and JSON output only preview.")
     Purge { output: Output },
-    @cli.Command(help: "Clean Up · review by location, preview an exact path or view history. Permanent deletion has no undo.")
+    @cli.Command(help: "Clean Up · review by location, preview an exact path or confirm a reviewed action. Permanent deletion has no undo.")
     Clean { request: Cleanup },
-}
-
-@derive(cli.Command, Copy)
-priv struct CacheOptions {
-    @cli.Command(conflicts: "refresh", help: "Open a saved tree with its measurement time. Use --refresh to replace an outdated cache")
-    cached: bool
-    @cli.Command(help: "Replace the cache only after a complete scan")
-    refresh: bool
-    @cli.Command(help: "Forget the saved tree for this root")
-    invalidate: bool
-}
-
-@derive(cli.Command, Copy)
-priv enum DaemonAction {
-    @cli.Command(help: "Start monitoring saved locations, home or --root DIR now and at login")
-    Start {
-        @cli.Command(help: "Request macOS notifications for large growth (off by default)")
-        notify: bool,
-        @cli.Command(help: "Sample possible writers on growth events (off by default)")
-        processes: bool,
-    },
-    @cli.Command(help: "Stop monitoring and disable login startup, keeping history")
-    Stop,
-    @cli.Command(help: "Show launchd health, coverage, activity and errors")
-    Status { output: Output },
-}
-
-@derive(cli.Command, Copy)
-priv struct BackgroundSource {
-    @cli.Command(help: "Read the background monitor journal, including after stop")
-    daemon: bool
 }
 
 @derive(cli.Command)
@@ -134,14 +73,16 @@ priv struct RuleRequest {
 
 @derive(cli.Command)
 priv struct Cleanup {
-    @cli.Command(positional: true, value_name: "PATH", help: "Exact relative path, or history", complete: "none")
+    @cli.Command(positional: true, value_name: "PATH", help: "Exact relative path", complete: "none")
     target: Option<str>,
     @cli.Command(help: "project (default), installer, junk, personal, duplicate, app, app-data or cloud (Remove Local Download)")
     kind: Option<str>,
     @cli.Command(help: "Exact relative path of the independent duplicate to keep")
     keep: Option<str>,
-    @cli.Command(conflicts: "json", help: "Ask for typed confirmation on a terminal. Local deletion is irreversible")
+    @cli.Command(help: "Confirm on a terminal or use --json --confirm with the exact preview phrase")
     apply: bool,
+    @cli.Command(value_name: "PHRASE", help: "Exact phrase from the eligible JSON preview. Requires --apply --json")
+    confirm: Option<str>,
     output: Output,
 }
 
@@ -161,22 +102,6 @@ priv struct Discovery {
     detectors: Option<str>
 }
 
-@derive(cli.Command, Copy)
-priv struct Comparison {
-    @cli.Command(value_name: "N", help: "Compare with N scans ago (default is the previous scan)")
-    since: Option<u64>
-}
-
-@derive(cli.Command, Copy)
-priv struct Sampling {
-    @cli.Command(value_name: "SEC", default: "2", help: "Seconds between samples (1 to 3600)")
-    interval: u64
-    @cli.Command(value_name: "N", default: "3", help: "Number of intervals (1 to 3600)")
-    samples: u64
-    @cli.Command(help: "Look for possible writers using visible writable handles")
-    processes: bool
-}
-
 // Blood scopes child flags to the words after the command. Older scripts
 // also put them first. Move only the command word, leaving values in place.
 // The derived groups tell Blood which switches consume the next word.
@@ -184,8 +109,6 @@ priv fn command_first(spec: cli.Spec, mut args: Vec<std.bytes.Bytes>) {
     if args.len() < 2 { return }
     let prefix = spec.clone()
     cli.Command.spec<Discovery>(mut prefix, cli.ROOT_CMD)
-    cli.Command.spec<Sampling>(mut prefix, cli.ROOT_CMD)
-    cli.Command.spec<Comparison>(mut prefix, cli.ROOT_CMD)
     let at: u64 = 0
     while at < args.len() {
         let token = args[at].to_str() ?? ""
@@ -225,16 +148,17 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
         }
     }
     let invocation = cli.Command.decode<Invocation>(m, cli.ROOT_CMD)?
-    if invocation.action is .Monitor { operation } { invocation.action = .Daemon { operation } }
     if invocation.action is .Scan { discovery, output } {
+        invocation.action = .Discover { discovery: discovery.clone(), output }
+    }
+    if invocation.action is .Storage { discovery, output } {
         invocation.action = .Discover { discovery: discovery.clone(), output }
     }
     if invocation.root is .Some(root) && (root.is_empty() || root.starts_with("-")) {
         fail cli.invalid(m, cli.ROOT_CMD, "root", root, "a directory path", "")
     }
     match invocation.action {
-        .Usage { path, cache, .. } => {
-            if cache.invalidate && (cache.cached || cache.refresh) { fail cli.refuse("error: use --invalidate separately") }
+        .Usage { path, .. } => {
             if path.is_some() && invocation.root.is_some() {
                 fail cli.refuse("error: choose either PATH or --root for drift usage")
             }
@@ -247,40 +171,19 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
                 fail cli.refuse("error: invalid size or modification interval")
             }
         },
-        .Watch { sampling, .. } => {
-            if sampling.interval == 0 || sampling.interval > 3600 {
-                fail cli.invalid(m, cmd, "interval", "${sampling.interval}", "1 to 3600 seconds", "")
-            }
-            if sampling.samples == 0 || sampling.samples > 3600 {
-                fail cli.invalid(m, cmd, "samples", "${sampling.samples}", "1 to 3600 intervals", "")
-            }
-        },
-        .Snapshot { options } => {
-            if options.detectors is .Some(file) && (file.is_empty() || file.starts_with("-")) {
-                fail cli.invalid(m, cmd, "detectors", file, "a detector file path", "")
-            }
-        },
         .Discover { discovery, .. } => {
             if discovery.detectors is .Some(file) && (file.is_empty() || file.starts_with("-")) {
                 fail cli.invalid(m, cmd, "detectors", file, "a detector file path", "")
             }
         },
         .Clean { request } => {
+            if request.confirm.is_some() != (request.apply && request.output.json) {
+                fail cli.refuse("error: use --apply --json --confirm PHRASE together for noninteractive deletion")
+            }
             if request.target.is_none() && request.apply { fail cli.refuse("error: choose an exact path before --apply") }
             if request.target is .Some(target) && (target.is_empty() || target.starts_with("-")) {
                 fail cli.invalid(m, cmd, "target", target, "an exact relative finding path", "")
             }
-        },
-        .Storage { comparison, .. } | .Alerts { comparison, .. } | .History { comparison, .. } => {
-            if comparison.since == .Some(0) { fail cli.invalid(m, cmd, "since", "0", "a positive scan count", "") }
-            let background = match invocation.action {
-                .Alerts { source, .. } | .History { source, .. } => source.daemon,
-                _ => false,
-            }
-            if comparison.since.is_some() && invocation.action is .History { cleanup: true, .. } {
-                fail cli.refuse("error: cleanup observations refer to the latest scan")
-            }
-            if background && comparison.since.is_some() { fail cli.refuse("error: --since compares manual scans only") }
         },
         _ => (),
     }
@@ -293,14 +196,4 @@ priv struct LocationOptions {
     add: Option<str>
     @cli.Command(value_name: "DIR", complete: "dirs", help: "Forget this location. Removing the last restores the home default")
     remove: Option<str>
-}
-
-@derive(cli.Command)
-priv struct SnapshotOptions {
-    @cli.Command(help: "Group recognized stores and label file types using built-in detectors")
-    classify: bool
-    @cli.Command(value_name: "FILE", complete: "files", help: "Include custom detectors and enable classification")
-    detectors: Option<str>
-    @cli.Command(help: "Replace this root's comparison history with a new complete baseline")
-    reset: bool
 }

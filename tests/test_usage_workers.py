@@ -55,7 +55,7 @@ class UsageWorkers(unittest.TestCase):
             build.setdefault("DEVELOPER_DIR", "/Library/Developer/CommandLineTools")
         subprocess.run(["/usr/bin/clang", "-dynamiclib", "-include", "fcntl.h", "-x", "c", "-", "-o", lib],
                        input=PROBE, env=build, text=True, check=True, timeout=30)
-        self.env["DRIFT_SCALAR"] = "1"
+        self.env["DRIFT_METADATA"] = "stat"
         self.env["DYLD_INSERT_LIBRARIES"] = str(lib)
 
     def test_skew_and_limits(self):
@@ -103,28 +103,6 @@ class UsageWorkers(unittest.TestCase):
         view(b"q")
         self.assertFalse(list(self.state.glob("storage-*.json")))
 
-    def test_last_scan_is_distinct_from_fresh_results_and_safe_to_invalidate(self):
-        self.slow_tree(70)
-        for i in range(33):
-            (self.root / f"old-{i}").touch()
-        report = json.loads(test_usage.Usage.cli(self, "usage", "--json"))
-        preview, = self.state.glob("index-*-preview-*")
-        self.assertEqual(preview.stat().st_mode & 0o777, 0o600)
-        (self.root / "quick/ready").write_bytes(b"new")
-        view = self.browser("usage")
-        first = view(until="Last scan")
-        self.assertIn(report["measured"], first)
-        self.assertIn("Scanning", first)
-        done = view(until="Recoverable space unknown")
-        self.assertNotIn("Last scan", done)
-        view(b"q")
-        preview.write_bytes(b"malformed")
-        fresh = json.loads(test_usage.Usage.cli(self, "usage", "--json"))
-        self.assertFalse(fresh["cached"])
-        self.assertEqual(fresh["logical_bytes"], 70 * 4096 + 3)
-        test_usage.Usage.cli(self, "usage", "--invalidate")
-        self.assertFalse(preview.exists())
-
     def test_partial_oracle_across_lanes(self):
         first = test_usage.Usage.populate(self)[0]
         for i in range(12):
@@ -166,6 +144,17 @@ class UsageWorkers(unittest.TestCase):
         slow.mkdir()
         for i in range(count):
             (slow / f"fixture-wait-{i}").write_bytes(b"x" * 4096)
+
+    def test_live_filter_and_late_focus(self):
+        self.slow_tree(120)
+        view = self.browser("usage")
+        self.assertIn("Scanning", view(until="› quick/"))
+        view(b"/", until="Enter done")
+        view(b"q", until="/q")
+        view(b"\x1b", until="› quick/")
+        done = view(until="Recoverable space unknown")
+        self.assertLess(done.index("slow/"), done.index("› quick/"))
+        view(b"q")
 
     def test_live_early_drill_filter_resize_and_cancel(self):
         self.slow_tree(220)
@@ -228,12 +217,11 @@ class UsageWorkers(unittest.TestCase):
         self.assertLess(parent.index("large"), parent.index("› two/"))
         view(b"q")
 
-    def test_refuse_changed_pages_and_keep_offline_data(self):
+    def test_refuse_changed_pages(self):
         folder = self.root / "folder"
         folder.mkdir()
         leaf = folder / "before"
         leaf.write_bytes(b"original")
-        test_usage.Usage.cli(self, "usage", "--refresh", "--json")
         for replace in (False, True):
             view = self.browser("usage")
             view(until="folder/")
@@ -244,25 +232,17 @@ class UsageWorkers(unittest.TestCase):
                 leaf.write_bytes(b"modified")
             view(b"\r", until="Folder changed or unavailable")
             view(b"q")
-        cached = self.browser("usage", "--cached")
-        cached(until="Cached")
-        self.assertIn("Cached", cached(b"\r", until="before"))
-        cached(b"q")
 
-    def test_directory_moved_between_branches_refuses_refresh(self):
+    def test_directory_moved_between_branches_is_refused(self):
         # Make the move after the first branch is accounted but before the
-        # second branch is enumerated. Never replace an earlier good cache.
+        # second branch is enumerated.
         first = self.root / "a"
         first.mkdir()
         (first / "file").write_bytes(b"x")
         (self.root / "fixture-move").mkdir()
-        test_usage.Usage.cli(self, "usage", "--refresh", "--json")
-        previous, = self.state.glob("usage-*.json")
-        before = previous.read_bytes()
         self.env.update(DRIFT_USAGE_WORKERS="1", MOVE_FIXTURE="1")
-        out = test_usage.Usage.cli(self, "usage", "--refresh", "--json", status=1)
+        out = test_usage.Usage.cli(self, "usage", "--json", status=1)
         self.assertIn("moved or repeated", out)
-        self.assertEqual(previous.read_bytes(), before)
 
     def test_navigation_before_first_row_cannot_mask_cancel(self):
         import fcntl
@@ -272,9 +252,6 @@ class UsageWorkers(unittest.TestCase):
         import termios
 
         (self.root / "old").touch()
-        test_usage.Usage.cli(self, "usage", "--refresh", "--json")
-        previous, = self.state.glob("usage-*.json")
-        before = previous.read_bytes()
         (self.root / "old").unlink()
         self.slow_tree(150)
         (self.root / "quick").rename(self.home / "outside")
@@ -284,7 +261,7 @@ class UsageWorkers(unittest.TestCase):
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
         mode = termios.tcgetattr(slave)
         env = dict(self.env, DRIFT_USAGE_WORKERS="2", REPORT_WORKERS="1")
-        with subprocess.Popen([BINARY, "usage", "--refresh"], env=env, cwd=self.root, stdin=slave,
+        with subprocess.Popen([BINARY, "usage"], env=env, cwd=self.root, stdin=slave,
                               stdout=slave, stderr=subprocess.PIPE, text=True) as proc:
             try:
                 data = b""
@@ -302,7 +279,6 @@ class UsageWorkers(unittest.TestCase):
             finally:
                 if proc.poll() is None:
                     proc.kill()
-        self.assertEqual(previous.read_bytes(), before)
 
     def test_open_component_relative_path_beyond_path_max(self):
         fd = os.open(self.root, os.O_DIRECTORY)

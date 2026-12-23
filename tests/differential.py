@@ -217,14 +217,16 @@ def preview(binary, root, env, scan):
     for path, reason in selected.items():
         result = run_cli(binary, root, env, "clean", path)
         if scan["skipped"]:
-            require(result.returncode == 1 and "Partial inventory" in result.stderr and not result.stdout,
+            blocked = json.loads(result.stdout)
+            require(result.returncode == 1 and "Partial inventory" in blocked["reason"]
+                    and not blocked["eligible"] and blocked["confirmation"] is None,
                     f"{path}: expected partial preview refusal, got {result.stderr[:256]}")
             continue
         require(result.returncode == 0, f"{path}: {result.stderr[:256]}")
         item = findings[path]
         expected = dict(target=str(root / path), members=[], category="project", keeper="", keeper_id=[],
                         owner=[], logical_bytes=0 if path.endswith(".ssh") else item["logical_bytes"],
-                        eligible=False, reason=reason,
+                        eligible=False, reason=reason, confirmation=None,
                         consequence=item["rule"]["impact"] if path.endswith(".pytest_cache") else "",
                         stamp=0, parent_inode=0, content_stamp=0, newest_ns=0)
         compare(expected, json.loads(result.stdout), path)

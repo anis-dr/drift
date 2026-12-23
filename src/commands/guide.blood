@@ -35,13 +35,13 @@ priv fn cleanup_steps() -> Vec<ReviewStep> {
             next: "Check sync in Finder and choose Remove Download if available.", command: "drift files" },
         ReviewStep { label: "Project Artifacts", reason: "Review ignored project caches and dependencies",
             consequence: "Rebuilding may need a network. Checks local install records, Git and open files.",
-            next: "Scan first. Review individual items before typed confirmation for permanent deletion.",
+            next: "Review individual items before typed confirmation for permanent deletion.",
             command: "drift purge" },
     ]
 }
 
 priv fn cleanup_guide(root: str, state: str, standard: bool, json: bool, unavailable: Vec<str>, locations: Vec<str>) -> u8
-    needs { ChangeInfo, BulkInfo, AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
+    needs { BulkInfo, AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
     fails { std.sys.IoError } {
     let steps = cleanup_steps()
     if json { std.sys.Stdio.write_out("${std.json.encode(steps)}\n")?; return 0 }
@@ -76,7 +76,7 @@ priv fn cleanup_guide(root: str, state: str, standard: bool, json: bool, unavail
             if choice == 2 { continue }
             if choice == 1 {
                 let _ = choose_cleanup(location, state, step.label, unavailable, mut basket) catch { e => {
-                    read_panel("Could not complete review", [visible(e.path), "Check Activity for interrupted actions."])?; 1u8
+                    read_panel("Could not complete review", [visible(e.path), "Check Receipts for interrupted actions."])?; 1u8
                 } }
                 continue
             }
@@ -98,10 +98,7 @@ priv fn cleanup_guide(root: str, state: str, standard: bool, json: bool, unavail
                     review_files([folder], state, "downloads", all_files(), false)?
                 },
                 "Project Artifacts" => {
-                    let .Some(saved) = inventory_read("$state/storage-${std.hash.fnv1a(location)}.json", location)? else {
-                        fail std.sys.io(.Invalid, "Scan this location first.")
-                    }
-                    purge(review_inventory(saved, 0)?, state, false, true, mut basket)?
+                    purge(project_inventory(location, state)?, state, false, true, mut basket)?
                 },
                 _ => fail std.sys.io(.Invalid, step.label),
             }

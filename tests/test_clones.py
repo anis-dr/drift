@@ -24,7 +24,7 @@ class Clones(unittest.TestCase):
         self.assertNotEqual(source.stat().st_ino, destination.stat().st_ino)
         return destination
 
-    def test_cross_directory_totals_order_selection_and_cache(self):
+    def test_cross_directory_totals_order_selection(self):
         first = self.root / "a"
         first.mkdir()
         source = first / "payload"
@@ -47,11 +47,7 @@ class Clones(unittest.TestCase):
         logical = self.measure("--logical")
         self.assertEqual(logical["entries"][0]["name"], "b")
         self.assertEqual(logical["entries"][0]["share_percent"], 50)
-        for mode in ("--refresh", "--cached"):
-            report = self.measure(mode)
-            self.assertEqual(plain["entries"], report["entries"])
-            self.assertEqual(plain["allocated_bytes"], report["allocated_bytes"])
-        view = Terminal(self, self.env, BINARY, "usage", "--cached", cols=130)
+        view = Terminal(self, self.env, BINARY, "usage", cols=130)
         self.assertIn("2 MiB allocated", view())
         view(b"/b\r ", until="1 selected · 1 MiB allocated")
         view(b"\r\r", until="other")
@@ -107,21 +103,16 @@ class Clones(unittest.TestCase):
         a.write_bytes(os.urandom(MIB))
         os.link(a, self.root / "second")
         self.clone(a, "third")
-        result = self.measure("--refresh")
+        result = self.measure()
         self.assertEqual(result["allocated_bytes"], MIB)
         self.assertEqual(result["logical_bytes"], 2 * MIB)
-        view = Terminal(self, self.env, BINARY, "usage", "--cached", cols=120)
+        view = Terminal(self, self.env, BINARY, "usage", cols=120)
         view()
         view(b"/second\r ", until="1 selected · 1 MiB allocated")
         view(b"a", until="1 selected · 1 MiB logical")
         view(b"a", until="1 selected · 1 MiB allocated")
         view(b"\x7f/third\r ", until="2 selected · 1 MiB allocated")
         view(b"q")
-        file, = self.state.glob("usage-*.json")
-        tree = json.loads(file.read_text())
-        tree["folders"][-1]["members"][0]["stream"]["allocated"] += 1
-        file.write_text(json.dumps(tree))
-        self.cli("usage", "--cached", status=1)
 
     def test_sparse_alias_standalone_and_filtered_scope(self):
         nested = self.root / "a"
@@ -131,27 +122,9 @@ class Clones(unittest.TestCase):
             file.truncate(MIB)
         os.link(original, self.root / "second")
         os.utime(original, (1, 1))
-        self.measure("--refresh")
-        self.assertEqual(self.measure("--cached")["logical_bytes"], MIB)
+        self.assertEqual(self.measure()["logical_bytes"], MIB)
         self.assertEqual(json.loads(self.cli("downloads", "--json"))["logical_bytes"], MIB)
-        view = Terminal(self, self.env, BINARY, "usage", "--cached", "--logical", cols=120)
+        view = Terminal(self, self.env, BINARY, "usage", "--logical", cols=120)
         view()
         view(b"/second\r ", until="1 selected · 1 MiB logical")
         view(b"q")
-
-    def test_old_cache_requires_refresh(self):
-        (self.root / "test").write_text("example")
-        self.measure("--refresh")
-        file, = self.state.glob("usage-*.json")
-        old = json.loads(file.read_text())
-        old.pop("accounting_version")
-        for folder in old["folders"]:
-            folder.pop("members")
-            folder.pop("sharing_uncertain")
-            for row in folder["entries"]:
-                row.pop("standalone_allocated_bytes")
-                row.pop("sharing_uncertain")
-        file.write_text(json.dumps(old))
-        self.assertIn("--refresh", self.cli("usage", "--cached", status=1))
-        self.measure("--refresh")
-        self.assertTrue(self.measure("--cached")["cached"])

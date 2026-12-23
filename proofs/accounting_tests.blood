@@ -68,7 +68,10 @@ priv fn expect_delivery(i: u64) -> i64 {
 }
 
 priv fn observe_delivery(i: u64) -> i64 {
-    let listing = Listing { path: "", entries: [], allocated_bytes: 0, logical_bytes: 0 }
+    let tree = empty_tree("/")
+    let pages = LivePages {}
+    let inbox = std.sync.Mutex.new(Deliveries {})
+    defer { let _ = std.sync.Mutex.into_inner(move inbox) }
     let order = i / 4
     let available: Vec<u64> = [0, 1, 2, 3]
     for _ in 0..(1 + i % 4) {
@@ -76,18 +79,20 @@ priv fn observe_delivery(i: u64) -> i64 {
         order /= available.len()
         available = available.filter { value => value != id }
         let name = "$id"
-        listing.entries.push(UsageEntry { name: name.clone(), directory: true, complete: true,
+        let sum = Aggregate { bytes: 10, allocated: 8 }
+        sum.entries.push(UsageEntry { name: name.clone(), directory: true, complete: true,
             logical_bytes: 10, standalone_logical_bytes: 10, allocated_bytes: 8, standalone_allocated_bytes: 8 })
         if id < 3 {
-            listing.members.push(Membership { name: name.clone(), stream: Stream { id: 7, length: 10, allocated: 6 } })
+            sum.members.push(Membership { name: name.clone(), stream: Stream { id: 7, length: 10, allocated: 6 } })
         }
         if id < 2 {
-            listing.members.push(Membership { name: name.clone(), stream: Stream {
+            sum.members.push(Membership { name: name.clone(), stream: Stream {
                 id: 3, hard_link: true, logical: 10, length: 10, allocated: 2 } })
         }
-        reconcile(mut listing) catch { std.sys.IoError { .. } => return -1 }
-        rank_usage(mut listing, false)
+        inbox.with { mut slot => slot.sum = sum.clone() }
+        let _ = collect_usage(inbox, mut tree, mut pages, .Some(false)) catch { std.sys.IoError { .. } => return -1 }
     }
+    let listing = tree.folders[0]
     let result: i64 = 0
     let logical = listing.logical_bytes
     let allocated = listing.allocated_bytes

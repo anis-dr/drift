@@ -56,47 +56,21 @@ priv fn charge(mut account: Accounting, raw: std.sys.CStat, st: std.sys.Stat, pa
 }
 
 priv struct Walk {
-    follow: FollowUp = FollowUp {}
     visited: Set<FileKey> = Set.new()
     account: Accounting = Accounting { links: Set.new() }
     recheck: bool = false
-    parallel: bool = false
-    strict: bool
-    one_volume: bool = false
     exclude: Option<std.sys.FileId> = .None
     skipped: Vec<str> = []
     output: Collector
 }
 
-priv fn gap(mut walk: Walk, path: str, error: std.os.Errno) fails { std.sys.IoError } {
+priv fn gap(mut walk: Walk, path: str, error: std.os.Errno) {
     let reason = std.sys.io_of(error.code, path)
-    if walk.strict { fail reason }
     walk.skipped.push("$path (${std.text.show(reason.kind)})")
 }
 
 // The traversal owns all filesystem I/O. Collectors see sorted metadata,
 // uniquely charged file lengths and the coverage of each completed subtree.
-priv fn walk_dir(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
-                 parent: Scope, mut walk: Walk, progress: WalkProgress) -> Aggregate
-    needs { CatalogInfo, FileVisitor, std.os.Libc } fails { std.sys.IoError } {
-    let prior = walk.skipped.len()
-    let entries = dir.list_dir() catch { e => {
-        gap(mut walk, path, e)?
-        []
-    } }
-    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
-    if prior == walk.skipped.len() { observe_parent(mut walk.follow, observed_key(meta), path, dir) }
-    let folder = enter(walk.output, parent, path, name, entries, dir.raw_fd())
-    let result = Aggregate { newest: meta.modified.ns }
-    for entry in entries {
-        if progress.enabled && progress.cancelled.load(.Relaxed) { break }
-        walk_entry(dir, path, meta, folder, entry, BulkObservation {}, mut walk, progress, mut result) { child, next, st, mut branch =>
-            walk_dir(child, next, entry.name, st, folder.scope, mut branch, progress)?
-        }?
-    }
-    leave(mut walk.output, folder, path, name, meta, move result, prior == walk.skipped.len())
-}
-
 @inline
 priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Folder, entry: std.sys.DirEntry, observed: BulkObservation,
                    mut walk: Walk, progress: WalkProgress, mut result: Aggregate,
@@ -112,17 +86,16 @@ priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Fol
         let _ = progress.visited.fetch_add(1, .Relaxed)
     }
     let raw = if observed.raw is .Some(cached) { cached } else { dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => {
-        gap(mut walk, std.path.join(path, entry.name), e)?
+        gap(mut walk, std.path.join(path, entry.name), e)
         return
     } } }
     let st = std.sys.stat_meta(raw)
     if dataless(raw) {
-        if walk.strict { fail std.sys.io(.Invalid, entry.name) }
         walk.skipped.push("${std.path.join(path, entry.name)} (online only)")
         unavailable(walk.output, mut result, path, entry.name)
         return
     }
-    if walk.one_volume && st.dev != meta.dev {
+    if st.dev != meta.dev {
         walk.skipped.push("${std.path.join(path, entry.name)} (mount boundary)")
         if st.kind is .Dir { unavailable(walk.output, mut result, path, entry.name) }
         return
@@ -136,49 +109,31 @@ priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Fol
         if excluded(walk.output, entry.name) { return }
         let next = std.path.join(path, entry.name)
         // Bound each concurrent descriptor stack independently.
-        if walk.parallel && next.len() >= 192 && next.split("/").len() > 96 {
+        if next.len() >= 192 && next.split("/").len() > 96 {
             walk.skipped.push("$next (depth limit)")
             unavailable(walk.output, mut result, path, entry.name)
             return
         }
         if !walk.visited.insert(observed_key(st)) {
-            if walk.parallel { fail std.sys.io(.Invalid, "Directory moved or repeated during scan") }
-            return
+            fail std.sys.io(.Invalid, "Directory moved or repeated during scan")
         }
         let child = dir.open_dir_at_nofollow(entry.name) catch { e => {
-            gap(mut walk, next, e)?
+            gap(mut walk, next, e)
             unavailable(walk.output, mut result, path, entry.name)
             return
         } }
         defer std.os.DirFd.close_quiet(move child)
-        if walk.parallel {
-            let actual = child.borrow().fstat() catch { e => {
-                gap(mut walk, next, e)?
-                unavailable(walk.output, mut result, path, entry.name)
-                return
-            } }
-            if dataless(actual) || observed_key(std.sys.stat_meta(actual)) != observed_key(st) {
-                walk.skipped.push("$next (changed)")
-                unavailable(walk.output, mut result, path, entry.name)
-                return
-            }
+        let actual = child.borrow().fstat() catch { e => {
+            gap(mut walk, next, e)
+            unavailable(walk.output, mut result, path, entry.name)
+            return
+        } }
+        if dataless(actual) || observed_key(std.sys.stat_meta(actual)) != observed_key(st) {
+            walk.skipped.push("$next (changed)")
+            unavailable(walk.output, mut result, path, entry.name)
+            return
         }
         let part = descend(child, next, st, mut walk)?
         combine(mut result, part)
     }
-}
-
-priv fn traverse(root: str, mut walk: Walk) needs { CatalogInfo, FileVisitor, std.os.Libc } fails { std.sys.IoError } {
-    measured_walk(root, mut walk, WalkProgress {})?
-}
-
-priv fn measured_walk(root: str, mut walk: Walk, progress: WalkProgress) needs { CatalogInfo, FileVisitor, std.os.Libc } fails { std.sys.IoError } {
-    let prior = CatalogInfo.policy(1)
-    if prior < 0 { fail std.sys.io(.Invalid, "Cannot prevent cloud materialization") }
-    defer { let _ = CatalogInfo.policy(prior) }
-    let dir = std.os.DirFd.open_dir_nofollow(root) catch { e => fail std.sys.io_of(e.code, root) }
-    defer std.os.DirFd.close_quiet(move dir)
-    let meta = dir.borrow().fstat() catch { e => fail std.sys.io_of(e.code, root) }
-    let _ = walk.visited.insert(observed_key(std.sys.stat_meta(meta)))
-    let _ = walk_dir(dir, "", "", std.sys.stat_meta(meta), Scope {}, mut walk, progress)?
 }

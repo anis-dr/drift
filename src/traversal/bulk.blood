@@ -1,7 +1,6 @@
 namespace drift
 
 @repr(C)
-@derive(Copy)
 priv struct BulkRow {
     raw: std.sys.CStat = std.sys.CStat { words: [0; 18] }
     values: [u64; 6] = [0; 6]
@@ -13,10 +12,9 @@ priv struct BulkRow {
 }
 
 priv shareable extern service BulkInfo {
-    fn stamp(fd: i32) -> u64 = "drift_leaf_stamp"
     fn ticks() -> u64 = "drift_ticks"
     fn capacity() -> u64 = "drift_capacity"
-    fn read(fd: i32, mut buffer: [u8], mut rows: [BulkRow], mut stamp: [u64]) -> i32 = "drift_bulk"
+    fn read(fd: i32, mut buffer: [u8], mut rows: [BulkRow]) -> i32 = "drift_bulk"
 }
 
 priv struct BulkObservation {
@@ -25,7 +23,6 @@ priv struct BulkObservation {
 }
 
 priv struct BulkListing {
-    stamp: u64 = 0
     entries: Vec<std.sys.DirEntry> = []
     slots: Vec<u64> = []
     observations: Vec<BulkObservation> = []
@@ -66,9 +63,8 @@ priv fn read_bulk(dir: std.os.DirFd, limit: u64) -> Option<BulkListing> needs { 
     let rows = Vec.filled(160, BulkRow {})
     let names: Vec<BulkName> = []
     let result = BulkListing {}
-    let stamp: [u64; 1] = [1]
     loop {
-        let count = BulkInfo.read(cursor.raw_fd(), mut buffer.slice_mut(0, bytes), mut rows.view_of_mut(), mut stamp)
+        let count = BulkInfo.read(cursor.raw_fd(), mut buffer.slice_mut(0, bytes), mut rows.view_of_mut())
         if count < 0 || count.to_u64() > limit - names.len() { return .None }
         if count == 0 { break }
         for i in 0..count.to_u64() {
@@ -86,7 +82,6 @@ priv fn read_bulk(dir: std.os.DirFd, limit: u64) -> Option<BulkListing> needs { 
             names.push(BulkName { entry: std.sys.DirEntry { name, kind }, slot })
         }
     }
-    result.stamp = stamp[0]
     names.sort_by { a, b => std.text.cmp(a.entry.name, b.entry.name) }
     result.entries.reserve(names.len())
     result.slots.reserve(names.len())
@@ -97,11 +92,15 @@ priv fn read_bulk(dir: std.os.DirFd, limit: u64) -> Option<BulkListing> needs { 
     .Some(move result)
 }
 
-priv fn bulk_entries(dir: std.os.DirFd) -> BulkListing
+priv fn bulk_entries(dir: std.os.DirFd, bulk: bool) -> BulkListing
     needs { BulkInfo, std.os.Libc } fails { std.os.Errno } {
     // At most 65,536 observations and indices per open directory.
-    if read_bulk(dir, 65536) is .Some(listing) { return move listing }
-    let entries = dir.list_dir()?
+    if bulk && read_bulk(dir, 65536) is .Some(listing) { return move listing }
+    // list_dir consumes the file offset. Preserve the pinned descriptor
+    // for ordered hard-link replay even after a failed batch read.
+    let cursor = dir.open_dir_at_nofollow(".")?
+    defer std.os.DirFd.close_quiet(move cursor)
+    let entries = cursor.list_dir()?
     entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
     BulkListing { entries }
 }

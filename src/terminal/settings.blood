@@ -57,15 +57,13 @@ priv fn configure()
     loop {
         let prefs = preferences()?
         let choices: Vec<Choice> = [option("Add location", "First saved location replaces Home"),
-            option("Protect directory", "Block cleanup for overlapping paths"),
-            option("Mute directory", "Keep measuring without alerting")]
+            option("Protect directory", "Block cleanup for overlapping paths")]
         for item in prefs.locations {
             choices.push(option(item.path, if location_available(item) { "Location" } else { "Unavailable · check drive or identity" }))
         }
         for item in prefs.protected { choices.push(option(item.path, "Protected")) }
-        for item in prefs.muted { choices.push(option(item.path, "Muted")) }
         let .Some(i) = choose("Settings", "Select a saved rule to remove it · no locations means Home", choices, 0, .None)? else { return }
-        let removing = i >= 3
+        let removing = i >= 2
         let path = choices[i].label.clone()
         if removing {
             if choose("Remove this setting?", visible(path), [option("Cancel", ""), option("Remove", choices[i].hint)], 0, .None)? != .Some(1) { continue }
@@ -74,10 +72,10 @@ priv fn configure()
             path = value.clone()
         }
         let _ = try {
-            if i == 0 || (removing && i < 3 + prefs.locations.len()) {
+            if i == 0 || (removing && i < 2 + prefs.locations.len()) {
                 edit_locations(LocationOptions { add: if removing { .None } else { .Some(path.clone()) },
                     remove: if removing { .Some(path.clone()) } else { .None } })?
-            } else { edit_guard(path, i == 2 || i >= 3 + prefs.locations.len() + prefs.protected.len(), removing)? }
+            } else { edit_guard(path, removing)? }
             true
         } catch { e => { read_panel("Setting unchanged", [visible(e.path), std.text.show(e.kind)])?; false } }
     }

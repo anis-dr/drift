@@ -27,11 +27,9 @@ priv struct Listing {
 
 @derive(std.Json)
 priv struct UsageTree {
-    accounting_version: u64 = 0
     device: u64 = 0
     inode: u64 = 0
     measured: str = ""
-    cached: bool = false
     root: str
     folders: Vec<Listing>
     skipped: Vec<str>
@@ -47,8 +45,8 @@ priv fn usage_folder(mut output: Collector, path: str, name: str, meta: std.sys.
     if output.lazy {
         output.stamps.push(FolderStamp { key: observed_key(meta), changed: meta.changed.ns, files: sum.direct_files, fingerprint: sum.fingerprint })
     }
-    if output.lazy || output.retain_children || path.is_empty() { output.folders.push(listing) }
-    if !path.is_empty() && (output.lazy || output.retain_children || !path.contains("/")) {
+    if output.lazy || path.is_empty() { output.folders.push(listing) }
+    if !path.is_empty() && (output.lazy || !path.contains("/")) {
         up.entries.push(UsageEntry {
             name: name.clone(), directory: true, logical_bytes: up.bytes, standalone_logical_bytes: up.bytes, sharing_uncertain: up.sharing_uncertain
             allocated_bytes: up.allocated, standalone_allocated_bytes: up.allocated, complete

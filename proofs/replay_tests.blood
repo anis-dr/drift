@@ -2,8 +2,9 @@ namespace drift
 
 // Sixteen fixed trees: independent or hard-linked siblings, depth 96 or
 // 97 in either sibling, either creation order. Run each through discover
-// with two workers, one worker and combined-location accounting.
-priv const REPLAY_INPUTS: u64 = 48
+// with two workers, one worker and combined-location accounting,
+// each with bulk and scalar directory enumeration.
+priv const REPLAY_INPUTS: u64 = 96
 
 @derive(std.Eq, std.Hash)
 priv struct ReplayRow {
@@ -43,7 +44,7 @@ impl verify.Model<ReplayPoint, u64> for ReplayModel {
     }
     fn step(m: Self, s: ReplayPoint, i: u64) -> Option<ReplayPoint> {
         if s.index != 0 || i >= REPLAY_INPUTS { return .None }
-        let layout = i / 3
+        let layout = i / 6
         let linked = bit(layout, 1)
         let partial = bit(layout, 2)
         let under_node = bit(layout, 4)
@@ -76,7 +77,7 @@ impl verify.Model<ReplayPoint, u64> for ReplayModel {
 }
 
 impl verify.Named<u64> for ReplayModel {
-    fn action_name(_m: Self, i: u64) -> str { "tree ${i / 3} mode ${i % 3}" }
+    fn action_name(_m: Self, i: u64) -> str { "tree ${i / 6} mode ${i % 6}" }
 }
 
 priv fn replay_row(item: Finding) -> ReplayRow {
@@ -134,13 +135,13 @@ priv fn replay_scans(mut model: ReplayModel, mut sut: ReplayAdapter)
     for layout in 0u64..16 {
         let root = "$base/$layout"
         model.allocation.push(replay_tree(root, layout)?)
-        for mode in 0u64..3 {
+        for mode in 0u64..6 {
             let shared = std.sync.Mutex.new(ScanState {})
             defer { let _ = std.sync.Mutex.into_inner(move shared) }
-            let workers = Workers { count: if mode == 1 { 1 } else { 2 }, adaptive: false }
-            let totals = RootTotals { combine: mode == 2 }
+            let workers = Workers { bulk: mode < 3, count: if mode % 3 == 1 { 1 } else { 2 }, adaptive: false }
+            let totals = RootTotals { combine: mode % 3 == 2 }
             let scan = discover(root, .None, [], mut totals, workers, WalkProgress {}, shared, std.time.Timestamp { ns: 0 })?
-            let point = ReplayPoint { index: layout * 3 + mode + 1, reset: shared.with { mut state => state.reset },
+            let point = ReplayPoint { index: layout * 6 + mode + 1, reset: shared.with { mut state => state.reset },
                 logical: scan.logical_bytes, allocated: scan.allocated_bytes ?? -1, count: scan.findings.len(),
                 combined: totals.bytes, combined_allocated: totals.allocated, skipped: std.text.join(scan.skipped, "\n") }
             if point.count == 2 {
@@ -161,7 +162,7 @@ test "exhaustive ordered inventory replay preserves depth coverage and hard link
     let sp = verify.spec<ReplayModel, ReplayPoint, u64>(model)
     let graph = sp.try_explore(.{ name: "ordered inventory" })
     graph.verdict.assert_proved()
-    assert graph.space.states_len() == 49 && graph.space.generated_edges() == 48
+    assert graph.space.states_len() == 97 && graph.space.generated_edges() == 96
     sp.try_conform(graph.space, mut sut, .{ name: "ordered inventory" }).assert_proved()
 }
 
@@ -184,7 +185,7 @@ test "ordered inventory rejects lost depth gaps and misplaced hard link charges"
     }
     let missed = sp.try_conform(graph.space, mut gap, .{ name: "lost depth gap" })
     assert match missed {
-        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 1 && steps[0] == 9,
+        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 1 && steps[0] == 18,
         _ => false,
     }
     for point in mut sut.points {
@@ -195,7 +196,7 @@ test "ordered inventory rejects lost depth gaps and misplaced hard link charges"
     }
     let moved = sp.try_conform(graph.space, mut sut, .{ name: "wrong first charge" })
     assert match moved {
-        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 1 && steps[0] == 3,
+        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 1 && steps[0] == 6,
         _ => false,
     }
 }

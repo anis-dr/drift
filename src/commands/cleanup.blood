@@ -39,20 +39,44 @@ priv fn selected_item(inv: Inventory, path: str, kind: str) -> Option<Finding> {
     .Some(Finding { path: path.clone(), rule: rule(kind, .File, REVIEW, "", ""), logical_bytes: 0, modified_ns: 0 })
 }
 
+priv fn refusal(options: Cleanup, reason: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if options.output.json {
+        if options.apply {
+            std.sys.Stdio.write_out("${std.json.encode(BatchResult { reason: reason.clone() })}\n")?
+        } else {
+            let blocked = Preview { target: options.target.clone() ?? "", category: options.kind.clone() ?? "project", reason: reason.clone() }
+            std.sys.Stdio.write_out("${std.json.encode(blocked)}\n")?
+        }
+    } else { std.sys.Stdio.eprintln(reason) }
+    1
+}
+
 priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
     needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
     let kind = options.kind ?? "project"
     let .Some(item) = selected_item(inv, options.target ?? "", kind) else {
-        std.sys.Stdio.eprintln("Use an exact relative path from the latest inventory or specify --kind")
-        return 1
+        return refusal(options, "Use an exact relative finding path or specify --kind")?
     }
     let keeper = ""
     if options.keep is .Some(copy) {
-        if !safe_relative(copy) || kind != "duplicate" { return 1 }
+        if !safe_relative(copy) || kind != "duplicate" { return refusal(options, "Choose an exact duplicate keeper")? }
         keeper = std.path.join(inv.root, copy)
     }
     let plan = review_selection(inv.root, state, inv.detectors, item, kind, keeper, [std.path.join(inv.root, item.path)])
-    if options.output.json { std.sys.Stdio.write_out("${std.json.encode(plan)}\n")?; return 0 }
+    if options.output.json {
+        if options.apply && !plan.eligible { return refusal(options, plan.reason)? }
+        let batch = plan_items(inv, state, [ReviewedItem { item: item.clone(), plan: plan.clone() }])
+        if !options.apply {
+            if ready_for_review(batch) { plan.confirmation = .Some(approval_phrase(batch)) }
+            else if plan.eligible { plan.eligible = false; plan.reason = "Cannot establish exact review scope" }
+            std.sys.Stdio.write_out("${std.json.encode(plan)}\n")?
+            return 0
+        }
+        let result = apply_scoped(move batch, options.confirm ?? "")?
+        std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+        if result.done == 1 { return 0 }
+        return if !result.outcomes.is_empty() && result.outcomes[0].state == "partial" { 2 } else { 1 }
+    }
     if !options.apply || !plan.eligible {
         std.sys.Stdio.write_out("Cleanup preview\n${std.text.join(plan_lines(plan), "\n")}\n")?
         return if options.apply { 1 } else { 0 }

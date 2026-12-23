@@ -89,7 +89,7 @@ priv fn inventory_join(i: u64, arrival_order: bool) -> InventoryPoint
     if layout == 2 || layout == 3 || layout == 6 { entries.push(.{ name: "conda-meta", kind: .Dir }) }
     if layout == 5 { entries.push(.{ name: "CACHEDIR.TAG", kind: .File }) }
     if layout == 7 { entries.push(.{ name: "pyvenv.cfg", kind: .Dir }) }
-    let plan = ScanPlan { mode: .Inventory }
+    let plan = ScanPlan { bulk: true, mode: .Inventory }
     let profile = i / 64 % 8
     let files = ["data", "secret.keep", "trace.ips", "trace.log", "trace.log", "data", "data", "data.bak"]
     plan.detectors.push(Detector { owner: "private", target: "file", suffix: ".keep", kind: "data", impact: "keep" })
@@ -109,7 +109,7 @@ priv fn inventory_join(i: u64, arrival_order: bool) -> InventoryPoint
         let middle = enter(branch.output, parent.scope, "$name/$child", child, [.{ name: "site-packages", kind: .Dir }], -1)
         let site = enter(branch.output, middle.scope, path, "site-packages", listing, -1)
         let sum = Aggregate {}
-        let file = if first { files[profile].clone() } else { "other.bin" }
+        let file = if first { files[profile] } else { "other.bin" }
         let size = Charge { logical: if first { inventory_file_length(profile) } else { 5 }, allocated: if first { 512 } else { 1024 } }
         FileVisitor.visit(mut branch.output, site, mut sum, path, file, meta, size, .None, -1)?
         let nested = leave(mut branch.output, site, path, "site-packages", meta, move sum, true)

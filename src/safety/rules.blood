@@ -4,11 +4,6 @@ priv fn within(path: str, parent: str) -> bool {
     path == parent || parent == "/" || path.starts_with("$parent/")
 }
 
-priv fn muted_path(path: str, rules: Vec<Guard>) -> bool {
-    for rule in rules { if within(path, rule.path) { return true } }
-    false
-}
-
 priv fn guarded_identity(rule: Guard, device: u64, inode: u64) -> bool {
     rule.device == device && rule.inode == inode
 }
@@ -43,11 +38,11 @@ priv fn guarded(target: str, rules: Vec<Guard>) -> bool needs { std.sys.Fs } fai
     false
 }
 
-priv fn edit_guard(path: str, mute: bool, remove: bool)
+priv fn edit_guard(path: str, remove: bool)
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let _ = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
         let prefs = preferences()?
-        let group = if mute { prefs.muted.clone() } else { prefs.protected.clone() }
+        let group = prefs.protected.clone()
         let canonical = if remove { removal_path(path, group)? } else { location(path)?.path.clone() }
         let filtered = group.filter { item => item.path != canonical }
         if remove && group.len() == filtered.len() { fail std.sys.io(.Invalid, "No exact rule found") }
@@ -56,7 +51,7 @@ priv fn edit_guard(path: str, mute: bool, remove: bool)
             if !(st.kind is .Dir) { fail std.sys.io(.Invalid, canonical) }
             filtered.push(Guard { path: canonical.clone(), device: st.dev, inode: st.inode })
         }
-        if mute { prefs.muted = filtered } else { prefs.protected = filtered }
+        prefs.protected = filtered
         let body = std.json.encode(prefs)
         if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
         std.sys.Fs.write_durable("${settings_dir()?}/rules.json", body, .Stable)?
@@ -64,7 +59,7 @@ priv fn edit_guard(path: str, mute: bool, remove: bool)
     }?
 }
 
-priv fn change_rules(request: RuleRequest, mute: bool) -> u8
+priv fn change_rules(request: RuleRequest) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if request.list == request.path.is_some() || (request.list && request.remove) || request.path == .Some("") {
         std.sys.Stdio.eprintln("Choose PATH, --list or --remove PATH")
@@ -72,22 +67,22 @@ priv fn change_rules(request: RuleRequest, mute: bool) -> u8
     }
     if !request.list {
         let path = request.path ?? ""
-        edit_guard(path, mute, request.remove)?
+        edit_guard(path, request.remove)?
     }
     let prefs = preferences()?
-    let group = if mute { prefs.muted.clone() } else { prefs.protected.clone() }
+    let group = prefs.protected.clone()
     if request.output.json { std.sys.Stdio.write_out("${std.json.encode(group)}\n")? }
     else {
-        let label = if mute { "Muted" } else { "Protected" }
+        let label = "Protected"
         std.sys.Stdio.write_out("$label · ${group.len()} directories\n")?
         for item in group { std.sys.Stdio.write_out("${visible(item.path)}\n")? }
     }
     0
 }
 
-priv fn review_inventory(journal: Journal, since: u64) -> Inventory needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+priv fn review_inventory(move inv: Inventory) -> Inventory needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let prefs = preferences()?
-    let inv = analyze(journal, since, prefs.muted)
+    annotate(mut inv)
     let root = inv.root.clone()
     for item in mut inv.findings {
         let path = std.path.join(root, item.path)
@@ -95,8 +90,8 @@ priv fn review_inventory(journal: Journal, since: u64) -> Inventory needs { std.
             item.rule.risk = PROTECT
             item.rule.impact = "Protected by your Drift rules. No cleanup."
             item.diagnosis.prevention = "Leave this protected path in place."
-            let keep = item.alerts.clone()
-            item.alerts = keep.filter { msg => !msg.starts_with("Possibly abandoned") }
+            let keep = item.notes.clone()
+            item.notes = keep.filter { msg => !msg.starts_with("Possibly abandoned") }
         }
     }
     inv

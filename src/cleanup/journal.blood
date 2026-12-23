@@ -52,10 +52,6 @@ priv fn persist_activity(state: str, rows: Vec<ActivityRecord>) needs { std.sys.
     std.sys.Fs.write_durable("$state/activity.json", std.json.encode(rows), .Stable)?
 }
 
-priv fn same_activity(prior: ActivityRecord, current: ActivityRecord) -> bool {
-    std.json.encode(prior) == std.json.encode(current)
-}
-
 priv fn outcome(authorized: bool, durable: bool, cloud: bool, done: u64, count: u64) -> str
     ensures { value => value != "deleted" || (authorized && durable && !cloud && done == count && count > 0) } {
     if !authorized { return "skipped" }

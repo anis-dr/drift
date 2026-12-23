@@ -2,6 +2,7 @@ namespace drift
 
 @derive(std.Json)
 priv struct Preview {
+    confirmation: Option<str> = .None
     target: str
     members: Vec<Member> = []
     category: str = "project"

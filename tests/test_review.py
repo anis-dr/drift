@@ -53,19 +53,6 @@ class Review(unittest.TestCase):
         self.inventory("--detectors", rules)
         self.assertTrue(self.preview()["eligible"])
 
-    def test_expected_growth_remains_measured(self):
-        self.make("quiet/a.log", 1)
-        self.make("other/b.log", 1)
-        self.inventory()
-        self.cli("mute", self.root / "quiet")
-        self.make("quiet/a.log", 111)
-        self.make("other/b.log", 113)
-        report = self.inventory()
-        self.assertEqual(report["logical_bytes"], 224 * 1024**2)
-        self.assertEqual([f["path"] for f in json.loads(self.cli("alerts", "--json"))["findings"]], ["other/b.log"])
-        self.cli("mute", "--remove", self.root / "quiet")
-        self.assertEqual(len(json.loads(self.cli("alerts", "--json"))["findings"]), 2)
-
     def prepare_batch(self):
         for name in ("one", "two"):
             self.make(name + "/.pytest_cache/CACHEDIR.TAG").write_text("tag")
@@ -76,23 +63,6 @@ class Review(unittest.TestCase):
         self.assertEqual(len(plans), 2)
         self.assertTrue(all(x["plan"]["eligible"] for x in plans), plans)
         return Terminal(self, self.env, BINARY, "purge")
-
-    def test_status_one_jump_is_not_sustained(self):
-        now = json.loads(self.cli("status", "--record", "--json"))["current"]
-        file, = self.state.glob("volume-*.json")
-        jump = min(100 * 2**30, now["used_bytes"], now["capacity_bytes"] - now["available_bytes"])
-        samples = []
-        for age in range(7, 0, -1):
-            adjustment = jump if age >= 4 else 0
-            samples.append(dict(now, ns=now["ns"] - age * 86400 * 10**9,
-                                used_bytes=now["used_bytes"] - adjustment,
-                                available_bytes=now["available_bytes"] + adjustment))
-        file.write_text(json.dumps(samples))
-        status = json.loads(self.cli("status", "--json"))
-        self.assertEqual(status["trend_intervals"], 7)
-        self.assertEqual(status["daily_available_loss_bytes"], 0)
-        self.assertIsNone(status["days_until_full"])
-        self.assertIn("Trend confidence · low", self.cli("status"))
 
     def test_group_nested_projects_linked_worktrees_and_guarded_selection(self):
         repo = self.root / "app"
@@ -116,7 +86,7 @@ class Review(unittest.TestCase):
         self.assertTrue(linked["linked_checkout"])
         self.assertEqual(linked["repository"], "app")
         total = linked["repository_total"]
-        self.assertEqual((total["count"], total["eligible"], total["changed"]), (4, 3, 1))
+        self.assertEqual((total["count"], total["eligible"]), (4, 3))
         self.assertEqual(total["logical_bytes"], sum(r["plan"]["logical_bytes"] for r in rows
                                                    if r["repository"] == "app"))
         nested, = [r for r in rows if r["path"] == "app/pkg/dist"]
@@ -124,7 +94,6 @@ class Review(unittest.TestCase):
         self.assertEqual(nested["checkout"], "app")
         self.assertEqual(nested["checkout_total"]["count"], 3)
         self.assertEqual(nested["project_total"]["count"], 2)
-        self.assertEqual(nested["delta_bytes"], 2 * 2**20)
         view = Terminal(self, self.env, BINARY, "purge")
         view()
         view(b"\t", until="Projects")
@@ -178,49 +147,14 @@ class Review(unittest.TestCase):
         self.assertFalse(self.preview()["eligible"])
         self.assertFalse(list(self.trash.iterdir()))
 
-    def test_follow_up_after_gap_recreation_and_deletion(self):
-        file = self.project()
-        self.assertEqual(self.confirm(), 0)
-        unreadable = self.root / "unreadable"
-        unreadable.mkdir()
-        unreadable.chmod(0)
-        try:
-            if os.getuid() != 0:
-                row, = self.inventory(status=2)["cleanup"]
-                self.assertEqual(row["observation"], "unobserved")
-                self.assertIsNone(row["current_logical_bytes"])
-        finally:
-            unreadable.chmod(0o700)
-        row, = self.inventory()["cleanup"]
-        self.assertEqual(row["observation"], "absent")
-        self.assertIsNone(row["current_logical_bytes"])
-        self.assertGreater(row["moved_logical_bytes"], 0)
-        file = self.project()
-        effect, = json.loads(self.cli("history", "--cleanup", "--json"))
-        self.assertEqual(effect["observation"], "recreated")
-        self.assertIsNone(effect["recoverable_bytes"])
-        self.assertIn("Recreated", self.cli("alerts", "--json"))
-        self.assertEqual(self.confirm(), 0)
-        row, = self.inventory()["cleanup"]
-        self.assertEqual(row["observation"], "absent")
-        self.assertEqual(row["confirmed_moves"], 2)
-        self.assertNotIn("Recreated", self.cli("alerts", "--json"))
-
-    def test_volume_status_matches_macos_and_coalesces_hourly(self):
+    def test_volume_status_matches_macos(self):
         raw = json.loads(self.cli("status", "--json"))
         self.assertFalse(self.state.exists())
-        self.assertIsNone(raw["days_until_full"])
-        self.assertIsNone(raw["seven_day_change_bytes"])
         fields = subprocess.check_output(["df", "-k", self.root], text=True).splitlines()[-1].split()
         for n, name in enumerate(("capacity_bytes", "used_bytes", "available_bytes"), 1):
             self.assertAlmostEqual(raw["current"][name], int(fields[n]) * 1024, delta=64 * 1024**2)
-        for i in range(2):
-            self.make("growth", i + 1)
-            saved = json.loads(self.cli("status", "--record", "--json"))
-            self.assertEqual(saved["volume"], raw["volume"])
-            self.assertEqual(saved["samples"], 1)
         view = Terminal(self, self.env, BINARY, "status")
-        self.assertIn("Volume health", view())
+        self.assertIn("Volume capacity", view())
         view(b"q")
 
     def test_application_evidence_and_review_only_boundaries(self):

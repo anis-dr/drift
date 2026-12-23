@@ -10,11 +10,10 @@ priv struct Guard {
 @derive(std.Json)
 priv struct Preferences {
     protected: Vec<Guard> = []
-    muted: Vec<Guard> = []
     locations: Vec<Guard> = []
 }
 
-// Independent of scan roots and DRIFT_STATE_DIR. Switching history cannot
+// Independent of scan roots and DRIFT_STATE_DIR. Changing the state directory cannot
 // bypass a protection. All rule updates and final actions take the same lock.
 priv fn settings_dir() -> str needs { std.sys.Env } fails { std.sys.IoError } {
     let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
@@ -32,7 +31,7 @@ priv fn preferences() -> Preferences needs { std.sys.Fs, std.sys.Env } fails { s
     if !std.sys.Fs.exists(file)? { return Preferences {} }
     let data = std.sys.Fs.read_regular_bounded_nofollow(file, 2097152)?
     let prefs = std.json.decode<Preferences>(data.to_str() ?? "") catch { _ => fail std.sys.io(.Invalid, file) }
-    for group in [prefs.protected.clone(), prefs.muted.clone(), prefs.locations.clone()] {
+    for group in [prefs.protected.clone(), prefs.locations.clone()] {
         for entry in group {
             if !entry.path.starts_with("/") || entry.inode == 0 { fail std.sys.io(.Invalid, file) }
         }

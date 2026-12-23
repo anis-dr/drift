@@ -5,7 +5,6 @@ priv struct ReviewedItem {
     item: Finding
     plan: Preview
     origin: str = ""
-    scanned: str = ""
     detectors: Vec<Detector> = []
 }
 
@@ -16,18 +15,19 @@ priv struct BatchPlan {
     review: i64
     root: str = ""
     detectors: Vec<Detector> = []
-    scanned: str = ""
     items: Vec<ReviewedItem> = []
 }
 
+@derive(std.Json)
 priv struct BatchResult {
+    reason: str = ""
     accepted: bool = false
     done: u64 = 0
     outcomes: Vec<ActivityRecord> = []
 }
 
 priv fn plan_items(inv: Inventory, state: str, move items: Vec<ReviewedItem>) -> BatchPlan needs { std.sys.Clock } {
-    BatchPlan { state: state.clone(), root: inv.root.clone(), detectors: inv.detectors.clone(), scanned: inv.timestamp.clone(), items, review: std.sys.Clock.wall().ns }
+    BatchPlan { state: state.clone(), root: inv.root.clone(), detectors: inv.detectors.clone(), items, review: std.sys.Clock.wall().ns }
 }
 
 priv fn ready_for_review(plan: BatchPlan) -> bool {
@@ -107,8 +107,8 @@ priv fn apply_batch(move plan: BatchPlan, reviewed: u64, reply: str) -> BatchRes
     commit_batch(plan, confirmed)?
 }
 
-priv fn current_review(plan: BatchPlan, latest: Inventory) -> bool {
-    plan.scanned == latest.timestamp && std.json.encode(plan.detectors) == std.json.encode(latest.detectors)
+priv fn current_review(plan: BatchPlan, root: str, rules: Vec<Detector>) -> bool {
+    plan.root == root && std.json.encode(plan.detectors) == std.json.encode(rules)
 }
 
 priv fn commit_batch(plan: BatchPlan, confirmed: bool) -> BatchResult
@@ -133,20 +133,14 @@ priv fn commit_batch(plan: BatchPlan, confirmed: bool) -> BatchResult
         for i in 0..plan.items.len() {
             let m = plan.items[i]
             let context = BatchPlan { state: state.clone(), review: plan.review, root: plan.root.clone(),
-                scanned: plan.scanned.clone(), detectors: plan.detectors.clone() }
+                detectors: plan.detectors.clone() }
             if !m.origin.is_empty() {
                 context.root = m.origin.clone()
-                context.scanned = m.scanned.clone()
                 context.detectors = m.detectors.clone()
             }
-            let file = "$state/storage-${std.hash.fnv1a(context.root)}.json"
-            let record = std.sys.Fs.with_lock("$file.lock", .Exclusive) {
-                let current = if inventory_read(file, context.root)? is .Some(saved) {
-                    current_review(context, saved.latest)
-                } else { context.scanned.is_empty() }
-                std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
-                    journal_item(context, m, start + i, mut rows, confirmed && current, paths.slice(i, paths.len()))?
-                }?
+            let record = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+                let current = current_review(context, std.sys.Fs.resolve(context.root)?, configured_detectors(context.root)?)
+                journal_item(context, m, start + i, mut rows, confirmed && current, paths.slice(i, paths.len()))?
             }?
             if record.state == "deleted" || record.state == "download removed" { result.done += 1 }
             let uncertain = record.state == "unknown"
@@ -158,4 +152,30 @@ priv fn commit_batch(plan: BatchPlan, confirmed: bool) -> BatchResult
         }
         result
     }?
+}
+
+// The only value carried over from the preview is its issue time. Rebuild
+// the entire plan from live evidence before comparing the exact phrase.
+priv fn approval_phrase(plan: BatchPlan) -> str {
+    let digest = std.crypto.sha256(std.json.encode(plan))
+    let action = if plan.items[0].plan.category == "cloud" { "REMOVE-DOWNLOAD" } else { "DELETE" }
+    "$action ${plan.review} ${std.enc.hex_str(digest)}"
+}
+
+priv fn scoped_approval(plan: BatchPlan, reply: str, now: i64) -> bool {
+    if plan.items.len() != 1 || !ready_for_review(plan) || plan.review <= 0 ||
+       plan.review > now || now - plan.review > 300000000000 { return false }
+    reply == approval_phrase(plan)
+}
+
+priv fn apply_scoped(move plan: BatchPlan, reply: str) -> BatchResult
+    needs { CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
+    fails { std.sys.IoError } {
+    let words = reply.split(" ")
+    let issued: Option<i64> = if words.len() == 3 { try std.num.parse_i64(words[1]) } else { .None }
+    plan.review = issued ?? 0
+    let approved = scoped_approval(plan, reply, std.sys.Clock.wall().ns)
+    if !approved { return BatchResult { reason: "Confirmation expired or review changed. Preview this exact item again." } }
+    std.sys.Fs.make_dir_all(plan.state)?
+    commit_batch(plan, approved)?
 }

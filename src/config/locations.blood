@@ -77,9 +77,7 @@ priv fn settings_lines(prefs: Preferences) -> Vec<str> {
     for item in prefs.locations { lines.push("  ${visible(item.path)}") }
     lines.push("Protected · ${prefs.protected.len()}")
     for item in prefs.protected { lines.push("  ${visible(item.path)}") }
-    lines.push("Muted · ${prefs.muted.len()}")
-    for item in prefs.muted { lines.push("  ${visible(item.path)}") }
-    lines.push("settings --add DIR or --remove DIR  ·  protect DIR  ·  mute DIR")
+    lines.push("settings --add DIR or --remove DIR  ·  protect DIR")
     lines
 }
 

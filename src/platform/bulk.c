@@ -87,9 +87,8 @@ static void regular_file(struct bulk_row *row, const struct common_attrs *c,
 // Never return a prefix if the kernel stream cannot be parsed. The caller
 // can repeat the scalar listing on its original, untouched descriptor.
 int drift_bulk(int fd, unsigned char *buffer, size_t size,
-               struct bulk_row *rows, size_t capacity, uint64_t *stamp, size_t words) {
-    const char *scalar = getenv("DRIFT_SCALAR");
-    if (words != 1 || (scalar && !strcmp(scalar, "1")) || size > UINT32_MAX) return -1;
+               struct bulk_row *rows, size_t capacity) {
+    if (size > UINT32_MAX) return -1;
     struct attrlist query = attributes;
     int count = getattrlistbulk(fd, &query, buffer, size,
                                 FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EXTENDED);
@@ -123,24 +122,6 @@ int drift_bulk(int fd, unsigned char *buffer, size_t size,
             memcpy(&f, buffer + offset + sizeof c, sizeof f);
             regular_file(row, &c, &f);
         }
-        // A complete second enumeration can validate a leaf without
-        // allocating strings, sorting or repeating detector work. Include
-        // only defined fields, never kernel padding or offsets.
-        if (!row->available || row->raw.st_nlink != 1 || (c.flags & SF_DATALESS) ||
-            (row->raw.st_blocks && row->available != 2)) *stamp = 0;
-        if (*stamp) {
-            uint64_t h = *stamp;
-            const uint64_t values[] = { c.inode, c.device, c.flags, c.mode,
-                c.modified.tv_sec, c.modified.tv_nsec, c.changed.tv_sec, c.changed.tv_nsec,
-                row->raw.st_blocks, row->raw.st_size, length };
-            for (size_t j = 0; j < sizeof values / sizeof *values; ++j)
-                h = (h ^ values[j]) * UINT64_C(1099511628211);
-            if (row->raw.st_blocks) for (size_t j = 2; j < 6; ++j)
-                h = (h ^ row->clone[j]) * UINT64_C(1099511628211);
-            for (size_t j = 0; j < length; ++j)
-                h = (h ^ (unsigned char)name[j]) * UINT64_C(1099511628211);
-            *stamp = h;
-        }
         offset += c.bytes;
     }
     return count;
@@ -157,19 +138,4 @@ uint64_t drift_capacity(void) {
     if (cores < 1 || getloadavg(&load, 1) != 1) return 4;
     if (load >= cores * 2) return 2;
     return load >= cores ? 4 : 8;
-}
-
-// The caller supplies an independent no-follow cursor. A mismatching,
-// unsupported or partial batch always forces the ordinary enumeration.
-uint64_t drift_leaf_stamp(int fd) {
-    unsigned char buffer[16384];
-    struct bulk_row rows[160];
-    uint64_t stamp = 1;
-    size_t total = 0;
-    while (stamp) {
-        int n = drift_bulk(fd, buffer, sizeof buffer, rows, 160, &stamp, 1);
-        if (n < 0 || (total += n) > 65536) return 0;
-        if (!n) return stamp;
-    }
-    return 0;
 }

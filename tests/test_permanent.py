@@ -70,7 +70,7 @@ class Permanent(unittest.TestCase):
         self.assertEqual(self.confirm(path, "installer"), 0)
         self.assertFalse((self.root / path).exists())
         self.assertFalse(list(self.trash.iterdir()))
-        row, = json.loads(self.cli("clean", "history", "--json"))
+        row, = json.loads(self.cli("receipts", "--json"))
         self.assertEqual((row["action"], row["state"]), ("delete", "deleted"))
         for key in ("before_available_bytes", "after_available_bytes"):
             self.assertGreater(row[key], 0)
@@ -208,7 +208,7 @@ class Permanent(unittest.TestCase):
         self.assertLess(self.confirm(path, "project", interrupt=interrupt), 0)
         remaining = sorted((self.root / path).iterdir())
         self.assertTrue(remaining)
-        row, = json.loads(self.cli("clean", "history", "--json"))
+        row, = json.loads(self.cli("receipts", "--json"))
         self.assertEqual(row["state"], "unknown")
         self.cli("clean", "--json")
         self.assertEqual(sorted((self.root / path).iterdir()), remaining)
@@ -226,7 +226,7 @@ class Permanent(unittest.TestCase):
             self.fail("No completed member")
         self.assertEqual(self.confirm(path, "project", interrupt=add), 2)
         self.assertEqual(late.read_text(), "unreviewed")
-        row, = json.loads(self.cli("clean", "history", "--json"))
+        row, = json.loads(self.cli("receipts", "--json"))
         self.assertEqual(row["state"], "partial")
         self.assertGreater(row["completed_entries"], 0)
 
@@ -293,17 +293,6 @@ class Permanent(unittest.TestCase):
         self.assertTrue(b.exists())
         view(b"q", until="0 selected")
         view(b"q")
-
-    def test_recreated_download_below_reporting_threshold(self):
-        path = "Downloads/note.txt"
-        file = self.make(path)
-        file.write_bytes(b"note")
-        self.assertEqual(self.confirm(path, "personal"), 0)
-        self.assertEqual(self.inventory()["cleanup"][0]["observation"], "absent")
-        file.write_bytes(b"new note")
-        row, = self.inventory()["cleanup"]
-        self.assertEqual(row["observation"], "recreated")
-        self.assertEqual(row["current_logical_bytes"], 8)
 
     def test_sensitive_descendants_and_nested_protection(self):
         path = self.cache()
@@ -395,6 +384,6 @@ class Permanent(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline)
             time.sleep(.001)
         os.kill(pid, 9)
-        rows = json.loads(self.cli("clean", "history", "--json"))
+        rows = json.loads(self.cli("receipts", "--json"))
         self.assertEqual([row["state"] for row in rows], ["unknown", "not attempted"])
         self.assertTrue((self.root / other / "CACHEDIR.TAG").is_file())

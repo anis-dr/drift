@@ -7,10 +7,6 @@ priv fn finding_size(item: Finding, logical: bool) -> Option<i64> {
     if logical { .Some(item.logical_bytes) } else { item.allocated_bytes }
 }
 
-priv fn finding_delta(item: Finding, logical: bool) -> Option<i64> {
-    if logical { item.delta_bytes } else { item.allocated_delta_bytes }
-}
-
 priv fn measured_text(value: Option<i64>) -> str {
     if value is .Some(bytes) { readable(bytes, false) } else { "unknown" }
 }
@@ -19,11 +15,8 @@ priv fn inventory_size(inv: Inventory) -> str {
     if inv.metric == "logical" { readable(inv.logical_bytes, false) } else { measured_text(inv.allocated_bytes) }
 }
 
-// Reorder only the derived view. Journals, logical alerts and cleanup
-// evidence always retain their original units and identities.
 priv fn rank_inventory(mut inv: Inventory, logical: bool) {
     inv.metric = metric(logical)
-    inv.delta_bytes_metric = "logical"
     inv.allocation_note = if inv.allocated_bytes.is_some() { STORAGE_ALLOCATION } else { REFRESH_ALLOCATION }
     inv.findings.sort_by { a, b =>
         let x = finding_size(a, logical) ?? -1

@@ -52,7 +52,7 @@ class Usage(unittest.TestCase):
         os.link(dense, self.root / "second")
         return dense, tiny, sparse
 
-    def test_all_sizes_and_link_accounting_without_a_baseline(self):
+    def test_all_sizes_and_link_accounting(self):
         files = self.populate()
         report = json.loads(self.run_usage("--json"))
         self.assertEqual(report["root"], str(self.root))
@@ -97,12 +97,12 @@ class Usage(unittest.TestCase):
         self.run_usage("--since", "1", status=1)
         self.assertFalse(self.state.exists())
 
-    def test_default_home_in_terminal_and_pipe_without_history(self):
+    def test_default_home_in_terminal_and_pipe(self):
         del self.env["DRIFT_ROOT"]
         self.populate()
         plain = self.cli()
         self.assertIn("Explore", plain)
-        self.assertIn("No scan yet", plain)
+        self.assertIn("Run drift scan", plain)
         self.assertNotIn("\x1b", plain)
         self.assertEqual(json.loads(self.run_usage("--json"))["root"], str(self.home))
         view = Terminal(self, self.env, BINARY)
@@ -189,7 +189,7 @@ class Usage(unittest.TestCase):
                     proc.kill()
         self.assertFalse(self.state.exists())
 
-    def test_explorer_filter_selection_and_history(self):
+    def test_explorer_filter_selection(self):
         self.populate()
         view = Terminal(self, self.env, BINARY, "usage")
         self.assertIn("data/", view())
@@ -198,10 +198,9 @@ class Usage(unittest.TestCase):
         self.assertIn("1 selected", view(b" "))
         view(b"\r", until="nested/")
         self.assertIn("1 selected", view(b" "))
-        self.assertIn("Growth history", view(b"g"))
         view(b"q")
 
-    def test_cache_clone_evidence_and_downloads(self):
+    def test_clone_evidence_and_downloads(self):
         source = self.root / "old"
         source.write_bytes(os.urandom(65536))
         subprocess.run(["cp", "-c", source, self.root / "clone"], check=True)
@@ -209,22 +208,13 @@ class Usage(unittest.TestCase):
         downloads = json.loads(self.cli("downloads", "--json"))
         self.assertEqual([r["name"] for r in downloads["entries"]], ["old"])
         self.assertTrue(downloads["entries"][0]["clone_shared"])
-        report = json.loads(self.run_usage("--refresh", "--json"))
+        report = json.loads(self.run_usage("--json"))
         (self.root / "fresh").write_bytes(b"hello")
         if os.getuid() != 0:
             locked = self.root / "locked"
             locked.mkdir()
             locked.chmod(0)
             try:
-                self.run_usage("--refresh", "--json", status=2)
+                self.run_usage("--json", status=2)
             finally:
                 locked.chmod(0o700)
-        cached = json.loads(self.run_usage("--cached", "--json"))
-        self.assertTrue(cached["cached"])
-        self.assertEqual(cached["measured"], report["measured"])
-        self.assertEqual(cached["entries"], report["entries"])
-        self.root.rename(self.home / "earlier")
-        self.root.mkdir()
-        self.assertIn("replaced", self.run_usage("--cached", status=1))
-        self.run_usage("--invalidate")
-        self.run_usage("--cached", status=1)

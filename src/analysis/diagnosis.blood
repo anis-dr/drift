@@ -6,15 +6,14 @@ priv struct Diagnosis {
     alternative: str = ""
     prevention: str = ""
     tradeoff: str = ""
-    verification: str = "Insufficient activity to assess improvement"
 }
 
 priv fn advice(kind: Kind, repeated: bool) -> Diagnosis {
     match kind {
         .Log => Diagnosis {
-            explanation: "A growing log can indicate an active or noisy writer."
+            explanation: "Logs can occupy substantial space."
             alternative: "A one-time import or a rotated log may also change size."
-            prevention: "Inspect the writer and configure rotation with size and age limits."
+            prevention: "Inspect the owning application and configure rotation with size and age limits."
             tradeoff: "Shorter retention reduces diagnostic history."
         },
         .Environment | .Dependencies => Diagnosis {
@@ -43,86 +42,49 @@ priv fn advice(kind: Kind, repeated: bool) -> Diagnosis {
             tradeoff: "Restoring a model can require a large download or retraining."
         },
         _ => Diagnosis {
-            explanation: "The scan identifies the location. The writer is unknown."
-            alternative: "A copy, a move or a new download can look like local growth."
+            explanation: "This location may contain personal files."
+            alternative: "An archive may contain the only copy."
             prevention: "Check ownership, backups and the source application's retention settings."
             tradeoff: "Removing an unverified item may lose the only copy."
         },
     }
 }
 
-priv fn instant(s: Summary) -> i64 {
-    let t = std.time.parse_rfc3339(s.timestamp) ?? std.time.Timestamp { ns: 0 }
-    t.ns
+
+priv fn count_one(mut counts: Map<str, u64>, key: str) {
+    let old = counts.lookup(key) ?? 0
+    counts.insert(key.clone(), old + 1)
 }
 
-priv fn explain(mut item: Finding, writes: Vec<i64>, history: Vec<Summary>, copies: u64) {
-    let d = advice(item.rule.kind, copies >= 3 && !item.fingerprint.is_empty())
-    let n = item.observations.len()
-    let streak: u64 = 0
-    let reversals: u64 = 0
-    let last: i64 = 0
-    let low: i64 = 0
-    let high: i64 = 0
-    let fell = false
-    let active: u64 = 0
-    let peak_index: u64 = 0
-    let recurrent = false
-    for i in 0..n {
-        let .Some(value) = item.observations[i] else {
-            high = 0
-            streak = 0
-            reversals = 0
-            fell = false
-            last = 0
-            active = 0
-            recurrent = false
-            peak_index = i + 1
-            continue
+priv fn resemblance(item: Finding) -> str {
+    if !item.fingerprint.is_empty() { return "packages/${item.fingerprint}" }
+    if item.rule.kind is .File | .Archive | .Model && item.logical_bytes >= LARGE {
+        let last = item.path.rsplit_once("/") catch { NotFound { .. } => return "" }
+        return "size/${item.logical_bytes}/${last.after}"
+    }
+    ""
+}
+
+priv fn annotate(mut result: Inventory) {
+    let matches: Map<str, u64> = Map.new()
+    for item in result.findings {
+        let key = resemblance(item)
+        if item.complete && !key.is_empty() { count_one(mut matches, key) }
+    }
+    let now = std.time.parse_rfc3339(result.timestamp) ?? std.time.Timestamp { ns: 0 }
+    for item in mut result.findings {
+        if !item.complete { continue }
+        let kind = item.rule.kind
+        let copies = matches.lookup(resemblance(item)) ?? 0
+        item.diagnosis = advice(kind, copies >= 3 && !item.fingerprint.is_empty())
+        if copies >= 3 && !item.fingerprint.is_empty() {
+            item.notes.push("Repeated environment · $copies matching sets of package names and versions")
+        } else if copies >= 2 && item.fingerprint.is_empty() {
+            item.notes.push("Possible duplicate · $copies equal names and lengths. Contents unverified.")
         }
-        if i == 0 || item.observations[i - 1].is_none() {
-            high = value
-            continue
-        }
-        let prev = item.observations[i - 1] ?? value
-        let diff = value - prev
-        if diff > 0 { streak += 1 } else { streak = 0 }
-        if (diff < 0 && last > 0) || (diff > 0 && last < 0) { reversals += 1 }
-        if diff != 0 { last = diff }
-        if value > high && !fell {
-            high = value
-            peak_index = i
-        }
-        if high > 0 && value <= high / 2 && !fell {
-            fell = true
-            low = value
-        } else if fell {
-            if writes[i] > writes[i - 1] || value != prev { active += 1 }
-            low = std.num.min(low, value)
-            if value >= high - high / 5 && value > low { recurrent = true }
+        if item.modified_ns > 0 && now.ns > 7776000000000000 && item.modified_ns < now.ns - 7776000000000000 &&
+           (kind is .Environment | .Dependencies | .Worktree | .Cache | .Build) {
+            item.notes.push("Possibly abandoned · no recorded writes in 90 days")
         }
     }
-    if streak >= 2 {
-        item.alerts.push("Sustained growth · $streak consecutive increases")
-        let a = item.observations[n - 3] ?? 0
-        let b = item.observations[n - 2] ?? 0
-        let c = item.logical_bytes
-        let first = instant(history[n - 3])
-        let mid = instant(history[n - 2])
-        let end = instant(history[n - 1])
-        if first > 0 && mid > first && end > mid && c - b >= LARGE &&
-           (c - b).to_f64() * (mid - first).to_f64() >= 2.0 * (b - a).to_f64() * (end - mid).to_f64() {
-            item.alerts.push("Possible runaway growth · last interval added at least 100 MiB at twice the prior rate")
-        }
-    }
-    if reversals >= 2 { item.alerts.push("Churn · $reversals changes in growth direction") }
-    if recurrent {
-        item.alerts.push("Recurrence · size returned to at least 80% of the prior peak after halving")
-        d.verification = "Recurrence observed after a reduction. Check the creator before repeating cleanup."
-    } else if fell && active >= 2 && item.logical_bytes <= high / 2 && instant(history[peak_index]) > 0 &&
-              instant(history[n - 1]) > instant(history[peak_index]) &&
-              instant(history[n - 1]) - instant(history[peak_index]) >= 3600000000000 {
-        d.verification = "Observed improvement · at most half the peak after $active active intervals. Longer-term cause unverified."
-    }
-    item.diagnosis = d
 }

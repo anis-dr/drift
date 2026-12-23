@@ -1,15 +1,14 @@
 namespace drift
 
 priv fn run(options: Invocation) -> u8
-    needs { ChangeInfo, BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, Darwin }
+    needs { BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO }
     fails { std.sys.IoError } {
     let command = options.action
     match command {
         .Settings { change, output } => return show_settings(change, output.json)?,
-        .Protect { rule } | .Mute { rule } => return change_rules(rule, command is .Mute)?,
+        .Protect { rule } => return change_rules(rule)?,
         _ => (),
     }
-    let comparison = command is .Compare | .Snapshot | .Diff
     let root_arg = options.root.clone() ?? ""
     if command is .Usage { path: .Some(dir), .. } { root_arg = dir.clone() }
     if root_arg.is_empty() { root_arg = std.sys.Env.var("DRIFT_ROOT") ?? "" }
@@ -35,11 +34,10 @@ priv fn run(options: Invocation) -> u8
         root_arg = root_arg[0..root_arg.len() - 1].clone()
     }
     let state = std.sys.Fs.resolve(state_arg)?
-    let live = CacheOptions { cached: false, refresh: false, invalidate: false }
     if command is .Browse { output } {
         return overview(root_arg, state, output.json, default_root)?
     }
-    if command is .Usage { logical, output, cache, .. } { return usage(root_arg, logical, output.json, cache, state, false)? }
+    if command is .Usage { logical, output, .. } { return usage(root_arg, logical, output.json, false)? }
     if command is .Duplicates { output } {
         return duplicates(active_roots(root_arg, default_root)?, state, output.json)?
     }
@@ -62,13 +60,10 @@ priv fn run(options: Invocation) -> u8
     if command is .Downloads { output, all } {
         if default_root { root_arg = std.path.join(root_arg, "Downloads") }
         if all { return review_files([root_arg.clone()], state, "downloads", all_files(), output.json)? }
-        return usage(root_arg, false, output.json, live, state, true)?
+        return usage(root_arg, false, output.json, true)?
     }
-    if command is .Status { record, output } { return capacity_status(root_arg, state, record, output.json)? }
-    if command is .Clean { request } && request.target == .Some("history") {
-        if request.apply || request.keep.is_some() || request.kind.is_some() { return 1 }
-        return activity(state, request.output.json)?
-    }
+    if command is .Status { output } { return capacity_status(root_arg, output.json)? }
+    if command is .Receipts { output } { return activity(state, output.json)? }
     if command is .Clean { request } && request.target.is_none() {
         if request.apply || request.keep.is_some() || request.kind.is_some() { return 1 }
         if request.output.json || !interactive() { return cleanup_guide(root_arg, state, false, request.output.json, [], [])? }
@@ -77,73 +72,30 @@ priv fn run(options: Invocation) -> u8
         let .Some(selected) = choose_root(locations.available)? else { return 0 }
         return cleanup_guide(selected, state, default_root && preferences()?.locations.is_empty(), false, locations.unavailable, locations.available)?
     }
-    if command is .Daemon { operation } {
-        if operation is .Start {
-            if std.sys.Env.var("DRIFT_LAUNCH_AGENT").is_some() {
-                return daemon_jobs([root_arg.clone()], state, operation)?
-            }
-            let paths: Vec<str> = []
-            for root in active_roots(root_arg, default_root)? {
-                if !(std.sys.Fs.lstat(root)?.kind is .Dir) { fail std.sys.io(.Invalid, root) }
-                paths.push(location(root)?.path.clone())
-            }
-            return daemon_jobs(paths, state, operation)?
-        }
-        let filter: Vec<str> = []
-        if options.root.is_some() { filter.push(std.sys.pal_watch_darwin_canonical(root_arg) ?? std.sys.Fs.resolve(root_arg)?) }
-        return daemon_jobs(filter, state, operation)?
-    }
     if command is .Discover { discovery, output } {
         let roots = active_roots(root_arg, default_root)?
         if roots.len() > 1 { return scan_locations(roots, state, discovery, output.json)? }
         root_arg = roots[0].clone()
-    } else if default_root && command is .Storage | .History | .Alerts | .Purge | .Clean {
+    } else if default_root && command is .Purge | .Clean {
         let roots = active_roots(root_arg, true)?
-        if roots.len() > 1 && !(command is .History | .Alerts) {
+        if roots.len() > 1 {
             std.sys.Stdio.eprintln("Choose a saved location with --root DIR")
             return 1
         }
         root_arg = roots[0].clone()
     }
     let root = std.sys.Fs.resolve(root_arg)?
-    if command is .Snapshot | .Discover | .Clean | .Watch {
+    if command is .Discover | .Clean | .Purge {
         if !(std.sys.Fs.lstat(root_arg)?.kind is .Dir) {
             std.sys.Stdio.eprintln("Choose a directory as the scan root, without a trailing symlink")
             return 1
         }
     }
-    if command is .Watch { sampling, output } { return watch(root, state, sampling, output.json)? }
-    if !comparison { return storage(command, root, state, default_root)? }
-    let file = std.path.join(state, "${std.hash.fnv1a(root)}.json")
-    if command is .Snapshot { options: capture } {
-        if contains_state(root, state)? {
-            std.sys.Stdio.eprintln("Set DRIFT_STATE_DIR outside the scan root")
-            return 1
-        }
-        std.sys.Fs.make_dir_all(state)?
-        return std.sys.Fs.with_lock("${file}.lock", .Exclusive) { save_scan(root, file, capture)? }?
-    }
-    let .Some(history) = load_history(file, root, false)? else {
-        std.sys.Stdio.eprintln("No baseline for ${visible(root)}. Run drift snapshot first.")
-        return 1
-    }
-    let .Some(previous) = history.previous else {
-        std.sys.Stdio.eprintln("Baseline saved. Run drift snapshot again to compare.")
-        return 1
-    }
-    let report = compare(root, previous, history.latest, history.classified)
-    if command is .Diff { output } && output.json {
-        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
-    } else if command is .Compare && interactive() {
-        browse(report)?
-    } else {
-        std.sys.Stdio.write_out(plain(report))?
-    }
-    0
+    storage(command, root, state)?
 }
 
 pub fn main() -> u8 {
-    provide { ChangeInfo, BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, Darwin } {
+    provide { BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO } {
         let invocation = read_command() catch { usage => {
             // Exit 2 is reserved for a partial scan.
             return if cli.report(move usage) == 0 { 0 } else { 1 }

@@ -94,7 +94,7 @@ class BulkUsage(unittest.TestCase):
         self.env.update(DYLD_INSERT_LIBRARIES=str(lib), DRIFT_USAGE_WORKERS="1")
 
     def report(self, mode, status=0):
-        env = dict(self.env, TEST_BULK=mode, DRIFT_SCALAR="1" if mode == "scalar" else "0")
+        env = dict(self.env, TEST_BULK=mode, DRIFT_METADATA="stat" if mode == "scalar" else "bulk")
         result = subprocess.run([BINARY, "usage", "--json"], cwd=self.root, env=env,
                                 text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, status, result)
