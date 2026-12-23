@@ -73,6 +73,12 @@ priv fn usage_file(mut ledger: UsageLedger, mut sum: Aggregate, name: str, size:
     }
     ledger.remaining_logical -= file.logical
     ledger.remaining_allocated -= file.allocated
+    sum.direct_files += 1
+    let fork_id = if file.info.stream is .Some(stream) { stream.id } else { 0u64 }
+    let flags: u64 = (if size.linked { 1 } else { 0 }) + (if file.info.uncertain { 2 } else { 0 })
+    let key = std.hash.mix64(meta.inode) ^ std.hash.mix64(meta.changed.ns.unsigned_abs()) ^ flags
+    let bytes = std.hash.mix64(meta.len ^ std.hash.mix64(file.allocated.to_u64()))
+    sum.fingerprint = sum.fingerprint ^ std.hash.xxh64(name, key ^ bytes ^ fork_id)
     add_observation(mut sum, name, meta.inode, meta.modified.ns, size.linked, file, retain)
 }
 

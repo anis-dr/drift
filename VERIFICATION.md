@@ -246,7 +246,18 @@ at and just after one hour. It checks both the decision and saved timestamp.
 
 ### Accounting, selection and history
 
-The progressive allocation proof checks each prefix of all 24 completion orders for four folders. Two share an inode, a third shares their data fork and the last is independent. For stable observations it checks ownership by name and conservation after each update and rerank. Task scheduling, kernel metadata and concurrent changes require separate fixture tests.
+The progressive allocation proof checks each prefix of all 24 completion
+orders for four folders. Two share an inode, a third shares their data fork
+and the last is independent. For stable observations it checks ownership by
+name and conservation after each update and rerank.
+
+[Worker and PTY fixtures](tests/test_usage_workers.py) exercise the real
+scheduler under one deep branch. A test-only macOS library measures concurrent
+metadata calls, checks each thread’s no-materialization policy and injects
+mount and online-only attributes. It also slows one branch while a terminal
+opens another, filters, marks, changes size metric, resizes and cancels.
+Independent cases cover replacement, eviction and offline navigation.
+The graph does not model task scheduling or concurrent filesystem changes.
 
 The accounting proof visits all 24 permutations and 16 subsets of four
 files on one device. Two names share an inode, a second inode shares the

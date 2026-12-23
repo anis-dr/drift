@@ -115,23 +115,42 @@ small and unrecognized files. Give either PATH or `--root DIR` to override
 override, `drift usage` starts at home. Large directories
 can take time to scan and macOS may ask for access.
 
+Open a finished folder as soon as it appears, including from the home
+screen’s **Explore** view. While **Scanning** is visible, totals and shares
+cover only the rows measured so far. A new row can change the order or take
+over shared blocks if its name sorts earlier. The cursor stays on the same
+name. A **?** marks an incomplete row.
+
 - **Enter** opens the selected directory. **Backspace** goes up. **a** changes
   the size metric and reorders the list. **s** shows any skipped paths.
 - **q** cancels a scan or exits the browser. Cancellation takes effect between
-  filesystem calls. A stalled directory read can delay it. The interactive
-  view keeps the tree in memory so opening a folder uses the same measurements.
+  filesystem calls. A stalled directory read can delay it.
 - Allocated bytes come from 512-byte filesystem blocks. Logical bytes measure
   file lengths. The share uses the selected metric. Neither figure predicts
   what deleting a file would recover. Directory metadata and symlinks are
   excluded. Hard links count once, at the first sorted path.
-- The walk stays on the starting device. Mount boundaries and unreadable
-  paths mark the report partial (exit 2). Interactive cancellation exits 130.
+- The walk stays on the starting device. Mount boundaries, unreadable
+  paths, online-only items and folders deeper than 96 levels mark the report
+  partial (exit 2). Cancelling an interactive scan exits 130.
   This view never offers cleanup, even inside a recognized project.
 
 ```bash
 drift usage --logical
 drift usage --root . --json
+DRIFT_USAGE_WORKERS=2 drift usage .
 ```
+
+Live Explore keeps the root listing, directory summaries and sharing evidence.
+Opening a folder reads metadata for its direct files as needed. Drift keeps
+four recent pages, so revisiting an older folder can trigger another
+one-level read. It never needs to walk the whole subtree to open it. If a
+folder changed or the observations disagree, refresh before opening it.
+This is a scan over time. Displayed rows and marks do not track later writes.
+
+Explore and usage JSON share a limit of eight scan workers, capped by the
+Blood task pool. Set `DRIFT_USAGE_WORKERS` from 1 to 8 to limit concurrency.
+The tree shape determines how many can work at once. Explicit refresh
+retains all files for offline browsing and can use more memory.
 
 **Explore** · Press **/** to filter names, **Space** to mark items across
 folders, **f** to reveal the focused path in Finder, or **g** to inspect
@@ -710,7 +729,7 @@ drift --version
 ## Benchmark Explore
 
 See the [Drift and Mole benchmark](BENCHMARK.md) for the generated tree,
-disk reserve, alternating trials and checks for a usable terminal listing.
+disk reserve, interleaved trials and checks for a usable terminal listing.
 
 ## Check a change
 
@@ -731,7 +750,7 @@ python3 -m unittest discover -s tests -v
 python3 tests/benchmark.py
 ```
 
-The proof gate runs 27 named checks against independent finite models.
+The proof gate runs 30 named checks against independent finite models.
 Runtime contracts also check caller obligations and guarantees. Extend
 the specification and its production adapter when a
 modeled decision changes. The [proof check](VERIFICATION.md#required-proof-check)

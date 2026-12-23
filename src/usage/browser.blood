@@ -12,69 +12,53 @@ priv fn scanning(mut out: Page, root: str, visited: u64) {
     tint(mut out, .Dim, "q cancel  ·  read only")
 }
 
-priv fn scan_interactive(mut host: terminal.Host, mut out: Page, root: str) -> Option<UsageTree>
-    needs { CatalogInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
-    fails { std.sys.IoError } {
-    let progress = WalkProgress { enabled: true }
-    let workers = usage_workers()
-    let label = short_root(root)
-    scanning(mut out, label, 0)
-    present(mut host, mut out)?
-    scope {
-        let worker = fork {
-            defer { progress.done.store(true, .Release) }
-            measure_usage(root, true, workers, progress)?
-        }
-        let error: Option<std.sys.IoError> = .None
-        while !progress.done.load(.Acquire) {
-            let input = input_codes(mut host, mut out, host.now() + 60000000)
-            if input.contains(CANCEL_KEY) || (out.next == out.pending.len() && !input.is_empty() &&
-               (input[0] == 'q' || input[0] == 27)) {
-                progress.cancelled.store(true, .Relaxed)
-                break
-            }
-            for key in input { out.pending.push(key) }
-            scanning(mut out, label, progress.visited.load(.Relaxed))
-            present(mut host, mut out) catch { e => {
-                error = .Some(e)
-                progress.cancelled.store(true, .Relaxed)
-                break
-            } }
-        }
-        let result = std.tasks.Task.join(move worker)
-        if error is .Some(e) { fail e.clone() }
-        if progress.cancelled.load(.Relaxed) { .None }
-        else {
-            match move result {
-                .Ok(tree) => .Some(tree),
-                .Err(e) => fail e,
-            }
-        }
-    }
+priv fn background_usage(root: str, save: bool, workers: u64, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
+    needs { CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } {
+    defer { progress.done.store(true, .Release) }
+    dispatch_usage(root, save, workers, progress, inbox) catch { e => {
+        inbox.with { mut box => box.error = .Some(e.clone()) }
+    } }
 }
 
 priv fn browse_usage(root: str, logical: bool, cache: CacheOptions, state: str) -> u8
     needs { CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     let status: u8 = 130
+    let workers = usage_workers()
     with_terminal() { mut host, mut out =>
         let cached = cache.cached
         let save = cache.refresh
         loop {
-            let identity = std.sys.Fs.lstat(root)?
-            let measured: Option<UsageTree> = if cached { .Some(load_tree(state, root)?) } else { scan_interactive(mut host, mut out, root)? }
-            let .Some(tree) = move measured else { break }
-            if !cached { tree.measured = std.time.format_rfc3339(std.sys.Clock.wall()) }
-            if save { tree.device = identity.dev; tree.inode = identity.inode; save_tree(state, tree)? }
-            status = if tree.skipped.is_empty() { 0 } else { 2 }
-            if !usage_loop(mut host, mut out, mut tree, logical, state)? { break }
+            let inbox = std.sync.Mutex.new(Deliveries {})
+            defer { let _ = std.sync.Mutex.into_inner(move inbox) }
+            let progress = WalkProgress { enabled: !cached }
+            let tree = if cached { load_tree(state, root)? } else { empty_tree(root) }
+            let refresh = if cached {
+                usage_loop(mut host, mut out, mut tree, logical, state, progress, inbox, false)?
+            } else {
+                let identity = std.sys.Fs.lstat(root)?
+                tree.device = identity.dev
+                tree.inode = identity.inode
+                scanning(mut out, short_root(root), 0)
+                present(mut host, mut out)?
+                scope {
+                    let worker = fork { background_usage(root, save, workers, progress, inbox) }
+                    defer {
+                        progress.cancelled.store(true, .Relaxed)
+                        std.tasks.Task.join_ok(move worker)
+                    }
+                    usage_loop(mut host, mut out, mut tree, logical, state, progress, inbox, save)?
+                }
+            }
+            if !tree.measured.is_empty() { status = if tree.skipped.is_empty() { 0 } else { 2 } }
+            if !refresh { break }
+            status = 130
             cached = false
             save = true
         }
     }?
     status
 }
-
 
 @derive(Copy)
 priv struct Location {
@@ -143,6 +127,8 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
     }
     let count = matches.len()
     let total = if logical { listing.logical_bytes } else { listing.allocated_bytes }
+    let scanning = tree.measured.is_empty()
+    if scanning { tint(mut out, .Warning, "Scanning · incomplete  ") }
     let title = if width >= 58 { totals(listing) } else { "${readable(total, false)} ${metric(logical)}" }
     tint(mut out, .Mint, title)
     if width >= 78 { tint(mut out, .Dim, "  ·  $count entries") }
@@ -182,7 +168,10 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
         }
     }
     divider(mut out, width)
-    if listing.sharing_uncertain {
+    if scanning {
+        tint(mut out, .Warning, "Scanning · totals may change")
+        if !tree.skipped.is_empty() { tint(mut out, .Warning, " · Partial · s skipped") }
+    } else if listing.sharing_uncertain {
         tint(mut out, .Warning, "Sharing uncertain · allocated sizes may overlap")
         if !tree.skipped.is_empty() { tint(mut out, .Warning, " · Partial · s skipped") }
     } else if !tree.skipped.is_empty() {
@@ -201,24 +190,74 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
     limit
 }
 
-priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, logical: bool, state: str) -> bool
-    needs { SearchText, std.sys.Fs, std.sys.Process, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
+priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, logical: bool, state: str,
+                   progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>, save: bool) -> bool
+    needs { CatalogInfo, CloneInfo, std.tasks.Tasks, SearchText, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
     let root = short_root(tree.root)
     let indices: Map<str, u64> = Map.new()
     for i in 0..tree.folders.len() { indices.insert(tree.folders[i].path.clone(), i) }
     let ui = Explorer {}
+    let pages = LivePages {}
     let trail: Vec<Location> = []
     let loc = Location { folder: tree.folders.len() - 1, logical }
+    let update: u64 = 0
     rank_usage(mut tree.folders[loc.folder], logical)
     loop {
+        let anchor = ""
+        if tree.measured.is_empty() && host.now() >= update {
+            if loc.folder == 0 {
+                let rank: u64 = 0
+                for row in tree.folders[0].entries {
+                    if !search_match(row.name, ui.query) { continue }
+                    if rank == loc.cursor { anchor = row.name.clone(); break }
+                    rank += 1
+                }
+            }
+            let finished = progress.done.load(.Acquire)
+            let first = tree.folders.len()
+            if collect_usage(inbox, mut tree, mut pages)? {
+                for i in first..tree.folders.len() { indices.insert(tree.folders[i].path.clone(), i) }
+                rank_usage(mut tree.folders[0], loc.logical)
+            }
+            if finished {
+                tree.skipped.sort()
+                tree.measured = std.time.format_rfc3339(std.sys.Clock.wall())
+                if save {
+                    tree.folders.swap(0, tree.folders.len() - 1)
+                    save_tree(state, tree)?
+                    tree.folders.swap(0, tree.folders.len() - 1)
+                }
+            }
+            update = host.now() + 24000000
+        }
         let matches: Vec<u64> = []
         let entries = tree.folders[loc.folder].entries
         let query = ui.query.clone()
         for i in 0..entries.len() {
-            if search_match(entries[i].name, query) { matches.push(i) }
+            if search_match(entries[i].name, query) {
+                if loc.folder == 0 && entries[i].name == anchor { loc.cursor = matches.len() }
+                matches.push(i)
+            }
         }
-        let limit = usage_page(mut out, tree, loc, root, ui, matches)
+        if loc.cursor >= matches.len() { loc.cursor = 0 }
+        let waiting = tree.measured.is_empty() && entries.is_empty() && loc.folder == 0 && !ui.typing && ui.query.is_empty()
+        let limit = if waiting {
+            scanning(mut out, root, progress.visited.load(.Relaxed))
+            0u64
+        } else { usage_page(mut out, tree, loc, root, ui, matches) }
         present(mut host, mut out)?
+        if tree.measured.is_empty() && out.next == out.pending.len() {
+            out.pending = input_codes(mut host, mut out, update)
+            out.next = 0
+            if out.pending.is_empty() { continue }
+        }
+        if waiting {
+            if out.pending.contains(CANCEL_KEY) || out.pending[out.next] == 'q' || out.pending[out.next] == 27 { return false }
+            let input = input_codes(mut host, mut out, update)
+            if input.contains(CANCEL_KEY) || input.contains(27) { return false }
+            if out.pending.len() < 4096 { out.pending.append_move(input) }
+            continue
+        }
         let .Some(key) = next_key(mut host, mut out, ui.typing) else { continue }
         if key == CANCEL_KEY { return false }
         if ui.typing {
@@ -264,12 +303,25 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
         } else if key == 127 || key == 27 {
             if !ui.query.is_empty() { ui.query = ""; loc.cursor = 0; continue }
             if !trail.is_empty() {
+                let parent = trail[trail.len() - 1].folder
+                if !open_page(mut host, mut out, mut tree, mut pages, parent, mut ui)? { return false }
+                if !ui.detail.is_empty() {
+                    loc = Location { folder: 0, logical: loc.logical }
+                    trail = []
+                    continue
+                }
+                let from = tree.folders[loc.folder].path.clone()
                 let metric = loc.logical
                 loc = trail.pop() ?? loc
-                if metric != loc.logical {
-                    loc.logical = metric
-                    rank_usage(mut tree.folders[loc.folder], metric)
-                    loc.cursor = 0
+                // The parent may have been reloaded or reranked by a
+                // background delivery while the child was on screen.
+                loc.logical = metric
+                rank_usage(mut tree.folders[loc.folder], metric)
+                for i in 0..tree.folders[loc.folder].entries.len() {
+                    if std.path.join(tree.folders[loc.folder].path, tree.folders[loc.folder].entries[i].name) == from {
+                        loc.cursor = i
+                        break
+                    }
                 }
             } else if key == 27 { return false }
             continue
@@ -281,6 +333,8 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
             if key == 'g' { ui.detail = relevant_history(state, tree.root, path)? }
             if key == '\r' && entry.directory {
                 let .Some(child) = indices.lookup(path) else { continue }
+                if !open_page(mut host, mut out, mut tree, mut pages, child, mut ui)? { return false }
+                if !ui.detail.is_empty() { continue }
                 loc.cursor = matches[loc.cursor]
                 ui.query = ""
                 trail.push(loc)

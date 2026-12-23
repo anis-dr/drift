@@ -37,15 +37,18 @@ priv struct UsageTree {
     skipped: Vec<str>
 }
 
-priv fn usage_folder(mut output: Collector, path: str, name: str, move sum: Aggregate, complete: bool) -> Aggregate {
+priv fn usage_folder(mut output: Collector, path: str, name: str, meta: std.sys.Stat, move sum: Aggregate, complete: bool) -> Aggregate {
     let listing = Listing {
         path: path.clone(), logical_bytes: sum.bytes, allocated_bytes: sum.allocated
         entries: sum.entries, members: sum.members, sharing_uncertain: sum.sharing_uncertain
     }
     let members = account_streams(mut listing, name)
     let up = Aggregate { bytes: listing.logical_bytes, allocated: listing.allocated_bytes, members, sharing_uncertain: sum.sharing_uncertain }
-    if output.retain_children || path.is_empty() { output.folders.push(listing) }
-    if !path.is_empty() && (output.retain_children || !path.contains("/")) {
+    if output.lazy {
+        output.stamps.push(FolderStamp { key: observed_key(meta), changed: meta.changed.ns, files: sum.direct_files, fingerprint: sum.fingerprint })
+    }
+    if output.lazy || output.retain_children || path.is_empty() { output.folders.push(listing) }
+    if !path.is_empty() && (output.lazy || output.retain_children || !path.contains("/")) {
         up.entries.push(UsageEntry {
             name: name.clone(), directory: true, logical_bytes: up.bytes, standalone_logical_bytes: up.bytes, sharing_uncertain: up.sharing_uncertain
             allocated_bytes: up.allocated, standalone_allocated_bytes: up.allocated, complete

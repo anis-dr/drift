@@ -6,6 +6,8 @@ priv enum Mode { Comparison, Inventory, Live, Usage }
 priv struct Collector {
     mode: Mode
     retain_children: bool = false
+    lazy: bool = false
+    stamps: Vec<FolderStamp> = []
     folders: Vec<Listing> = []
     usage: UsageLedger = UsageLedger {}
     detectors: Vec<Detector> = []
@@ -35,6 +37,8 @@ priv struct Folder {
 
 priv struct Aggregate {
     restricted: bool = false
+    fingerprint: u64 = 0
+    direct_files: u64 = 0
     entries: Vec<UsageEntry> = []
     allocated: i64 = 0
     members: Vec<Membership> = []
@@ -159,7 +163,7 @@ priv layer UsageFiles: FileVisitor needs { CloneInfo } {
 // A nested finding consumes its own bytes. Only residual bytes bubble up.
 priv fn leave(mut output: Collector, folder: Folder, path: str, name: str, meta: std.sys.Stat,
               move sum: Aggregate, complete: bool) -> Aggregate {
-    if output.mode is .Usage { return usage_folder(mut output, path, name, move sum, complete) }
+    if output.mode is .Usage { return usage_folder(mut output, path, name, meta, move sum, complete) }
     if output.mode is .Live { return Aggregate {} }
     if output.mode is .Comparison {
         return comparison_folder(mut output, folder, path, move sum)
@@ -187,7 +191,7 @@ priv fn leave(mut output: Collector, folder: Folder, path: str, name: str, meta:
 }
 
 priv fn unavailable(output: Collector, mut sum: Aggregate, path: str, name: str) {
-    if output.mode is .Usage && (output.retain_children || path.is_empty()) {
+    if output.mode is .Usage && (output.retain_children || output.lazy || path.is_empty()) {
         sum.entries.push(UsageEntry {
             name: name.clone(), directory: true, logical_bytes: 0, standalone_logical_bytes: 0, allocated_bytes: 0, complete: false
         })

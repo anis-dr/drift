@@ -1,0 +1,93 @@
+namespace drift
+
+// Only live scans use this side index. The on-disk cache remains a full
+// snapshot and never depends on a second filesystem observation.
+@derive(Copy)
+priv struct FolderStamp {
+    key: FileKey
+    changed: i64
+    files: u64
+    fingerprint: u64
+}
+
+priv struct LivePages {
+    stamps: Vec<FolderStamp> = []
+    recent: Vec<u64> = []
+}
+
+priv fn same_folder(dir: std.os.DirFd, stamp: FolderStamp) -> bool needs { std.os.Libc } {
+    let raw = dir.borrow().fstat() catch { std.os.Errno { .. } => return false }
+    let meta = std.sys.stat_meta(raw)
+    !dataless(raw) && observed_key(meta) == stamp.key && meta.changed.ns == stamp.changed
+}
+
+// Never descend during navigation. Folder rows and stream ownership come
+// from the scan. Only immediate file metadata is read back on a cache miss.
+priv fn page_files(root: str, path: str, stamp: FolderStamp, progress: WalkProgress) -> Vec<UsageEntry>
+    needs { CatalogInfo, CloneInfo, std.os.Libc } fails { std.sys.IoError } {
+    defer { progress.done.store(true, .Release) }
+    let prior = CatalogInfo.policy(1)
+    if prior < 0 { fail std.sys.io(.Invalid, "Cannot prevent cloud materialization") }
+    defer { let _ = CatalogInfo.policy(prior) }
+    let dir = usage_root(std.path.join(root, path))?
+    defer std.os.DirFd.close_quiet(move dir)
+    if !same_folder(dir, stamp) { fail std.sys.io(.Invalid, path) }
+    if stamp.files == 0 { return [] }
+    let entries = dir.list_dir() catch { e => fail std.sys.io_of(e.code, path) }
+    let walk = usage_walk(true)
+    let files = Aggregate {}
+    for entry in entries {
+        if progress.cancelled.load(.Relaxed) { return [] }
+        let raw = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => fail std.sys.io_of(e.code, path) }
+        let meta = std.sys.stat_meta(raw)
+        if !(meta.kind is .File) || dataless(raw) || meta.dev != stamp.key.device { continue }
+        let size = charge(mut walk.account, raw, meta, path)?
+        usage_file(mut walk.output.usage, mut files, entry.name, size, true, meta, dir.raw_fd())?
+    }
+    if files.direct_files != stamp.files || files.fingerprint != stamp.fingerprint || !same_folder(dir, stamp) { fail std.sys.io(.Invalid, path) }
+    files.entries
+}
+
+priv fn open_page(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, mut pages: LivePages,
+                  index: u64, mut ui: Explorer) -> bool
+    needs { CatalogInfo, CloneInfo, std.tasks.Tasks, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    fails { std.sys.IoError } {
+    if index == 0 || pages.stamps.is_empty() { return true }
+    if pages.recent.contains(index) {
+        pages.recent.retain { n => n != index }
+        pages.recent.push(index)
+        return true
+    }
+    let stamp = pages.stamps[index - 1]
+    let root = tree.root.clone()
+    let path = tree.folders[index].path.clone()
+    let progress = WalkProgress {}
+    let loaded = scope {
+        let task = fork { page_files(root, path, stamp, progress)? }
+        while !progress.done.load(.Acquire) {
+            let input = input_codes(mut host, mut out, host.now() + 1000000)
+            if input.contains(CANCEL_KEY) || (out.next == out.pending.len() && !input.is_empty() && input[0] == 'q') {
+                progress.cancelled.store(true, .Relaxed)
+                break
+            }
+            if out.pending.len() < 4096 { out.pending.append_move(input) }
+        }
+        std.tasks.Task.join(move task)
+    }
+    if progress.cancelled.load(.Relaxed) { return false }
+    let .Ok(files) = move loaded else {
+        ui.detail = ["Folder changed or unavailable · return and press r to refresh"]
+        return true
+    }
+    tree.folders[index].entries.append_move(files)
+    reconcile(mut tree.folders[index])?
+    pages.recent.push(index)
+    if pages.recent.len() > 4 {
+        let old = pages.recent.try_remove(0) ?? 0
+        // Release the backing allocation too, even for a very wide page.
+        let rows = std.mem.take(mut tree.folders[old].entries)
+        for row in rows { if row.directory { tree.folders[old].entries.push(row.clone()) } }
+    }
+    true
+}
+

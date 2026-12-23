@@ -95,3 +95,101 @@ class UsageWorkers(unittest.TestCase):
                 oracle = report
             self.assertEqual(report, oracle)
         self.assertFalse(self.state.exists())
+
+    def browser(self, *args):
+        from terminal_session import Terminal
+        env = self.env.copy()
+        probe = env.pop("DYLD_INSERT_LIBRARIES")
+        return Terminal(self, env, f"DYLD_INSERT_LIBRARIES={probe}", "DRIFT_USAGE_WORKERS=2",
+                        BINARY, *args, cols=136, rows=32)
+
+    def slow_tree(self, count):
+        quick = self.root / "quick"
+        quick.mkdir()
+        (quick / "ready").write_bytes(b"x" * 4096)
+        slow = self.root / "slow"
+        slow.mkdir()
+        for i in range(count):
+            (slow / f"fixture-wait-{i}").write_bytes(b"x" * 4096)
+
+    def test_live_early_drill_filter_resize_and_cancel(self):
+        self.slow_tree(220)
+        view = self.browser("usage")
+        first = view(until="› quick/")
+        self.assertIn("Scanning · incomplete", first)
+        self.assertIn("4 KiB", first)
+        self.assertNotIn("slow/", first)
+        self.assertIn("Scanning", view(b"\r", until="› ready"))
+        self.assertIn("Scanning", view(b"/read", until="/read"))
+        self.assertIn("1 selected", view(b"\r ", until="1 selected"))
+        self.assertIn("Scanning", view.resize(85, 19, "ready"))
+        self.assertIn("Scanning", view(b"\x7f\x7f", until="› quick/"))
+        self.assertIn("1 selected", view(b"t", until="Treemap"))
+        self.assertIn("Scanning", view(b"t", until="› quick/"))
+        view(b"q")
+        self.assertFalse(self.state.exists())
+
+    def test_home_early_drill_metric_and_parent_after_late_delivery(self):
+        self.slow_tree(65)
+        with (self.root / "sparse").open("wb") as f:
+            f.truncate(16 * 1024**2)
+        view = self.browser()
+        view(until="Explore")
+        self.assertIn("Scanning", view(b"j\r", until="quick/"))
+        view(b"/quick\r\r", until="› ready")
+        self.assertIn("Scanning", view(b"a", until="ALLOCATED     LOGICAL"))
+        view(until="Recoverable space unknown")
+        parent = view(b"\x7f", until="› quick/")
+        self.assertLess(parent.index("sparse"), parent.index("slow/"))
+        self.assertLess(parent.index("slow/"), parent.index("› quick/"))
+        view(b"q", until="Explore")
+        view(b"q")
+
+    def test_late_shared_owner_preserves_focused_name_and_marks(self):
+        self.slow_tree(60)
+        os.link(self.root / "quick/ready", self.root / "slow/alias")
+        (self.root / "slow").rename(self.root / "earlier")
+        view = self.browser("usage")
+        self.assertIn("Scanning", view(until="› quick/"))
+        view(b" ", until="1 selected")
+        done = view(until="Recoverable space unknown")
+        self.assertIn("›●quick/", done)
+        self.assertIn("1 selected · 4 KiB", done)
+        self.assertIn("[shared]", done)
+        self.assertIn("1 selected · 4 KiB", view(b"\r", until="ready"))
+        view(b"q")
+
+    def test_evicted_mixed_parent_reranks_and_reselects_child(self):
+        base = self.root / "one"
+        deep = base / "two/three/four/five/six"
+        deep.mkdir(parents=True)
+        (deep / "small").write_bytes(b"x")
+        (base / "large").write_bytes(os.urandom(65536))
+        view = self.browser("usage")
+        view(until="› one/")
+        view(b"\r", until="› large")
+        view(b"j" + b"\r" * 5, until="› small")
+        parent = view(b"\x7f" * 5, until="› two/")
+        self.assertLess(parent.index("large"), parent.index("› two/"))
+        view(b"q")
+
+    def test_refuse_changed_pages_and_keep_offline_data(self):
+        folder = self.root / "folder"
+        folder.mkdir()
+        leaf = folder / "before"
+        leaf.write_bytes(b"original")
+        test_usage.Usage.cli(self, "usage", "--refresh", "--json")
+        for replace in (False, True):
+            view = self.browser("usage")
+            view(until="folder/")
+            if replace:
+                folder.rename(self.home / "old")
+                folder.symlink_to(self.home / "old")
+            else:
+                leaf.write_bytes(b"modified")
+            view(b"\r", until="Folder changed or unavailable")
+            view(b"q")
+        cached = self.browser("usage", "--cached")
+        cached(until="Cached")
+        self.assertIn("Cached", cached(b"\r", until="before"))
+        cached(b"q")

@@ -6,6 +6,7 @@ priv struct Deliveries {
     sum: Aggregate = Aggregate {}
     skipped: Vec<str> = []
     folders: Vec<Listing> = []
+    stamps: Vec<FolderStamp> = []
     links: Map<u64, LinkedFile> = Map.new()
     error: Option<std.sys.IoError> = .None
 }
@@ -27,12 +28,15 @@ priv fn publish(mut box: Deliveries, mut walk: Walk, mut sum: Aggregate) {
         box.error = .Some(std.sys.io(.Invalid, "Usage total exceeds range"))
         return
     }
+    box.sum.direct_files += sum.direct_files
+    box.sum.fingerprint = box.sum.fingerprint ^ sum.fingerprint
     box.sum.bytes += sum.bytes
     box.sum.allocated += sum.allocated
     box.sum.sharing_uncertain = box.sum.sharing_uncertain || sum.sharing_uncertain
     box.sum.entries.append_move(std.mem.take(mut sum.entries))
     box.sum.members.append_move(std.mem.take(mut sum.members))
     box.skipped.append_move(std.mem.take(mut walk.skipped))
+    box.stamps.append_move(std.mem.take(mut walk.output.stamps))
     box.folders.append_move(std.mem.take(mut walk.output.folders))
     walk.output.usage.linked.for_each { inode, file =>
         if box.links.lookup(inode) is .Some(first) {
@@ -63,6 +67,7 @@ priv fn usage_lane(dir: std.os.DirFd, meta: std.sys.Stat, path: str, entries: Ve
         let i = next.fetch_add(1, .Relaxed)
         if i >= entries.len() { break }
         let walk = usage_walk(save)
+        walk.output.lazy = progress.enabled && !save
         let _ = walk.visited.insert(observed_key(meta))
         let part = Aggregate {}
         provide { UsageFiles } {
@@ -146,10 +151,11 @@ priv fn split_folder(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat
     walk.skipped.append_move(results.skipped)
     walk.output.usage.linked = results.links
     walk.output.folders = results.folders
+    walk.output.stamps = results.stamps
     let part = results.sum
     part.members.sort_by { a, b => std.text.cmp(a.name, b.name) }
     part.entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
-    usage_folder(mut walk.output, path, name, move part, walk.skipped.is_empty())
+    usage_folder(mut walk.output, path, name, meta, move part, walk.skipped.is_empty())
 }
 
 // Rebuild from standalone amounts, including rows already discounted in
@@ -171,16 +177,39 @@ priv fn reconcile(mut listing: Listing) fails { std.sys.IoError } {
     let _ = account_streams(mut listing, "")
 }
 
+// Keep the cross-branch hard-link observations in the mailbox across
+// frames. Move finished rows and folders out without copying a subtree.
+priv fn collect_usage(inbox: std.sync.Mutex<Deliveries>, mut tree: UsageTree, mut pages: LivePages) -> bool fails { std.sys.IoError } {
+    let results = inbox.with { mut box =>
+        let batch = std.mem.replace(mut box, Deliveries {})
+        box.links = std.mem.take(mut batch.links)
+        batch
+    }
+    if results.error is .Some(e) { fail e.clone() }
+    tree.skipped.append_move(results.skipped)
+    pages.stamps.append_move(results.stamps)
+    tree.folders.append_move(results.folders)
+    if results.sum.entries.is_empty() { return false }
+    tree.folders[0].entries.append_move(results.sum.entries)
+    tree.folders[0].members.append_move(results.sum.members)
+    reconcile(mut tree.folders[0])?
+    true
+}
+
+priv fn empty_tree(root: str) -> UsageTree {
+    let listing = Listing { path: "", logical_bytes: 0, allocated_bytes: 0, entries: [] }
+    UsageTree { accounting_version: ACCOUNTING_VERSION, root: root.clone(), folders: [listing], skipped: [] }
+}
+
 priv fn measure_usage(root: str, save: bool, workers: u64, progress: WalkProgress) -> UsageTree
     needs { CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
     let inbox = std.sync.Mutex.new(Deliveries {})
     defer { let _ = std.sync.Mutex.into_inner(move inbox) }
     dispatch_usage(root, save, workers, progress, inbox)?
-    let results = inbox.with { mut box => std.mem.replace(mut box, Deliveries {}) }
-    if results.error is .Some(e) { fail e.clone() }
-    let listing = Listing { path: "", logical_bytes: 0, allocated_bytes: 0, entries: results.sum.entries, members: results.sum.members }
-    reconcile(mut listing)?
-    results.skipped.sort()
-    results.folders.push(listing)
-    UsageTree { accounting_version: ACCOUNTING_VERSION, root: root.clone(), folders: results.folders, skipped: results.skipped }
+    let tree = empty_tree(root)
+    let pages = LivePages {}
+    let _ = collect_usage(inbox, mut tree, mut pages)?
+    tree.skipped.sort()
+    tree.folders.swap(0, tree.folders.len() - 1)
+    tree
 }
