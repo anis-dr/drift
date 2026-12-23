@@ -2,6 +2,7 @@ namespace drift
 
 @derive(std.Json)
 priv struct DuplicateCopy {
+    seen: SeenTarget = SeenTarget {}
     path: str
     links: u64
     clone_shared: Option<bool>

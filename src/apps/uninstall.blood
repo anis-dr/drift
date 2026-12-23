@@ -7,9 +7,9 @@ priv fn uninstall_list(root: str, report: AppsReport) -> CleanList
     let inv = Inventory { root: root.clone(), timestamp: "", complete: report.complete,
                           skipped: report.skipped.clone(), detectors: configured_detectors(root)? }
     let entries: Vec<Candidate> = []
-    let caches: Map<str, i64> = Map.new()
+    let caches: Map<str, AppStorage> = Map.new()
     for item in report.storage {
-        if item.category == "Caches" { caches.insert(item.path.clone(), item.logical_bytes) }
+        if item.category == "Caches" { caches.insert(item.path.clone(), item.clone()) }
     }
     for app in report.apps {
         if !within(app.path, root) {
@@ -20,10 +20,10 @@ priv fn uninstall_list(root: str, report: AppsReport) -> CleanList
             entries.push(Candidate { path: app.path.clone(), kind, logical_bytes: app.logical_bytes, checked: true, reason })
             continue
         }
-        entries.push(Candidate { path: app.path.clone(), kind: "app", logical_bytes: app.logical_bytes })
+        entries.push(Candidate { path: app.path.clone(), kind: "app", seen: app.seen, evidence: app.plist, logical_bytes: app.logical_bytes })
         let path = "$root/Library/Caches/${app.bundle_id}"
-        if app.uninstall_plan.contains(path) && caches.lookup(path) is .Some(size) {
-            entries.push(Candidate { path, kind: "app-data", logical_bytes: size })
+        if app.uninstall_plan.contains(path) && caches.get_view(path) is .Some(cache) {
+            entries.push(Candidate { path, kind: "app-data", seen: cache.seen, evidence: app.plist, logical_bytes: cache.logical_bytes })
         }
     }
     let list = clean_list(move inv, move entries)

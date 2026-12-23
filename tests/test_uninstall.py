@@ -197,3 +197,29 @@ class Uninstall(unittest.TestCase):
         self.cli("settings", "--add", self.home)
         self.assertEqual([r["path"] for r in report()["entries"]], [str(local)])
         self.assertTrue(local.exists())
+
+    def test_unchecked_app_cannot_inherit_search_identity(self):
+        for i in range(7):
+            app = self.bundle(f"Editor{i}", f"org.example.Editor{i}")
+            if i < 6:
+                (app / "Contents/extra").write_text("unsupported")
+        for change in ("replace", "metadata"):
+            view = Terminal(self, self.env, BINARY, *self.command)
+            view(until="0/7 selected")
+            screen = view(b"/org.example.Editor6\r", until="Applications/Editor6.app")
+            self.assertIn("Check", screen)
+            if change == "replace":
+                app.rename(self.home / "previous")
+                self.bundle("Editor6", "org.example.Changed")
+            else:
+                plist = app / "Contents/Info.plist"
+                info = plistlib.loads(plist.read_bytes())
+                info["CFBundleIdentifier"] = "org.example.Changed"
+                plist.write_bytes(plistlib.dumps(info))
+            screen = view(b" ", until="Changed since scan")
+            self.assertIn("0/7 selected", screen)
+            view(b"q")
+            if change == "replace":
+                app.rename(self.home / "new")
+                (self.home / "previous").rename(app)
+        self.assertFalse(self.state.exists())

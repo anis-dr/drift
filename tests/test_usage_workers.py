@@ -458,3 +458,31 @@ class UsageWorkers(unittest.TestCase):
         root = view(b"\r", until="› sparse")
         self.assertLess(root.index("› sparse"), root.index("one/"))
         view(b"q")
+
+    def test_cancelled_or_failed_switch_keeps_selection(self):
+        self.env.pop("DRIFT_ROOT")
+        other = self.home / "second"
+        other.mkdir()
+        for i in range(80):
+            (other / f"fixture-wait-{i}").write_bytes(b"x")
+        downloads = self.root / "Downloads"
+        downloads.mkdir()
+        (downloads / "keep.txt").write_text("fixture")
+        for location in (self.root, other):
+            subprocess.run([BINARY, "settings", "--add", location], env=self.env, check=True,
+                           capture_output=True, timeout=5)
+        view = self.browser("clean")
+        view(until="Choose a location")
+        view(b"\r", until="Scan complete")
+        view(b"\r", until="keep.txt")
+        view(b" ", until="1 selected")
+        view(b"l", until="Choose a location")
+        view(b"j\r", until="Scanning")
+        self.assertIn("keep.txt", view(b"q", until="1 selected"))
+        other.rename(self.home / "moved")
+        view(b"l", until="Choose a location")
+        view(b"j\r", until="Previous selection retained")
+        self.assertIn("Marked", view(b"\r", until="1 selected"))
+        view(b" ", until="0 selected")
+        view(b"q")
+        self.assertFalse(self.state.exists())

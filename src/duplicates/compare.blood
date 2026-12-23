@@ -78,7 +78,7 @@ priv fn inspect_copy(file: DuplicateFile) -> Option<DuplicateCopy> needs { Dupli
     }
     let fd = open_copy(file) catch { std.os.Errno { .. } => return .None }
     defer std.os.close_quiet(move fd)
-    .Some(DuplicateCopy { path: file.path.clone(), links: stamp.links, clone_shared: info.shared, sharing_uncertain: info.uncertain })
+    .Some(DuplicateCopy { path: file.path.clone(), seen: SeenTarget { device: stamp.id.device, inode: stamp.id.inode, changed: stamp.changed.to_u64() }, links: stamp.links, clone_shared: info.shared, sharing_uncertain: info.uncertain })
 }
 
 priv fn verify_group(files: Vec<DuplicateFile>, indices: Vec<u64>, mut report: DuplicateReport,

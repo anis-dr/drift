@@ -40,6 +40,8 @@ class Launch(unittest.TestCase):
         self.assertRegex(narrow, r"[0-9.]+ [KMGT]iB available")
         self.assertRegex(narrow, r"Load +[0-9]+[.][0-9]{2} ")
         view(b"\x1b", until="Q Quit")
+        self.assertIn("drift --help", view(b"M", until="Command reference"))
+        view(b"\x1b", until="Q Quit")
         view(b"q")
         data = json.loads(self.cli("status", "--json"))
         self.assertGreater(data["system"]["memory_bytes"], 0)

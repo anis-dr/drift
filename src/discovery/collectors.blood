@@ -137,7 +137,7 @@ priv layer ScanFiles: FileVisitor needs { BundleInfo, CloneInfo } {
             return
         }
         if !folder.clean_folder.is_empty() {
-            if clean_file(folder.clean_folder, folder.downloads, name, size) is .Some(candidate) {
+            if clean_file(folder.clean_folder, folder.downloads, name, size, meta) is .Some(candidate) {
                 output.candidates.push(candidate.clone())
             }
         }

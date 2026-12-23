@@ -1,0 +1,43 @@
+namespace drift
+
+// A path is a label. Bind a deferred live check to the observation that
+// produced it, before saving a manifest or trusting its allocation.
+@derive(Copy, std.Json)
+priv struct SeenTarget {
+    device: u64 = 0
+    inode: u64 = 0
+    changed: u64 = 0
+}
+
+priv fn seen_target(meta: std.sys.Stat) -> SeenTarget {
+    SeenTarget { device: meta.dev, inode: meta.inode, changed: meta.changed.ns.to_u64() }
+}
+
+priv fn same_observation(seen: SeenTarget, live: Member) -> bool {
+    seen.inode != 0 && seen.device == live.device && seen.inode == live.inode && seen.changed == live.changed
+}
+
+priv fn matching_plist(seen: SeenTarget, members: Vec<Member>) -> bool {
+    if members.is_empty() { return false }
+    let path = "${members[members.len() - 1].path}/Contents/Info.plist"
+    members.any { m => m.path == path && same_observation(seen, m) }
+}
+
+priv fn discovery_matches(row: Candidate, plan: Preview) -> bool {
+    if plan.members.is_empty() || row.logical_bytes != plan.logical_bytes { return false }
+    let target = plan.members[plan.members.len() - 1]
+    if target.path != row.path { return false }
+    // Project discovery retains the directory identity and audited total.
+    // Its own preview also checks the recorded Git and package evidence.
+    if row.kind == "project" {
+        return row.seen.inode != 0 && row.seen.device == target.device && row.seen.inode == target.inode
+    }
+    if !same_observation(row.seen, target) { return false }
+    if row.kind == "duplicate" {
+        return plan.keeper_id.len() == 1 && plan.keeper_id[0].path == row.keeper &&
+               same_observation(row.evidence, plan.keeper_id[0])
+    }
+    if row.kind == "app" { return matching_plist(row.evidence, plan.members) }
+    if row.kind == "app-data" { return matching_plist(row.evidence, plan.owner) }
+    true
+}

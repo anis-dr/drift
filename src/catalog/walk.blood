@@ -10,6 +10,7 @@ priv shareable extern service CatalogInfo {
 
 @derive(std.Json)
 priv struct CatalogEntry {
+    changed_ns: i64 = 0
     path: str
     kind: str
     source: str
@@ -92,7 +93,7 @@ priv fn catalog_file(mut walk: CatalogWalk, dir: std.os.DirFd, path: str, name: 
     let size = charge(mut walk.account, raw, meta, path)?
     walk.result.entries.push(CatalogEntry {
         path: path.clone(), kind: hit.kind, source: catalog_source(path, lower, provider), reason: hit.reason
-        logical_bytes: size.logical, standalone_logical_bytes: meta.len.to_i64(), modified_ns: meta.modified.ns
+        logical_bytes: size.logical, standalone_logical_bytes: meta.len.to_i64(), modified_ns: meta.modified.ns, changed_ns: meta.changed.ns
         locality, linked: size.linked, device: meta.dev, inode: meta.inode
     })
 }
@@ -124,7 +125,7 @@ priv fn catalog_dir(mut walk: CatalogWalk, dir: std.os.DirFd, root: str, path: s
         walk.result.entries.push(CatalogEntry {
             path: path.clone(), kind: "installer", source: catalog_source(path, lower, provider)
             reason: "Installer package directory", logical_bytes: 0, standalone_logical_bytes: 0
-            modified_ns: meta.modified.ns, locality: catalog_locality(false, !provider.is_empty())
+            modified_ns: meta.modified.ns, changed_ns: meta.changed.ns, locality: catalog_locality(false, !provider.is_empty())
             linked: false, device: meta.dev, inode: meta.inode
         })
     }

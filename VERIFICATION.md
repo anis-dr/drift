@@ -29,7 +29,7 @@ python3 tests/contracts.py
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 52 individually registered critical cases against the exported
+3. Run the 55 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests and [gate regressions](tests/test_verification.py).
@@ -108,6 +108,13 @@ two rows. Unchecked rows stay outside both the ready and blocked counts.
 [Uninstall](tests/test_uninstall.py) fixtures exercise real terminal input,
 numbered routes, filtering, measurement and cancellation. The checks substitute synthetic shared and system application roots and use
 local disposable apps and folders. Partial app catalogs block every mark. They do not assess real installations.
+The discovery identity model varies target device, inode, change time,
+length, supporting identity and path for six categories. The adapter checks
+`discovery_matches` on review members, app or owner metadata and duplicate
+keepers. Project discovery has directory identity and a logical total.
+It relies on the existing project preview for content and Git checks.
+PTY tests replace a deferred file and app, change bundle metadata, and
+cancel or fail a second location scan while retaining earlier marks.
 These models assume fixed measurements. They cover neither concurrent file
 changes nor physical space recovered.
 
@@ -157,7 +164,7 @@ must also trip the negative controls below.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 34 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 35 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
@@ -165,6 +172,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | Finite model | Reachable states | Edges | Exploration | Conformance |
 | --- | ---: | ---: | --- | --- |
 | [Clean mark identity and eligibility](proofs/clean_mark_tests.blood) | 1,537 | 1,536 | Proved | Proved |
+| [Discovery and live review](proofs/clean_mark_tests.blood) | 385 | 384 | Proved | Proved |
 | [Group readiness and sizes](proofs/clean_mark_tests.blood) | 65 | 64 | Proved | Proved |
 | [Clean allocation totals](proofs/clean_mark_tests.blood) | 17 | 16 | Proved | Proved |
 | [Cleanup consent and eligibility](proofs/cleanup_tests.blood) | 1,025 | 1,024 | Proved | Proved |
@@ -194,7 +202,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Ordered replay and coverage](proofs/replay_tests.blood) | 97 | 96 | Proved | Proved |
 | [Scoped approval and expiry](proofs/approval_tests.blood) | 4,097 | 4,096 | Proved | Proved |
 
-The 29 positive graphs include [one-step tables](proofs/cases_tests.blood)
+The 30 positive graphs include [one-step tables](proofs/cases_tests.blood)
 with a distinct terminal point for each finite input. Five additional
 named tests and controls within positive tests require counterexamples
 for unsorted signatures, lost gaps, wrong ownership, changed approval,

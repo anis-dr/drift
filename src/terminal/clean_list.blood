@@ -286,57 +286,64 @@ priv fn clean_browser(root: str, state: str, locations: HomeLocations, mode: Cle
     fails { std.sys.IoError } {
     let basket: Vec<ReviewedItem> = []
     let current = root.clone()
+    let list = match clean_progress(current, state, mode)? { .Some(found) => found, .None => return 130 }
+    let pos = initial_position(list.report.entries)
+    pos.summary = true
+    let saved: Option<CleanList> = .None
+    let previous = CleanPosition {}
     loop {
-        let list = match clean_progress(current, state, mode)? { .Some(found) => found, .None => return 130 }
-        let pos = initial_position(list.report.entries)
-        pos.summary = true
-        let saved: Option<CleanList> = .None
-        let previous = CleanPosition {}
-        loop {
-            let action = clean_keys(mut pos, mut list, state, mut basket, saved.is_some(), locations.available.len() > 1, mode)?
-            if action == CANCEL_KEY { return 130 }
-            if action == 'v' {
-                if review_selection_list(mut basket, state)? is .Some(code) { return code }
-            } else if action == 's' {
-                read_panel("Skipped paths", list.report.skipped)?
-            } else if action == 'l' {
-                if choose_root(locations.available)? is .Some(next) && next != current { current = next.clone(); break }
-            } else if action == 'm' {
-                let tools: Vec<Choice> = [option("Applications", "Check installed apps and their caches"),
-                    option("Remove Local Download", "Evict verified iCloud downloads only"),
-                    option("Duplicates", "Read file contents and choose a keeper")]
-                let .Some(i) = choose("More cleanup tools", short_root(current), tools, 0, .None)? else { continue }
-                let rows = cleanup_candidates(current, state, tools[i].label, locations.unavailable) catch { e => {
-                    read_panel("Cannot inspect this location", [visible(e.path)])?
-                    continue
-                } }
-                if rows.is_empty() { read_panel("No candidates", [tools[i].label.clone()])?; continue }
-                let scope = Inventory { root: current.clone(), timestamp: "", complete: true, detectors: configured_detectors(current)? }
-                saved = .Some(move list)
-                previous = pos
-                list = clean_list(move scope, move rows)
-                let ready = false
-                with_terminal() { mut host, mut out => ready = check_visible(mut list, state, mode_title(mode), mut host, mut out)? }?
-                if !ready {
-                    list = match move saved { .Some(parent) => parent, .None => return 130 }
-                    saved = .None
-                    pos = previous
-                    continue
-                }
-                pos = initial_position(list.report.entries)
-            } else if action == '\r' {
-                let row = list.report.entries[pos.cursor]
-                let lines: Vec<str> = [row.path.clone(), allocation_label(row.allocated_bytes), "${readable(row.logical_bytes, false)} logical", row.reason.clone(), row.consequence.clone()]
-                if !row.keeper.is_empty() { lines.push("Keep ${row.keeper}") }
-                lines.push(if row.eligible { "Space marks this item from the list." } else { "Blocked · no action" })
-                read_panel("Clean · ${row.group}", lines)?
-            } else if saved.is_some() {
-                list = match move saved { .Some(parent) => parent, .None => return 0 }
+        let action = clean_keys(mut pos, mut list, state, mut basket, saved.is_some(), locations.available.len() > 1, mode)?
+        if action == CANCEL_KEY { return 130 }
+        if action == 'v' {
+            if review_selection_list(mut basket, state)? is .Some(code) { return code }
+        } else if action == 's' {
+            read_panel("Skipped paths", list.report.skipped)?
+        } else if action == 'l' {
+            let .Some(next) = choose_root(locations.available)? else { continue }
+            if next == current { continue }
+            let replacement = clean_progress(next, state, mode) catch { e => {
+                read_panel("Cannot switch location", [visible(e.path), "Previous selection retained."])?
+                continue
+            } }
+            list = match move replacement { .Some(found) => found, .None => continue }
+            current = next.clone()
+            pos = initial_position(list.report.entries)
+            pos.summary = true
+        } else if action == 'm' {
+            let tools: Vec<Choice> = [option("Applications", "Check installed apps and their caches"),
+                option("Remove Local Download", "Evict verified iCloud downloads only"),
+                option("Duplicates", "Read file contents and choose a keeper")]
+            let .Some(i) = choose("More cleanup tools", short_root(current), tools, 0, .None)? else { continue }
+            let rows = cleanup_candidates(current, state, tools[i].label, locations.unavailable) catch { e => {
+                read_panel("Cannot inspect this location", [visible(e.path)])?
+                continue
+            } }
+            if rows.is_empty() { read_panel("No candidates", [tools[i].label.clone()])?; continue }
+            let scope = Inventory { root: current.clone(), timestamp: "", complete: true, detectors: configured_detectors(current)? }
+            saved = .Some(move list)
+            previous = pos
+            list = clean_list(move scope, move rows)
+            let ready = false
+            with_terminal() { mut host, mut out => ready = check_visible(mut list, state, mode_title(mode), mut host, mut out)? }?
+            if !ready {
+                list = match move saved { .Some(parent) => parent, .None => return 130 }
                 saved = .None
                 pos = previous
-            } else if leave_selection(mode_title(mode), basket.len())? {
-                return if list.report.complete { 0 } else { 2 }
+                continue
             }
+            pos = initial_position(list.report.entries)
+        } else if action == '\r' {
+            let row = list.report.entries[pos.cursor]
+            let lines: Vec<str> = [row.path.clone(), allocation_label(row.allocated_bytes), "${readable(row.logical_bytes, false)} logical", row.reason.clone(), row.consequence.clone()]
+            if !row.keeper.is_empty() { lines.push("Keep ${row.keeper}") }
+            lines.push(if row.eligible { "Space marks this item from the list." } else { "Blocked · no action" })
+            read_panel("Clean · ${row.group}", lines)?
+        } else if saved.is_some() {
+            list = match move saved { .Some(parent) => parent, .None => return 0 }
+            saved = .None
+            pos = previous
+        } else if leave_selection(mode_title(mode), basket.len())? {
+            return if list.report.complete { 0 } else { 2 }
         }
     }
 }

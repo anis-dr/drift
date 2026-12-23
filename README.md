@@ -278,9 +278,11 @@ to open a group. Personal files have a separate tab because they may be your onl
   **Esc** returns to the summary with marks intact.
 - Drift checks up to six candidates per group initially. **Space** toggles
   a **Ready** row. On **Check**, Space runs the same live check and marks
-  the item only if eligible. **Blocked** rows cannot be selected.
+  the item only if eligible. **Blocked** rows cannot be selected. If the
+  item changed since discovery, reopen Clean to start a fresh review.
 - **Enter** with marks in a list or **v** opens your selection. Go back to keep choosing, deselect individual
   items or clear everything. **l** switches saved locations when available.
+  A cancelled or failed switch retains the previous list and selection.
   **q** offers to keep or discard pending marks. During scanning, **q**
   cancels between filesystem calls or individual checks.
 - **s** lists skipped paths on a partial scan. Choose a narrower, complete

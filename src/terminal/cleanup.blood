@@ -22,7 +22,7 @@ priv fn duplicate_candidates(root: str, state: str) -> Vec<Candidate>
     let choices: Vec<Candidate> = []
     for copy in group.copies {
         if copy.path != group.copies[keep].path {
-            choices.push(Candidate { path: copy.path.clone(), logical_bytes: group.logical_bytes, kind: "duplicate", keeper: group.copies[keep].path.clone() })
+            choices.push(Candidate { path: copy.path.clone(), logical_bytes: group.logical_bytes, kind: "duplicate", seen: copy.seen, evidence: group.copies[keep].seen, keeper: group.copies[keep].path.clone() })
         }
     }
     choices
@@ -44,7 +44,7 @@ priv fn cleanup_candidates(root: str, state: str, label: str, unavailable: Vec<s
     let report = filtered_files(move catalog, all_files(), "downloads", std.sys.Clock.wall().ns)
     if !report.complete { read_panel("Partial review", ["${report.skipped.len()} skipped paths excluded."])? }
     for file in report.entries {
-        if cloud_path(file.path) { entries.push(Candidate { path: file.path.clone(), kind: "cloud", logical_bytes: file.standalone_logical_bytes }) }
+        if cloud_path(file.path) { entries.push(Candidate { path: file.path.clone(), kind: "cloud", seen: SeenTarget { device: file.device, inode: file.inode, changed: file.changed_ns.to_u64() }, logical_bytes: file.standalone_logical_bytes }) }
     }
     entries
 }

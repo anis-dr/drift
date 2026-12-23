@@ -114,3 +114,44 @@ priv fn observe_summary(i: u64) -> i64 {
 test "exhaustive group summaries separate unchecked blocked and ready items" {
     assert prove_cases(.Summary, 64) == 65
 }
+
+// Six target classes vary volume, inode, change time, logical length,
+// supporting identity and metadata path independently. Project discovery
+// carries the directory device/inode and total, without a change timestamp.
+priv fn expect_discovery(i: u64) -> i64 {
+    let kind = i / 64
+    let input = i % 64
+    let changed = input % 16
+    if kind == 0 { return flag(changed == 0 || changed == 4) }
+    if kind < 3 { return flag(changed == 0) }
+    flag(input == 0)
+}
+
+priv fn observe_discovery(i: u64) -> i64 {
+    let labels = ["project", "personal", "cloud", "duplicate", "app", "app-data"]
+    let kind = labels[i / 64]
+    let row = Candidate { path: "/target", kind: kind.clone(), logical_bytes: 8, keeper: "/keep",
+        seen: SeenTarget { device: 1, inode: 2, changed: 3 }, evidence: SeenTarget { device: 1, inode: 4, changed: 5 } }
+    let target = Member { path: row.path.clone(), device: if bit(i, 1) { 2 } else { 1 },
+        inode: if bit(i, 2) { 9 } else { 2 }, changed: if bit(i, 4) { 6 } else { 3 },
+        directory: true, parent: 0, modified: 0, bytes: 0 }
+    let plan = Preview { target: row.path.clone(), reason: "fixture", logical_bytes: if bit(i, 8) { 9 } else { 8 } }
+    let base = if kind == "app" { "/target" } else { "/owner" }
+    let path = if bit(i, 32) { "/wrong" } else if kind == "duplicate" { "/keep" } else { "$base/Contents/Info.plist" }
+    let info = Member { path, device: 1, inode: 4, changed: if bit(i, 16) { 7 } else { 5 },
+        directory: false, parent: 0, modified: 0, bytes: 8 }
+    if kind == "app" { plan.members.push(info.clone()) }
+    if kind == "app-data" {
+        plan.owner.push(info.clone())
+        let owner = target.clone()
+        owner.path = base.clone()
+        plan.owner.push(owner)
+    }
+    if kind == "duplicate" { plan.keeper_id.push(info.clone()) }
+    plan.members.push(target)
+    flag(discovery_matches(row, plan))
+}
+
+test "exhaustive deferred checks bind discovery to the target keeper and app metadata" {
+    assert prove_cases(.DiscoveryIdentity, 384) == 385
+}

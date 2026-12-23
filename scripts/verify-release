@@ -11,6 +11,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "test_clean.Clean.test_unchecked_same_length_replacement_requires_new_scan",
+    "test_uninstall.Uninstall.test_unchecked_app_cannot_inherit_search_identity",
+    "test_usage_workers.UsageWorkers.test_cancelled_or_failed_switch_keeps_selection",
     "test_uninstall.Uninstall.test_default_catalog_and_explicit_scope",
     "test_analyze.Analyze.test_scoped_locations_and_old_downloads",
     "test_analyze.Analyze.test_drill_mark_preview_filter_and_refresh",

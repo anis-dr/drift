@@ -36,7 +36,7 @@ Run `python3 tests/contracts.py` when changing contract enforcement.
 Run `scripts/verify-release` before every branch push. The hook checks each
 distinct outgoing branch tip, skipping deletions. macOS CI runs the same
 gate on pushes and pull requests. It
-includes `scripts/verify-proofs` (34 uncached named checks), a new release
+includes `scripts/verify-proofs` (35 uncached named checks), a new release
 build, the seeded 2,048-tree differential matrix and mandatory end-to-end
 cases. Require exact exploration and conformance with `.Proved` for every
 positive graph. Preserve counterexamples for broken consent, stale rules,

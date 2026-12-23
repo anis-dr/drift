@@ -6,6 +6,8 @@ namespace drift
 priv struct Candidate {
     path: str
     relative: str = ""
+    seen: SeenTarget = SeenTarget {}
+    evidence: SeenTarget = SeenTarget {}
     kind: str
     group: str = ""
     logical_bytes: i64
@@ -34,7 +36,7 @@ priv struct CleanList {
 
 // These hints choose what to show, never what may be removed. Reuse the
 // inventory walk even inside aggregate cache rows, without changing charges.
-priv fn clean_file(folder: str, downloads: bool, name: str, size: Charge) -> Option<Candidate> {
+priv fn clean_file(folder: str, downloads: bool, name: str, size: Charge, meta: std.sys.Stat) -> Option<Candidate> {
     if name.starts_with(".") || (size.linked && size.logical == 0) { return .None }
     let desktop = folder.ends_with("/Desktop") || folder.contains("/Desktop/")
     let cache = folder.contains("/Library/Caches/") || folder.contains("/Library/Logs/")
@@ -50,7 +52,7 @@ priv fn clean_file(folder: str, downloads: bool, name: str, size: Charge) -> Opt
     if kind.is_empty() { return .None }
     let path = std.path.join(folder, name)
     if cloud_path(path) || (kind == "personal" && !personal_location(path, true)) { return .None }
-    .Some(Candidate { path, kind, logical_bytes: size.logical, allocated_bytes: .Some(size.allocated) })
+    .Some(Candidate { path, kind, seen: seen_target(meta), logical_bytes: size.logical, allocated_bytes: .Some(size.allocated) })
 }
 
 priv fn clean_group(kind: str) -> str {
@@ -119,9 +121,10 @@ priv fn check_candidate(inv: Inventory, state: str, mut row: Candidate, mut plan
     row.consequence = plan.consequence.clone()
     if row.kind == "project" && row.consequence.is_empty() { row.consequence = item.rule.impact.clone() }
     if !plan.eligible { return }
-    if plan.logical_bytes != row.logical_bytes {
+    if !discovery_matches(row, plan) {
         row.allocated_bytes = .None
-        row.logical_bytes = plan.logical_bytes
+        row.reason = "Changed since scan · reopen to review the current item"
+        return
     }
     item.allocated_bytes = row.allocated_bytes
     let request = ReviewedItem { item: item.clone(), plan: plan.clone() }
@@ -168,7 +171,7 @@ priv fn cleanup_rows(move scanned: Inventory, move files: Vec<Candidate>) -> Cle
     for item in inv.findings {
         if item.rule.kind is .Build | .Dependencies | .Environment | .Cache {
             files.push(Candidate { path: std.path.join(inv.root, item.path), kind: "project",
-                allocated_bytes: item.allocated_bytes, logical_bytes: item.logical_bytes })
+                seen: SeenTarget { device: item.device, inode: item.inode }, allocated_bytes: item.allocated_bytes, logical_bytes: item.logical_bytes })
         }
     }
     clean_list(move inv, move files)

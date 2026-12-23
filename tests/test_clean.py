@@ -186,3 +186,19 @@ class Clean(unittest.TestCase):
         view(b"jj\r", until="0 selected")
         view(b"q")
         self.assertFalse(self.state.exists())
+
+    def test_unchecked_same_length_replacement_requires_new_scan(self):
+        for i in range(7):
+            file = self.make(f"Downloads/{i}.txt")
+            file.write_text("first")
+        view = Terminal(self, self.env, BINARY, "clean")
+        view(until="Scan complete")
+        view(b"\r", until="Space mark")
+        view(b"G", until="Press p")
+        file.rename(self.root / "previous")
+        file.write_text("other")
+        page = view(b" ", until="Changed since scan")
+        self.assertIn("0 selected", page)
+        self.assertIn("unknown", next(line for line in page.splitlines() if "6.txt" in line))
+        view(b"q")
+        self.assertFalse(self.state.exists())

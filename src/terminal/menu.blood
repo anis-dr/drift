@@ -29,7 +29,8 @@ priv fn choose(title: str, context: str, entries: Vec<Choice>, start: u64, volum
                     tint(mut out, .Rule, std.text.repeat("━", w - 2 - n))
                     newline(mut out)
                 }
-                tint(mut out, .Dim, fit(" $context", w))
+                let line = if title == "More · Command reference" && w < 78 { "drift --help" } else { context.clone() }
+                tint(mut out, .Dim, fit(" $line", w))
                 divider(mut out, w)
                 let room = h - 8
                 let top = if cursor < room { 0 } else { cursor + 1 - room }

@@ -10,6 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "drift.exhaustive deferred checks bind discovery to the target keeper and app metadata",
     "drift.exhaustive group summaries separate unchecked blocked and ready items",
     "drift.exhaustive cleanup totals keep sparse mixed and missing allocations separate",
     "drift.exhaustive cleanup marks require checked scope action and keeper",

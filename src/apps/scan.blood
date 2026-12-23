@@ -12,6 +12,7 @@ priv struct AppScan {
 }
 
 priv struct AppExtent {
+    plist: SeenTarget = SeenTarget {}
     bytes: i64 = 0
     newest: i64 = 0
     bundle_id: str = ""
@@ -111,7 +112,7 @@ priv fn app_folder(mut scan: AppScan, dir: std.os.DirFd, path: str, meta: std.sy
         if st.kind is .File {
             if scope is .Root | .Library | .Applications { continue }
             part.bytes = charge(mut scan.account, raw, st, child_path)?.logical
-            if scope is .Contents && name == "Info.plist" { app_identity(mut result, dir.raw_fd(), st.inode) }
+            if scope is .Contents && name == "Info.plist" { result.plist = seen_target(st); app_identity(mut result, dir.raw_fd(), st.inode) }
         } else {
             let child = dir.open_dir_at_nofollow(name) catch { e => {
                 scan.report.skipped.push("$child_path (${std.text.show(std.sys.io_of(e.code, child_path).kind)})")
@@ -128,6 +129,7 @@ priv fn app_folder(mut scan: AppScan, dir: std.os.DirFd, path: str, meta: std.sy
             }
             part = app_folder(mut scan, child, child_path, st, next)?
             if next is .Contents {
+                result.plist = part.plist
                 result.bundle_id = part.bundle_id.clone()
                 result.version = part.version.clone()
             }
@@ -136,7 +138,7 @@ priv fn app_folder(mut scan: AppScan, dir: std.os.DirFd, path: str, meta: std.sy
             let category = app_leaf(path)
             let key = app_storage_key(category, name)
             scan.report.storage.push(AppStorage {
-                path: child_path, category, key, logical_bytes: part.bytes, modified_ns: part.newest
+                path: child_path, category, key, seen: seen_target(st), logical_bytes: part.bytes, modified_ns: part.newest
                 complete: before == scan.report.skipped.len()
             })
         }
@@ -150,7 +152,7 @@ priv fn app_folder(mut scan: AppScan, dir: std.os.DirFd, path: str, meta: std.sy
             let file = app_leaf(path)
             scan.report.apps.push(InstalledApp {
                 name: file[0..file.len() - 4].clone(), path: path.clone()
-                bundle_id: result.bundle_id.clone(), version: result.version.clone()
+                bundle_id: result.bundle_id.clone(), version: result.version.clone(), seen: seen_target(meta), plist: result.plist
                 logical_bytes: result.bytes, complete: first == scan.report.skipped.len()
             })
         }
