@@ -98,3 +98,34 @@ priv fn old_downloads(mut listing: Listing, now: i64) {
     listing.members = members.filter { m => kept.contains(m.name) }
     let _ = account_streams(mut listing, "")
 }
+
+// This bounded summary is only a first frame. It has neither a page
+// ledger nor selection authority and is never used for a report.
+priv fn save_preview(state: str, tree: UsageTree, listing: Listing)
+    needs { ChangeInfo, std.sys.Fs } {
+    if tree.cached || !tree.skipped.is_empty() || listing.entries.is_empty() ||
+       within(state, tree.root) || within(tree.root, state) { return }
+    if listing.entries.len() < 32 && !(std.sys.Fs.exists(index_path(state, tree.root, "usage")) ?? false) { return }
+    let meta = std.sys.Fs.lstat(tree.root) catch { std.sys.IoError { .. } => return }
+    if meta.dev != tree.device || meta.inode != tree.inode { return }
+    std.sys.Fs.make_dir_all(state) catch { std.sys.IoError { .. } => return }
+    let rows = listing.entries.slice(0, std.num.min(512, listing.entries.len()))
+    let previous = UsageTree { root: tree.root.clone(), device: meta.dev, inode: meta.inode, measured: tree.measured.clone(),
+        cached: true, skipped: [], folders: [Listing { path: "", logical_bytes: listing.logical_bytes, allocated_bytes: listing.allocated_bytes, entries: rows }] }
+    let _ = publish_body(index_path(state, tree.root, "preview"), std.json.encode(previous))
+}
+
+priv fn last_usage(state: str, root: str, identity: std.sys.Stat, logical: bool) -> Option<UsageTree> needs { ChangeInfo } {
+    let .Some(data) = checked_body(index_path(state, root, "preview")) else { return .None }
+    let .Ok(tree) = try std.json.decode<UsageTree>(data) else { return .None }
+    if tree.root != root || tree.device != identity.dev || tree.inode != identity.inode ||
+       tree.folders.len() != 1 || !tree.cached || !(try std.time.parse_rfc3339(tree.measured)).is_ok() { return .None }
+    let folder = tree.folders[0]
+    if folder.entries.len() > 512 || folder.logical_bytes < 0 || folder.allocated_bytes < 0 { return .None }
+    for row in folder.entries {
+        if row.logical_bytes < 0 || row.logical_bytes > folder.logical_bytes || row.allocated_bytes < 0 ||
+           row.allocated_bytes > folder.allocated_bytes { return .None }
+    }
+    rank_usage(mut tree.folders[0], logical)
+    .Some(move tree)
+}

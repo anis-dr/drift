@@ -10,6 +10,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "drift.exhaustive parallel inventory charges or requests ordered replay",
+    "drift.exhaustive scan index invalidates changed paths ancestors and moved names",
+    "drift.exhaustive leaf reuse agrees with fresh logical and allocated sums",
     "drift.exhaustive worker joins reject repeated directories",
     "drift.exhaustive progressive ownership agrees at every completion prefix",
     "drift.exhaustive storage allocation separates logical history missing blocks and shared identities",

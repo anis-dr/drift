@@ -135,6 +135,12 @@ class Screen:
         while i < len(text):
             ch = text[i]
             if ch == "\x1b":
+                # Storage can switch terminal sessions when the scan ends.
+                # Consume only the known OSC 8 close, including a split ST.
+                close = "\x1b]8;;\x1b\\"
+                if text.startswith(close, i):
+                    i += len(close)
+                    continue
                 match = self.csi.match(text, i)
                 if not match:
                     self.pending = text[i:]
@@ -143,6 +149,10 @@ class Screen:
                     break
                 args, op = match.groups()
                 i = match.end()
+                if args == "?1049" and op == "h":
+                    self.lines = [""] * ROWS
+                    self.row = self.col = 0
+                    self.top, self.bottom = 0, ROWS
                 if op in "mhl":
                     continue
                 n, _, x = args.partition(";")
@@ -187,6 +197,8 @@ class Screen:
                 i += 1
                 if ch == "\n":
                     self.row += 1
+                elif ch == "\b":
+                    self.col = max(0, self.col - 1)
                 elif ch == "\r":
                     self.col = 0
                 else:

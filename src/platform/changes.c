@@ -218,7 +218,12 @@ int drift_changed_paths(const unsigned char *root, size_t len, const unsigned ch
         strspn(old + (sizeof MARKER_PREFIX - 1), "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != 12)
         return -1;
     EventID id = strtoull(hex, NULL, 16);
-    if (id < 2 || id >= marker(r.dev, fresh)) return -1;
+    EventID through = marker(r.dev, fresh);
+    if (id < 2 || id >= through) return -1;
+    // The live marker may arrive before the historical stream sees it.
+    // Require the journal to replay both ends of the interval.
+    struct replay end = { .path = fresh, .since = through - 1 };
+    if (!replay(r.dev, &end) || end.marker != through) return -1;
     struct replay events = { .path = r.path, .since = id, .out = out, .cap = cap };
     if (!replay(r.dev, &events)) return -1;
     // Check retention last so pruning during replay also fails closed.

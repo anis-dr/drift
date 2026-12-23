@@ -60,11 +60,11 @@ priv struct UsageLedger {
     remaining_allocated: i64 = std.i64.MAX
 }
 
-priv fn usage_file(mut ledger: UsageLedger, mut sum: Aggregate, name: str, size: Charge, retain: bool, meta: std.sys.Stat, fd: i32) needs { CloneInfo } fails { std.sys.IoError } {
+priv fn usage_file(mut ledger: UsageLedger, mut sum: Aggregate, name: str, size: Charge, retain: bool, meta: std.sys.Stat, sharing_info: Option<Sharing>, fd: i32) needs { CloneInfo } fails { std.sys.IoError } {
     // A hard link can be the only selected path to a file. Reuse the
     // first observation even if a later lookup would fail or see a write.
     let file = if size.linked && ledger.linked.lookup(meta.inode) is .Some(first) { first.clone() } else {
-        let measured = LinkedFile { logical: size.logical, allocated: size.allocated, info: if size.info is .Some(observed) { observed } else { file_sharing(fd, name, meta.inode, size) } }
+        let measured = LinkedFile { logical: size.logical, allocated: size.allocated, info: if sharing_info is .Some(observed) { observed } else { file_sharing(fd, name, meta.inode, size) } }
         if size.linked { ledger.linked.insert(meta.inode, measured.clone()) }
         measured
     }

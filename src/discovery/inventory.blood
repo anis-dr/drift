@@ -49,7 +49,7 @@ priv struct Inventory {
 
 
 priv fn discover(root: str, directory: str, state: Option<std.sys.FileId>, detectors: Vec<Detector>, mut totals: RootTotals, workers: Workers, progress: WalkProgress, shared: std.sync.Mutex<ScanState>, at: std.time.Timestamp) -> Inventory
-    needs { BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    needs { ChangeInfo, BulkInfo, CloneInfo, CatalogInfo, BundleInfo, std.tasks.Tasks, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let rows = activity_records(directory)?
     let walk = Walk { follow: follow_up(root, rows), strict: false, one_volume: true, exclude: state, output: Collector { mode: .Inventory, detectors: detectors.clone() } }
     walk.account.track_set = totals.combine
@@ -66,9 +66,12 @@ priv fn discover(root: str, directory: str, state: Option<std.sys.FileId>, detec
         let _ = walk.visited.insert(observed_key(meta))
         walk.parallel = true
         progress.spare.store(workers.count - 1, .Relaxed)
-        let plan = ScanPlan { mode: .Inventory, adaptive: workers.adaptive, detectors: detectors.clone(), exclude: state }
+        let indexed = detectors.is_empty()
+        let warm = indexed && start_index(root, index_path(directory, root, "storage"), shared)
+        let plan = ScanPlan { mode: .Inventory, indexed, warm, adaptive: workers.adaptive, detectors: detectors.clone(), exclude: state }
         let _ = scan_folder(dir, "", "", meta, Scope {}, mut walk, plan, shared, progress)?
-        if walk.recheck {
+        if walk.recheck || (warm && !progress.cancelled.load(.Relaxed) && !stable_refresh(root, shared)) {
+            shared.with { mut box => box = ScanState {} }
             // A hard link spans independently charged ranges. Replay in
             // byte order before classifying groups or applying thresholds.
             walk = Walk { strict: false, one_volume: true, exclude: state, output: Collector { mode: .Inventory, detectors: detectors.clone() } }
@@ -83,6 +86,7 @@ priv fn discover(root: str, directory: str, state: Option<std.sys.FileId>, detec
     walk.output.findings.sort_by { a, b => std.text.cmp(a.path, b.path) }
     if totals.combine { combine_root(mut totals, walk.account)? }
     let partial = !walk.skipped.is_empty()
+    if !partial && !progress.cancelled.load(.Relaxed) { finish_index(root, directory, "storage", shared) }
     let apps = walk.output.apps.clone()
     review_evidence(mut walk.output.findings, apps, at.ns, partial)
     let result = Inventory {

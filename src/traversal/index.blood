@@ -1,0 +1,153 @@
+namespace drift
+
+// Index only file-only leaves. Parents, detectors, permissions, directory
+// identities, and shared streams are reconsidered on every scan.
+@derive(std.Json)
+priv struct Leaf {
+    path: str
+    device: u64
+    inode: u64
+    changed: i64
+    bytes: i64
+    allocated: i64
+    files: u64
+    newest: i64
+    fingerprint: u64
+    stamp: u64
+}
+
+@derive(std.Json)
+priv struct LeafIndex {
+    root: str
+    cursor: str
+    leaves: Vec<Leaf>
+}
+
+priv struct Invalidations {
+    paths: Set<str> = Set.new()
+    parents: Set<str> = Set.new()
+}
+
+priv fn invalidate(mut dirty: Invalidations, path: str) {
+    let _ = dirty.paths.insert(path.clone())
+    let name = path.clone()
+    while (try std.path.parent(name)) is .Ok(parent) {
+        if parent.is_empty() || parent == "." || parent == name { break }
+        if !dirty.parents.insert(parent.clone()) { break }
+        name = parent.clone()
+    }
+}
+
+priv fn affected(dirty: Invalidations, path: str) -> bool {
+    if dirty.parents.contains(path) { return true }
+    let name = path.clone()
+    loop {
+        if dirty.paths.contains(name) { return true }
+        let .Ok(parent) = try std.path.parent(name) else { break }
+        if parent.is_empty() || parent == "." || parent == name { break }
+        name = parent.clone()
+    }
+    false
+}
+
+priv fn index_path(state: str, root: str, kind: str) -> str {
+    "$state/index-1-$kind-${std.hash.fnv1a(root)}.json"
+}
+
+priv fn checked_body(path: str) -> Option<str> needs { ChangeInfo } {
+    let .Some(data) = index_read(path) else { return .None }
+    let .Ok(parts) = try data.split_once("\n") else { return .None }
+    if parts.before != "${std.hash.fnv1a(parts.after)}" { return .None }
+    .Some(parts.after.clone())
+}
+
+priv fn publish_body(path: str, data: str) -> bool needs { ChangeInfo } {
+    index_write(path, "${std.hash.fnv1a(data)}\n$data")
+}
+
+priv fn start_index(root: str, file: str, shared: std.sync.Mutex<ScanState>) -> bool needs { ChangeInfo } {
+    if file.is_empty() { return false }
+    let cursor = change_cursor(root)
+    if cursor.is_empty() { return false }
+    shared.with { mut state => state.cursor = cursor.clone() }
+    let .Some(body) = checked_body(file) else { return false }
+    let .Ok(old) = try std.json.decode<LeafIndex>(body) else { return false }
+    if old.root != root || old.leaves.len() > 32768 { return false }
+    let .Some(paths) = changed_paths(root, old.cursor) else { return false }
+    let dirty = Invalidations {}
+    for path in paths { invalidate(mut dirty, path) }
+    shared.with { mut state =>
+        for leaf in move old.leaves {
+            if affected(dirty, leaf.path) { continue }
+            state.prior.insert(leaf.path.clone(), move leaf)
+        }
+        !state.prior.is_empty()
+    }
+}
+
+priv fn stable_refresh(root: str, shared: std.sync.Mutex<ScanState>) -> bool needs { ChangeInfo } {
+    let cursor = shared.with { mut state => if state.hits > 0 { state.cursor.clone() } else { "" } }
+    if cursor.is_empty() { return true }
+    let .Some(paths) = changed_paths(root, cursor) else { return false }
+    paths.is_empty()
+}
+
+priv fn finish_index(root: str, state: str, kind: str, shared: std.sync.Mutex<ScanState>)
+    needs { ChangeInfo, std.sys.Fs } {
+    let index = shared.with { mut box =>
+        LeafIndex { root: root.clone(), cursor: std.mem.take(mut box.cursor), leaves: std.mem.take(mut box.leaves) }
+    }
+    if index.cursor.is_empty() || index.leaves.is_empty() { return }
+    let count: u64 = 0
+    for leaf in index.leaves { count += leaf.files }
+    if count < 131072 { return }
+    std.sys.Fs.make_dir_all(state) catch { std.sys.IoError { .. } => return }
+    let _ = publish_body(index_path(state, root, kind), std.json.encode(index))
+}
+
+// A path journal can coalesce writes or omit the source of a clone
+// created outside this root. Always compare the live metadata stream.
+priv fn guards_match(dir: std.os.DirFd, leaf: Leaf) -> bool needs { BulkInfo, std.os.Libc } {
+    let cursor = dir.open_dir_at_nofollow(".") catch { std.os.Errno { .. } => return false }
+    defer std.os.DirFd.close_quiet(move cursor)
+    stamp_matches(leaf, BulkInfo.stamp(cursor.raw_fd()))
+}
+
+priv fn stamp_matches(leaf: Leaf, current: u64) -> bool {
+    current != 0 && current == leaf.stamp
+}
+
+priv fn eligible_leaf(leaf: Leaf, key: FileKey, changed: i64, logical: i64, allocated: i64) -> bool {
+    leaf.device == key.device && leaf.inode == key.inode && leaf.changed == changed &&
+    leaf.bytes >= 0 && leaf.bytes <= logical && leaf.allocated >= 0 && leaf.allocated <= allocated &&
+    leaf.files >= 32 && leaf.files <= 65536 && leaf.stamp != 0
+}
+
+priv fn leaf_sum(leaf: Leaf) -> Aggregate {
+    Aggregate { bytes: leaf.bytes, allocated: leaf.allocated, direct_files: leaf.files, newest: leaf.newest, fingerprint: leaf.fingerprint }
+}
+
+priv fn cached_leaf(dir: std.os.DirFd, path: str, meta: std.sys.Stat, mut walk: Walk,
+                    shared: std.sync.Mutex<ScanState>) -> Option<Aggregate> needs { BulkInfo, std.os.Libc } {
+    let found: Option<Leaf> = shared.with { mut state => if state.prior.lookup(path) is .Some(item) { .Some(item.clone()) } else { .None } }
+    let .Some(leaf) = found else { return .None }
+    if !eligible_leaf(leaf, observed_key(meta), meta.changed.ns, walk.account.remaining, walk.account.remaining_blocks_bytes) ||
+       !guards_match(dir, leaf) { return .None }
+    let sum = leaf_sum(leaf)
+    walk.account.remaining -= leaf.bytes
+    walk.account.remaining_blocks_bytes -= leaf.allocated
+    shared.with { mut state =>
+        state.hits += 1
+        if state.leaves.len() < 32768 { state.leaves.push(leaf.clone()) }
+    }
+    .Some(move sum)
+}
+
+priv fn remember_leaf(path: str, meta: std.sys.Stat, listing: BulkListing, part: Aggregate,
+                      shared: std.sync.Mutex<ScanState>) {
+    if listing.stamp == 0 || listing.entries.len() < 32 || listing.observations.len() != listing.entries.len() ||
+       !part.members.is_empty() || part.sharing_uncertain || part.restricted { return }
+    let leaf = Leaf { path: path.clone(), device: meta.dev, inode: meta.inode, changed: meta.changed.ns,
+        stamp: listing.stamp, files: listing.entries.len(), bytes: part.bytes, allocated: part.allocated, fingerprint: part.fingerprint, newest: part.newest }
+    shared.with { mut state => if state.leaves.len() < 32768 { state.leaves.push(leaf.clone()) } }
+}

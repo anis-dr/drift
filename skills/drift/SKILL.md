@@ -7,7 +7,7 @@ description: Investigate missing macOS disk space and explain growth with the lo
 
 Keep the investigation read-only. Use the installed `drift` executable, check
 `drift --version` and consult subcommand help if the local version differs
-from 3.0.0. If unavailable, explain the missing prerequisite. Do not install
+from 3.3.0. If unavailable, explain the missing prerequisite. Do not install
 software or change settings during an investigation.
 
 When given exported evidence, stay within those reports. Use the supplied
@@ -75,7 +75,11 @@ Leave state writes to the user.
   without identifying its creator. For incompatible snapshots explain
   that a new pair is needed. Never reset history on the user's behalf.
 - **Current sizes** use `drift usage "$root" --json` within the agreed scope.
-  Narrow expensive scans to relevant folders. For `--cached`, disclose
+  Narrow expensive scans to relevant folders. Live scans may update a
+  private index and timestamped first screen. Treat **Last scan** and
+  **Scanning** as provisional. Wait for a complete fresh result before
+  reporting current totals. Partial Storage scans preserve the earlier
+  journal. Never base cleanup on a preview or index. For `--cached`, disclose
   `measured`. Use `drift downloads --root "$HOME/Downloads" --json` for old
   downloads. If history is absent, explain that current sizes alone cannot
   establish when growth occurred.

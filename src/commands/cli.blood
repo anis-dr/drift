@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(cli.Command)
-@cli.Command(name: "drift", version: "drift 3.0.0",
+@cli.Command(name: "drift", version: "drift 3.3.0",
     about: "Start with your home directory or saved locations. Run drift for a guided overview.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nScan uses saved locations or home. Use snapshot twice, then compare to browse changes or diff for text and JSON.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
@@ -20,11 +20,11 @@ priv enum Action {
     Compare,
     @cli.Command(help: "Save a complete snapshot of any folder")
     Snapshot { options: SnapshotOptions },
-    @cli.Command(help: "Scan selected locations and save a general storage inventory")
+    @cli.Command(help: "Refresh selected locations and save only complete storage inventories")
     Scan { discovery: Discovery, output: Output },
     @cli.Command(help: "Compare the last two complete folder snapshots")
     Diff { output: Output },
-    @cli.Command(help: "Browse disk usage. Count hard links and verified full clone allocation once per selection")
+    @cli.Command(help: "Browse live usage with a private index. Count hard links and verified full clone allocation once per selection")
     Usage {
         @cli.Command(positional: true, complete: "dirs", help: "Directory to inspect (defaults to DRIFT_ROOT or home)")
         path: Option<str>,

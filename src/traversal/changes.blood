@@ -30,8 +30,8 @@ priv fn replay_paths(bytes: [u8]) -> Option<Vec<str>> {
 
 priv fn changed_paths(root: str, cursor: str) -> Option<Vec<str>> needs { ChangeInfo } {
     if cursor.is_empty() { return .None }
-    let out = std.bytes.Bytes.zeroed(1048576)
-    let n = ChangeInfo.paths(root, cursor, mut out.slice_mut(0, 1048576))
+    let out = std.bytes.Bytes.zeroed(8388608)
+    let n = ChangeInfo.paths(root, cursor, mut out.slice_mut(0, 8388608))
     if n < 0 { return .None }
     replay_paths(out.view_of()[0..n.to_u64()])
 }

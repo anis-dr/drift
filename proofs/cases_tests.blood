@@ -3,7 +3,7 @@ namespace drift
 // Each action selects one complete input or trace. Keep its index in the
 // observation so equivalent outcomes never collapse different test inputs.
 @derive(Copy)
-priv enum Domain { Cleanup, Protection, Accounting, Delivery, DirectoryJoin, Recovery, GroupConsent, Retention, Forecast, Locations, Isolation, Attribution, Allocation, Review, Authority, Effects, Leftovers, Personal, Notices }
+priv enum Domain { Parallel, Reuse, Recompute, Cleanup, Protection, Accounting, Delivery, DirectoryJoin, Recovery, GroupConsent, Retention, Forecast, Locations, Isolation, Attribution, Allocation, Review, Authority, Effects, Leftovers, Personal, Notices }
 
 @derive(Copy)
 priv struct Cases {
@@ -29,6 +29,9 @@ impl verify.Model<CasePoint, u64> for Cases {
     fn step(m: Self, s: CasePoint, i: u64) -> Option<CasePoint> {
         if s.index != 0 || i >= m.count { return .None }
         let value = match m.domain {
+            .Parallel => expect_parallel(i),
+            .Reuse => expect_reuse(i),
+            .Recompute => expect_recompute(i),
             .Cleanup => expect_cleanup(i),
             .Protection => expect_protection(i),
             .Accounting => expect_accounting(i),
@@ -69,6 +72,9 @@ impl verify.Sut<CasePoint, u64> for CaseAdapter {
     fn apply(mut sut: Self, i: u64) fails { verify.Refused } {
         if sut.point.index != 0 { fail verify.Refused {} }
         let value = match sut.domain {
+            .Parallel => observe_parallel(i),
+            .Reuse => observe_reuse(i),
+            .Recompute => observe_recompute(i),
             .Cleanup => observe_cleanup(i),
             .Protection => observe_protection(i),
             .Accounting => observe_accounting(i),

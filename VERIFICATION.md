@@ -77,7 +77,7 @@ modeled every relevant hazard. Review the model and adapter together.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 31 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 34 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
@@ -92,6 +92,9 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Provider evidence](proofs/provider_tests.blood) | 2,049 | 2,048 | Proved | Proved |
 | [Exclusive app ownership](proofs/app_removal_tests.blood) | 1,537 | 1,536 | Proved | Proved |
 | [Protection](proofs/protection_tests.blood) | 49 | 48 | Proved | Proved |
+| [Parallel charges](proofs/traversal_tests.blood) | 129 | 128 | Proved | Proved |
+| [Index invalidation](proofs/traversal_tests.blood) | 257 | 256 | Proved | Proved |
+| [Fresh equivalence](proofs/traversal_tests.blood) | 1,025 | 1,024 | Proved | Proved |
 | [Directory joins](proofs/accounting_tests.blood) | 65 | 64 | Proved | Proved |
 | [Progressive allocation](proofs/accounting_tests.blood) | 97 | 96 | Proved | Proved |
 | [Accounting](proofs/accounting_tests.blood) | 385 | 384 | Proved | Proved |
@@ -246,6 +249,27 @@ around 100 MiB and four timestamps covering clock reversal, just before,
 at and just after one hour. It checks both the decision and saved timestamp.
 
 ### Accounting, selection and history
+
+The parallel inventory model varies two charged identities over three
+branches in forward and reverse order. The production join must preserve
+both totals or request ordered replay on overlap. The invalidation graph
+uses two sibling paths with a shared prefix and considers child and parent
+changes, both rename endpoints, identity changes and missing evidence.
+The recomputation graph adds independent edits and a deletion, then
+compares combined logical and allocated totals against direct arithmetic.
+
+These finite models assume different live metadata produces a different
+stamp. They do not prove collision resistance, APFS consistency, event
+delivery, scheduler fairness or atomic snapshots of a changing filesystem.
+[Leaf tests](tests/native/leaf_tests.blood) exercise the native guard even
+without a notification. [Journal fixtures](tests/test_changes.py) exercise
+retention, moves and failures. The stored cursor predates traversal. A
+second replay after reuse can discard an in-flight result. A complete
+bulk metadata pass remains necessary because historical events can
+coalesce. Changed settings and unsafe file types bypass reuse. Each
+index file is private, size limited to 128 MiB and replaced with a
+same-directory rename. The checksum detects accidental damage. Cached
+data is never a substitute for the live cleanup decision.
 
 The directory join proof covers all 64 placements of two identities across
 three branches. A single repeated identity must invalidate the result. A

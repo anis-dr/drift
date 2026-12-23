@@ -1,6 +1,6 @@
 namespace drift
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Markers {
     package: bool = false
     npm_lock: bool = false

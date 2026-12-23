@@ -66,7 +66,7 @@ priv fn page_files(root: str, path: str, identity: FileKey, stamp: FolderStamp, 
         let meta = std.sys.stat_meta(raw)
         if !(meta.kind is .File) || dataless(raw) || meta.dev != stamp.key.device { continue }
         let size = charge(mut walk.account, raw, meta, path)?
-        usage_file(mut walk.output.usage, mut files, entry.name, size, true, meta, dir.raw_fd())?
+        usage_file(mut walk.output.usage, mut files, entry.name, size, true, meta, .None, dir.raw_fd())?
     }
     if files.direct_files != stamp.files || files.fingerprint != stamp.fingerprint || !same_folder(dir, stamp) { fail std.sys.io(.Invalid, path) }
     files.entries

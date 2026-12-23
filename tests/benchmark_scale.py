@@ -140,6 +140,7 @@ def options():
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--output", type=Path, help="new directory for JSON report and raw transcripts")
     parser.add_argument("--repeat", action="store_true", help="also measure unchanged and 1%% changed scans")
+    parser.add_argument("--repeat-candidate", action="store_true", help="only repeat the new binary, retaining independent clean JSON controls")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("requires macOS")
@@ -599,7 +600,7 @@ def series(args, report, binary, root, mode, trial, variant):
     with tempfile.TemporaryDirectory(dir=TMP) as temp:
         home = Path(temp)
         launch("initial", home, tree)
-        if args.repeat and variant != "mole":
+        if (args.repeat and variant != "mole") or (args.repeat_candidate and variant == "drift"):
             repeat("unchanged", home, tree)
             if tree["kind"] != "sharing":
                 with changed(root, tree) as expected:
@@ -625,7 +626,7 @@ def benchmark(args, base):
         args.output.mkdir(mode=0o700)
         report = dict(valid=False, macos=platform.mac_ver()[0], arch=platform.machine(), cores=os.cpu_count(),
                       load=os.getloadavg(), free_bytes=shutil.disk_usage(base).free, fixture=info,
-                      trials=args.trials, warmups=args.warmups, timeout_s=args.timeout, repeat=args.repeat,
+                      trials=args.trials, warmups=args.warmups, timeout_s=args.timeout, repeat=args.repeat, repeat_candidate=args.repeat_candidate,
                       terminal=[usage.ROWS, usage.COLS], binaries={}, runs=[], failures=0, timeouts=0)
         save(args.output, report)
         try:

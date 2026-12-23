@@ -112,11 +112,11 @@ priv fn emit_item(mut output: Collector, path: str, meta: std.sys.Stat, rule: Ru
 }
 
 priv service FileVisitor {
-    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, fd: i32) fails { std.sys.IoError }
+    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, sharing_info: Option<Sharing>, fd: i32) fails { std.sys.IoError }
 }
 
 priv layer BasicFiles: FileVisitor {
-    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, fd: i32) fails { std.sys.IoError } {
+    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, _sharing_info: Option<Sharing>, fd: i32) fails { std.sys.IoError } {
         let bytes = size.logical
         if output.mode is .Live {
             if output.files.len() >= 250000 {
@@ -133,9 +133,9 @@ priv layer BasicFiles: FileVisitor {
 }
 
 priv layer ScanFiles: FileVisitor needs { BundleInfo, CloneInfo } {
-    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, fd: i32) fails { std.sys.IoError } {
+    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, sharing_info: Option<Sharing>, fd: i32) fails { std.sys.IoError } {
         if output.mode is .Usage {
-            usage_file(mut output.usage, mut sum, name, size, output.retain_children || path.is_empty(), meta, fd)?
+            usage_file(mut output.usage, mut sum, name, size, output.retain_children || path.is_empty(), meta, sharing_info, fd)?
             return
         }
         let bytes = size.logical

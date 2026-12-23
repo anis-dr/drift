@@ -22,6 +22,12 @@ class Benchmark(unittest.TestCase):
         self.tree = dict(groups={"photos": 4096, "builds": 8192}, files=3,
                          logical_bytes=12288, allocated_bytes=12288)
 
+    def test_session_switch_and_split_osc_close(self):
+        screen = bench.Screen()
+        list(screen.frames(b"previous\x1b]8;;\x1b", "drift"))
+        frame, = screen.frames(b"\\\x1b[?1049l\x1b[?1049h2.7%\b\b6", "drift")
+        self.assertEqual(frame.strip(), "2.6%")
+
     def test_manifest_and_disk_reserve(self):
         with patch("benchmark_usage.shutil.disk_usage") as usage:
             usage.return_value.free = bench.RESERVE

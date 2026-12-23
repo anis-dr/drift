@@ -73,6 +73,58 @@ class UsageWorkers(unittest.TestCase):
             self.assertLessEqual(peak, workers)
             self.assertGreaterEqual(peak, min(workers, 2, os.cpu_count()))
 
+    def test_storage_and_usage_split_inside_a_wide_root(self):
+        for i in range(70):
+            (self.root / f"side-{i}").mkdir()
+        for i in range(32):
+            folder = self.root / "zz-dominant" / f"child-{i}"
+            folder.mkdir(parents=True)
+            (folder / "fixture-wait").write_bytes(b"x")
+        for command in ("scan", "usage"):
+            for workers in (1, 4):
+                env = dict(self.env, REPORT_WORKERS="1", DRIFT_WORKERS=str(workers))
+                run = subprocess.run([BINARY, command, "--json"], cwd=self.root, env=env,
+                                     text=True, capture_output=True, timeout=15, check=True)
+                self.assertEqual(json.loads(run.stdout)["logical_bytes"], 32)
+                peak = int(run.stderr.split("peak=")[1].split()[0])
+                self.assertLessEqual(peak, workers)
+                self.assertGreaterEqual(peak, min(workers, 2, os.cpu_count()))
+
+    def test_storage_live_inspection_cannot_preview_or_persist_a_cancelled_scan(self):
+        self.slow_tree(200)
+        (self.root / "quick").rename(self.root / "Downloads")
+        view = self.browser("scan")
+        first = view(until="Downloads")
+        self.assertIn("Scanning", first)
+        self.assertNotIn("p preview", first)
+        detail = view(b"p\r", until="Downloads")
+        self.assertNotIn("Cleanup preview", detail)
+        self.assertIn("read only", detail)
+        view(b"q")
+        self.assertFalse(list(self.state.glob("storage-*.json")))
+
+    def test_last_scan_is_distinct_from_fresh_results_and_safe_to_invalidate(self):
+        self.slow_tree(70)
+        for i in range(33):
+            (self.root / f"old-{i}").touch()
+        report = json.loads(test_usage.Usage.cli(self, "usage", "--json"))
+        preview, = self.state.glob("index-*-preview-*")
+        self.assertEqual(preview.stat().st_mode & 0o777, 0o600)
+        (self.root / "quick/ready").write_bytes(b"new")
+        view = self.browser("usage")
+        first = view(until="Last scan")
+        self.assertIn(report["measured"], first)
+        self.assertIn("Scanning", first)
+        done = view(until="Recoverable space unknown")
+        self.assertNotIn("Last scan", done)
+        view(b"q")
+        preview.write_bytes(b"malformed")
+        fresh = json.loads(test_usage.Usage.cli(self, "usage", "--json"))
+        self.assertFalse(fresh["cached"])
+        self.assertEqual(fresh["logical_bytes"], 70 * 4096 + 3)
+        test_usage.Usage.cli(self, "usage", "--invalidate")
+        self.assertFalse(preview.exists())
+
     def test_partial_oracle_across_lanes(self):
         first = test_usage.Usage.populate(self)[0]
         for i in range(12):

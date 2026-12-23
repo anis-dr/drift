@@ -13,18 +13,19 @@ priv struct BulkRow {
 }
 
 priv shareable extern service BulkInfo {
+    fn stamp(fd: i32) -> u64 = "drift_leaf_stamp"
     fn ticks() -> u64 = "drift_ticks"
     fn capacity() -> u64 = "drift_capacity"
-    fn read(fd: i32, mut buffer: [u8], mut rows: [BulkRow]) -> i32 = "drift_bulk"
+    fn read(fd: i32, mut buffer: [u8], mut rows: [BulkRow], mut stamp: [u64]) -> i32 = "drift_bulk"
 }
 
-@derive(Copy)
 priv struct BulkObservation {
     raw: Option<std.sys.CStat> = .None
     info: Option<Sharing> = .None
 }
 
 priv struct BulkListing {
+    stamp: u64 = 0
     entries: Vec<std.sys.DirEntry> = []
     slots: Vec<u64> = []
     observations: Vec<BulkObservation> = []
@@ -32,7 +33,7 @@ priv struct BulkListing {
 
 priv fn bulk_observation(listing: BulkListing, index: u64) -> BulkObservation {
     if listing.slots.is_empty() || listing.slots[index] == 0 { return BulkObservation {} }
-    listing.observations[listing.slots[index] - 1]
+    listing.observations[listing.slots[index] - 1].clone()
 }
 
 priv fn bulk_file(row: BulkRow) -> BulkObservation {
@@ -65,8 +66,9 @@ priv fn read_bulk(dir: std.os.DirFd, limit: u64) -> Option<BulkListing> needs { 
     let rows = Vec.filled(160, BulkRow {})
     let names: Vec<BulkName> = []
     let result = BulkListing {}
+    let stamp: [u64; 1] = [1]
     loop {
-        let count = BulkInfo.read(cursor.raw_fd(), mut buffer.slice_mut(0, bytes), mut rows.view_of_mut())
+        let count = BulkInfo.read(cursor.raw_fd(), mut buffer.slice_mut(0, bytes), mut rows.view_of_mut(), mut stamp)
         if count < 0 || count.to_u64() > limit - names.len() { return .None }
         if count == 0 { break }
         for i in 0..count.to_u64() {
@@ -84,6 +86,7 @@ priv fn read_bulk(dir: std.os.DirFd, limit: u64) -> Option<BulkListing> needs { 
             names.push(BulkName { entry: std.sys.DirEntry { name, kind }, slot })
         }
     }
+    result.stamp = stamp[0]
     names.sort_by { a, b => std.text.cmp(a.entry.name, b.entry.name) }
     result.entries.reserve(names.len())
     result.slots.reserve(names.len())

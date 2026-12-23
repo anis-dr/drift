@@ -1,6 +1,6 @@
 # Drift
 
-Drift 3.0.0 is a native macOS terminal storage manager. Start with
+Drift 3.3.0 is a native macOS terminal storage manager. Start with
 `drift` to check capacity, explore a folder or investigate what grew.
 The overview reads saved summaries without starting a scan, comparing
 file contents or turning on monitoring. Use the arrow keys and Enter.
@@ -108,7 +108,7 @@ cleanup advice to previews. Only you can confirm an action in the terminal.
 
 ## See what takes space now
 
-`drift usage [PATH]` scans once, without reading or writing history. It ranks
+`drift usage [PATH]` refreshes live sizes independently of Storage history. It ranks
 immediate children by the allocated sizes of their regular files, including
 small and unrecognized files. Give either PATH or `--root DIR` to override
 `DRIFT_ROOT`. Relative paths start in the current directory. Without an
@@ -137,7 +137,7 @@ name. A **?** marks an incomplete row.
 ```bash
 drift usage --logical
 drift usage --root . --json
-DRIFT_USAGE_WORKERS=2 drift usage .
+DRIFT_WORKERS=2 drift usage .
 ```
 
 Live Explore keeps the root listing, directory summaries and sharing evidence.
@@ -147,10 +147,40 @@ one-level read. It never needs to walk the whole subtree to open it. If a
 folder changed or the observations disagree, refresh before opening it.
 This is a scan over time. Displayed rows and marks do not track later writes.
 
-Explore and usage JSON share a limit of eight scan workers, capped by the
-Blood task pool. Set `DRIFT_USAGE_WORKERS` from 1 to 8 to limit concurrency.
-The tree shape determines how many can work at once. Explicit refresh
+Explore and single-root Storage use up to eight workers, limited by the
+Blood task pool. A large branch can use workers that finish elsewhere.
+Drift lowers concurrency under load and stops adding file readers when
+batches slow down. Set `DRIFT_WORKERS` to 1–8 for a fixed limit.
+`DRIFT_USAGE_WORKERS` still works when the new variable is unset.
+Use `DRIFT_SCALAR=1` to troubleshoot bulk metadata reads. Explicit refresh
 retains all files for offline browsing and can use more memory.
+
+### What a repeat scan shows
+
+**Last scan** identifies an earlier measurement by time. The terminal can
+show it while the new scan runs. Explore saves up to 512 rows for this
+first screen when a root has at least 32 entries or a reusable index.
+The screen serves as a read-only preview. JSON waits for the current
+measurement. A live result has `cached: false` even when Drift has reused
+validated folder totals.
+
+Drift can keep a private index after a complete scan of at least 131,072
+eligible files. It stores summaries of folders containing only regular
+files, with 32 to 65,536 entries each. A root can retain up to 32,768
+summaries. On a supported local APFS volume, Drift uses the macOS event
+journal to identify changes since the start of the preceding scan.
+It requires the same boot session and volume as `/private/tmp`, where it
+creates and removes empty event markers. No background job is required.
+
+Each refresh still opens directories and reads live metadata. An unchanged
+folder can skip name sorting, file classification and aggregation when its
+identity, timestamps and metadata fingerprint agree. A missing checkpoint,
+event loss, changed directory or damaged index forces fresh measurement.
+Shared files, special files and cleanup evidence are measured directly.
+Multi-location Storage and scans following a recorded removal use ordered
+traversal. Custom detector rules disable Storage index reuse. Explore
+skips automatic persistence when the root and state directory overlap.
+Use a separate `DRIFT_STATE_DIR` to enable it in that case.
 
 **Explore** · Press **/** to filter names, **Space** to mark items across
 folders, **f** to reveal the focused path in Finder, or **g** to inspect
@@ -193,7 +223,8 @@ all overlap across data streams or snapshots. Recoverable space stays unknown.
 complete tree. Reuse it with `drift usage --cached`. Check the measurement
 time before relying on it. Incomplete or cancelled scans preserve the
 previous cache. Each tree is limited to 128 MiB and bound to the root
-directory identity. `drift usage --invalidate` forgets that root's cache.
+directory identity. `drift usage --invalidate` forgets the root’s offline
+tree, Explore index and last-scan preview.
 Live usage remains the default. Cache format 3 records hard-link membership
 even when the entire data fork is shared. Drift leaves outdated caches
 untouched and asks you to run `drift usage --refresh` for that root.
@@ -211,7 +242,11 @@ Storage sums the blocks macOS reports for regular files (`st_blocks × 512`).
 A nested finding takes its bytes out of the parent. This estimate can count
 shared APFS extents more than once. Explore additionally accounts for
 verified full clones. Neither view can predict the space a deletion frees.
-A partial scan shows only measured entries. Check **Skipped** for gaps.
+While **Scanning** is visible, use the arrow keys to move, **Enter** to
+inspect a finding, **a** to switch units and **q** to cancel. Provisional
+rows cannot start cleanup. A partial scan shows only measured entries.
+Check **Skipped** for gaps. Partial and cancelled scans leave the last
+complete journal intact. `drift storage` continues to show that journal.
 
 Earlier inventories keep their logical history. If allocation is unknown,
 run `drift scan` again for the same location to measure it. An allocated
@@ -750,7 +785,7 @@ python3 -m unittest discover -s tests -v
 python3 tests/benchmark.py
 ```
 
-The proof gate runs 31 named checks against independent finite models.
+The proof gate runs 34 named checks against independent finite models.
 Runtime contracts also check caller obligations and guarantees. Extend
 the specification and its production adapter when a
 modeled decision changes. The [proof check](VERIFICATION.md#required-proof-check)
