@@ -244,6 +244,9 @@ scheduler under one deep branch. A test-only macOS library measures concurrent
 metadata calls, checks each thread’s no-materialization policy and injects
 mount and online-only attributes. It also slows one branch while a terminal
 opens another, filters, marks, changes size metric, resizes and cancels.
+Three late-delivery tests require the cleared filter, changed metric or
+marked row while scanning. A signal outside the scanned root then ends
+the artificial delays. Each test requires the final screen and focus.
 Independent cases cover replacement, eviction and live navigation.
 A delayed sibling fixture occupies every slot before a large child starts.
 It checks that both commands can divide the remaining work as capacity

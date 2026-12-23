@@ -51,6 +51,10 @@ static int probe(int fd, const char *name, struct stat *s, int flags) {
     if (!strncmp(name, "fixture-wait", 12)) {
         int n = ++active, old = peak;
         while (old < n && !atomic_compare_exchange_weak(&peak, &old, n)) {}
+        const char *gate = getenv("LATE_FOLDER_GATE");
+        // Yield between entries so a foreground folder can borrow a lane.
+        // Stop adding latency as soon as the test sees the intended frame.
+        if (gate && !access(gate, F_OK)) released = 1;
         if (!released) usleep(20000);
         --active;
     }
@@ -189,13 +193,23 @@ class UsageWorkers(unittest.TestCase):
         for i in range(count):
             (slow / f"fixture-wait-{i}").write_bytes(b"x" * 4096)
 
+    def gated_tree(self, count):
+        self.slow_tree(count)
+        gate = self.home / "release-folder"
+        self.env["LATE_FOLDER_GATE"] = str(gate)
+        return gate
+
     def test_live_filter_and_late_focus(self):
-        self.slow_tree(120)
+        gate = self.gated_tree(120)
         view = self.browser("usage")
         self.assertIn("Scanning", view(until="› quick/"))
         view(b"/", until="Enter done")
         view(b"q", until="/q")
-        view(b"\x1b", until="› quick/")
+        cleared = view(b"\x1b", until="› quick/")
+        self.assertIn("Scanning", cleared)
+        self.assertNotIn("Enter done", cleared)
+        self.assertNotIn("slow/", cleared)
+        gate.touch()
         done = view(until="Recoverable space unknown")
         self.assertLess(done.index("slow/"), done.index("› quick/"))
         view(b"q")
@@ -258,7 +272,7 @@ class UsageWorkers(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
     def test_home_early_drill_metric_and_parent_after_late_delivery(self):
-        self.slow_tree(65)
+        gate = self.gated_tree(65)
         with (self.root / "sparse").open("wb") as f:
             f.truncate(16 * 1024**2)
         view = self.browser()
@@ -267,6 +281,7 @@ class UsageWorkers(unittest.TestCase):
         self.assertIn("Scanning", view(b"\r", until="quick/"))
         view(b"/quick\r\r", until="› ready")
         self.assertIn("Scanning", view(b"a", until="ALLOCATED     LOGICAL"))
+        gate.touch()
         view(until="Recoverable space unknown")
         parent = view(b"\x7f", until="› quick/")
         self.assertLess(parent.index("sparse"), parent.index("slow/"))
@@ -275,12 +290,13 @@ class UsageWorkers(unittest.TestCase):
         view(b"q")
 
     def test_late_shared_owner_preserves_focused_name_and_marks(self):
-        self.slow_tree(60)
+        gate = self.gated_tree(60)
         os.link(self.root / "quick/ready", self.root / "slow/alias")
         (self.root / "slow").rename(self.root / "earlier")
         view = self.browser("usage")
         self.assertIn("Scanning", view(until="› quick/"))
-        view(b" ", until="1 selected")
+        self.assertIn("Scanning", view(b" ", until="1 selected"))
+        gate.touch()
         done = view(until="Recoverable space unknown")
         self.assertIn("›●quick/", done)
         self.assertIn("1 selected · 4 KiB", done)
