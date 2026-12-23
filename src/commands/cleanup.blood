@@ -184,11 +184,11 @@ priv fn preview(inv: Inventory, item: Finding, state: str) -> Preview
     }
 }
 
-priv fn plan_lines(plan: Preview) -> Vec<str> {
-    let lines: Vec<str> = ["${visible(plan.target)} · ${readable(plan.logical_bytes, false)} logical", plan.reason.clone()]
+priv fn plan_lines(plan: Preview) -> Vec<str> needs { std.sys.Env } {
+    let lines: Vec<str> = ["${short_root(plan.target)} · ${readable(plan.logical_bytes, false)} logical", plan.reason.clone()]
     if !plan.consequence.is_empty() { lines.push(plan.consequence.clone()) }
     if plan.eligible {
-        lines.push("Move to ${visible(plan.destination)}")
+        lines.push("Move to ${short_root(plan.destination)}")
         lines.push("Recoverable space unknown. Trash still occupies disk space.")
     } else { lines.push("Blocked · nothing will move") }
     lines

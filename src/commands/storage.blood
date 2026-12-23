@@ -39,6 +39,11 @@ priv fn storage(options: Options, root: str, state: str) -> u8
         std.sys.Stdio.eprintln("Baseline unavailable · ${journal.past.len()} earlier inventories retained")
         return 1
     }
+    let alerts_only = options.command == "alerts"
+    if options.command != "history" && !options.json && interactive() {
+        browse_storage(journal, options.since, alerts_only, state)?
+        return if journal.latest.skipped.is_empty() { 0 } else { 2 }
+    }
     let inventory = analyze(journal, options.since)
     if options.command == "history" {
         let body = if options.json { std.json.encode(inventory.history) }
@@ -46,8 +51,6 @@ priv fn storage(options: Options, root: str, state: str) -> u8
         std.sys.Stdio.write_out("${body}\n")?
         return 0
     }
-    let alerts_only = options.command == "alerts"
-    if !options.json && interactive() { browse_storage(inventory, alerts_only)? }
-    else { print_inventory(inventory, options.json, alerts_only)? }
+    print_inventory(inventory, options.json, alerts_only)?
     if inventory.skipped.is_empty() { 0 } else { 2 }
 }

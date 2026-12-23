@@ -58,6 +58,7 @@ priv fn analyze(journal: Journal, since: u64) -> Inventory {
     result.history.push(summarize(result))
     let n = scans.len()
     let base = if since > 0 { n - since } else if n > 0 { n - 1 } else { 0 }
+    result.baseline_scans_ago = n - base
     let comparable = n > 0 && scans[base].summary.skipped == 0 && result.skipped.is_empty()
     if n > 0 { result.previous = scans[base].summary.timestamp.clone() }
     if comparable { result.net_logical_bytes = .Some(result.logical_bytes - scans[base].summary.logical_bytes) }

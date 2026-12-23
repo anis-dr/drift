@@ -25,6 +25,7 @@ priv struct Inventory {
     root: str
     timestamp: str
     previous: str = ""
+    baseline_scans_ago: u64 = 0
     history: Vec<Summary> = []
     net_logical_bytes: Option<i64> = .None
     unlisted: Vec<str> = []

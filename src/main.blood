@@ -1,20 +1,27 @@
 namespace drift
 
 priv const HELP: str = """
-drift 0.5.0 · See where storage goes on your Mac
+drift 1.0.0 · See where storage goes on your Mac
 
-  drift                         Browse worktree changes
+  drift                         Browse changes in the last two worktree scans
   drift scan                    Save a worktree snapshot
-  drift diff [--json]           Compare the last two complete scans
+  drift diff                    Print a worktree comparison
+  drift discover [--docker] [--detectors FILE]
+                                Inventory storage and flag unusual growth
+  drift storage [--since N]     Browse findings and compare N scans back
+  drift alerts [--since N]      Show flagged items and prevention advice
+  drift history [--since N]     List the last 12 inventories and net change
+  drift watch --root DIR [--interval SEC] [--samples N] [--processes]
+                                Sample changes in the foreground (3 × 2s)
+  drift clean PATH [--apply]    Preview an exact relative path from discovery
+                                Applying requires a typed terminal confirmation
 
-  drift discover [--docker]     Inventory storage and flag unusual growth
-  drift storage                 Browse the latest inventory
-  drift alerts                  Show flagged items
-  drift clean PATH [--apply]    Preview a relative path. Apply requires confirmation.
-
-Use --root DIR or DRIFT_ROOT to override ~/.t3/worktrees for scan and
-diff, or your home for discovery, storage, alerts and clean.
-Use --json for discovery, storage, alerts and diff.
+Use --root DIR or DRIFT_ROOT. Worktree commands default to ~/.t3/worktrees.
+Discovery defaults to home. Watch requires an explicit root.
+Use --json with diff, discover, storage, alerts, history, watch or clean
+preview. Watch writes one JSON object per interval.
+In storage, Tab switches views, Enter inspects, p previews, [ ] changes
+the baseline and q quits. Only clean --apply can move anything to Trash.
 """
 
 priv struct Options {
@@ -85,7 +92,7 @@ priv fn run(args: Vec<str>) -> u8
         return 0
     }
     if args.len() == 1 && args[0] == "--version" {
-        std.sys.Stdio.write_out("drift 0.5.0\n")?
+        std.sys.Stdio.write_out("drift 1.0.0\n")?
         return 0
     }
     let .Some(options) = parse(args) else {

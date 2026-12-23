@@ -22,7 +22,7 @@ priv fn describe(item: Finding) -> Vec<str> {
         lines.push("Follow-up · ${item.diagnosis.verification}")
     }
     if supported(item) {
-        lines.push("Preview with drift clean PATH · Git and open-file checks required")
+        lines.push("Preview with drift clean PATH · live checks required")
     } else {
         lines.push("No automated action")
     }
@@ -68,7 +68,8 @@ priv fn history_lines(inv: Inventory) -> Vec<str> {
         let ago = inv.history.len() - i - 1
         let label = if ago == 0 { "now" } else { "-$ago" }
         let coverage = if sample.skipped == 0 { "complete" } else { "${sample.skipped} skipped" }
-        lines.push("${fit(label, 5)}${fit(visible(sample.timestamp), 31)}${fit(readable(sample.logical_bytes, false), 12)}$coverage")
+        let mark = if ago > 0 && ago == inv.baseline_scans_ago { "› " } else { "  " }
+        lines.push("${mark}${fit(label, 5)}${fit(visible(sample.timestamp), 31)}${fit(readable(sample.logical_bytes, false), 12)}$coverage")
     }
     if inv.net_logical_bytes is .Some(net) {
         lines.push("Net logical change · ${readable(net, true)} since ${visible(inv.previous)}")

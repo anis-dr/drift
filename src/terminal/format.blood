@@ -84,13 +84,18 @@ priv fn wrapped(mut lines: Vec<str>, text: str, width: u64) {
     let start: u64 = 0
     let used: u64 = 0
     let at: u64 = 0
+    let space: u64 = 0
     while at < text.len() {
         let end = std.text.next_grapheme(text, at)
         let size = std.text.str_width(text[at..end])
-        if used + size > width {
-            lines.push(text[start..at].clone())
-            start = at
+        if text[at..end] == " " { space = at }
+        if used + size > width && at > start {
+            let cut = if space > start { space } else { at }
+            lines.push(text[start..cut].clone())
+            start = if space > start { space + 1 } else { at }
             used = 0
+            at = start
+            continue
         }
         used += size
         at = end

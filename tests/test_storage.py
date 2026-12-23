@@ -1,12 +1,15 @@
 """End-to-end tests with isolated roots, history, home and Trash."""
 
+import fcntl
 import json
 import os
 from pathlib import Path
 import pty
 import re
 import select
+import struct
 import subprocess
+import termios
 import tempfile
 import time
 import unittest
@@ -274,6 +277,91 @@ class Storage(unittest.TestCase):
         for self.target in ["app/node_modules", "app/.venv"]:
             self.assertEqual(items[self.target]["risk"], "Review")
             self.assertFalse(self.preview()["eligible"])
+
+    def terminal(self, command="storage", cols=108):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 28, cols, 0, 0))
+        mode = termios.tcgetattr(slave)
+        proc = subprocess.Popen([BINARY, command], stdin=slave, stdout=slave, stderr=slave, env=self.env)
+        self.addCleanup(proc.wait, 3)
+        self.addCleanup(proc.kill)
+
+        def screen(keys=b""):
+            if keys:
+                os.write(master, keys)
+            until = b"\x1b[?1049l" if keys == b"q" else b"q quit"
+            data = b""
+            deadline = time.monotonic() + 6
+            while until not in data:
+                self.assertTrue(select.select([master], [], [], max(0, deadline - time.monotonic()))[0], data)
+                data += os.read(master, 32768)
+            if keys == b"q":
+                self.assertEqual(proc.wait(timeout=3), 0)
+                self.assertEqual(termios.tcgetattr(slave), mode)
+            return data.decode()
+        return screen
+
+    def test_preview_is_bound_to_visible_selection_and_rechecked(self):
+        file = self.project()
+        self.make("other/.venv/pyvenv.cfg", 1)
+        self.inventory()
+        self.inventory()
+        plan = self.preview()
+        self.assertTrue(plan["eligible"])
+        screen = self.terminal()
+        self.assertIn("› Node.js dependencies", screen())
+        self.assertIn(plan["reason"], screen(b"p"))
+        self.assertNotIn("Move to", screen(b"\t"))
+        self.assertIn("Scan history", screen(b"\t"))
+        self.assertIn("› -2", screen(b"["))
+        self.assertIn("› Node.js dependencies", screen(b"\t"))
+        self.assertIn("Move to", screen(b"p"))
+        self.assertNotIn("Move to", screen(b"]"))
+        self.assertIn("Move to", screen(b"p"))
+        self.assertNotIn("Move to", screen(b"\r"))
+        self.assertIn("› Python environment", screen(b"j"))
+        blocked = screen(b"p")
+        self.assertIn("other/.venv", blocked)
+        self.assertIn("Blocked", blocked)
+        self.assertNotIn("Move to", blocked)
+        screen(b"\r")
+        screen(b"k")
+        self.assertIn("Move to", screen(b"p"))
+        self.record.unlink()
+        stale = screen(b"p")
+        self.assertIn("Blocked", stale)
+        self.assertNotIn("Move to", stale)
+        screen(b"q")
+        self.assertTrue(file.exists())
+        self.assertFalse(list(self.trash.iterdir()))
+
+    def test_terminal_history_alerts_and_text_match_json(self):
+        for n in [12, 28, 60]:
+            self.make("logs/server.log", n)
+            self.inventory()
+        value = json.loads(self.cli("alerts", "--json", "--since", "2"))
+        item, = value["findings"]
+        self.assertEqual(item["delta_bytes"], 48 * MIB)
+        self.assertIn(item["diagnosis"]["prevention"], self.cli("alerts"))
+        screen = self.terminal("alerts")
+        self.assertIn("+32 MiB", screen())
+        self.assertIn("+48 MiB", screen(b"["))
+        detail = screen(b"\r")
+        self.assertIn(item["path"], detail)
+        self.assertIn(item["alerts"][0], detail)
+        self.assertIn(item["diagnosis"]["prevention"], detail)
+        self.assertIn("Net logical change · +48 MiB", screen(b"\t"))
+        screen(b"q")
+        narrow = self.terminal(cols=40)
+        self.assertIn("logs/server.log", narrow())
+        self.assertIn("Prevention", narrow(b"\r"))
+        narrow(b"q")
+        help_text = self.cli("--help")
+        for command in ("watch", "history", "storage", "alerts", "discover", "clean", "scan", "diff"):
+            self.assertIn("drift " + command, help_text)
+        self.assertEqual(self.cli("--version").strip(), "drift 1.0.0")
 
     def test_blocked_cleanup(self):
         file = self.project()
