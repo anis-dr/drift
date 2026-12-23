@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Verify the exported tree. Never reuse a local executable or test report."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+REQUIRED = {
+    "test_verification.Verification.test_proof_completion",
+    "test_verification.Verification.test_case_completion",
+    "test_verification.Verification.test_matrix_completion",
+    "test_verification.Verification.test_hook_exports_outgoing_commit",
+    "test_usage_workers.UsageWorkers.test_storage_and_usage_split_inside_a_wide_root",
+    "test_clones.Clones.test_hard_link_and_its_clone_are_counted_once_per_selection",
+    "test_worktrees.Worktrees.test_git_evidence_and_misleading_paths",
+    "test_on_demand.OnDemand.test_retired_surfaces_and_side_effects",
+    "test_on_demand.OnDemand.test_current_data_ignores_old_state",
+    "test_on_demand.OnDemand.test_exact_approval_no_state",
+    "test_on_demand.OnDemand.test_project_preview_parity_and_legacy_state",
+    "test_on_demand.OnDemand.test_changed_target_keeper_action_and_protection",
+    "test_on_demand.OnDemand.test_depth_and_hard_link_replay",
+    "test_on_demand.OnDemand.test_environment_order",
+    "test_bulk.BulkUsage.test_apfs_and_per_entry_fallback",
+    "test_bulk.BulkUsage.test_partial_batch_and_invalid_name_restart_on_an_untouched_cursor",
+    "test_entry.Entry.test_claim_checks_replacement_survivor_and_failed_return",
+    "test_usage_workers.UsageWorkers.test_partial_oracle_across_lanes",
+    "test_usage_workers.UsageWorkers.test_live_filter_and_late_focus",
+    "test_usage_workers.UsageWorkers.test_storage_live_inspection_cannot_preview_or_persist_a_cancelled_scan",
+    "test_usage_workers.UsageWorkers.test_late_shared_owner_preserves_focused_name_and_marks",
+    "test_usage_workers.UsageWorkers.test_directory_moved_between_branches_is_refused",
+    "test_review.Review.test_nested_protection_survives_rescans_and_invalidates_open_confirmation",
+    "test_storage.Storage.test_preview_is_bound_to_visible_selection_and_rechecked",
+    "test_storage.Storage.test_confirm_or_cancel_and_revalidate",
+    "test_permanent.Permanent.test_failed_intent_does_not_delete",
+    "test_permanent.Permanent.test_duplicate_requires_unchanged_survivor",
+    "test_permanent.Permanent.test_interruption_never_resumes",
+}
+
+
+def check_matrix(report):
+    required = dict(ok=True, seed=3300, trees=2048, workers=[1, 2, 4, 8], metadata=["bulk", "stat"],
+                    commands=["scan", "usage"], runs=32, partial_runs=16, skipped=4,
+                    previews=6, unreadable=3, clones=True)
+    for key, value in required.items():
+        if type(report[key]) is not type(value) or report[key] != value:
+            raise ValueError(f"required {key}={value}, got {report[key]}")
+    for key in ("findings", "fingerprints", "symlinks", "hard_link_paths", "sparse"):
+        if type(report[key]) is not int or report[key] < 1:
+            raise ValueError(f"no coverage for {key}")
+
+
+class Evidence(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.passed = []
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.passed.append(test.id())
+
+
+def check_cases(result):
+    if (not result.wasSuccessful() or result.skipped or result.expectedFailures or
+            result.testsRun != len(REQUIRED) or sorted(result.passed) != sorted(REQUIRED)):
+        raise ValueError(f"critical cases missing or unsuccessful: {sorted(REQUIRED - set(result.passed))}")
+
+
+def main():
+    if len(sys.argv) != 1 or not __debug__:
+        sys.exit("Usage: scripts/verify-release (no filtering or optimization)")
+    os.chdir(ROOT)
+    for key in tuple(os.environ):
+        if key.startswith("DRIFT_") or key in ("BLOOD_DB", "PYTHONOPTIMIZE"):
+            del os.environ[key]
+    os.environ.update(BLOOD_NO_VERDICT_CACHE="1", PYTHONDONTWRITEBYTECODE="1")
+    os.environ.setdefault("BLOOD_CC", "/usr/bin/clang")
+    tools = Path("/Library/Developer/CommandLineTools")
+    if (tools / "usr/bin/clang").is_file():
+        os.environ.setdefault("DEVELOPER_DIR", str(tools))
+    subprocess.run([ROOT / "scripts/verify-proofs"], check=True)
+    subprocess.run(["blood", "build", "--release"], check=True)
+    matrix = subprocess.check_output([sys.executable, "-B", "tests/differential.py", "--seed", "3300"],
+                                     text=True, timeout=300)
+    print(matrix, flush=True)
+    check_matrix(json.loads(matrix))
+    sys.path.insert(0, str(ROOT / "tests"))
+    suite = unittest.defaultTestLoader.loadTestsFromNames(sorted(REQUIRED))
+    check_cases(unittest.TextTestRunner(verbosity=2, resultclass=Evidence).run(suite))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,4 +1,4 @@
-name: Formal verification
+name: Drift verification
 
 on: [push, pull_request]
 
@@ -7,9 +7,9 @@ permissions:
 
 jobs:
   proofs:
-    name: Drift proofs
+    name: Proofs, differential scans and critical workflows
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -28,5 +28,7 @@ jobs:
           if [[ -x /Library/Developer/CommandLineTools/usr/bin/clang ]]; then
             echo 'DEVELOPER_DIR=/Library/Developer/CommandLineTools' >> "$GITHUB_ENV"
           fi
-      - name: Run uncached conformance proofs
-        run: scripts/verify-proofs
+      - name: Ensure terminal fixture support
+        run: command -v tmux || brew install tmux
+      - name: Verify release invariants from source
+        run: scripts/verify-release
