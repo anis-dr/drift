@@ -8,24 +8,6 @@ priv fn severity(risk: str) -> str {
     DIM
 }
 
-priv fn wrapped(mut lines: Vec<str>, text: str, width: u64) {
-    let start: u64 = 0
-    let used: u64 = 0
-    let at: u64 = 0
-    while at < text.len() {
-        let end = std.text.next_grapheme(text, at)
-        let size = std.text.str_width(text[at..end])
-        if used + size > width {
-            lines.push(text[start..at].clone())
-            start = at
-            used = 0
-        }
-        used += size
-        at = end
-    }
-    lines.push(text[start..at].clone())
-}
-
 priv fn inventory_row(item: Finding, selected: bool, width: u64, color: bool, alerts: bool) -> str {
     let risk = visible(item.rule.risk)
     let style = severity(risk)

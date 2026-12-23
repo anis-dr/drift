@@ -71,36 +71,6 @@ priv fn driver(s: Sizes) -> Bucket {
     result
 }
 
-priv fn readable(bytes: i64, signed: bool) -> str {
-    let n = bytes.unsigned_abs()
-    let sign = if bytes < 0 { "-" } else if signed && n > 0 { "+" } else { "" }
-    let units: Vec<str> = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
-    let scale: u64 = 1
-    let i: u64 = 0
-    while n / scale >= 1024 {
-        scale *= 1024
-        i += 1
-    }
-    let whole = n / scale
-    let digit = ((n % scale) * 10 + scale / 2) / scale
-    if digit == 10 { return "$sign${whole + 1} ${units[i]}" }
-    if digit == 0 { return "$sign$whole ${units[i]}" }
-    "$sign${whole}.$digit ${units[i]}"
-}
-
-// Paths are untrusted terminal text. Keep original names in JSON.
-priv fn visible(name: str) -> str {
-    let out = ""
-    for c in name.chars() {
-        if c < 32 || (c >= 127 && c <= 159) || (c >= 8234 && c <= 8238) || (c >= 8294 && c <= 8297) {
-            out.push("?")
-        } else {
-            std.text.push_char(mut out, c)
-        }
-    }
-    out
-}
-
 priv fn plain(report: Report) -> str {
     let out = "drift  ${visible(report.root)}\n${visible(report.from)} → ${visible(report.to)}\n"
     out.push("${readable(report.logical_delta_bytes, true)} logical change · ${report.changes.len()} changed\n")

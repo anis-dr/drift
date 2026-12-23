@@ -80,22 +80,3 @@ priv fn inventory_read(file: str, root: str) -> Option<Journal>
     }
     .Some(journal)
 }
-
-priv fn history_lines(inv: Inventory) -> Vec<str> {
-    let lines: Vec<str> = []
-    for i in 0..inv.history.len() {
-        let sample = inv.history[i]
-        let ago = inv.history.len() - i - 1
-        let label = if ago == 0 { "now" } else { "-$ago" }
-        let coverage = if sample.skipped == 0 { "complete" } else { "${sample.skipped} skipped" }
-        lines.push("${fit(label, 5)}${fit(visible(sample.timestamp), 31)}${fit(readable(sample.logical_bytes, false), 12)}$coverage")
-    }
-    if inv.net_logical_bytes is .Some(net) {
-        lines.push("Net logical change · ${readable(net, true)} since ${visible(inv.previous)}")
-    } else { lines.push("Net change unavailable · need two complete endpoints") }
-    if !inv.unlisted.is_empty() {
-        lines.push("No longer listed · removed, regrouped or below threshold")
-        for path in inv.unlisted { lines.push(visible(path)) }
-    }
-    lines
-}

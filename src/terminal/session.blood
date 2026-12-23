@@ -1,0 +1,37 @@
+namespace drift
+
+priv fn interactive() -> bool needs { std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) && std.sys.Env.var("TERM") != .Some("dumb")
+}
+
+@inline
+priv fn terminal(draw: (std.os.Fd, bool) -> () fails E)
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError, E } {
+    let stdin = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move stdin) }
+    let mode = std.sys.Tty.raw_mode(stdin)?
+    defer { let _ = try std.sys.Tty.restore(stdin, mode) }
+    std.sys.Stdio.write_out("\x1b[?1049h\x1b[?25l")?
+    defer { let _ = try std.sys.Stdio.write_out("\x1b[0m\x1b[?25h\x1b[?1049l") }
+    let color = std.sys.Env.var("NO_COLOR").is_none()
+    draw(stdin, color)?
+}
+
+// Keep partial arrow sequences across reads and normalize them to j/k.
+priv fn keys(mut esc: u8) -> Vec<u8> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    if std.sys.Stdio.read_in(mut input)? == 0 { return ['q'] }
+    let result: Vec<u8> = []
+    for key in input.view_of() {
+        if key == 'q' || key == 3 || key == 4 { result.push('q') }
+        else if key == 27 { esc = 1 }
+        else if esc == 1 && (key == '[' || key == 'O') { esc = 2 }
+        else {
+            if esc == 2 && key == 'A' { result.push('k') }
+            else if esc == 2 && key == 'B' { result.push('j') }
+            else if key != 'A' && key != 'B' { result.push(key) }
+            esc = 0
+        }
+    }
+    result
+}

@@ -1,50 +1,5 @@
 namespace drift
 
-// A detector is data, never code or cleanup authorization. Extensions may
-// describe otherwise unknown paths, with no precedence over built-in rules.
-@derive(std.Json)
-priv struct Detector {
-    owner: str
-    suffix: str
-    target: str
-    kind: str
-    impact: str
-}
-
-priv fn load_detectors(path: str) -> Vec<Detector> needs { std.sys.Fs } fails { std.sys.IoError } {
-    if path.is_empty() { return [] }
-    let data = std.sys.Fs.read_text(path) catch {
-        std.Malformed { .. } => fail std.sys.io(.Invalid, path),
-        e => fail e,
-    }
-    let rules = std.json.decode<Vec<Detector>>(data) catch { _ => fail std.sys.io(.Invalid, path) }
-    if rules.len() > 128 { fail std.sys.io(.Invalid, path) }
-    for d in rules {
-        if d.owner.is_empty() || d.impact.is_empty() || d.suffix.is_empty() ||
-           d.suffix.starts_with("/") || d.suffix.contains("..") ||
-           (d.target != "directory" && d.target != "file") ||
-           (d.kind != "cache" && d.kind != "log" && d.kind != "archive" && d.kind != "data") {
-            fail std.sys.io(.Invalid, path)
-        }
-    }
-    rules
-}
-
-priv fn extension_rule(rules: Vec<Detector>, value: str, directory: bool) -> Option<Rule> {
-    for d in rules {
-        if directory != (d.target == "directory") { continue }
-        let hit = if directory { value == d.suffix || value.ends_with("/${d.suffix}") }
-                  else { value.ends_with(d.suffix) }
-        if !hit { continue }
-        let kind: Kind = match d.kind { "cache" => .Cache, "log" => .Log, "archive" => .Archive, _ => .Data }
-        return .Some(Rule {
-            owner: d.owner.clone(), kind, extension: true, risk: if kind is .Data { PROTECT } else { REVIEW }
-            evidence: "Custom detector · ${d.suffix}", impact: d.impact.clone()
-        })
-    }
-    .None
-}
-
 @derive(Copy, Eq)
 priv enum Mode { Worktrees, Inventory, Live }
 

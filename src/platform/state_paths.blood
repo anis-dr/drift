@@ -1,0 +1,16 @@
+namespace drift
+
+// Compare identities as well as paths for case-insensitive volumes.
+priv fn contains_state(root: str, state: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let id = std.sys.Fs.stat(root)?.file_id()
+    let path = state.clone()
+    loop {
+        if path == root { return true }
+        if id.is_some() && std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.file_id() == id {
+            return true
+        }
+        let parent = std.path.parent(path) catch { NotFound { .. } => return false }
+        if parent == path { return false }
+        path = parent
+    }
+}
