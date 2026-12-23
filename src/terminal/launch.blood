@@ -1,0 +1,72 @@
+namespace drift
+
+priv fn launch_actions() -> Vec<Choice> {
+    [option("Clean", "Free up disk space"),
+     option("Uninstall", "Review apps for removal"),
+     option("Optimize", "Check caches and projects"),
+     option("Analyze", "Explore disk usage"),
+     option("Status", "Check system health")]
+}
+
+priv fn wordmark(mut out: Page, width: u64) {
+    let logo: Vec<str> = [
+        " ____       _  __ _   ",
+        "|  _ \\ _ __(_)/ _| |_ ",
+        "| | | | '__| | |_| __|",
+        "| |_| | |  | |  _| |_ ",
+        "|____/|_|  |_|_|  \\__|",
+    ]
+    for i in 0..logo.len() {
+        tint(mut out, if i < 3 { .Mint } else { .Blue }, logo[i])
+        if i == 3 && width >= 52 { tint(mut out, .Bold, "   Drift 3.3.0") }
+        if i == 4 && width >= 52 { tint(mut out, .Dim, "   Explore and clean your Mac.") }
+        newline(mut out)
+    }
+}
+
+priv fn launch_menu(entries: Vec<Choice>, start: u64, unavailable: u64) -> Option<str>
+    needs { std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    let result: Option<str> = .None
+    let cursor = start
+    with_terminal() { mut host, mut out =>
+        loop {
+            begin_page(mut out)
+            let w = out.screen.cols.to_u64()
+            let h = out.screen.rows.to_u64()
+            if w < 32 || h < 9 { put(mut out, "Enlarge terminal · Q Quit") }
+            else {
+                if h >= 16 {
+                    newline(mut out)
+                    wordmark(mut out, w)
+                } else {
+                    tint(mut out, .Mint, "≋ Drift 3.3.0")
+                    newline(mut out)
+                }
+                if unavailable > 0 { tint(mut out, .Warning, "$unavailable unavailable · M for Settings") }
+                newline(mut out)
+                for i in 0..entries.len() {
+                    let row = entries[i]
+                    tint(mut out, if cursor == i { .Mint } else { .Plain }, if cursor == i { "➤ " } else { "  " })
+                    tint(mut out, if cursor == i { .Mint } else { .Bold }, "${i + 1}. ${fit(row.label, 13)}")
+                    if w >= 43 { tint(mut out, if cursor == i { .Plain } else { .Dim }, row.hint) }
+                    newline(mut out)
+                }
+                newline(mut out)
+                tint(mut out, .Dim, if w >= 52 { "↑↓  |  Enter  |  M More  |  V Version  |  Q Quit" }
+                    else if w >= 37 { "↑↓ Enter   M More  V Version  Q Quit" }
+                    else { "↑↓ Enter M More V Version Q Quit" })
+            }
+            present(mut host, mut out)?
+            let .Some(key) = next_key(mut host, mut out, false) else { continue }
+            if key == 'q' || key == 'Q' || key == 27 || key == CANCEL_KEY { break }
+            if w < 32 || h < 9 { continue }
+            if key == 'k' && cursor > 0 { cursor -= 1 }
+            if key == 'j' && cursor + 1 < entries.len() { cursor += 1 }
+            if key == 'm' || key == 'M' { result = .Some("More"); break }
+            if key == 'v' || key == 'V' { result = .Some("Version"); break }
+            if key >= '1' && key <= '5' { cursor = (key - '1').to_u64() }
+            if key == '\r' || (key >= '1' && key <= '5') { result = .Some(entries[cursor].label.clone()); break }
+        }
+    }?
+    result
+}

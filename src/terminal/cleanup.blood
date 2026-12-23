@@ -12,7 +12,7 @@ priv fn duplicate_candidates(root: str, state: str) -> Vec<Candidate>
     if !found.complete { read_panel("Partial comparison", ["Skipped paths excluded. Only verified pairs are shown."])? }
     let groups: Vec<Choice> = []
     for group in found.groups {
-        groups.push(option(app_leaf(group.copies[0].path), "${group.copies.len()} copies · ${readable(group.logical_bytes, false)} each"))
+        groups.push(option(app_leaf(group.copies[0].path), "${group.copies.len()} copies · ${readable(group.logical_bytes, false)} logical each"))
     }
     let .Some(index) = choose("Duplicate files", "Choose a group to compare", groups, 0, .None)? else { return [] }
     let group = found.groups[index]
@@ -35,13 +35,8 @@ priv fn cleanup_candidates(root: str, state: str, label: str, unavailable: Vec<s
     if label == "Applications" {
         let report = inspect_apps([root.clone()], state, unavailable)?
         if !report.complete { read_panel("Incomplete application scope", ["Check unavailable locations and use vendor instructions."])?; return [] }
-        for app in report.apps { entries.push(Candidate { path: app.path.clone(), kind: "app", logical_bytes: app.logical_bytes }) }
-        for data in report.storage {
-            if data.path.starts_with("$root/Library/Caches/") {
-                entries.push(Candidate { path: data.path.clone(), kind: "app-data", logical_bytes: data.logical_bytes })
-            }
-        }
-        return entries
+        let list = uninstall_list(root, report)?
+        return list.report.entries
     }
     let folder = if cloud_path(root) { root.clone() } else { "$root/Library/Mobile Documents/com~apple~CloudDocs" }
     let catalog = interactive_catalog([folder], state, "downloads")?
@@ -77,6 +72,13 @@ priv fn action_name(plan: Preview) -> str {
 priv fn action_group(plan: Preview) -> str {
     let action = action_name(plan)
     "$action · volume ${plan.members[0].device}"
+}
+
+priv fn leave_selection(title: str, count: u64) -> bool
+    needs { std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    if count == 0 { return true }
+    let options: Vec<Choice> = [option("Keep choosing", "Return with marks intact"), option("Discard marks and leave", "No changes")]
+    choose("Leave $title?", "$count selected", options, 0, .None)? == .Some(1)
 }
 
 priv fn review_selection_list(mut basket: Vec<ReviewedItem>, state: str) -> Option<u8>

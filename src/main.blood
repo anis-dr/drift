@@ -37,6 +37,24 @@ priv fn run(options: Invocation) -> u8
     if command is .Browse { output } {
         return overview(root_arg, state, output.json, default_root)?
     }
+    if command is .Analyze | .Uninstall | .Optimize {
+        let locations = home_locations(root_arg, default_root)?
+        let json = match command {
+            .Analyze { output } => output.json,
+            .Uninstall { output } => output.json,
+            .Optimize { output } => output.json,
+            _ => false,
+        }
+        let roots = locations.available
+        if roots.is_empty() { fail std.sys.io(.Invalid, "No available locations · review Settings") }
+        if (json || !interactive()) && (roots.len() != 1 || !locations.unavailable.is_empty()) {
+            fail std.sys.io(.Invalid, "Choose one available location with --root DIR")
+        }
+        let .Some(root) = choose_root(roots)? else { return 0 }
+        if command is .Analyze { return analyze(root, state, json)? }
+        if command is .Uninstall { return uninstall(root, state, json, default_root && preferences()?.locations.is_empty())? }
+        return optimize(root, state, locations, json)?
+    }
     if command is .Usage { logical, output, .. } { return usage(root_arg, logical, output.json, false)? }
     if command is .Duplicates { output } {
         return duplicates(active_roots(root_arg, default_root)?, state, output.json)?
@@ -74,7 +92,7 @@ priv fn run(options: Invocation) -> u8
         let locations = home_locations(root_arg, default_root)?
         if locations.available.is_empty() { fail std.sys.io(.Invalid, "No available locations · review Settings") }
         let .Some(selected) = choose_root(locations.available)? else { return 0 }
-        return clean_browser(selected, state, locations, false)?
+        return clean_browser(selected, state, locations, .Clean)?
     }
     if command is .Discover { discovery, output } {
         let roots = active_roots(root_arg, default_root)?

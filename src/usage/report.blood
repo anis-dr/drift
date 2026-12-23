@@ -59,14 +59,18 @@ priv fn usage_text(tree: UsageTree, listing: Listing, logical: bool) -> str {
     text
 }
 
-priv fn usage(dir: str, logical: bool, json: bool, old: bool) -> u8
-    needs { BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
-    fails { std.sys.IoError } {
+priv fn usage_directory(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = dir.clone()
     while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() }
     if !(std.sys.Fs.lstat(path)?.kind is .Dir) { fail std.sys.io(.NotDir, path) }
-    let root = std.sys.Fs.resolve(path)?
-    if !old && !json && interactive() { return browse_usage(root, logical)? }
+    std.sys.Fs.resolve(path)?
+}
+
+priv fn usage(dir: str, logical: bool, json: bool, old: bool) -> u8
+    needs { BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    fails { std.sys.IoError } {
+    let root = usage_directory(dir)?
+    if !old && !json && interactive() { return browse_usage(root, logical, false)? }
     if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Measuring ${visible(root)} · Ctrl-C cancels") }
     let tree = measure_usage(root, usage_workers(), WalkProgress {})?
     tree.measured = std.time.format_rfc3339(std.sys.Clock.wall())

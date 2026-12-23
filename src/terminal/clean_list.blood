@@ -18,24 +18,31 @@ priv fn clean_sections(rows: Vec<Candidate>) -> Vec<CleanSection> {
     groups
 }
 
-priv fn check_visible(mut list: CleanList, state: str, mut host: terminal.Host, mut out: Page) -> bool
+priv fn check_visible(mut list: CleanList, state: str, title: str, mut host: terminal.Host, mut out: Page) -> bool
     needs { AppMetadata, CatalogInfo, BundleInfo, CloneInfo, std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
     fails { std.sys.IoError } {
     check_page(mut list, state) { n, path =>
         begin_page(mut out)
         let width = out.screen.cols.to_u64()
-        tint(mut out, .Mint, "≋ drift   Clean   ·   Checking item $n")
+        tint(mut out, .Mint, "≋ drift   $title   ·   Checking item $n")
         divider(mut out, width)
         put(mut out, fit(visible(path), width))
         newline(mut out)
         tint(mut out, .Dim, "Read only   q cancel")
         present(mut host, mut out)?
         let input = keys(mut host, mut out, host.now() + 1000000)
-        !input.contains('q') && !input.contains(27) && !input.contains(CANCEL_KEY)
+        !input.contains('q') && !input.contains('Q') && !input.contains(27) && !input.contains(CANCEL_KEY)
     }?
 }
 
-priv fn clean_progress(root: str, state: str, projects: bool) -> Option<CleanList>
+priv fn mode_rows(move inv: Inventory, move files: Vec<Candidate>, mode: CleanMode) -> CleanList
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if mode is .Projects { files = [] }
+    if mode is .Optimize { files.retain { row => row.kind == "junk" } }
+    cleanup_rows(move inv, move files)?
+}
+
+priv fn clean_progress(root: str, state: str, mode: CleanMode) -> Option<CleanList>
     needs { BulkInfo, AppMetadata, CatalogInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
     fails { std.sys.IoError } {
     let progress = WalkProgress { enabled: true, cleaning: true }
@@ -54,7 +61,7 @@ priv fn clean_progress(root: str, state: str, projects: bool) -> Option<CleanLis
             while !progress.done.load(.Acquire) {
                 begin_page(mut out)
                 let width = out.screen.cols.to_u64()
-                tint(mut out, .Mint, "≋ drift   Clean   ·   Read only")
+                tint(mut out, .Mint, "≋ drift   ${mode_title(mode)}   ·   Read only")
                 divider(mut out, width)
                 put(mut out, fit(short_root(root), width))
                 newline(mut out)
@@ -64,7 +71,7 @@ priv fn clean_progress(root: str, state: str, projects: bool) -> Option<CleanLis
                 tint(mut out, .Dim, "q cancel")
                 present(mut host, mut out) catch { e => { error = .Some(e); progress.cancelled.store(true, .Relaxed); break } }
                 let input = keys(mut host, mut out, host.now() + 60000000)
-                if input.contains('q') || input.contains(27) || input.contains(CANCEL_KEY) {
+                if input.contains('q') || input.contains('Q') || input.contains(27) || input.contains(CANCEL_KEY) {
                     progress.cancelled.store(true, .Relaxed)
                     break
                 }
@@ -73,9 +80,8 @@ priv fn clean_progress(root: str, state: str, projects: bool) -> Option<CleanLis
             if error is .Some(e) { fail e.clone() }
             if !progress.cancelled.load(.Relaxed) {
                 let (inv, files) = match move scanned { .Ok(value) => value, .Err(e) => fail e }
-                if projects { files = [] }
-                let list = cleanup_rows(move inv, move files)?
-                let ready = check_visible(mut list, state, mut host, mut out)?
+                let list = mode_rows(move inv, move files, mode)?
+                let ready = check_visible(mut list, state, mode_title(mode), mut host, mut out)?
                 if ready { result = .Some(move list) }
             }
         }
@@ -84,7 +90,7 @@ priv fn clean_progress(root: str, state: str, projects: bool) -> Option<CleanLis
 }
 
 priv fn clean_page(mut out: Page, report: CleanReport, groups: Vec<CleanSection>, tab: u64, cursor: u64,
-                   basket: Vec<ReviewedItem>, extra: bool, multiple: bool, message: str) needs { std.sys.Env } {
+                   basket: Vec<ReviewedItem>, extra: bool, multiple: bool, message: str, mode: CleanMode) needs { std.sys.Env } {
     begin_page(mut out)
     let w = std.num.min(120, out.screen.cols.to_u64())
     let h = out.screen.rows.to_u64()
@@ -139,7 +145,7 @@ priv fn clean_page(mut out: Page, report: CleanReport, groups: Vec<CleanSection>
         let lines: Vec<str> = []
         let conflict = basket.any { m => m.plan.target == row.path && !same_mark(row, m.plan) }
         let note = if conflict { "Selected for another action or keeper · v to deselect" }
-                   else if !row.checked { "Space checks and marks if eligible. Enter checks only." }
+                   else if !row.checked { "Space checks and marks if eligible. Press p to check only." }
                    else if !row.eligible && !row.consequence.is_empty() { visible("${row.reason} · ${row.consequence}") }
                    else { visible(row.reason) }
         wrapped(mut lines, note, w)
@@ -159,19 +165,21 @@ priv fn clean_page(mut out: Page, report: CleanReport, groups: Vec<CleanSection>
     newline(mut out)
     tint(mut out, .Bold, "v review")
     if w >= 65 { tint(mut out, .Dim, "   ${measured_text(size.logical)} logical") }
-    let tools = if extra { "" } else if multiple && w >= 65 { "   m more   l Switch location" }
+    let tools = if extra { "" } else if mode is .Optimize { if multiple { "   l root" } else { "" } } else if multiple && w >= 65 { "   m more   l Switch location" }
                 else if multiple { "   m more   l root" } else { "   m more" }
     tint(mut out, .Dim, "$tools   q back")
     newline(mut out)
     if !groups.is_empty() {
         let tabs = if groups.len() > 1 { "Tab group  " } else { "" }
-        tint(mut out, .Dim, if w >= 60 { "↑↓ move  ${tabs}Space mark  Enter details / check" }
-             else { "${tabs}Space mark  Enter info" })
+        let enter = if basket.is_empty() { "info" } else { "review" }
+        tint(mut out, .Dim, if w >= 60 { "↑↓  ${tabs}Space mark  Enter $enter  p info  Esc back" }
+             else { "Space mark  Enter $enter  p info  Esc" })
     }
 }
 
 @derive(Copy)
 priv struct CleanPosition {
+    summary: bool = false
     tab: u64 = 0
     cursor: u64 = 0
 }
@@ -187,41 +195,72 @@ priv fn initial_position(rows: Vec<Candidate>) -> CleanPosition {
     CleanPosition {}
 }
 
-priv fn clean_keys(mut pos: CleanPosition, mut list: CleanList, state: str, mut basket: Vec<ReviewedItem>, extra: bool, multiple: bool) -> u32
+priv fn clean_keys(mut pos: CleanPosition, mut list: CleanList, state: str, mut basket: Vec<ReviewedItem>, extra: bool, multiple: bool, mode: CleanMode) -> u32
     needs { AppMetadata, CatalogInfo, BundleInfo, CloneInfo, std.sys.Env, std.sys.Fs, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
     fails { std.sys.IoError } {
     let groups = clean_sections(list.report.entries)
+    let capacity = if (try read_capacity(list.report.root)) is .Ok(c) {
+        "${readable(c.current.available_bytes, false)} available"
+    } else { "capacity unknown" }
+    let summary = pos.summary
+    let totals: Vec<CleanupGroup> = []
+    for group in groups { totals.push(summarize_group(list.report.entries, group)) }
     let tab = pos.tab
     let cursor = pos.cursor
     let message = ""
     let action: u32 = 'q'
     with_terminal() { mut host, mut out =>
         loop {
-            clean_page(mut out, list.report, groups, tab, cursor, basket, extra, multiple, message)
+            if summary { clean_summary(mut out, list.report, mode, totals, tab, basket, multiple, message, capacity) }
+            else { clean_page(mut out, list.report, groups, tab, cursor, basket, extra, multiple, message, mode) }
             present(mut host, mut out)?
             let .Some(key) = next_key(mut host, mut out, false) else { continue }
             message = ""
-            if key == 'q' || key == 27 || key == CANCEL_KEY || key == terminal.KEY_BACKSPACE { break }
+            if key == CANCEL_KEY { action = key; break }
+            if key == 'q' || key == 'Q' { break }
+            if key == 27 || key == terminal.KEY_BACKSPACE || key == terminal.KEY_LEFT {
+                if !summary && !extra { summary = true; continue }
+                break
+            }
             if out.screen.cols < 40 || out.screen.rows < 15 { continue }
             if key == 'v' && basket.is_empty() { message = "Space marks an eligible row for review"; continue }
-            if key == 'v' || (key == 's' && !list.report.complete) || (!extra && (key == 'm' || (multiple && key == 'l'))) {
+            if key == 'v' || (key == 's' && !list.report.complete) || (!extra && ((key == 'm' && !(mode is .Optimize)) || (multiple && key == 'l'))) {
                 action = key
                 break
             }
             if groups.is_empty() { continue }
-            if key == '\t' { tab = (tab + 1) % groups.len(); cursor = groups[tab].first; continue }
+            if summary && (key == '\r' || key == terminal.KEY_RIGHT) { summary = false; continue }
+            if key == '\t' || summary {
+                let next = tab
+                if key == '\t' { next = (tab + 1) % groups.len() }
+                if key == 'k' && tab > 0 { next -= 1 }
+                if key == 'j' && tab + 1 < groups.len() { next += 1 }
+                if key == 'g' { next = 0 }
+                if key == 'G' { next = groups.len() - 1 }
+                if key == ' ' { message = "Enter opens the group. Mark individual items with Space." }
+                if tab != next {
+                    tab = next
+                    cursor = groups[tab].first
+                    for i in groups[tab].first..groups[tab].end {
+                        if list.report.entries[i].eligible { cursor = i; break }
+                    }
+                }
+                continue
+            }
             let group = groups[tab]
             if key == 'j' && cursor + 1 < group.end { cursor += 1 }
             if key == 'k' && cursor > group.first { cursor -= 1 }
             if key == 'g' { cursor = group.first }
             if key == 'G' { cursor = group.end - 1 }
-            if key != ' ' && key != '\r' { continue }
+            if key == '\r' && !basket.is_empty() { action = 'v'; break }
+            if key != ' ' && key != '\r' && key != 'p' && key != 'P' { continue }
             if !list.report.entries[cursor].checked {
-                clean_page(mut out, list.report, groups, tab, cursor, basket, extra, multiple, "Checking item · read only")
+                clean_page(mut out, list.report, groups, tab, cursor, basket, extra, multiple, "Checking item · read only", mode)
                 present(mut host, mut out)?
                 check_candidate(list.inv, state, mut list.report.entries[cursor], mut list.plans)
+                totals[tab] = summarize_group(list.report.entries, group)
             }
-            if key == '\r' { action = key; break }
+            if key != ' ' { action = '\r'; break }
             let row = list.report.entries[cursor]
             if (basket.any { m => same_mark(row, m.plan) }) {
                 basket.retain { m => !same_mark(row, m.plan) }
@@ -236,23 +275,26 @@ priv fn clean_keys(mut pos: CleanPosition, mut list: CleanList, state: str, mut 
             }
         }
     }?
+    pos.summary = summary
     pos.tab = tab
     pos.cursor = cursor
     action
 }
 
-priv fn clean_browser(root: str, state: str, locations: HomeLocations, projects: bool) -> u8
+priv fn clean_browser(root: str, state: str, locations: HomeLocations, mode: CleanMode) -> u8
     needs { BulkInfo, AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
     fails { std.sys.IoError } {
     let basket: Vec<ReviewedItem> = []
     let current = root.clone()
     loop {
-        let list = match clean_progress(current, state, projects)? { .Some(found) => found, .None => return 130 }
+        let list = match clean_progress(current, state, mode)? { .Some(found) => found, .None => return 130 }
         let pos = initial_position(list.report.entries)
+        pos.summary = true
         let saved: Option<CleanList> = .None
         let previous = CleanPosition {}
         loop {
-            let action = clean_keys(mut pos, mut list, state, mut basket, saved.is_some(), locations.available.len() > 1)?
+            let action = clean_keys(mut pos, mut list, state, mut basket, saved.is_some(), locations.available.len() > 1, mode)?
+            if action == CANCEL_KEY { return 130 }
             if action == 'v' {
                 if review_selection_list(mut basket, state)? is .Some(code) { return code }
             } else if action == 's' {
@@ -274,7 +316,7 @@ priv fn clean_browser(root: str, state: str, locations: HomeLocations, projects:
                 previous = pos
                 list = clean_list(move scope, move rows)
                 let ready = false
-                with_terminal() { mut host, mut out => ready = check_visible(mut list, state, mut host, mut out)? }?
+                with_terminal() { mut host, mut out => ready = check_visible(mut list, state, mode_title(mode), mut host, mut out)? }?
                 if !ready {
                     list = match move saved { .Some(parent) => parent, .None => return 130 }
                     saved = .None
@@ -292,7 +334,9 @@ priv fn clean_browser(root: str, state: str, locations: HomeLocations, projects:
                 list = match move saved { .Some(parent) => parent, .None => return 0 }
                 saved = .None
                 pos = previous
-            } else { return if list.report.complete { 0 } else { 2 } }
+            } else if leave_selection(mode_title(mode), basket.len())? {
+                return if list.report.complete { 0 } else { 2 }
+            }
         }
     }
 }

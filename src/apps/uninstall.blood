@@ -1,0 +1,286 @@
+namespace drift
+
+// A match only puts the cache on screen. It has its own check, mark and
+// reviewed manifest, even when its application is already marked.
+priv fn uninstall_list(root: str, report: AppsReport) -> CleanList
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let inv = Inventory { root: root.clone(), timestamp: "", complete: report.complete,
+                          skipped: report.skipped.clone(), detectors: configured_detectors(root)? }
+    let entries: Vec<Candidate> = []
+    let caches: Map<str, i64> = Map.new()
+    for item in report.storage {
+        if item.category == "Caches" { caches.insert(item.path.clone(), item.logical_bytes) }
+    }
+    for app in report.apps {
+        if !within(app.path, root) {
+            let system = report.roots.len() == 3 && within(app.path, report.roots[2])
+            let kind = if system { "system-app" } else { "shared-app" }
+            let reason = if system { "System application · review only. Managed by macOS." }
+                         else { "Shared application · review only. Check the vendor’s removal instructions." }
+            entries.push(Candidate { path: app.path.clone(), kind, logical_bytes: app.logical_bytes, checked: true, reason })
+            continue
+        }
+        entries.push(Candidate { path: app.path.clone(), kind: "app", logical_bytes: app.logical_bytes })
+        let path = "$root/Library/Caches/${app.bundle_id}"
+        if app.uninstall_plan.contains(path) && caches.lookup(path) is .Some(size) {
+            entries.push(Candidate { path, kind: "app-data", logical_bytes: size })
+        }
+    }
+    let list = clean_list(move inv, move entries)
+    if !report.complete {
+        for row in mut list.report.entries { if !row.checked { row.reason = "Partial scan · selection unavailable" } }
+    }
+    move list
+}
+
+priv struct UninstallLabel {
+    title: str
+    id: str
+    modified: i64 = 0
+}
+
+priv fn uninstall_labels(report: AppsReport, rows: Vec<Candidate>) -> Vec<UninstallLabel>
+    needs { std.sys.Fs, CatalogInfo } fails { std.sys.IoError } {
+    let prior = CatalogInfo.policy(1)
+    if prior < 0 { fail std.sys.io(.Invalid, "Cannot prevent cloud materialization") }
+    defer { let _ = CatalogInfo.policy(prior) }
+    let apps: Map<str, UninstallLabel> = Map.new()
+    for app in report.apps {
+        apps.insert(app.path.clone(), UninstallLabel { title: app_title(app), id: app.bundle_id.clone() })
+        for path in app.uninstall_plan {
+            if path != app.path {
+                apps.insert(path.clone(), UninstallLabel { title: "Cache · ${visible(app.name)}", id: app.bundle_id.clone() })
+            }
+        }
+    }
+    let labels: Vec<UninstallLabel> = []
+    for row in rows {
+        let label = apps.remove(row.path) ?? UninstallLabel { title: visible(row.relative), id: "" }
+        if (try std.sys.Fs.lstat(row.path)) is .Ok(meta) { label.modified = meta.modified.ns }
+        if row.kind == "shared-app" { label.title = "Shared · ${label.title}" }
+        if row.kind == "system-app" { label.title = "System · ${label.title}" }
+        labels.push(label)
+    }
+    labels
+}
+
+priv struct UninstallView {
+    matches: Vec<u64> = []
+    cursor: u64 = 0
+    query: str = ""
+    typing: bool = false
+    date: bool = false
+    ascending: bool = false
+    message: str = ""
+}
+
+// Rebuild only on filter and sort changes. A live check may correct an
+// item's size and must not move focus to a different target.
+priv fn uninstall_matches(rows: Vec<Candidate>, labels: Vec<UninstallLabel>, mut view: UninstallView)
+    needs { SearchText } {
+    let matches: Vec<u64> = []
+    for i in 0..rows.len() {
+        if search_match(labels[i].title, view.query) || search_match(labels[i].id, view.query) ||
+           search_match(if rows[i].relative.is_empty() { rows[i].path } else { rows[i].relative }, view.query) { matches.push(i) }
+    }
+    matches.sort_by { a, b =>
+        let x = if view.date { labels[a].modified } else { rows[a].logical_bytes }
+        let y = if view.date { labels[b].modified } else { rows[b].logical_bytes }
+        if rows[a].group != rows[b].group { std.text.cmp(rows[a].group, rows[b].group) }
+        else if x == y { std.text.cmp(rows[a].path, rows[b].path) }
+        else if (x < y) == view.ascending { .Less } else { .Greater }
+    }
+    view.matches = matches
+    view.cursor = 0
+}
+
+priv fn uninstall_page(mut out: Page, report: CleanReport, labels: Vec<UninstallLabel>,
+                       view: UninstallView, basket: Vec<ReviewedItem>) -> u64 needs { std.sys.Env } {
+    let matches = view.matches
+    begin_page(mut out)
+    let w = std.num.min(120, out.screen.cols.to_u64())
+    let h = out.screen.rows.to_u64()
+    if w < 40 || h < 13 { put(mut out, "Enlarge terminal · Esc back"); return 0 }
+    let cap = h - 11
+    let selected = "${basket.len()}/${report.entries.len()} selected"
+    tint(mut out, .Bold, fit("Select Apps to Remove", w - selected.len()))
+    tint(mut out, .Mint, selected)
+    newline(mut out)
+    let context = if view.typing || !view.query.is_empty() { "/${visible(view.query)}" }
+                  else { "Uninstall · ${short_root(report.root)}" }
+    tint(mut out, .Dim, fit(context, w))
+    divider(mut out, w)
+    let show_date = view.date && w >= 52
+    let order = if view.ascending { "↑" } else { "↓" }
+    let heading = if view.date && !show_date { "  By date modified $order" } else { "  Application or cache" }
+    tint(mut out, .Dim, fit(heading, w - (if show_date { 24 } else { 12 })))
+    if show_date { tint(mut out, .Blue, "Modified $order  ") }
+    tint(mut out, .Blue, if view.date { "        Size" } else { "      Size $order" })
+    newline(mut out)
+    let start = if view.cursor >= cap { view.cursor + 1 - cap } else { 0 }
+    for i in start..std.num.min(start + cap, matches.len()) {
+        let index = matches[i]
+        let row = report.entries[index]
+        let label = labels[index]
+        let marked = basket.any { m => same_mark(row, m.plan) }
+        let blocked = !report.complete || (row.checked && !row.eligible)
+        let status = if marked { "● Marked" } else if blocked { "– Blocked" } else if row.checked { "○ Ready" } else { "· Check" }
+        tint(mut out, .Mint, if i == view.cursor { "› " } else { "  " })
+        tint(mut out, if marked { .Mint } else if blocked { .Warning } else { .Dim }, fit(status, 11))
+        tint(mut out, if i == view.cursor { .Bold } else { .Plain }, fit(label.title, w - (if show_date { 37 } else { 25 })))
+        if show_date {
+            let date = modified_label(label.modified)
+            tint(mut out, .Dim, fit(date[0..std.num.min(10u64, date.len())], 12))
+        }
+        let size = readable(row.logical_bytes, false)
+        tint(mut out, .Blue, "${std.text.repeat(" ", 12 - size.len())}$size")
+        newline(mut out)
+    }
+    if matches.is_empty() { put(mut out, if report.entries.is_empty() { "No applications found here" } else { "No matches" }) }
+    out.y = h - 7
+    out.x = 0
+    if !view.message.is_empty() { tint(mut out, .Warning, fit(view.message, w)) }
+    else if !matches.is_empty() {
+        let index = matches[view.cursor]
+        let row = report.entries[index]
+        tint(mut out, .Blue, fit(visible(row.path), w))
+        newline(mut out)
+        let lines: Vec<str> = []
+        wrapped(mut lines, visible(row.reason), w)
+        for i in 0..std.num.min(2u64, lines.len()) {
+            tint(mut out, if row.eligible { .Plain } else { .Warning }, lines[i])
+            newline(mut out)
+        }
+    }
+    out.y = h - 4
+    out.x = 0
+    if !report.complete { tint(mut out, .Warning, "Partial · ${report.skipped.len()} skipped · i details") }
+    else { tint(mut out, .Dim, if w >= 68 { "Logical sizes · mark caches separately · no undo after confirmation" } else { "Logical sizes · mark caches separately" }) }
+    divider(mut out, w)
+    if view.typing { tint(mut out, .Mint, "Type to search  Enter done  Esc clear") }
+    else {
+        tint(mut out, .Bold, "Space Select  Enter Save")
+        tint(mut out, .Mint, "  v Review")
+        if w >= 55 { tint(mut out, .Dim, "  Q Cancel  Esc back") }
+        newline(mut out)
+        let sort = if view.date { "Size" } else { "Date" }
+        let reverse = if view.ascending { "↓" } else { "↑" }
+        tint(mut out, .Dim, if w >= 55 { "↑↓ Move  S $sort  O $reverse  / Search  h/l Page  i Info" } else { "/ Search S $sort O $reverse h/l Page Q Cancel" })
+    }
+    cap
+}
+
+priv fn uninstall_keys(mut list: CleanList, state: str, labels: Vec<UninstallLabel>, mut view: UninstallView,
+                       mut basket: Vec<ReviewedItem>) -> u32
+    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, SearchText, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, terminal.HostSys, std.os.ExitCleanup }
+    fails { std.sys.IoError } {
+    let action: u32 = 'q'
+    with_terminal() { mut host, mut out =>
+        loop {
+            let cap = uninstall_page(mut out, list.report, labels, view, basket)
+            present(mut host, mut out)?
+            let .Some(key) = next_key(mut host, mut out, view.typing) else { continue }
+            view.message = ""
+            if key == CANCEL_KEY { action = key; break }
+            if view.typing {
+                if key == '\r' || key == 27 { view.typing = false; if key == 27 { view.query = "" } }
+                else { edit_search(mut view.query, key) }
+                uninstall_matches(list.report.entries, labels, mut view)
+                continue
+            }
+            if key == 'q' || key == 'Q' || key == 27 || key == terminal.KEY_BACKSPACE { break }
+            if cap == 0 { continue }
+            if key == '/' { view.typing = true; continue }
+            if key == 's' || key == 'S' || key == 'o' || key == 'O' {
+                if key == 's' || key == 'S' { view.date = !view.date }
+                else { view.ascending = !view.ascending }
+                uninstall_matches(list.report.entries, labels, mut view)
+                continue
+            }
+            let matches = view.matches
+            if key == 'i' && (!list.report.complete || !matches.is_empty()) { action = key; break }
+            if key == 'v' || key == '\r' {
+                if basket.is_empty() { view.message = "Space selects an eligible item first"; continue }
+                action = 'v'
+                break
+            }
+            if matches.is_empty() { continue }
+            if key == 'j' && view.cursor + 1 < matches.len() { view.cursor += 1 }
+            if key == 'k' && view.cursor > 0 { view.cursor -= 1 }
+            if key == 'h' { view.cursor -= std.num.min(view.cursor, cap) }
+            if key == 'l' { view.cursor = std.num.min(view.cursor + cap, matches.len() - 1) }
+            if key != ' ' || !list.report.complete { continue }
+            let index = matches[view.cursor]
+            if !list.report.entries[index].checked {
+                view.message = "Checking item · read only"
+                let _ = uninstall_page(mut out, list.report, labels, view, basket)
+                present(mut host, mut out)?
+                check_candidate(list.inv, state, mut list.report.entries[index], mut list.plans)
+                view.message = ""
+            }
+            let row = list.report.entries[index]
+            if (basket.any { m => same_mark(row, m.plan) }) {
+                basket.retain { m => !same_mark(row, m.plan) }
+            } else if list.plans.get_view(row.path) is .Some(request) {
+                if !mark_candidate(mut basket, list.inv, row, request) { view.message = "Overlap or selection limit reached" }
+            }
+        }
+    }?
+    action
+}
+
+priv fn uninstall(root: str, state: str, json: bool, standard: bool) -> u8
+    needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, SearchText, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup }
+    fails { std.sys.IoError } {
+    let tty = !json && interactive()
+    if tty { std.sys.Stdio.eprintln("Inspecting applications and caches · read only") }
+    let report = inspect_apps(app_locations([root.clone()], standard), state, [])?
+    let list = uninstall_list(root, report)?
+    let status: u8 = if report.complete { 0 } else { 2 }
+    if report.complete && tty {
+        let ready = false
+        with_terminal() { mut host, mut out =>
+            ready = check_visible(mut list, state, "Uninstall", mut host, mut out)?
+        }?
+        if !ready { return 130 }
+    } else if report.complete {
+        let _ = check_page(mut list, state) { _, _ => true }?
+    }
+    if json { std.sys.Stdio.write_out("${std.json.encode(list.report)}\n")?; return status }
+    if !tty {
+        std.sys.Stdio.write_out("Uninstall · read only · logical sizes · ${visible(root)}\n")?
+        if list.report.entries.is_empty() { std.sys.Stdio.write_out("No applications found here\n")? }
+        for row in list.report.entries {
+            let label = if !row.checked { "Unchecked" } else if row.eligible { "Eligible" } else { "Blocked" }
+            std.sys.Stdio.write_out("${readable(row.logical_bytes, false)}  ${visible(row.path)}\n  $label · ${visible(row.reason)}\n")?
+        }
+        for path in report.skipped { std.sys.Stdio.write_out("Partial · skipped ${visible(path)}\n")? }
+        return status
+    }
+    let labels = uninstall_labels(report, list.report.entries)?
+    let view = UninstallView {}
+    uninstall_matches(list.report.entries, labels, mut view)
+    let basket: Vec<ReviewedItem> = []
+    loop {
+        let key = uninstall_keys(mut list, state, labels, mut view, mut basket)?
+        if key == CANCEL_KEY {
+            if !basket.is_empty() { std.sys.Stdio.eprintln("Cancelled · ${basket.len()} marks discarded") }
+            return 130
+        }
+        if key == 'i' {
+            if !report.complete { read_panel("Skipped paths", report.skipped)?; continue }
+            let index = view.matches[view.cursor]
+            let row = list.report.entries[index]
+            let label = labels[index]
+            read_panel("Uninstall", [label.title.clone(), label.id.clone(), row.path.clone(),
+                "${readable(row.logical_bytes, false)} logical · modified ${modified_label(label.modified)}",
+                row.reason.clone(), "Apps and caches are selected separately."])?
+            continue
+        }
+        if key == 'q' {
+            if leave_selection("Uninstall", basket.len())? { return status }
+            continue
+        }
+        if review_selection_list(mut basket, state)? is .Some(code) { return code }
+    }
+}

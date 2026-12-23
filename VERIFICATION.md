@@ -29,7 +29,7 @@ python3 tests/contracts.py
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 43 individually registered critical cases against the exported
+3. Run the 52 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests and [gate regressions](tests/test_verification.py).
@@ -92,7 +92,8 @@ paths across both metadata modes and 1/2/4/8 workers. Only the first
 six rows per group get automatic checks. Enter and Space
 share the same on-demand check. Only Space requests a mark.
 
-The mark model varies project mode, coverage, path, category, keeper,
+The mark model varies duplicate, project, app, cache, shared and system
+application rows, coverage, path, category, keeper,
 checked status, both eligibility decisions and member presence. It checks
 `same_mark` and `mark_candidate` with an empty selection and requires a
 counterexample when comparing paths alone. The size model combines two
@@ -101,6 +102,12 @@ allocations. An overflow or a missing measurement leaves the aggregate
 unknown. The PTY fixtures exercise sparse and mixed selections, conflicting
 actions, partial projects, narrow screens, review, cancellation, independent
 confirmations and actual outcomes on disposable files and a provider double.
+The summary model varies both status flags and allocation availability on
+two rows. Unchecked rows stay outside both the ready and blocked counts.
+[Launcher](tests/test_launch.py), [Analyze](tests/test_analyze.py) and
+[Uninstall](tests/test_uninstall.py) fixtures exercise real terminal input,
+numbered routes, filtering, measurement and cancellation. The checks substitute synthetic shared and system application roots and use
+local disposable apps and folders. Partial app catalogs block every mark. They do not assess real installations.
 These models assume fixed measurements. They cover neither concurrent file
 changes nor physical space recovered.
 
@@ -150,14 +157,15 @@ must also trip the negative controls below.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 33 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 34 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
 
 | Finite model | Reachable states | Edges | Exploration | Conformance |
 | --- | ---: | ---: | --- | --- |
-| [Clean mark identity and eligibility](proofs/clean_mark_tests.blood) | 513 | 512 | Proved | Proved |
+| [Clean mark identity and eligibility](proofs/clean_mark_tests.blood) | 1,537 | 1,536 | Proved | Proved |
+| [Group readiness and sizes](proofs/clean_mark_tests.blood) | 65 | 64 | Proved | Proved |
 | [Clean allocation totals](proofs/clean_mark_tests.blood) | 17 | 16 | Proved | Proved |
 | [Cleanup consent and eligibility](proofs/cleanup_tests.blood) | 1,025 | 1,024 | Proved | Proved |
 | [Permanent journal and crashes](proofs/permanent_tests.blood) | 12 | 96 | Proved | Proved |
@@ -186,7 +194,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Ordered replay and coverage](proofs/replay_tests.blood) | 97 | 96 | Proved | Proved |
 | [Scoped approval and expiry](proofs/approval_tests.blood) | 4,097 | 4,096 | Proved | Proved |
 
-The 28 positive graphs include [one-step tables](proofs/cases_tests.blood)
+The 29 positive graphs include [one-step tables](proofs/cases_tests.blood)
 with a distinct terminal point for each finite input. Five additional
 named tests and controls within positive tests require counterexamples
 for unsorted signatures, lost gaps, wrong ownership, changed approval,

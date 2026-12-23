@@ -49,6 +49,11 @@ Only the first six rows per group get automatic checks. Treat unchecked
 rows as unresolved. Preview each specific target separately with its
 `relative` and `kind`. Discovery cannot authorize any action.
 
+- Use `drift optimize --root "$root" --json` for cache and project diagnostics.
+  Counts separate ready, blocked and unchecked items. Groups can overlap.
+- `drift uninstall --root "$root" --json` lists apps and matched caches.
+  Shared and system apps in the default catalog are review-only. Incomplete
+  catalogs block removal. An app mark never includes its cache implicitly.
 - Use `drift purge --root "$root" --json` for project artifacts. Inspect
   `path` and `plan` per item. The command performs its own scan. Check Git
   evidence, rebuild costs and custom files. Matching environment metadata

@@ -1,6 +1,7 @@
 namespace drift
 
 priv extern service VolumeInfo {
+    fn system(mut values: [u64]) -> i32 = "drift_system_reading"
     fn read(root: [u8], mut values: [u64]) -> i32 = "drift_volume"
 }
 
@@ -19,29 +20,90 @@ priv fn capacity_lines(result: Capacity) -> Vec<str> {
      "${readable(v.used_bytes, false)} used of ${readable(v.capacity_bytes, false)}  ·  ${readable(v.available_bytes, false)} available"]
 }
 
+priv fn status_reading(root: str) -> Capacity needs { VolumeInfo, std.sys.Clock } fails { std.sys.IoError } {
+    let result = read_capacity(root)?
+    let v: [u64; 6] = [0; 6]
+    if VolumeInfo.system(mut v) == 1 {
+        result.system = .Some(SystemReading { memory_bytes: v[0].to_i64(), wired_bytes: v[1].to_i64(),
+            compressor_bytes: v[2].to_i64(), logical_cpus: v[3], load_1m_hundredths: v[4], uptime_seconds: v[5] })
+    }
+    result
+}
+
+priv fn status_lines(result: Capacity) -> Vec<str> {
+    let lines = capacity_lines(result)
+    if result.system is .Some(v) {
+        let load = v.load_1m_hundredths
+        let pad = if load % 100 < 10 { "0" } else { "" }
+        lines.push("")
+        lines.push("CPU      ${v.logical_cpus} logical cores · ${load / 100}.$pad${load % 100} load (1 min)")
+        lines.push("Memory   ${readable(v.memory_bytes, false)} installed · ${readable(v.wired_bytes, false)} wired")
+        lines.push("         ${readable(v.compressor_bytes, false)} in the compressor")
+        lines.push("Uptime   ${v.uptime_seconds / 86400}d ${v.uptime_seconds / 3600 % 24}h ${v.uptime_seconds / 60 % 60}m")
+    } else { lines.push("System statistics unavailable") }
+    lines
+}
+
+priv fn status_bar(mut out: Page, width: u64, amount: i64, total: i64, ink: Ink) {
+    let n = width * portion(amount, total) / 1000
+    tint(mut out, ink, std.text.repeat("━", n))
+    tint(mut out, .Rule, std.text.repeat("─", width - n))
+    newline(mut out)
+}
+
+priv fn status_page(mut out: Page, result: Capacity) {
+    begin_page(mut out)
+    let w = std.num.min(80, out.screen.cols.to_u64())
+    let h = out.screen.rows.to_u64()
+    if w < 40 || h < 15 { tint(mut out, .Dim, "Enlarge terminal · q quit"); return }
+    tint(mut out, .Mint, "≋ drift   Status")
+    if w >= 55 { tint(mut out, .Dim, "    ${result.timestamp}") }
+    newline(mut out)
+    newline(mut out)
+    let disk = result.current
+    tint(mut out, .Bold, "Volume capacity   ${readable(disk.capacity_bytes, false)}")
+    newline(mut out)
+    status_bar(mut out, w, disk.used_bytes, disk.capacity_bytes, .Blue)
+    put(mut out, "${readable(disk.used_bytes, false)} used")
+    tint(mut out, .Mint, "  ${readable(disk.available_bytes, false)} available")
+    newline(mut out)
+    newline(mut out)
+    if result.system is .Some(v) {
+        tint(mut out, .Bold, "Memory   ${readable(v.memory_bytes, false)} installed")
+        newline(mut out)
+        status_bar(mut out, w, v.wired_bytes, v.memory_bytes, .Mint)
+        put(mut out, "${readable(v.wired_bytes, false)} wired  ${readable(v.compressor_bytes, false)} compressed")
+        newline(mut out)
+        newline(mut out)
+        let load = v.load_1m_hundredths
+        let pad = if load % 100 < 10 { "0" } else { "" }
+        tint(mut out, .Bold, "CPU      ${v.logical_cpus} logical cores")
+        newline(mut out)
+        put(mut out, "Load     ${load / 100}.$pad${load % 100} (1 min)")
+        newline(mut out)
+        put(mut out, "Uptime   ${v.uptime_seconds / 86400}d ${v.uptime_seconds / 3600 % 24}h ${v.uptime_seconds / 60 % 60}m")
+    } else { put(mut out, "System statistics unavailable") }
+    out.x = 0
+    out.y = std.num.min(h - 1, 15u64)
+    tint(mut out, .Dim, "R Refresh   Esc back   q quit")
+}
+
 priv fn capacity_status(root: str, json: bool) -> u8
     needs { VolumeInfo, std.sys.Clock, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
-    let result = read_capacity(root)?
+    let result = status_reading(root)?
     if json { std.sys.Stdio.write_out("${std.json.encode(result)}\n")?; return 0 }
-    let lines = capacity_lines(result)
+    let lines = status_lines(result)
     if !interactive() { std.sys.Stdio.write_out("${std.text.join(lines, "\n")}\n")?; return 0 }
     with_terminal() { mut host, mut out =>
         loop {
-            begin_page(mut out)
-            let width = std.num.min(100, out.screen.cols.to_u64())
-            tint(mut out, .Mint, "≋ drift   Volume capacity")
-            divider(mut out, width)
-            let used = portion(result.current.used_bytes, result.current.capacity_bytes)
-            let n = width * used / 1000
-            tint(mut out, .Blue, std.text.repeat("▰", n))
-            tint(mut out, .Dim, std.text.repeat("·", width - n))
-            newline(mut out)
-            for line in lines { put(mut out, fit(line, width)); newline(mut out) }
-            tint(mut out, .Dim, "q quit")
+            status_page(mut out, result)
             present(mut host, mut out)?
             let input = keys(mut host, mut out, 0)
-            if input.contains(CANCEL_KEY) || input.contains('q') { break }
+            if input.contains(CANCEL_KEY) || input.contains('q') || input.contains('Q') || input.contains(27) { break }
+            if input.contains('r') || input.contains('R') {
+                result = status_reading(root)?
+            }
         }
     }?
     0

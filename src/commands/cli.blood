@@ -14,6 +14,12 @@ priv struct Invocation {
 priv enum Action {
     @cli.Command(root: true)
     Browse { output: Output },
+    @cli.Command(help: "Select a location and explore disk usage")
+    Analyze { output: Output },
+    @cli.Command(help: "Select apps for checked removal. Piped and JSON output only preview")
+    Uninstall { output: Output },
+    @cli.Command(help: "Diagnose storage and review cache and project cleanup opportunities")
+    Optimize { output: Output },
     @cli.Command(help: "Show locations and protections. Add or remove one location")
     Settings { change: LocationOptions, output: Output },
     @cli.Command(help: "Scan current storage by source and project")
@@ -48,7 +54,7 @@ priv enum Action {
     Discover { discovery: Discovery, output: Output },
     @cli.Command(help: "Inspect current storage by source")
     Storage { discovery: Discovery, output: Output },
-    @cli.Command(help: "Show current volume capacity and free space")
+    @cli.Command(help: "Show current system load, memory and volume capacity")
     Status { output: Output },
     @cli.Command(help: "Show cleanup receipts and interrupted actions")
     Receipts { output: Output },

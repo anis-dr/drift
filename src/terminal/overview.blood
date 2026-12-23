@@ -92,23 +92,19 @@ priv fn choose_root(roots: Vec<str>) -> Option<str>
 priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
     needs { BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO }
     fails { std.sys.IoError } {
-    let sections: Vec<Choice> = [
-        option("Clean", "Find cleanup candidates and review selections"),
-        option("Analyze", "Explore files and folders by size"),
-        option("Apps", "Inspect applications and related storage"),
-        option("Projects", "Review ignored caches and dependencies"),
-        option("More", "Storage, downloads, duplicates and settings"),
-    ]
+    let sections = launch_actions()
     let more: Vec<Choice> = [
-        option("Storage", "Scan by project and source"),
-        option("Duplicates", "Opt in to compare local file contents"),
-        option("Large & Old Files", "100 MiB or 90 days since modification"),
-        option("Downloads", "Identify archives and downloaded files"),
-        option("Installers", "Inspect packages, images and local ZIPs"),
-        option("Caches & Logs", "Review temporary files and crash reports"),
-        option("Media & Backups", "Photos, videos, documents and cloud storage"),
-        option("Receipts", "Review permanent actions and interruptions"),
-        option("Settings", "Locations and protected paths"),
+        option("Storage", "drift scan · storage by source"),
+        option("Projects", "drift purge · development artifacts"),
+        option("Apps", "drift apps · inspect app storage"),
+        option("Duplicates", "drift duplicates · read file contents"),
+        option("Large & Old Files", "drift files · 100 MiB or 90 days"),
+        option("Downloads", "drift downloads --all"),
+        option("Installers", "drift installers"),
+        option("Caches & Logs", "drift junk"),
+        option("Media & Backups", "drift media"),
+        option("Receipts", "drift receipts"),
+        option("Settings", "drift settings"),
     ]
     let cursor: u64 = 0
     let root = ""
@@ -117,11 +113,9 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         let roots = locations.available
         if !roots.contains(root) { root = if roots.is_empty() { "" } else { roots[0].clone() } }
         let capacity: Option<Capacity> = if !root.is_empty() && (try read_capacity(root)) is .Ok(c) { .Some(c.clone()) } else { .None }
-        let meter: Option<Reading> = .None
         let title = "Storage · capacity unavailable"
         if capacity is .Some(report) {
             let v = report.current
-            meter = .Some(v)
             title = "${readable(v.available_bytes, false)} available  ·  ${readable(v.capacity_bytes, false)} total"
         }
         let context = if locations.unavailable.is_empty() { "${short_root(root)}" }
@@ -134,11 +128,14 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
             std.sys.Stdio.write_out("$body\n")?
             return 0
         }
-        let .Some(i) = choose_menu(title, context, sections, cursor, meter, true)? else { return 0 }
-        cursor = i
-        let section = sections[i].label.clone()
+        let .Some(section) = launch_menu(sections, cursor, locations.unavailable.len())? else { return 0 }
+        for i in 0..sections.len() { if sections[i].label == section { cursor = i } }
+        if section == "Version" {
+            read_panel("Drift 3.3.0", ["Native macOS storage browser", "drift --help   Command reference", "drift --version"] )?
+            continue
+        }
         if section == "More" {
-            let .Some(tool) = choose("More", context, more, 0, .None)? else { continue }
+            let .Some(tool) = choose("More · Command reference", "drift clean   drift uninstall   drift optimize   drift analyze   drift status", more, 0, .None)? else { continue }
             section = more[tool].label.clone()
         }
         if section == "Settings" { configure() catch { e => read_panel("Settings unavailable", [visible(e.path)])? }; continue }
@@ -166,8 +163,11 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
                         browse_storage(inv, focus.logical, state, focus)?
                     }
                 },
-                "Analyze" => { let _ = usage(root, false, false, false)? },
-                "Clean" | "Projects" => { let _ = clean_browser(root, state, locations, section == "Projects")? },
+                "Analyze" => { let _ = analyze(root, state, false)? },
+                "Uninstall" => { let _ = uninstall(root, state, false, defaults && preferences()?.locations.is_empty())? },
+                "Status" => { let _ = capacity_status(root, false)? },
+                "Optimize" => { let _ = optimize(root, state, locations, false)? },
+                "Clean" | "Projects" => { let _ = clean_browser(root, state, locations, if section == "Projects" { .Projects } else { .Clean })? },
                 "Downloads" => {
                     let dir = if defaults && preferences()?.locations.is_empty() { std.path.join(root, "Downloads") } else { root.clone() }
                     let _ = review_files([dir], state, "downloads", all_files(), false)?

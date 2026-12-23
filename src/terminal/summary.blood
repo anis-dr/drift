@@ -1,0 +1,191 @@
+namespace drift
+
+@derive(Copy)
+priv enum CleanMode { Clean, Projects, Optimize }
+
+priv fn mode_title(mode: CleanMode) -> str {
+    match mode { .Optimize => "Optimize", .Projects => "Projects", .Clean => "Clean" }
+}
+
+@derive(std.Json)
+priv struct CleanupGroup {
+    name: str
+    count: u64 = 0
+    ready: u64 = 0
+    blocked: u64 = 0
+    unchecked: u64 = 0
+    allocated_bytes: Option<i64> = .Some(0)
+    logical_bytes: Option<i64> = .Some(0)
+    advice: str
+}
+
+priv fn group_advice(label: str) -> str {
+    match label {
+        "Projects" => "Check rebuild costs and Git evidence before removing generated files.",
+        "Caches & logs" => "Check inactive apps and old logs. Caches may need downloading again.",
+        "Installers" => "Check the archive contents and keep any offline installers you need.",
+        _ => "Personal files may be your only copy. Verify your backup first.",
+    }
+}
+
+priv fn summarize_group(rows: Vec<Candidate>, group: CleanSection) -> CleanupGroup {
+    let result = CleanupGroup { name: group.label.clone(), advice: group_advice(group.label) }
+    for i in group.first..group.end {
+        let row = rows[i]
+        result.count += 1
+        if !row.checked { result.unchecked += 1 }
+        else if row.eligible { result.ready += 1 }
+        else { result.blocked += 1 }
+        result.allocated_bytes = add_measurement(result.allocated_bytes, row.allocated_bytes)
+        result.logical_bytes = add_measurement(result.logical_bytes, .Some(row.logical_bytes))
+    }
+    result
+}
+
+priv fn diagnosis_page(mut out: Page, report: CleanReport, groups: Vec<CleanupGroup>, tab: u64,
+                       basket: Vec<ReviewedItem>, multiple: bool, message: str, capacity: str, w: u64, h: u64)
+    needs { std.sys.Env } {
+    tint(mut out, .Mint, "Optimize   ")
+    tint(mut out, .Dim, fit(short_root(report.root), w - 11))
+    newline(mut out)
+    tint(mut out, .Bold, "Diagnosis complete · read only")
+    newline(mut out)
+    tint(mut out, .Blue, "Storage   $capacity")
+    newline(mut out)
+    if !report.complete { tint(mut out, .Warning, "Partial · ${report.skipped.len()} skipped · s details") }
+    else { tint(mut out, .Dim, "No system settings changed") }
+    divider(mut out, w)
+    if groups.is_empty() {
+        put(mut out, "No cache or project candidates found.")
+        newline(mut out)
+        tint(mut out, .Dim, "Use Analyze to inspect other storage.")
+    } else {
+        for i in 0..groups.len() {
+            let g = groups[i]
+            let size = measured_text(g.allocated_bytes)
+            tint(mut out, if i == tab { .Mint } else { .Plain }, if i == tab { "➤ " } else { "  " })
+            tint(mut out, .Bold, fit("${g.name} · ${g.count}", w - 13))
+            tint(mut out, .Blue, "${std.text.repeat(" ", 11 - size.len())}$size")
+            newline(mut out)
+        }
+        let g = groups[tab]
+        tint(mut out, .Dim, fit("${g.ready} ready · ${g.blocked} blocked · ${g.unchecked} unchecked", w))
+        newline(mut out)
+        let text = if g.name == "Projects" { "Check build outputs and dependencies. Keep anything you cannot rebuild." }
+                   else { "Review inactive app caches and old logs. Keep logs needed for troubleshooting." }
+        let lines: Vec<str> = []
+        wrapped(mut lines, text, w)
+        for i in 0..std.num.min(lines.len(), h - 13) { put(mut out, lines[i]); newline(mut out) }
+    }
+    out.y = h - 4
+    out.x = 0
+    tint(mut out, .Dim, "Allocated · recoverable space unknown")
+    newline(mut out)
+    if !message.is_empty() { tint(mut out, .Warning, fit(message, w)) }
+    else if !basket.is_empty() { tint(mut out, .Mint, fit("${basket.len()} selected · ${selection_label(selection_size(basket), basket.len())}", w)) }
+    if multiple { newline(mut out); tint(mut out, .Dim, "l Switch location") }
+    out.y = h - 1
+    out.x = 0
+    tint(mut out, .Bold, if groups.is_empty() { "q back" } else { "↑↓  Enter open Clean  v review  q back" })
+}
+
+priv fn clean_summary(mut out: Page, report: CleanReport, mode: CleanMode, groups: Vec<CleanupGroup>,
+                      tab: u64, basket: Vec<ReviewedItem>, multiple: bool, message: str, capacity: str) needs { std.sys.Env } {
+    begin_page(mut out)
+    let w = std.num.min(out.screen.cols.to_u64(), 96u64)
+    let h = out.screen.rows.to_u64()
+    if w < 40 || h < 15 { put(mut out, "Enlarge terminal · q back"); return }
+    if mode is .Optimize {
+        diagnosis_page(mut out, report, groups, tab, basket, multiple, message, capacity, w, h)
+        return
+    }
+    let title = mode_title(mode)
+    tint(mut out, .Mint, "$title   ")
+    tint(mut out, .Dim, fit(short_root(report.root), w - title.len() - 3))
+    newline(mut out)
+    let status = if !report.complete { "Partial · ${report.skipped.len()} skipped · s details" }
+                 else { "Scan complete · read only" }
+    tint(mut out, if report.complete { .Dim } else { .Warning }, status)
+    divider(mut out, w)
+    if groups.is_empty() {
+        tint(mut out, .Bold, "No cleanup candidates found here")
+        newline(mut out)
+        tint(mut out, .Dim, "Try Analyze for a breakdown by folder.")
+    } else {
+        let wide = w >= 70
+        let label = w - (if wide { 50u64 } else { 21u64 })
+        tint(mut out, .Dim, "  ${fit("GROUP", label)}${if wide {  "  READY   BLOCKED   UNCHECKED" } else { "" }}  ITEMS   ALLOCATED")
+        newline(mut out)
+        for i in 0..groups.len() {
+            let group = groups[i]
+            let name = if group.name == "Personal · check backups" { "Personal" } else { group.name.clone() }
+            tint(mut out, if i == tab { .Mint } else { .Plain }, if i == tab { "➤ " } else { "  " })
+            tint(mut out, if i == tab { .Bold } else { .Plain }, fit(name, label))
+            if wide {
+                tint(mut out, .Mint, fit("  ${group.ready}", 8))
+                tint(mut out, .Warning, fit("  ${group.blocked}", 10))
+                tint(mut out, .Dim, fit("  ${group.unchecked}", 11))
+            }
+            put(mut out, fit("  ${group.count}", 8))
+            let size = measured_text(group.allocated_bytes)
+            tint(mut out, .Bold, "${std.text.repeat(" ", 11 - size.len())}$size")
+            newline(mut out)
+        }
+        let g = groups[tab]
+        if !wide {
+            tint(mut out, .Blue, fit("${g.ready} ready · ${g.blocked} blocked · ${g.unchecked} unchecked", w))
+            newline(mut out)
+        }
+        if h >= 18 || (wide && h >= 17) {
+            let lines: Vec<str> = []
+            wrapped(mut lines, g.advice, w)
+            for i in 0..std.num.min(2u64, lines.len()) { put(mut out, lines[i]); newline(mut out) }
+        }
+    }
+    out.y = h - 6
+    out.x = 0
+    if !message.is_empty() { tint(mut out, .Warning, fit(message, w)) }
+    else { tint(mut out, .Dim, fit("${report.entries.len()} candidates · $capacity", w)) }
+    newline(mut out)
+    tint(mut out, .Dim, if w >= 56 { "Groups can overlap · Recoverable space unknown" } else { "Groups overlap · savings unknown" })
+    divider(mut out, w)
+    let size = selection_size(basket)
+    tint(mut out, .Mint, fit("${basket.len()} selected · ${selection_label(size, basket.len())}", w))
+    newline(mut out)
+    let location = if multiple && w >= 70 { "  l Switch location" } else if multiple { "  l root" } else { "" }
+    let drill = if groups.is_empty() { "" } else if w >= 58 { "↑↓  Enter open group  " } else { "Enter open  " }
+    let more = if multiple && w < 49 { "  m" } else { "  m more" }
+    tint(mut out, .Dim, "${drill}v review$more$location  q back")
+}
+
+@derive(std.Json)
+priv struct DiagnosisReport {
+    root: str
+    read_only: bool = true
+    complete: bool
+    skipped: Vec<str>
+    capacity: Capacity
+    groups: Vec<CleanupGroup> = []
+}
+
+priv fn optimize(root: str, state: str, locations: HomeLocations, json: bool) -> u8
+    needs { BulkInfo, AppMetadata, CatalogInfo, SearchText, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO }
+    fails { std.sys.IoError } {
+    if !json && interactive() { return clean_browser(root, state, locations, .Optimize)? }
+    let (inv, files) = find_cleanup(root, excluded_state(root, state)?, configured_detectors(root)?, WalkProgress { cleaning: true }, usage_workers(), std.sys.Clock.wall())?
+    let list = mode_rows(move inv, move files, .Optimize)?
+    let _ = check_page(mut list, state) { _, _ => true }?
+    let report = DiagnosisReport { root: root.clone(), complete: list.report.complete, skipped: list.report.skipped.clone(), capacity: read_capacity(root)? }
+    for group in clean_sections(list.report.entries) { report.groups.push(summarize_group(list.report.entries, group)) }
+    if json { std.sys.Stdio.write_out("${std.json.encode(report)}\n")? }
+    else {
+        std.sys.Stdio.write_out("Optimize · read only · ${visible(root)}\n${std.text.join(capacity_lines(report.capacity), "\n")}\n")?
+        if report.groups.is_empty() { std.sys.Stdio.write_out("No cleanup candidates found here.\n")? }
+        for g in report.groups {
+            std.sys.Stdio.write_out("${g.name} · ${allocation_label(g.allocated_bytes)} · ${g.ready} ready · ${g.blocked} blocked · ${g.unchecked} unchecked\n${g.advice}\n")?
+        }
+        for path in report.skipped { std.sys.Stdio.write_out("Partial · skipped ${visible(path)}\n")? }
+        std.sys.Stdio.write_out("Review with drift clean. Groups can overlap. Recoverable space unknown.\n")?
+    }
+    if report.complete { 0 } else { 2 }
+}

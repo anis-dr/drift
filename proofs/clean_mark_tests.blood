@@ -1,18 +1,19 @@
 namespace drift
 
-// Project mode, coverage, target/action/keeper identity, checked status,
+// Action class, coverage, target/action/keeper identity, checked status,
 // both eligibility decisions and live member presence vary independently.
 priv fn expect_clean_mark(i: u64) -> i64 {
-    let scope = i % 4 != 3
+    let scope = if i < 512 { i % 4 != 3 } else { i < 1024 && i % 4 < 2 }
     let same = (i / 4) % 8 == 0
-    flag(same) + 2 * flag(scope && same && i < 32)
+    flag(same) + 2 * flag(scope && same && i % 512 < 32)
 }
 
 priv fn observe_clean_mark(i: u64, ignore_scope: bool) -> i64 {
-    let kind = if bit(i, 1) { "project" } else { "duplicate" }
+    let kinds = ["duplicate", "project", "app", "app-data", "shared-app", "system-app"]
+    let kind = kinds[(i / 512) * 2 + i % 2]
     let inv = Inventory { root: "/root", timestamp: "", complete: !bit(i, 2) }
     let row = Candidate { path: "/root/item", kind: kind.clone(), logical_bytes: 4,
-        keeper: if bit(i, 1) { "" } else { "/root/other" }, checked: !bit(i, 32), eligible: !bit(i, 64) }
+        keeper: if kind == "duplicate" { "/root/other" } else { "" }, checked: !bit(i, 32), eligible: !bit(i, 64) }
     let item = Finding { path: "item", rule: keep("test", "fixture"), modified_ns: 1, logical_bytes: 4 }
     let plan = Preview { target: if bit(i, 4) { "/root/elsewhere" } else { row.path.clone() },
         category: if bit(i, 8) { "personal" } else { kind.clone() },
@@ -29,8 +30,8 @@ priv fn observe_clean_mark(i: u64, ignore_scope: bool) -> i64 {
 }
 
 test "exhaustive cleanup marks require checked scope action and keeper" {
-    assert prove_cases(.CleanMark, 512) == 513
-    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .CleanMark, count: 512 })
+    assert prove_cases(.CleanMark, 1536) == 1537
+    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .CleanMark, count: 1536 })
     let graph = sp.try_explore(.{ name: "mark identity" })
     graph.verdict.assert_proved()
     let broken = CaseAdapter { domain: .CleanMark, ignore_scope: true }
@@ -81,4 +82,35 @@ priv fn observe_clean_size(i: u64) -> i64 {
 
 test "exhaustive cleanup totals keep sparse mixed and missing allocations separate" {
     assert prove_cases(.CleanSize, 16) == 17
+}
+
+// Each of two rows independently varies the checked and eligible flags,
+// plus a missing allocation. Neither presence nor size implies permission.
+priv fn expect_summary(i: u64) -> i64 {
+    let result: i64 = 0
+    for n in [i % 8, i / 8] {
+        if n % 2 == 0 { result += 1 }
+        else if n % 4 == 1 { result += 10 }
+        else { result += 100 }
+    }
+    if i % 8 < 4 && i / 8 < 4 { result += 1000 }
+    result
+}
+
+priv fn observe_summary(i: u64) -> i64 {
+    let rows: Vec<Candidate> = []
+    for n in [i % 8, i / 8] {
+        rows.push(Candidate { path: "/test", kind: "personal", group: "Personal", logical_bytes: 8,
+            allocated_bytes: if bit(n, 4) { .None } else { .Some(4) }, checked: bit(n, 1), eligible: bit(n, 2) })
+    }
+    let groups = clean_sections(rows)
+    if groups.len() != 1 { return -1 }
+    let group = summarize_group(rows, groups[0])
+    if group.count != 2 || group.logical_bytes != .Some(16) { return -1 }
+    if group.allocated_bytes.is_some() && group.allocated_bytes != .Some(8) { return -1 }
+    (group.unchecked + 10 * group.blocked + 100 * group.ready).to_i64() + 1000 * flag(group.allocated_bytes.is_some())
+}
+
+test "exhaustive group summaries separate unchecked blocked and ready items" {
+    assert prove_cases(.Summary, 64) == 65
 }

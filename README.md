@@ -16,18 +16,30 @@ drift files --kind video --min-mib 100 --older 90
 drift clean
 ```
 
-Press **Enter** to open Clean, or use a number to open any of the five actions.
+Press **Enter** to open Clean. Use the arrow keys and **Enter**, or press
+a number to open an action immediately.
 
-1. **Clean** scans the chosen location and shows what you can review.
-   Nothing starts selected.
-2. **Analyze** opens the Usage browser. Open a folder with **Enter**,
-   go up with **Backspace**, filter with **/** or see a treemap with **t**.
-   Press **a** to switch between allocated blocks and logical lengths.
-3. **Apps** shows applications and associated storage.
-4. **Projects** limits Clean to development artifacts.
-5. **More** includes Storage, file reports, duplicates, receipts and settings.
-   Storage groups findings by project and source. While scanning, rows are
-   provisional and read-only. After a complete scan, **p** checks a finding.
+1. **Clean** scans for cleanup candidates and groups them by type.
+2. **Uninstall** searches applications and shows individual cache entries.
+   Mark each item explicitly. You can still cancel at final review.
+3. **Optimize** checks capacity, project artifacts, caches and logs. It
+   explains what to verify and links to Clean. It changes no system settings.
+4. **Analyze** opens a location picker with live sizes. Drill into folders
+   or mark a subset to measure it.
+5. **Status** shows current volume use, available space, CPU load, memory
+   and uptime. **R** refreshes the readings. No background process runs.
+
+**M** opens the command reference and additional tools including Storage,
+Projects, file reports, duplicates, receipts and settings. **V** shows the
+version and **Q** quits. Each action also has a direct command.
+
+```bash
+drift clean --dry-run
+drift uninstall --json
+drift optimize --json
+drift analyze
+drift status
+```
 
 Run `drift settings --add DIR` to save a location.
 The first saved location replaces the Home default. Remove a location with
@@ -87,6 +99,18 @@ Drift cannot certify that a folder is unused, scan for
 malware or tune the system.
 
 ## See what takes space now
+
+`drift analyze` shows the chosen root and locations discovered within it.
+These can include the user Library, Applications, old Downloads and logs.
+A shortcut never expands the scan beyond the selected root. Locations can
+overlap. Old Downloads includes direct files last modified at least 90 days
+ago. Redirected and JSON output use the same report as `drift usage`.
+
+**Enter**, **→**, **O** or a row number opens a folder. **P** previews
+metadata. **F** filters to files, **/** searches, **Space** marks items to
+measure together and **a** changes size metrics. **Esc** backs out one
+level, **R** starts a new scan and clears marks, and **Q** leaves Analyze.
+These marks never select files for cleanup.
 
 `drift usage [PATH]` measures the folder you choose. It ranks
 immediate children by the allocated sizes of their regular files, including
@@ -150,7 +174,7 @@ once within that set. Selecting both copies still counts it once. Search
 only changes which rows are visible. Two clones count as two logical
 files. Hard links count once per set, even for a sparse file with zero
 allocated blocks. Selecting only its second name shows the full length.
-Cleanup previews report logical bytes.
+Cleanup reports distinguish allocated estimates from logical lengths.
 
 In JSON, `logical_bytes` and `allocated_bytes` give the row's contribution
 to its listing. `standalone_logical_bytes` and `standalone_allocated_bytes`
@@ -184,6 +208,18 @@ the actual contents before deciding. Modification dates cannot establish last
 use or whether a project has been abandoned.
 
 ### Review application data
+
+`drift uninstall` starts with user applications. With the default Home it
+also lists shared and system applications for review only. An explicit root
+or saved location limits discovery to that location. A partial catalog blocks
+all selection. Eligible removal remains limited to verified user installations
+in `~/Applications` and separately checked, exclusive caches.
+
+Use **/** to search, **S** to switch between size and modification date,
+**O** to reverse the order, and **h** or **l** to page. Sizes here are
+logical lengths. **Space** marks one item and **Enter** opens review.
+**Q** or **Esc** offers to keep or discard pending marks. Application data
+and the app itself always require separate marks.
 
 Discovery groups app folders in Library/Caches, Application Support, Logs
 and Group Containers. It also flags crash reports, old installer images in
@@ -234,17 +270,18 @@ review-only.
 ## Permanent cleanup
 
 Press **Enter** on **Clean** or run `drift clean`. The first pass reads the
-chosen location and groups results by type. Personal files have a separate
-tab because they may be your only copy. Check your backups before proceeding.
+chosen location and groups results by type. Use the arrows and **Enter**
+to open a group. Personal files have a separate tab because they may be your only copy. Check your backups before proceeding.
 
 - **Tab** changes groups. The focused row shows its path and the reason
-  for its status. **Enter** checks a row and opens details without marking it.
+  for its status. **p** checks a row and opens details without marking it.
+  **Esc** returns to the summary with marks intact.
 - Drift checks up to six candidates per group initially. **Space** toggles
   a **Ready** row. On **Check**, Space runs the same live check and marks
   the item only if eligible. **Blocked** rows cannot be selected.
-- **v** opens your selection. Go back to keep choosing, deselect individual
+- **Enter** with marks in a list or **v** opens your selection. Go back to keep choosing, deselect individual
   items or clear everything. **l** switches saved locations when available.
-  **q** leaves the main list and discards its marks. During scanning, **q**
+  **q** offers to keep or discard pending marks. During scanning, **q**
   cancels between filesystem calls or individual checks.
 - **s** lists skipped paths on a partial scan. Choose a narrower, complete
   location before reviewing project cleanup.

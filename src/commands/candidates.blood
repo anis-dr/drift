@@ -57,7 +57,7 @@ priv fn clean_group(kind: str) -> str {
     match kind {
         "project" => "Projects", "junk" => "Caches & logs", "installer" => "Installers",
         "personal" => "Personal · check backups", "duplicate" => "Duplicates",
-        "cloud" => "Remove Local Download", _ => "Applications",
+        "cloud" => "Remove Local Download", "shared-app" => "Shared apps", "system-app" => "System apps", _ => "Applications",
     }
 }
 
@@ -106,7 +106,8 @@ priv fn check_candidate(inv: Inventory, state: str, mut row: Candidate, mut plan
     needs { KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
     row.checked = true
     if !check_scope(row.kind, inv.complete) {
-        row.reason = "Partial inventory · narrow the root before project cleanup"
+        row.reason = if row.kind == "project" { "Partial inventory · narrow the root before project cleanup" }
+                     else { "Incomplete or out-of-scope application · review only" }
         return
     }
     let .Some(item) = selected_item(inv, row.relative, row.kind) else {
@@ -142,7 +143,7 @@ priv fn check_page(mut list: CleanList, state: str, before: (u64, str) -> bool f
     let count: u64 = 0
     for row in mut list.report.entries {
         if row.group != group { group = row.group.clone(); count = 0 }
-        if count >= CLEAN_CHECKS { continue }
+        if row.checked || count >= CLEAN_CHECKS { continue }
         count += 1
         checked += 1
         if !before(checked, row.relative)? { return false }
@@ -198,7 +199,11 @@ priv fn same_mark(row: Candidate, plan: Preview) -> bool {
 }
 
 priv fn check_scope(kind: str, complete: bool) -> bool {
-    kind != "project" || complete
+    match kind {
+        "shared-app" | "system-app" => false,
+        "project" | "app" | "app-data" => complete,
+        _ => true,
+    }
 }
 
 priv fn mark_candidate(mut basket: Vec<ReviewedItem>, inv: Inventory, row: Candidate, request: ReviewedItem) -> bool {

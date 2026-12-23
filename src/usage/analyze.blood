@@ -1,0 +1,203 @@
+namespace drift
+
+priv fn analyze(root: str, state: str, json: bool) -> u8
+    needs { BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    fails { std.sys.IoError } {
+    // Like usage, measurement never creates state or offers cleanup.
+    let _ = state
+    if json || !interactive() { return usage(root, false, json, false)? }
+    browse_usage(usage_directory(root)?, false, true)?
+}
+
+priv struct AnalyzePlace {
+    folder: u64
+    label: str
+    old: bool = false
+}
+
+priv struct AnalyzeMenu {
+    active: bool
+    cursor: u64 = 0
+    places: Vec<AnalyzePlace> = []
+    downloads: Option<Listing> = .None
+    changed: bool = false
+}
+
+// Shortcuts refer only to folders delivered by this walk. Never resolve
+// a conventional path separately or treat a skipped mount as a new root.
+priv fn analyze_places(mut menu: AnalyzeMenu, tree: UsageTree, indices: Map<str, u64>) needs { std.sys.Env } {
+    let selected = if menu.cursor < menu.places.len() { menu.places[menu.cursor].folder } else { 0u64 }
+    let home = std.sys.home_dir() ?? ""
+    let system = tree.root == "/"
+    let base = if system && home.starts_with("/") && home.len() > 1 { home[1..home.len()].clone() } else { "" }
+    let label = if tree.root == home { "Home" } else { "Current root" }
+    menu.places = [AnalyzePlace { folder: 0, label }]
+    if !base.is_empty() && indices.lookup(base) is .Some(folder) {
+        menu.places.push(AnalyzePlace { folder, label: "Home" })
+    }
+    if (!system || !base.is_empty()) && indices.lookup(std.path.join(base, "Library")) is .Some(folder) {
+        menu.places.push(AnalyzePlace { folder, label: "User Library" })
+    }
+    if indices.lookup("Applications") is .Some(folder) {
+        let apps = if tree.root == home { "~/Applications" } else if system { "/Applications" } else { "Applications" }
+        menu.places.push(AnalyzePlace { folder, label: apps })
+    }
+    if indices.lookup(if system { "Library" } else { "System/Library" }) is .Some(folder) {
+        menu.places.push(AnalyzePlace { folder, label: "System Library" })
+    }
+    if (!system || !base.is_empty()) && indices.lookup(std.path.join(base, "Downloads")) is .Some(folder) {
+        menu.places.push(AnalyzePlace { folder, label: "Old Downloads (90d+)", old: true })
+    }
+    if indices.lookup("private/var/log") is .Some(folder) {
+        menu.places.push(AnalyzePlace { folder, label: "System Logs" })
+    } else if indices.lookup("var/log") is .Some(folder) {
+        menu.places.push(AnalyzePlace { folder, label: "System Logs" })
+    } else if indices.lookup("System/Library/Logs") is .Some(folder) {
+        menu.places.push(AnalyzePlace { folder, label: "System Logs" })
+    } else if indices.lookup("Library/Logs") is .Some(folder) {
+        menu.places.push(AnalyzePlace { folder, label: if system { "System Logs" } else { "User Logs" } })
+    }
+    for i in 0..menu.places.len() {
+        if menu.places[i].folder == selected { menu.cursor = i; break }
+    }
+}
+
+priv fn analyze_page(mut out: Page, tree: UsageTree, menu: AnalyzeMenu, root: str, visited: u64, logical: bool) {
+    begin_page(mut out)
+    let w = std.num.min(106, out.screen.cols.to_u64())
+    let h = out.screen.rows.to_u64()
+    if w < 36 || h < 12 { put(mut out, "Enlarge terminal · q quit"); return }
+    let listing = tree.folders[0]
+    let total = if logical { listing.logical_bytes } else { listing.allocated_bytes }
+    let live = tree.measured.is_empty()
+    tint(mut out, .Mint, " ≋ drift   ")
+    tint(mut out, .Bold, "Analyze Disk")
+    if w >= 64 { tint(mut out, .Dim, fit("   $root", w - 23)) }
+    newline(mut out)
+    tint(mut out, .Plain, " Select a location to explore")
+    if w >= 78 { tint(mut out, .Mint, "   ${totals(listing)}") }
+    divider(mut out, w)
+    let room = h - 9
+    let top = if menu.cursor < room { 0 } else { menu.cursor + 1 - room }
+    let bar = if w >= 60 { std.num.min(28, w - 52) } else { 0u64 }
+    for i in top..std.num.min(menu.places.len(), top + room) {
+        let place = menu.places[i]
+        let selected = menu.cursor == i
+        let folder = tree.folders[place.folder]
+        let size = if place.old && menu.changed { 0i64 } else if place.old && menu.downloads is .Some(old) {
+            if logical { old.logical_bytes } else { old.allocated_bytes }
+        } else if logical { folder.logical_bytes } else { folder.allocated_bytes }
+        tint(mut out, .Mint, if selected { " › ${i + 1}. " } else { "   ${i + 1}. " })
+        if bar > 0 {
+            size_bar(mut out, size, total, bar, selected)
+            let share = if place.old && menu.changed { "—" } else { percent(portion(size, total)) }
+            tint(mut out, .Dim, "${std.text.repeat(" ", 8 - std.text.str_width(share))}$share  │  ")
+        }
+        tint(mut out, if selected { .Mint } else { .Bold }, fit(place.label, w - 19 - bar - (if bar > 0 { 13 } else { 0 })))
+        let value = if place.old && menu.changed { "changed" } else { readable(size, false) }
+        tint(mut out, if selected { .Mint } else { .Plain }, "${std.text.repeat(" ", 12 - value.len())}$value")
+        newline(mut out)
+    }
+    divider(mut out, w)
+    let path = tree.folders[menu.places[menu.cursor].folder].path
+    tint(mut out, .Dim, fit(" ${visible(std.path.join(root, path))}", w))
+    newline(mut out)
+    if live { tint(mut out, .Warning, " Scanning · $visited entries inspected") }
+    else if !tree.skipped.is_empty() { tint(mut out, .Warning, " Partial · ${tree.skipped.len()} skipped · open root for details") }
+    else if listing.sharing_uncertain { tint(mut out, .Warning, " Sharing uncertain · allocated sizes may overlap") }
+    else { tint(mut out, .Dim, " Locations overlap · read only") }
+    newline(mut out)
+    if w >= 78 { tint(mut out, .Dim, " Share of ${metric(logical)} space in this root") }
+    else { tint(mut out, .Mint, " ${readable(total, false)} ${metric(logical)}") }
+    newline(mut out)
+    let keys = if live { " ↑↓ move  Enter open  q cancel" }
+               else if w >= 82 { " ↑↓ move  → Enter open  p preview  f files  a size  r refresh  Esc back  q quit" }
+               else if w >= 65 { " ↑↓ move  → Enter open  a size  r refresh  Esc back  q quit" }
+               else { " ↑↓ Enter open  r refresh  q quit" }
+    tint(mut out, .Dim, keys)
+}
+
+priv fn place_preview(place: AnalyzePlace, tree: UsageTree, menu: AnalyzeMenu, root: str) -> Vec<str> {
+    let folder = tree.folders[place.folder]
+    let summary = if place.old && menu.downloads is .Some(old) { totals(old) } else { totals(folder) }
+    let lines = ["Preview · ${place.label}", visible(std.path.join(root, folder.path)), "", summary]
+    if place.old { lines.push("Direct files modified at least 90 days ago") }
+    if tree.measured.is_empty() { lines.push("Scanning · totals may change") }
+    if !tree.skipped.is_empty() { lines.push("Partial · open the root and press s for skipped paths") }
+    if folder.sharing_uncertain { lines.push("Sharing uncertain · allocated sizes may overlap") }
+    lines.push("Read only · recoverable space unknown")
+    lines
+}
+
+priv fn analyze_preview(entry: UsageEntry, path: str) -> Vec<str> {
+    let lines = ["Preview · ${if entry.directory { "Folder" } else { "File" }}", visible(path), "",
+                 "${readable(entry.standalone_allocated_bytes, false)} allocated",
+                 "${readable(entry.standalone_logical_bytes, false)} logical"]
+    if !entry.complete { lines.push("Partial · some entries skipped") }
+    if entry.sharing_uncertain { lines.push("Sharing uncertain · allocated sizes may overlap") }
+    if entry.clone_shared == .Some(true) { lines.push("Shares blocks with a full clone") }
+    lines.push("Read only · recoverable space unknown")
+    lines
+}
+
+// Keep an independent selection so opening Downloads through the normal
+// hierarchy always shows every entry. The filtered view has no subfolders.
+priv fn switch_downloads(mut tree: UsageTree, mut menu: AnalyzeMenu, folder: u64) {
+    if std.mem.take(mut menu.downloads) is .Some(other) {
+        menu.downloads = .Some(std.mem.replace(mut tree.folders[folder], move other))
+    }
+}
+
+// A refresh invalidates every folder index and mark. Restore navigation
+// by relative path only when the new walk also delivered that folder.
+priv struct AnalyzeResume {
+    path: Option<str> = .None
+    parents: Vec<str> = []
+    anchor: str = ""
+    old: bool = false
+    logical: bool
+}
+
+@derive(Copy)
+priv enum AnalyzeAction { Wait, Quit, Refresh, Open, Preview, Files }
+
+priv fn pick_analyze(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, mut pages: LivePages,
+                     mut menu: AnalyzeMenu, root: str, mut logical: bool,
+                     progress: WalkProgress, deadline: u64, resume: bool) -> AnalyzeAction
+    needs { CatalogInfo, CloneInfo, std.tasks.Tasks, std.sys.Clock, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    fails { std.sys.IoError } {
+    if menu.downloads.is_none() && !menu.changed {
+        for place in menu.places {
+            if !place.old { continue }
+            let load = Explorer {}
+            if !open_page(mut host, mut out, mut tree, mut pages, place.folder, mut load, progress)? { return .Quit }
+            if !load.detail.is_empty() { menu.changed = true; break }
+            let old = tree.folders[place.folder].clone()
+            old_downloads(mut old, std.sys.Clock.wall().ns)
+            menu.downloads = .Some(move old)
+        }
+    }
+    if resume { return .Open }
+    analyze_page(mut out, tree, menu, root, progress.visited.load(.Relaxed), logical)
+    present(mut host, mut out)?
+    if tree.measured.is_empty() && out.next == out.pending.len() {
+        out.pending = input_codes(mut host, mut out, deadline)
+        out.next = 0
+        if out.pending.is_empty() { return .Wait }
+    }
+    let .Some(key) = next_key(mut host, mut out, false) else { return .Wait }
+    if key == CANCEL_KEY || key == 'q' || key == 'Q' || key == 27 || key == 127 || key == terminal.KEY_LEFT { return .Quit }
+    if out.screen.cols < 36 || out.screen.rows < 12 { return .Wait }
+    if key == 'r' || key == 'R' { return .Refresh }
+    if key == 'a' { logical = !logical }
+    if key == 'p' || key == 'P' { return .Preview }
+    if key == 'f' || key == 'F' { return .Files }
+    if key == 'k' && menu.cursor > 0 { menu.cursor -= 1 }
+    if key == 'j' && menu.cursor + 1 < menu.places.len() { menu.cursor += 1 }
+    if key >= '1' && key <= '9' && (key - '1').to_u64() < menu.places.len() {
+        menu.cursor = (key - '1').to_u64()
+        return .Open
+    }
+    if key == '\r' || key == terminal.KEY_RIGHT || key == 'o' || key == 'O' { return .Open }
+    .Wait
+}

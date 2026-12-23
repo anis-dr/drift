@@ -188,6 +188,7 @@ class Provider(unittest.TestCase):
             binary = package / "drift"
             view = Terminal(self, env, binary, "clean", rows=42)
             view(until="0 selected")
+            view(b"\r", until="Space mark")
             view(b" ", until="1 selected")
             view(b"m", until="Remove Local Download")
             self.assertIn("supported", view(b"j\r", until="v review"))

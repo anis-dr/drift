@@ -1,6 +1,9 @@
 namespace drift
 
 priv struct Explorer {
+    analyzing: bool = false
+    old: bool = false
+    files: bool = false
     query: str = ""
     mapping: bool = false
     typing: bool = false

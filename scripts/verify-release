@@ -11,6 +11,15 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
+    "test_uninstall.Uninstall.test_default_catalog_and_explicit_scope",
+    "test_analyze.Analyze.test_scoped_locations_and_old_downloads",
+    "test_analyze.Analyze.test_drill_mark_preview_filter_and_refresh",
+    "test_analyze.Analyze.test_shortcuts_never_reopen_external_paths",
+    "test_uninstall.Uninstall.test_search_mark_review_and_cancel",
+    "test_launch.Launch.test_bare_launch_shortcuts_and_foreground_status",
+    "test_launch.Launch.test_summary_drill_and_enter_review",
+    "test_launch.Launch.test_optimize_scope_and_no_changes",
+    "test_usage_workers.UsageWorkers.test_home_early_drill_metric_and_parent_after_late_delivery",
     "test_clean.Clean.test_discovery_matches_targeted_preview",
     "test_clean.Clean.test_empty_partial_and_project_scope",
     "test_clean.Clean.test_sparse_selection_keeps_allocated_size",
