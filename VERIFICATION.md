@@ -80,10 +80,10 @@ this table. The gate requires exactly these numbers.
 
 | Registered | Count | Defined in |
 | --- | ---: | --- |
-| Named proofs | 56: 50 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
-| Native tests | 96 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 215 | [verify-release](scripts/verify-release) |
-| Mutants | 70: 56 for proofs and native tests, 14 for the program | [verify-mutations](scripts/verify-mutations) |
+| Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
+| Native tests | 102 | [verify-proofs](scripts/verify-proofs) |
+| Critical cases | 229 | [verify-release](scripts/verify-release) |
+| Mutants | 83: 65 for proofs and native tests, 18 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### Push and pull request checks
 
@@ -208,6 +208,7 @@ The final answer includes the completeness status and ownership of bytes.
 | 7. Text, JSON and TUI use the same policy | `cache_refusal`, `governing_job`, `job_excluded`, `check_candidate`, `mark_candidate`, `clean`, `purge`, `review_selection`, terminal review and locked recheck | [Clean marks](proofs/clean_mark_tests.blood), [Consent](proofs/cleanup_tests.blood), [groups](proofs/group_consent_tests.blood), [quiet selection](proofs/review_tests.blood), [other apps](proofs/sweep_tests.blood), [protection](proofs/protection_tests.blood) | Compare project reason and eligibility in text, JSON, purge and PTY, then exercise stale scope and refusals. Terminal rendering and every possible combination of UI events remain outside the model. |
 | 8. A ranking gives every byte to one location | `weigh_file`, `merge_mass`, `settle`, `gather`, `natural_depth`, `rank_spots`, `in_window` | [Rankings and periods](proofs/gravity_tests.blood) | [Generated trees](tests/native/gravity_tests.blood), every tree of the differential matrix as a root of its own, and [whole situations](tests/test_gravity.py) in JSON, text and a terminal. |
 | 9. A folder gets a name only from evidence in it, and a row the nearest project | `sign_of`, `recognize`, `context_of`, `part_of` | [Nesting and rank](proofs/context_tests.blood) | [Listings with lookalikes](tests/native/context_tests.blood), every rotation, and real Git layouts. No command shows these names yet. [Folder recognition](RECOGNITION.md#what-the-rules-were-compared-with) lists what was compared with real folders. |
+| 10. A comparison reports only what two finished scans show | `snapshot_of`, `join_scans`, `growth_in`, `default_reference`, `worth_keeping`, `save_scan`, `clear_scans` | [Comparisons, retention and references](proofs/history_tests.blood) | [Generated histories](tests/native/history_tests.blood) and [whole situations](tests/test_history.py): failed saves, overlapping and cancelled scans, unreadable folders, and all views in a terminal. |
 
 ### Rankings of Analyze
 
@@ -234,6 +235,42 @@ worker count and metadata path take turns there. Creation times come from
 APFS. A file system without them is only covered by a native case.
 The periods compare timestamps with the clock of this Mac. A wrong clock, or a
 program that sets its own timestamps, changes what they show.
+
+### Growth between scans
+
+A snapshot lists the largest locations of a finished scan. Comparing two of
+them must never call something new, gone or grown that one of the scans could not
+see. The reference works on the places themselves instead of on snapshots.
+
+The comparison model has a folder and another one beside or inside it. Each
+can stay, be renamed, appear, disappear or be unreadable in either scan, and the
+second can move into or out of the first. Every combination of zero and 1,000
+bytes at three places is covered, with a full list and with a list of one
+location. Growth and loss must be exact with a full list. With a short list the
+sum must be exact when nothing was unreadable. Rows and the rest always add up,
+and swapping the scans must swap growth and loss. The retention model takes 14
+scans that are each 6 hours or 20 days older than the one before. The reference
+model takes three saved scans that are damaged, or that finished before, at or
+after the start of the new one.
+
+[Generated histories](tests/native/history_tests.blood) change whole trees with
+renames, moves, growth, deletions and unreadable folders. They compare every
+listed row with the files behind it.
+
+Known limits:
+
+- A file below 1 MiB, or anything outside the 10,000 listed locations, is only
+  known as part of its folder. Changes that cancel out in there are not seen.
+- When a place becomes readable that the other scan left unlisted, a
+  difference below that limit in the folder around it is not reported.
+- A folder too small to be listed that moves and holds an unreadable place can
+  add at most the size of the listing limit to the wrong side.
+- An inode number that the file system uses again for a new file of the same
+  kind makes it look like the old one.
+- Dates come from the clock of this Mac. Scans dated later than the start of
+  the current one are never the default reference.
+- Whether a volume keeps file identities comes from macOS. What Drift
+  does with each answer is a native case, not a real volume without them.
 
 ### Clean discovery and selection
 
@@ -574,6 +611,9 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Ends of a period](proofs/gravity_tests.blood) | 73 | 72 | Proved | Proved |
 | [Project of a nested row](proofs/context_tests.blood) | 8,193 | 8,192 | Proved | Proved |
 | [Name of a listing](proofs/context_tests.blood) | 3,073 | 3,072 | Proved | Proved |
+| [Growth between two scans](proofs/history_tests.blood) | 10,753 | 10,752 | Proved | Proved |
+| [Scans that are kept](proofs/history_tests.blood) | 8,193 | 8,192 | Proved | Proved |
+| [Default reference](proofs/history_tests.blood) | 65 | 64 | Proved | Proved |
 | [Sweep journal and crashes](proofs/sweep_tests.blood) | 23 | 184 | Proved | Proved |
 
 The positive graphs include [one-step tables](proofs/cases_tests.blood)

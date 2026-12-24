@@ -20,25 +20,36 @@ priv struct GravityView {
     ready: bool = false
     missing: bool = false
     next_rank: u64 = 0
+    // Nobody chose a view yet, so a finished comparison may open Growth.
+    untouched: bool = true
+    history: HistoryView = HistoryView {}
 }
 
 priv struct GravityStep {
     scope: str
     depth: Option<u64>
     anchor: str
+    at: Option<u64>
 }
 
 @derive(Copy)
-priv enum GravityAction { Wait, Quit, Refresh, Browse, Locations, Info }
+priv enum GravityAction { Wait, Quit, Refresh, Browse, Locations, Info, Unreadable }
 
-priv const GRAVITY_TABS: Vec<str> = ["Size", "Created", "Modified", "Browse"]
-priv const BROWSE_TAB: u64 = 3
+priv const GRAVITY_TABS: Vec<str> = ["Growth", "Size", "Created", "Modified", "History", "Browse"]
+priv const GROWTH_TAB: u64 = 0
+priv const SIZE_TAB: u64 = 1
+priv const CREATED_TAB: u64 = 2
+priv const MODIFIED_TAB: u64 = 3
+priv const HISTORY_TAB: u64 = 4
+priv const BROWSE_TAB: u64 = 5
 
-priv fn gravity_view(options: GravityOptions) -> GravityView {
-    let view = GravityView { active: true, logical: options.logical, periods: ["24h", "7d", "30d"] }
+priv fn gravity_view(options: GravityOptions, move plan: HistoryPlan) -> GravityView {
+    let view = GravityView { active: true, tab: SIZE_TAB, logical: options.logical, periods: ["24h", "7d", "30d"], history: HistoryView { plan: move plan } }
+    if options.growth || options.compare.is_some() { view.tab = GROWTH_TAB; view.untouched = false }
     if options.depth is .Some(text) { view.depth = depth_limit(text) }
     if chosen_period(options) is .Some(period) {
-        view.tab = if period.created { 1 } else { 2 }
+        view.tab = if period.created { CREATED_TAB } else { MODIFIED_TAB }
+        view.untouched = false
         view.period = view.periods.len()
         for i in 0..view.periods.len() { if view.periods[i] == period.text { view.period = i } }
         if view.period == view.periods.len() { view.periods.push(period.text.clone()) }
@@ -57,8 +68,35 @@ priv fn view_windows(view: GravityView, now: i64) -> Vec<Window> {
     windows
 }
 
+priv fn timed_tab(tab: u64) -> bool { tab == CREATED_TAB || tab == MODIFIED_TAB }
+
 priv fn view_lens(view: GravityView) -> Lens {
-    Lens { window: if view.tab == 0 || view.tab == BROWSE_TAB { 0 } else { 1 + (view.tab - 1) * view.periods.len() + view.period }, logical: view.logical }
+    Lens { window: if timed_tab(view.tab) { 1 + (view.tab - CREATED_TAB) * view.periods.len() + view.period } else { 0 }, logical: view.logical }
+}
+
+// The changes below the chosen folder. Nothing here needs the scanned tree.
+priv fn rank_growth(mut view: GravityView) {
+    let changes = view.history.growth.changes
+    if view.cursor < changes.len() && view.anchor.is_empty() { view.anchor = changes[view.cursor].path.clone() }
+    if view.history.at.is_none() { view.history.at = spell_at(view.history.past.spells, view.scope) }
+    view.history.growth = Growth {}
+    if view.history.past.reference is .Some(before) && view.history.at is .Some(at) && at < view.history.past.spells.len() {
+        view.history.growth = growth_in(view.history.past.spells, before, at, view.logical, view.depth)
+    }
+    view.cursor = 0
+    for i in 0..view.history.growth.changes.len() { if view.history.growth.changes[i].path == view.anchor { view.cursor = i } }
+    view.anchor = ""
+    view.stale = false
+}
+
+// The scan is complete: compare it, save it and open what changed, unless
+// somebody is already looking at something.
+priv fn finish_view(mut view: GravityView, mut tree: UsageTree, finished: i64) needs { HistoryPlace, std.sys.Fs } {
+    view.history.past = finish_history(view.history.plan, mut tree, finished)
+    view.history.done = true
+    view.history.at = .None
+    if view.untouched && view.history.past.reference.is_some() { show_tab(mut view, GROWTH_TAB) }
+    ask_view(mut view)
 }
 
 priv fn rank_at(mut mass: Mass, names: Vec<str>, at: u64, lens: Lens, windows: Vec<Window>, depth: Option<u64>) -> Option<Ranking>
@@ -104,7 +142,7 @@ priv fn spot_label(spot: Spot, width: u64) -> str {
 }
 
 priv fn period_words(view: GravityView) -> str {
-    "${if view.tab == 1 { "Created" } else { "Modified" }} in the last ${view.periods[view.period]}"
+    "${if view.tab == CREATED_TAB { "Created" } else { "Modified" }} in the last ${view.periods[view.period]}"
 }
 
 priv fn right(mut out: Page, ink: Ink, text: str, width: u64) {
@@ -115,11 +153,12 @@ priv fn right(mut out: Page, ink: Ink, text: str, width: u64) {
 }
 
 priv fn depth_label(view: GravityView) -> str {
-    let ranking = view.ranking
-    if ranking.limit == 0 { if ranking.automatic { "Depth auto" } else { "Depth All" } } else if ranking.automatic { "Depth ${ranking.limit} · auto" } else { "Depth ${ranking.limit}" }
+    if view.tab == HISTORY_TAB || (view.tab == GROWTH_TAB && view.history.past.reference.is_none()) { return "" }
+    let (limit, automatic) = if view.tab == GROWTH_TAB { (view.history.growth.limit, view.history.growth.automatic) } else { (view.ranking.limit, view.ranking.automatic) }
+    if limit == 0 { if automatic { "Depth auto" } else { "Depth All" } } else if automatic { "Depth $limit · auto" } else { "Depth $limit" }
 }
 
-priv fn gravity_page(mut out: Page, tree: UsageTree, view: GravityView, root: str, visited: u64) {
+priv fn gravity_page(mut out: Page, tree: UsageTree, view: GravityView, root: str, visited: u64) needs { std.sys.Clock } {
     begin_page(mut out)
     let width = std.num.min(150, out.screen.cols.to_u64())
     let height = out.screen.rows.to_u64()
@@ -139,18 +178,29 @@ priv fn gravity_page(mut out: Page, tree: UsageTree, view: GravityView, root: st
     tint(mut out, .Dim, tabs.before)
     tint(mut out, .Mint, tabs.chosen)
     tint(mut out, .Dim, tabs.after)
-    right(mut out, .Dim, depth, width)
+    if !depth.is_empty() { right(mut out, .Dim, depth, width) }
     newline(mut out)
+    if view.tab == GROWTH_TAB || view.tab == HISTORY_TAB {
+        let growing = view.tab == GROWTH_TAB
+        if growing { growth_body(mut out, view.history, view.cursor, view.logical, live, width, height) } else { history_body(mut out, view.history, live, width, height) }
+        if out.x > 0 { newline(mut out) }
+        divider(mut out, width)
+        if growing { growth_foot(mut out, view.history, view.cursor, here, view.logical, width) } else { history_foot(mut out, view.history, width) }
+        newline(mut out)
+        tint(mut out, .Dim, if growing && view.history.past.reference.is_some() { growth_keys(width) } else { history_keys(width) })
+        return
+    }
     let total = view.ranking.total
     let all = amount(total, lens)
     if lens.window > 0 {
         tint(mut out, .Bold, "${period_words(view)} · ")
         tint(mut out, .Mint, readable(all, false))
         if width >= 72 { tint(mut out, .Dim, " ${metric(lens.logical)} · ${file_count(total.files)}") }
-        if width >= 96 && view.tab == 1 && tree.core.undated > 0 { tint(mut out, .Warning, " · ${commas(tree.core.undated)} undated") }
+        if width >= 96 && view.tab == CREATED_TAB && tree.core.undated > 0 { tint(mut out, .Warning, " · ${commas(tree.core.undated)} undated") }
     } else if width >= 72 {
         tint(mut out, .Mint, "${readable(total.allocated, false)} allocated")
         tint(mut out, .Dim, " · ${readable(total.logical, false)} logical · ${file_count(total.files)}")
+        if view.history.done && view.history.past.reference.is_none() && !view.history.past.saved.is_empty() { right(mut out, .Dim, "First scan saved", width) }
     } else {
         tint(mut out, .Mint, "${readable(all, false)} ${metric(lens.logical)}")
         tint(mut out, .Dim, " · ${file_count(total.files)}")
@@ -232,6 +282,9 @@ priv fn next_depth(depth: Option<u64>) -> Option<u64> {
 priv fn ask_view(mut view: GravityView) { view.stale = true; view.next_rank = 0 }
 
 priv fn show_tab(mut view: GravityView, tab: u64) {
+    // A place that is gone, or that only one view knows, is not a folder in
+    // the others.
+    if tab == GROWTH_TAB || view.tab == GROWTH_TAB { view.history.at = .None }
     view.tab = tab
     view.anchor = ""
     view.cursor = 0
@@ -240,8 +293,11 @@ priv fn show_tab(mut view: GravityView, tab: u64) {
 }
 
 priv fn pick_gravity(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, mut view: GravityView, root: str, visited: u64, deadline: u64) -> GravityAction
-    needs { terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
+    needs { terminal.HostSys, std.sys.Clock, std.sys.Fs, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
     let live = tree.measured.is_empty()
+    let growing = view.tab == GROWTH_TAB
+    let choosing = view.tab == HISTORY_TAB
+    if (growing || choosing) && view.stale { rank_growth(mut view) }
     if view.stale && (!live || host.now() >= view.next_rank) {
         let began = host.now()
         rank_view(mut view, mut tree)
@@ -253,7 +309,7 @@ priv fn pick_gravity(mut host: terminal.Host, mut out: Page, mut tree: UsageTree
             rank_view(mut view, mut tree)
         }
     }
-    let waiting = live && (!view.ready || view.missing || view.ranking.total.files == 0)
+    let waiting = !growing && !choosing && live && (!view.ready || view.missing || view.ranking.total.files == 0)
     if waiting { scanning(mut out, root, visited) } else { gravity_page(mut out, tree, view, root, visited) }
     present(mut host, mut out)?
     if live && out.next == out.pending.len() {
@@ -264,6 +320,7 @@ priv fn pick_gravity(mut host: terminal.Host, mut out: Page, mut tree: UsageTree
     let .Some(key) = next_key(mut host, mut out, false) else { return .Wait }
     if key == CANCEL_KEY || key == 'q' || key == 'Q' { return .Quit }
     if out.screen.cols < 36 || out.screen.rows < 12 { return .Wait }
+    view.untouched = false
     if key == 'l' || key == 'L' { return .Locations }
     if key == 'r' || key == 'R' { return .Refresh }
     if key == 'b' || key == 'B' { return .Browse }
@@ -273,12 +330,37 @@ priv fn pick_gravity(mut host: terminal.Host, mut out: Page, mut tree: UsageTree
         show_tab(mut view, view.tab + 1)
         return .Wait
     }
+    if (key == 'h' || key == 'H') && !choosing { show_tab(mut view, HISTORY_TAB); return .Wait }
+    let compared = view.history.past.reference.is_some()
+    if key == 'c' && (choosing || (growing && !compared)) {
+        view.period = 0
+        show_tab(mut view, CREATED_TAB)
+        return .Wait
+    }
+    if choosing || (growing && !compared) {
+        if key == 27 || key == 127 || key == terminal.KEY_LEFT {
+            show_tab(mut view, if choosing && compared { GROWTH_TAB } else { SIZE_TAB })
+            return .Wait
+        }
+        let scans = usable_scans(view.history.past)
+        if choosing && key == 'j' && view.history.row + 1 < scans.len() { view.history.row += 1 }
+        if choosing && key == 'k' && view.history.row > 0 { view.history.row -= 1 }
+        if key != '\r' && key != terminal.KEY_RIGHT { return .Wait }
+        if live { return .Wait }
+        if !choosing || view.history.row >= scans.len() { show_tab(mut view, SIZE_TAB); return .Wait }
+        if !choose_reference(mut view.history, scans[view.history.row].id) { return .Unreadable }
+        view.scope = ""
+        view.trail = []
+        show_tab(mut view, GROWTH_TAB)
+        return .Wait
+    }
     if key == 27 || key == 127 || key == terminal.KEY_LEFT {
         let step = try view.trail.pop()
         if step is .Ok(last) {
             view.scope = last.scope.clone()
             view.depth = last.depth
             view.anchor = last.anchor.clone()
+            view.history.at = last.at
             ask_view(mut view)
             return .Wait
         }
@@ -286,17 +368,23 @@ priv fn pick_gravity(mut host: terminal.Host, mut out: Page, mut tree: UsageTree
     }
     if key == 'd' || key == 'D' { view.depth = next_depth(view.depth); ask_view(mut view) }
     if key == 'a' { view.logical = !view.logical; ask_view(mut view) }
-    if key == 'p' && view.tab > 0 { view.period = (view.period + 1) % view.periods.len(); ask_view(mut view) }
-    let count = view.ranking.spots.len()
+    if key == 'p' && timed_tab(view.tab) { view.period = (view.period + 1) % view.periods.len(); ask_view(mut view) }
+    let count = if growing { view.history.growth.changes.len() } else { view.ranking.spots.len() }
     if waiting || view.stale || count == 0 { return .Wait }
     if key == 'j' && view.cursor + 1 < count { view.cursor += 1 }
     if key == 'k' && view.cursor > 0 { view.cursor -= 1 }
     if key >= '1' && key <= '9' && (key - '1').to_u64() < count { view.cursor = (key - '1').to_u64(); key = '\r' }
     if key == '\r' || key == terminal.KEY_RIGHT || key == 'o' || key == 'O' {
-        let spot = view.ranking.spots[view.cursor].clone()
-        if !spot.folder { return .Info }
-        view.trail.push(GravityStep { scope: view.scope.clone(), depth: view.depth, anchor: spot.path.clone() })
-        view.scope = std.path.join(view.scope, spot.path)
+        let target: (bool, str, Option<u64>) = if growing {
+            let change = view.history.growth.changes[view.cursor]
+            // Below a remainder there may be nothing more to open.
+            (change.folder && view.history.past.spells.any({ s => s.up == change.at && s.name != "" }), change.path.clone(), .Some(change.at))
+        } else { (view.ranking.spots[view.cursor].folder, view.ranking.spots[view.cursor].path.clone(), .None) }
+        let (folder, path, at) = target
+        if !folder { return .Info }
+        view.trail.push(GravityStep { scope: view.scope.clone(), depth: view.depth, anchor: path.clone(), at: view.history.at })
+        view.scope = std.path.join(view.scope, path)
+        view.history.at = at
         view.depth = .Some(1)
         view.anchor = ""
         view.cursor = 0

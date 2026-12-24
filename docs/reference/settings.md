@@ -29,7 +29,9 @@ Drift stores locations, protections and explicitly supplied detectors under
 `~/.config/drift`. Cleanup records and locks use `DRIFT_STATE_DIR` or
 `$XDG_STATE_HOME/drift` (default `~/.local/state/drift`). Keep that directory
 private. Receipts can contain paths. Discovery excludes its state and Trash.
-Ordinary scans do not save a file inventory.
+A finished `drift analyze` saves the sizes of its largest locations there.
+[Growth between scans](history.md#what-is-saved) lists what that holds, how long it
+stays and how to turn it off. No other command saves an inventory.
 
 ## Terminal status
 

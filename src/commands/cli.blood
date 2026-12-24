@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(cli.Command)
-@cli.Command(name: "drift", version: "drift 3.4.0",
+@cli.Command(name: "drift", version: "drift 3.5.0",
     about: "Start with your home directory or saved locations. Run drift for a guided overview.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nUse drift scan --json for current findings. Preview one path with drift clean PATH --json.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
@@ -183,6 +183,14 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
         .Analyze { gravity, .. } => {
             if gravity.top is .Some(n) && (n == 0 || n > 1000) { fail cli.invalid(m, cmd, "top", "$n", "a number from 1 to 1000", "") }
             if gravity.depth is .Some(text) && depth_limit(text).is_none() { fail cli.invalid(m, cmd, "depth", text, "a number from 1 to 96, or all", "") }
+            let compares = gravity.growth || gravity.compare.is_some()
+            let measures = compares || gravity.top.is_some() || gravity.depth.is_some() || gravity.created.is_some() || gravity.modified.is_some() || gravity.logical || gravity.no_history
+            if (gravity.history || gravity.clear_history) && (measures || (gravity.history && gravity.clear_history)) {
+                fail cli.refuse("error: use --history or --clear-history on its own")
+            }
+            if gravity.growth && gravity.compare.is_some() { fail cli.refuse("error: choose either --growth or --compare") }
+            if compares && (gravity.created.is_some() || gravity.modified.is_some()) { fail cli.refuse("error: --created and --modified show current files, not growth") }
+            if gravity.compare is .Some(id) && !scan_id(id) { fail cli.invalid(m, cmd, "compare", id, "the name of a scan from drift analyze --history", "") }
             if gravity.created.is_some() && gravity.modified.is_some() { fail cli.refuse("error: choose either --created or --modified") }
             if gravity.created is .Some(text) && period_length(text).is_none() { fail cli.invalid(m, cmd, "created", text, "a period such as 30m, 24h, 7d or 2w", "") }
             if gravity.modified is .Some(text) && period_length(text).is_none() { fail cli.invalid(m, cmd, "modified", text, "a period such as 30m, 24h, 7d or 2w", "") }

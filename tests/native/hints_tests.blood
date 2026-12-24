@@ -13,6 +13,8 @@ test "every line of keys fits at every width of its page" {
                 for other in ["logical", "allocated"] { for more in [false, true] { lines.push((metric_keys(w, other, on, more), "q quit")) } }
             }
             for timed in [false, true] { lines.push((gravity_keys(w, timed), "q quit")) }
+            lines.push((growth_keys(w), "q quit"))
+            lines.push((history_keys(w), "q quit"))
             lines.push((filter_keys(w), "Esc clear"))
             lines.push((map_keys(w), "q quit"))
             lines.push((apps_keys(w), "q quit"))

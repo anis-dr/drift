@@ -1,0 +1,82 @@
+namespace drift
+
+// What one finished Analyze scan does with the ones before it: compare first,
+// then save. Nothing here runs between scans or without a finished one.
+
+@derive(std.Default)
+priv struct HistoryPlan {
+    state: str = ""
+    // Save this scan when it finishes.
+    keep: bool = false
+    // The scan to compare with. Otherwise the newest earlier one.
+    wanted: Option<str> = .None
+    // None where a scan cannot be recognized again.
+    scope: Option<ScanScope> = .None
+    started: i64 = 0
+}
+
+@derive(std.Default)
+priv struct ScanHistory {
+    // The name of this scan once it is saved, or why it is not.
+    saved: str = ""
+    reason: str = ""
+    // What was saved before this scan, the newest first.
+    earlier: Vec<SavedScan> = []
+    current: Option<Snapshot> = .None
+    reference: Option<Snapshot> = .None
+    spells: Vec<Spell> = []
+}
+
+priv const NO_IDENTITY: str = "This volume does not keep the identity of files, so scans of it cannot be compared"
+priv const TOO_PARTIAL: str = "Too much of this folder could not be read to compare it"
+priv const HISTORY_OFF: str = "Not saved, as asked"
+
+priv fn history_plan(root: str, state: str, options: GravityOptions) -> HistoryPlan needs { HistoryPlace, std.sys.Fs } fails { std.sys.IoError } {
+    HistoryPlan { state: state.clone(), keep: !options.no_history, wanted: options.compare.clone(), scope: scan_scope(root, std.sys.Fs.lstat(root)?.inode) }
+}
+
+// The newest scan that was finished when this one began. A clock that was set
+// back can leave scans from later than now, and those are not earlier ones.
+priv fn default_reference(scans: Vec<SavedScan>, started: i64) -> Option<str> {
+    for scan in scans { if scan.meta is .Some(meta) && meta.finished <= started { return .Some(meta.id.clone()) } }
+    .None
+}
+
+priv fn compare_with(mut history: ScanHistory, move reference: Snapshot, identities: bool) {
+    if history.current is .Some(current) { history.spells = join_scans(reference, current, identities) }
+    history.reference = .Some(move reference)
+}
+
+// Never fails: a scan that cannot be saved is still a finished scan.
+priv fn finish_history(plan: HistoryPlan, mut tree: UsageTree, finished: i64) -> ScanHistory needs { HistoryPlace, std.sys.Fs } {
+    let history = ScanHistory {}
+    let .Some(scope) = plan.scope else { history.reason = NO_IDENTITY; return history }
+    match try saved_scans(plan.state, scope) {
+        .Ok(scans) => history.earlier = move scans,
+        .Err(e) => { history.reason = problem(e); return history },
+    }
+    let .Some(snapshot) = snapshot_of(mut tree, history_folder(plan.state), plan.started, std.num.max(plan.started, finished), SNAPSHOT_LOCATIONS) else {
+        history.reason = TOO_PARTIAL
+        return history
+    }
+    history.current = .Some(move snapshot)
+    // Read it before saving, which may make room by removing it.
+    let id = if plan.wanted is .Some(chosen) { plan.wanted.clone() } else { default_reference(history.earlier, plan.started) }
+    if id is .Some(name) && load_scan(plan.state, scope, name) is .Some(reference) { compare_with(mut history, reference, scope.identities) }
+    if !plan.keep { history.reason = HISTORY_OFF; return history }
+    let current = std.mem.take(mut history.current) ?? Snapshot {}
+    match try save_scan(plan.state, scope, mut current) {
+        .Ok(id) => history.saved = id.clone(),
+        .Err(e) => history.reason = "Not saved: ${problem(e)}",
+    }
+    history.current = .Some(move current)
+    history
+}
+
+// How long ago, or between two scans, in the largest unit that says enough.
+priv fn span_text(ns: i64) -> str {
+    let seconds = std.num.max(0, ns) / 1000000000
+    let (n, unit) = if seconds < 120 { (seconds, "second") } else if seconds < 7200 { (seconds / 60, "minute") }
+        else if seconds < 172800 { (seconds / 3600, "hour") } else { (seconds / 86400, "day") }
+    "$n $unit${if n == 1 { "" } else { "s" }}"
+}

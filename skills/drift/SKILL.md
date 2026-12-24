@@ -6,7 +6,7 @@ description: Inspect current macOS disk usage with Drift, identify large files a
 # Inspect storage with Drift
 
 Start read-only. Check `drift --version` and use command help if it differs
-from 3.4.0. Work within the requested folder. Preserve existing settings
+from 3.5.0. Work within the requested folder. Preserve existing settings
 and protections. When the user supplies exported reports, use those
 reports and their timestamps. A single measurement cannot establish when
 a file appeared or which process wrote it.
@@ -39,6 +39,17 @@ N` for more rows and `--depth N` or `--depth all` for another level. For
 questions about recent files use `--created 24h` or `--modified 7d`. The result
 is what those files use now. Never call it growth, and never say which program
 wrote them. `filter.undated_files` counts files without a creation time.
+
+For questions about growth use `drift analyze --root "$root" --growth --json`. It
+compares with the last saved scan of that folder. Always give the dates in
+`growth.reference` and in this scan, and say how far apart they are. If
+`growth.reference` is null, report `growth.reason` and that this scan is the
+baseline from now on. Never present another period as the one the user
+asked about. `drift analyze --root "$root" --history --json` lists saved scans without
+scanning, and `--compare ID` uses one of them. Name everything under
+`not_compared` as unknown. `approximate: true` means at least that much. Add
+`--no-history` when the user wants nothing saved. Use `--clear-history` only
+when they ask for it.
 
 Report the largest relevant paths and likely owners. Explain uncertainty.
 Use `allocated_bytes` for estimated disk blocks and `logical_bytes` for file

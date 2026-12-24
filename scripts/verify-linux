@@ -57,7 +57,9 @@ MAC_ONLY = {
     "drift.real checkouts, linked worktrees and broken metadata are told apart",
     "drift.rules that become unreadable under the lock stop every later job",
     "drift.rules that cannot be used stop reviewed items before the first removal",
+    "drift.scans are kept by folder, thinned out and cleared without touching anything else",
     "drift.system jobs and tasks never share a name",
+    "drift.the oldest scans of any folder make room and the new one always stays",
 }
 # The parts of the gate that work without macOS.
 GATE = {

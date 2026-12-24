@@ -1,0 +1,111 @@
+=== start
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+[Growth]  Size  Created ›     Depth 3 · auto
+<when> → <when>             +3 MiB
+Grew 3.1 MiB · Shrank 196 KiB
+  LOCATION                            CHANGE
+› Downloads/film.mp4                +1.9 MiB
+  site/build/pack.bin · new         +1.2 MiB
+  Downloads/ · other changes        -196 KiB
+
+────────────────────────────────────────────
+~/files/Downloads/film.mp4
+2.9 MiB → 4.8 MiB · +1.9 MiB allocated
+↑↓ Enter  Tab  d depth  q quit
+=== d
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+[Growth]  Size  Created  Modified ›  Depth 1
+<when> → <when>             +3 MiB
+Grew 3.1 MiB · Shrank 196 KiB
+  LOCATION                            CHANGE
+› Downloads/                        +1.7 MiB
+  site/                             +1.2 MiB
+
+────────────────────────────────────────────
+~/files/Downloads
+3.1 MiB → 4.8 MiB · +1.7 MiB allocated
+↑↓ Enter  Tab  d depth  q quit
+=== \r
+≋ drift  Analyze  …/Downloads      Read only
+────────────────────────────────────────────
+[Growth]  Size  Created  Modified ›  Depth 1
+<when> → <when>           +1.7 MiB
+Grew 1.9 MiB · Shrank 196 KiB
+  LOCATION                            CHANGE
+› film.mp4                          +1.9 MiB
+  Everything else                   -196 KiB
+
+────────────────────────────────────────────
+~/files/Downloads/film.mp4
+2.9 MiB → 4.8 MiB · +1.9 MiB allocated
+↑↓ Enter  Tab  d depth  q quit
+=== \r
+≋ drift  Analyze  ~/files
+────────────────────────────────────────────
+~/files/Downloads/film.mp4
+File
+
+2.9 MiB before
+4.8 MiB now
++1.9 MiB allocated
+Read only · which program cha…t is not known
+↑↓ scroll  Enter back  q quit
+=== \x1b
+≋ drift  Analyze  …/Downloads      Read only
+────────────────────────────────────────────
+[Growth]  Size  Created  Modified ›  Depth 1
+<when> → <when>           +1.7 MiB
+Grew 1.9 MiB · Shrank 196 KiB
+  LOCATION                            CHANGE
+› film.mp4                          +1.9 MiB
+  Everything else                   -196 KiB
+
+────────────────────────────────────────────
+~/files/Downloads/film.mp4
+2.9 MiB → 4.8 MiB · +1.9 MiB allocated
+↑↓ Enter  Tab  d depth  q quit
+=== \x1b
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+[Growth]  Size  Created  Modified ›  Depth 1
+<when> → <when>             +3 MiB
+Grew 3.1 MiB · Shrank 196 KiB
+  LOCATION                            CHANGE
+› Downloads/                        +1.7 MiB
+  site/                             +1.2 MiB
+
+────────────────────────────────────────────
+~/files/Downloads
+3.1 MiB → 4.8 MiB · +1.7 MiB allocated
+↑↓ Enter  Tab  d depth  q quit
+=== h
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+‹ Created  Modified  [History]  Browse
+Compare this scan with an earlier one
+Nothing runs between scans
+  FINISHED           ALLOCATED    SINCE THEN
+› <when>          3.1 MiB        +3 MiB
+
+────────────────────────────────────────────
+Scan <scan> · 11 files
+Growth compares with this scan
+↑↓ Enter choose  Tab view  Esc back  q quit
+=== \r
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+[Growth]  Size  Created  Modified ›  Depth 1
+<when> → <when>             +3 MiB
+Grew 3.1 MiB · Shrank 196 KiB
+  LOCATION                            CHANGE
+› Downloads/                        +1.7 MiB
+  site/                             +1.2 MiB
+
+────────────────────────────────────────────
+~/files/Downloads
+3.1 MiB → 4.8 MiB · +1.7 MiB allocated
+↑↓ Enter  Tab  d depth  q quit
+=== q
+[exit 0]

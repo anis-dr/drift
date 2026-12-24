@@ -58,6 +58,9 @@ NESTED = "drift.exhaustive nested folders give each row its nearest project and 
 LISTED = "drift.exhaustive listings rank projects before Git and Git before loose files"
 ROWS = "drift.a row belongs to the nearest project and dependencies open none"
 UNKNOWN = "drift.names alone and shared names stay unknown"
+GROWTH = "drift.exhaustive comparisons count what changed and nothing that one scan could not read"
+KEPT = "drift.exhaustive retention keeps the last scans and one for each day and week"
+EARLIER = "drift.exhaustive references are the newest earlier scan that can be read"
 # A decision with a contract is changed together with it. The contract would
 # stop the program first, and then nobody learns whether the test notices.
 MUTANTS = (
@@ -323,6 +326,45 @@ MUTANTS = (
     Mutant('files of a GPU compiler count as Houdini', "src/context/signs.blood",
            '"hipnc" | "hiplc" =>', '"hip" | "hipnc" | "hiplc" =>',
            UNKNOWN, ('assert std.text.join(wrong, "\\n") == ""', 'kernels [add.hip | sum.ptx]: hint: Contains Houdini files (Houdini files)',)),
+    Mutant("a place that was not readable before counts as new", "src/history/compare.blood",
+           "spell.dark = spell.dark || prior.kind is .Unread", "spell.dark = spell.dark",
+           GROWTH, ("cases and its code disagree on input 341:",)),
+    Mutant("what an unread folder may hold counts as new", "src/history/compare.blood",
+           "if inherits { spells[i].dark = true }", "let _ = inherits",
+           GROWTH, ("cases and its code disagree on input 1391:",)),
+    Mutant("a folder that moved is gone and new", "src/history/compare.blood",
+           "same_kind(before[at].kind, now[i].kind) { found[i] = at", "same_kind(before[at].kind, now[i].kind) && before[at].up == now[i].up { found[i] = at",
+           GROWTH, ("cases and its code disagree on input 4044:",)),
+    Mutant("a place that became readable makes its folder grow", "src/history/compare.blood",
+           "        discount_unread(mut spells, i, veiled(spells, parts[i], hidden_before, before.meta), veiled(spells, parts[i], hidden_now, now.meta))\n", "",
+           GROWTH, ("cases and its code disagree on input 89:",)),
+    Mutant("a scan that began after this one is its reference", "src/history/record.blood",
+           "scan.meta is .Some(meta) && meta.finished <= started", "scan.meta is .Some(meta) && meta.finished >= 0",
+           EARLIER, ("cases and its code disagree on input 3:",)),
+    Mutant("only nine of the last scans are kept", "src/history/store.blood",
+           "keep.push(i < 10 ||", "keep.push(i < 9 ||",
+           KEPT, ("cases and its code disagree on input 1:",)),
+    Mutant("a damaged scan is compared", "src/history/store.blood",
+           'if text[0..first] != "drift-scan $HISTORY_FORMAT ${std.hash.xxh64(body, HISTORY_FORMAT)}" { return .None }', 'if !text.starts_with("drift-scan $HISTORY_FORMAT ") { return .None }',
+           "drift.a scan without its own history is read back exactly and a damaged one never", ("assert read_snapshot(std.text.from_utf8_lossy(changed)).is_none()",)),
+    Mutant("the scans of another folder are listed as this one's", "src/history/store.blood",
+           "        if !of_scope(file, scope) { continue }\n", "",
+           "drift.scans are kept by folder, thinned out and cleared without touching anything else", ('4 != 3', 'assert listed.len() == 3 && listed[0].file.id == "20241004-000000-2"')),
+    Mutant("the shared limit can remove the scan just saved", "src/history/store.blood",
+           "if leaf != new && drop_scan(dir, leaf) { sum", "if drop_scan(dir, leaf) { sum",
+           "drift.the oldest scans of any folder make room and the new one always stays", ("assert load_scan(state, here, id).is_some()",)),
+    Mutant("the history of Drift is growth", "src/history/snapshot.blood",
+           "if history.starts_with(base) {", "if false && history.starts_with(base) {",
+           "test_history.History.test_history_in_the_scanned_folder_is_not_growth", ('self.assertEqual((self.changes(report), report["growth"]["net_bytes"]), ({}, 0))', "{'Library/state/history': {'path': ", "8192) != ({}, 0)")),
+    Mutant("a scan is saved although nobody wants it", "src/history/record.blood",
+           "if !plan.keep { history.reason = HISTORY_OFF; return history }", "if !plan.keep { history.reason = HISTORY_OFF }",
+           "test_history.History.test_only_a_finished_analyze_scan_is_saved_and_nothing_else_is_touched", ('self.assertEqual((report["history"]["saved"], report["history"]["earlier"]), (None, []))', ", []) != (None, [])")),
+    Mutant("a scan that could not be saved gives no reason", "src/history/record.blood",
+           '.Err(e) => history.reason = "Not saved: ${problem(e)}",', '.Err(_) => {},',
+           "test_history.History.test_a_save_that_fails_leaves_the_scan_and_the_history_as_they_were", ('self.assertIn("Not saved: ", str(report["history"]["reason"]))', "'Not saved: ' not found in 'None'")),
+    Mutant("clearing one folder clears every folder", "src/history/store.blood",
+           "            if scope is .Some(only) && !of_scope(file, only) { continue }\n", "            let _ = (scope.is_some(), file.inode)\n",
+           "test_history.History.test_clearing_removes_saved_scans_and_nothing_else", ('self.assertEqual(self.report("--clear-history", "--root", self.root / "Movies"), {"removed": 1, "remaining": 0})', "{'removed': 2, 'remaining': 0} != {'removed': 1, 'remaining': 0}")),
 )
 # One case of the built program, reported as data. The place of a failure is
 # the last line that the test itself was at.

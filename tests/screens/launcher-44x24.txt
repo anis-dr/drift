@@ -92,7 +92,7 @@ drift settings
 
 ↑↓ Enter   M More  V Version  Q Quit
 === v
-Drift 3.4.0
+Drift 3.5.0
 ────────────────────────────────────────────
 Native macOS storage browser
 drift --help   Command reference

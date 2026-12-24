@@ -34,6 +34,7 @@ decision changes.
 | Equivalent traversal | Serial, parallel, bulk, per-entry, actual ordered replay and combined roots |
 | Logical and allocated accounting | Sparse files, aliases, links, clones, selected subsets and cross-root ownership |
 | One location per byte | Rankings at every depth, metric and period, links and clones, residuals, 1/2/4/8 workers |
+| Growth only between finished scans | Unreadable places, moves, unlisted sizes, retention, damaged and overlapping saves, `--no-history`, scope |
 | Honest coverage | Depth 96/97, permissions, placeholders, mounts, churn and cancellation |
 | Stable classification | Detection, Git evidence and canonical package fingerprints |
 | Names only from evidence | Listings and lookalikes in any order, nesting, package stores, home folders, Git metadata |

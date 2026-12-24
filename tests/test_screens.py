@@ -41,6 +41,9 @@ VOLATILE = (
     (r"\([+-][\d.]+[KMGT]?B measured\)", "(<change> measured)"),
     (r"DELETE \d{10,}", "DELETE <stamp>"),
     (r"(?m)^Volume \d+", "Volume <device>"),
+    (r"\b20\d{6}-\d{6}\b", "<scan>"),
+    (r"\b(20\d\d-)?\d\d-\d\d \d\d:\d\d\b", "<when>"),
+    (r" +\d+ seconds?\b *", " <seconds> "),
     (r"\b20\d\d-\d\d-\d\d\b", "<date>"),
 )
 
@@ -53,7 +56,8 @@ SESSIONS = (
     ("clean-system-only", ("clean",), ((b"", READY), (b"\r", "[exit 0]"))),
     ("clean-dry-run", ("clean", "--dry-run"), ((b"", "[exit 0]"),)),
     ("optimize", ("optimize",), ((b"", CANCEL), (b"\r", "[exit 0]"))),
-    ("analyze", ("analyze",), ((b"", ("[Size]", "Read only")), (b"d", "Depth 1"), (b"\r", "film.mp4"), (b"\x1b", ("Depth 1", "Downloads/ ")), (b"\t", "[Created]"), (b"pp", "30d"), (b"\t", "[Modified]"), (b"\t", "Tab views"), (b"\t", "[Size]"), (b"q", "[exit 0]"))),
+    ("analyze", ("analyze",), ((b"", ("[Size]", "Read only")), (b"d", "Depth 1"), (b"\r", "film.mp4"), (b"\x1b", ("Depth 1", "Downloads/ ")), (b"\t", "[Created]"), (b"pp", "30d"), (b"\t", "[Modified]"), (b"\t", "[History]"), (b"\t", "Tab views"), (b"\t", "[Growth]"), (b"\r", "[Size]"), (b"q", "[exit 0]"))),
+    ("growth", ("analyze",), ((b"", ("[Growth]", "Grew")), (b"d", "Depth 1"), (b"\r", "film.mp4"), (b"\r", "Read only · which"), (b"\x1b", "film.mp4"), (b"\x1b", "Downloads/ "), (b"h", "[History]"), (b"\r", "[Growth]"), (b"q", "[exit 0]"))),
     ("usage", ("usage",), ((b"", ("Downloads/", "q quit")), (b" ", "\u25cf"), (b"t", "Treemap"), (b"t/do\r", "/do"), (b"a", "q quit"), (b"q", "[exit 0]"))),
     ("storage", ("storage",), ((b"", ("old.dmg", "q quit")), (b"j", "\u203a Installer"), (b"\r", "Prevention"), (b"q", "[exit 0]"))),
     ("review", ("review",), ((b"", "v review"), (b"\r", "pytest_cache"), (b"p", "Enter back"), (b"\r", "0 selected"), (b"\t", "film.mp4"), (b" ", "1 selected"), (b"v", "Final review"), (b"j\r", "to confirm"), (b"no\r", "Enter back"))),
@@ -117,6 +121,12 @@ def capture(view, *more):
 def record(case, name, command, steps, cols, rows):
     machine = home(case, name)
     env = machine.environment(NO_COLOR="1", **({} if name in ACCOUNT else {"DRIFT_ROOT": str(machine.home if name in APPS else machine.home / "files")}))
+    if name == "growth":
+        # One scan, and what happened until the one on the screen.
+        subprocess.run([BINARY, "analyze", "--json"], env=env, check=True, capture_output=True, timeout=20)
+        machine.file("files/Downloads/film.mp4", 5000000)
+        machine.file("files/site/build/pack.bin", 1300000)
+        (machine.home / "files/Downloads/old.dmg").unlink()
     # The shell keeps the last screen of a program that has ended.
     view = Terminal(case, env, "/bin/sh", "-c", '"$@"; echo "[exit $?]"; exec /bin/cat >/dev/null', "sh", BINARY, *command, cols=cols, rows=rows)
     out = []
@@ -192,7 +202,7 @@ class Screens(unittest.TestCase):
         """The keys of a page end with the way out of it. A line that is too
         long loses exactly that. The native cases cover every width, these are
         the ones around which a page changes its wording."""
-        pages = (("analyze", b"", "q quit"), ("analyze", b"\t", "q quit"), ("analyze", b"b", "q quit"), ("usage", b"", "q quit"), ("usage", b"t", "q quit"), ("storage", b"", "q quit"),
+        pages = (("analyze", b"", "q quit"), ("analyze", b"\t", "q quit"), ("analyze", b"h", "q quit"), ("analyze", b"b", "q quit"), ("usage", b"", "q quit"), ("usage", b"t", "q quit"), ("storage", b"", "q quit"),
                  ("review", b"\r", "Esc"), ("review", b"\r ", "Esc"), ("purge", b"", "q quit"), ("purge", b"\t", "q quit"), ("purge", b"/", "Esc clear"))
         machine = home(self)
         env = machine.environment(NO_COLOR="1", DRIFT_ROOT=str(machine.home / "files"))

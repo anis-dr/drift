@@ -70,7 +70,7 @@ class Gravity(unittest.TestCase):
 
     def test_many_small_files_and_single_large_ones_are_named_where_they_are(self):
         self.home()
-        report = self.report()
+        report = self.report("--no-history")
         rows = self.rows(report)
         self.assertEqual(list(rows), [WORK, "Movies/Summer edit/Proxies/first.mov", "Movies/Summer edit/Proxies/second.mov",
                                       "Pictures/Library", "Downloads/old.zip"])
@@ -89,11 +89,12 @@ class Gravity(unittest.TestCase):
                          {name: self.allocated(name) for name in ("Work", "Movies", "Pictures", "Downloads")})
         self.assertEqual(self.report("--depth", "all")["locations"], report["locations"])
         text = self.run_analyze("--top", 2).stdout
+        # The only thing Analyze writes is the history of its own scans.
+        self.assertEqual([p.name for p in self.state.iterdir()], ["history"])
         self.assertIn(f"{WORK}/\n", text)
         self.assertIn("first.mov", text)
         self.assertNotIn("second.mov", text)
         self.assertRegex(text, r" 62  Everything else\n")
-        self.assertFalse(self.state.exists())
 
     def test_every_scan_gives_the_same_answer(self):
         """Links across folders are charged once, to the same path, however
@@ -106,7 +107,7 @@ class Gravity(unittest.TestCase):
         for workers in (1, 2, 4, 8):
             for mode in ("bulk", "stat"):
                 for _ in range(2):
-                    report = self.report("--top", 1000, DRIFT_USAGE_WORKERS=str(workers), DRIFT_METADATA=mode)
+                    report = self.report("--top", 1000, "--no-history", DRIFT_USAGE_WORKERS=str(workers), DRIFT_METADATA=mode)
                     self.assertRegex(report.pop("measured"), r"Z$")
                     seen.add(json.dumps(report))
         self.assertEqual(len(seen), 1)
@@ -171,7 +172,7 @@ class Gravity(unittest.TestCase):
         """Views, depths, periods and folders come from memory. The files are
         gone after the scan, so a second look at the disk would show it."""
         self.home()
-        view = Terminal(self, self.env, BINARY, "analyze", cols=100, rows=30)
+        view = Terminal(self, self.env, BINARY, "analyze", "--no-history", cols=100, rows=30)
         page = view(until=("[Size]", "Everything else", "Read only", "auto"))
         self.assertIn(f"› {WORK}/", page)
         self.assertIn("2,048 files", page)
@@ -200,6 +201,7 @@ class Gravity(unittest.TestCase):
         self.assertIn("Movies/", view(b"b", until=("Movies/", "Tab views")))
         view(b"\x1b", until=("[Created]", "last 24h"))
         view(b"b", until="Tab views")
+        view(b"\t", until=("[Growth]", "No earlier scan"))
         view(b"\t", until=("[Size]", "2,048 files"))
         page = view(b"j\r", until="Read only · recoverable space unknown")
         self.assertIn("first.mov", page)

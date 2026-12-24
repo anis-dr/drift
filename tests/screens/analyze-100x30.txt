@@ -1,8 +1,8 @@
 === start
 ≋ drift  Analyze  ~/files                                                                  Read only
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-[Size]  Created  Modified  Browse                                                     Depth 2 · auto
-3.1 MiB allocated · 3.1 MiB logical · 11 files
+Growth  [Size]  Created  Modified  History  Browse                                    Depth 2 · auto
+3.1 MiB allocated · 3.1 MiB logical · 11 files                                      First scan saved
 
   LOCATION                                                        DEPTH                    ALLOCATED
 › Downloads/film.mp4                                                  2  ██████████████      2.9 MiB
@@ -16,8 +16,8 @@
 === d
 ≋ drift  Analyze  ~/files                                                                  Read only
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-[Size]  Created  Modified  Browse                                                            Depth 1
-3.1 MiB allocated · 3.1 MiB logical · 11 files
+Growth  [Size]  Created  Modified  History  Browse                                           Depth 1
+3.1 MiB allocated · 3.1 MiB logical · 11 files                                      First scan saved
 
   LOCATION                                                        DEPTH                    ALLOCATED
 › Downloads/                                                          1  ██████████████      3.1 MiB
@@ -30,8 +30,8 @@
 === \r
 ≋ drift  Analyze  ~/files/Downloads                                                        Read only
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-[Size]  Created  Modified  Browse                                                            Depth 1
-3.1 MiB allocated · 3.1 MiB logical · 2 files
+Growth  [Size]  Created  Modified  History  Browse                                           Depth 1
+3.1 MiB allocated · 3.1 MiB logical · 2 files                                       First scan saved
 
   LOCATION                                                        DEPTH                    ALLOCATED
 › film.mp4                                                            1  ██████████████      2.9 MiB
@@ -44,8 +44,8 @@
 === \x1b
 ≋ drift  Analyze  ~/files                                                                  Read only
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-[Size]  Created  Modified  Browse                                                            Depth 1
-3.1 MiB allocated · 3.1 MiB logical · 11 files
+Growth  [Size]  Created  Modified  History  Browse                                           Depth 1
+3.1 MiB allocated · 3.1 MiB logical · 11 files                                      First scan saved
 
   LOCATION                                                        DEPTH                    ALLOCATED
 › Downloads/                                                          1  ██████████████      3.1 MiB
@@ -58,7 +58,7 @@
 === \t
 ≋ drift  Analyze  ~/files                                                                  Read only
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-Size  [Created]  Modified  Browse                                                            Depth 1
+Growth  Size  [Created]  Modified  History  Browse                                           Depth 1
 Created in the last 24h · 16 KiB allocated · 4 files
 
   LOCATION                                                        DEPTH                    ALLOCATED
@@ -72,7 +72,7 @@ Created in the last 24h · 16 KiB allocated · 4 files
 === pp
 ≋ drift  Analyze  ~/files                                                                  Read only
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-Size  [Created]  Modified  Browse                                                            Depth 1
+Growth  Size  [Created]  Modified  History  Browse                                           Depth 1
 Created in the last 30d · 36 KiB allocated · 5 files
 
   LOCATION                                                        DEPTH                    ALLOCATED
@@ -87,7 +87,7 @@ Created in the last 30d · 36 KiB allocated · 5 files
 === \t
 ≋ drift  Analyze  ~/files                                                                  Read only
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-Size  Created  [Modified]  Browse                                                            Depth 1
+Growth  Size  Created  [Modified]  History  Browse                                           Depth 1
 Modified in the last 30d · 36 KiB allocated · 5 files
 
   LOCATION                                                        DEPTH                    ALLOCATED
@@ -99,6 +99,22 @@ Modified in the last 30d · 36 KiB allocated · 5 files
 ~/files/Documents
 55.6% · 20 KiB allocated · 19.5 KiB logical · 1 file
 ↑↓ move  Enter open  Tab view  d depth  p period  b browse  r refresh  Esc back  q quit
+=== \t
+≋ drift  Analyze  ~/files                                                                  Read only
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Growth  Size  Created  Modified  [History]  Browse
+No earlier scan of this folder
+
+This scan is saved as the first one.
+Nothing runs between scans.
+
+› Enter shows current sizes
+  c shows files new in the last 24h
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Read only
+↑↓ move  Enter choose  Tab view  c created  r refresh  Esc back  q quit
 === \t
 ≋ drift  Analyze  ~/files
 ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -118,8 +134,23 @@ Tab views  1–9 open  t map  a allocated/logical  f files only  ← back
 === \t
 ≋ drift  Analyze  ~/files                                                                  Read only
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-[Size]  Created  Modified  Browse                                                            Depth 1
-3.1 MiB allocated · 3.1 MiB logical · 11 files
+[Growth]  Size  Created  Modified  History  Browse
+No earlier scan of this folder
+
+This scan is saved. Run Analyze again later to see changes.
+
+› Enter shows current sizes
+  c shows files new in the last 24h
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Sizes say where, never which program
+↑↓ move  Enter choose  Tab view  c created  r refresh  Esc back  q quit
+=== \r
+≋ drift  Analyze  ~/files                                                                  Read only
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Growth  [Size]  Created  Modified  History  Browse                                           Depth 1
+3.1 MiB allocated · 3.1 MiB logical · 11 files                                      First scan saved
 
   LOCATION                                                        DEPTH                    ALLOCATED
 › Downloads/                                                          1  ██████████████      3.1 MiB

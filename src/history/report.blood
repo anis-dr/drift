@@ -1,0 +1,255 @@
+namespace drift
+
+@derive(std.Json)
+priv struct ScanRow {
+    id: str
+    started: str
+    finished: str
+    allocated_bytes: i64
+    logical_bytes: i64
+    files: u64
+    // Places that this scan could not read.
+    unread: u64
+}
+
+@derive(std.Json)
+priv struct HistoryReport {
+    // The name of this scan, if it was saved.
+    saved: Option<str>
+    // Why it was not.
+    reason: Option<str>
+    earlier: Vec<ScanRow>
+}
+
+@derive(Copy, std.Json)
+priv struct Sizes {
+    allocated_bytes: i64
+    logical_bytes: i64
+}
+
+@derive(std.Json)
+priv struct ChangeRow {
+    path: str
+    kind: str
+    // new, gone, grew or shrank between the two scans.
+    change: str
+    moved_from: Option<str>
+    before: Sizes
+    now: Sizes
+    change_bytes: i64
+    // Other changes in this folder have rows of their own.
+    remainder: bool
+    // One of the scans did not list this location, so its size is a limit.
+    approximate: bool
+}
+
+@derive(std.Json)
+priv struct MissedRow {
+    path: str
+    read_before: bool
+    read_now: bool
+}
+
+@derive(std.Json)
+priv struct GrowthReport {
+    reference: Option<ScanRow>
+    // Why there is nothing to compare.
+    reason: Option<str>
+    elapsed_seconds: Option<i64>
+    before: Sizes
+    now: Sizes
+    net_bytes: i64
+    increases_bytes: i64
+    decreases_bytes: i64
+    depth: Option<u64>
+    automatic_depth: bool
+    changes: Vec<ChangeRow>
+    other: ChangeSum
+    not_compared: Vec<MissedRow>
+}
+
+@derive(Copy, std.Json)
+priv struct ChangeSum {
+    before: Sizes
+    now: Sizes
+    change_bytes: i64
+}
+
+@derive(std.Json)
+priv struct SavedReport {
+    root: str
+    scans: Vec<ScanRow>
+    // Files that are damaged or come from another version. They are not used.
+    unusable: u64
+    reason: Option<str>
+}
+
+priv fn scan_row(meta: ScanMeta) -> ScanRow {
+    ScanRow { id: meta.id.clone(), started: moment(meta.started), finished: moment(meta.finished), allocated_bytes: meta.allocated_bytes
+        logical_bytes: meta.logical_bytes, files: meta.files, unread: meta.unread }
+}
+
+priv fn scan_rows(scans: Vec<SavedScan>) -> Vec<ScanRow> {
+    let rows: Vec<ScanRow> = []
+    for scan in scans { if scan.meta is .Some(meta) { rows.push(scan_row(meta)) } }
+    rows
+}
+
+priv fn some_text(text: str) -> Option<str> { if text.is_empty() { .None } else { .Some(text.clone()) } }
+
+priv fn sizes(size: Tally) -> Sizes { Sizes { allocated_bytes: size.allocated, logical_bytes: size.logical } }
+
+priv fn in_metric(size: Tally, logical: bool) -> i64 { if logical { size.logical } else { size.allocated } }
+
+priv fn change_word(change: Change, logical: bool) -> str {
+    if change.fresh { "new" } else if change.gone { "gone" } else if step_of(change, logical) >= 0 { "grew" } else { "shrank" }
+}
+
+// Why there is no comparison, in the words of the person who asked for one.
+priv fn no_growth(history: ScanHistory) -> str {
+    if history.current.is_none() { return history.reason.clone() }
+    if history.earlier.is_empty() { "No earlier scan of this folder" } else { "No earlier scan of this folder can be used" }
+}
+
+priv fn growth_of(history: ScanHistory, logical: bool, depth: Option<u64>, top: u64) -> Growth {
+    let .Some(before) = history.reference else { return Growth {} }
+    let growth = growth_in(history.spells, before, 0, logical, depth)
+    while growth.changes.len() > top { fold_last(mut growth) }
+    growth
+}
+
+priv fn growth_report(history: ScanHistory, growth: Growth, logical: bool) -> GrowthReport {
+    let rows: Vec<ChangeRow> = []
+    for change in growth.changes {
+        rows.push(ChangeRow { path: change.path.clone(), kind: if change.folder { "folder" } else { "file" }, change: change_word(change, logical)
+            moved_from: some_text(change.from), before: sizes(change.before), now: sizes(change.now), change_bytes: step_of(change, logical)
+            remainder: change.rest, approximate: change.rough })
+    }
+    let missed: Vec<MissedRow> = []
+    let elapsed: Option<i64> = .None
+    let reference: Option<ScanRow> = .None
+    if history.reference is .Some(before) && history.current is .Some(now) {
+        reference = .Some(scan_row(before.meta))
+        elapsed = .Some((now.meta.finished - before.meta.finished) / 1000000000)
+        for place in missed_in(history.spells, 0) { missed.push(MissedRow { path: place.path.clone(), read_before: place.before, read_now: place.now }) }
+    }
+    GrowthReport { reason: if reference.is_none() { .Some(no_growth(history)) } else { .None }, reference, elapsed_seconds: elapsed
+        before: sizes(growth.before), now: sizes(growth.now), net_bytes: growth.gained - growth.lost, increases_bytes: growth.gained, decreases_bytes: growth.lost
+        depth: if growth.limit == 0 { .None } else { .Some(growth.limit) }, automatic_depth: growth.automatic, changes: rows
+        other: ChangeSum { before: sizes(growth.other_before), now: sizes(growth.other_now), change_bytes: in_metric(growth.other_now, logical) - in_metric(growth.other_before, logical) }
+        not_compared: missed }
+}
+
+priv fn day_time(ns: i64) -> str needs { std.sys.Clock } { stamp(moment(ns), "%Y-%m-%d %H:%M") }
+
+priv fn change_name(change: Change) -> str {
+    let end = if change.folder { "/${if change.rest { "  · other changes" } else { "" }}" } else { "" }
+    let note = if change.fresh { "  [new]" } else if change.gone { "  [gone]" } else if !change.from.is_empty() { "  [moved from ${visible(change.from)}]" } else { "" }
+    "${visible(change.path)}$end$note${if change.rough { "  [at least]" } else { "" }}"
+}
+
+priv fn side(size: i64, known: bool) -> str { if known { readable(size, false) } else { "—" } }
+
+priv fn growth_text(root: str, history: ScanHistory, growth: Growth, logical: bool) -> str needs { std.sys.Clock } {
+    let text = "drift analyze  ${visible(root)}\n"
+    let .Some(before) = history.reference else {
+        text.push("${no_growth(history)} · nothing to compare\n")
+        if !history.saved.is_empty() { text.push("This scan is saved. Run it again later to see what changed\n") }
+        text.push("drift analyze --created 24h shows files created since yesterday, which is not growth\n")
+        return text
+    }
+    let .Some(now) = history.current else { return text }
+    text.push("${day_time(before.meta.finished)} → ${day_time(now.meta.finished)} · ${span_text(now.meta.finished - before.meta.finished)}\n")
+    text.push("${readable(growth.gained - growth.lost, true)} ${metric(logical)} · ${readable(in_metric(growth.before, logical), false)} before · ${readable(in_metric(growth.now, logical), false)} now\n")
+    text.push("Grew ${readable(growth.gained, false)} · Shrank ${readable(growth.lost, false)}\n\n")
+    if growth.gained == 0 && growth.lost == 0 { text.push("Nothing changed\n") }
+    else {
+        text.push("Change       Before       Now          Location\n")
+        for change in growth.changes {
+            text.push("${fit(readable(step_of(change, logical), true), 13)}${fit(side(in_metric(change.before, logical), !change.fresh), 13)}${fit(side(in_metric(change.now, logical), !change.gone), 13)}${change_name(change)}\n")
+        }
+        let rest = in_metric(growth.other_now, logical) - in_metric(growth.other_before, logical)
+        if rest != 0 || growth.changes.is_empty() {
+            text.push("${fit(readable(rest, true), 13)}${fit(readable(in_metric(growth.other_before, logical), false), 13)}${fit(readable(in_metric(growth.other_now, logical), false), 13)}Everything else\n")
+        }
+    }
+    for place in missed_in(history.spells, 0) { text.push("Not compared · ${visible(place.path)} · ${unread_note(place)}\n") }
+    text
+}
+
+priv fn unread_note(place: Missed) -> str {
+    if place.before { "not readable now" } else if place.now { "not readable before" } else { "not readable in either scan" }
+}
+
+// The saved scans of a folder. This never starts a scan and never saves one.
+priv fn show_history(root: str, state: str, json: bool) -> u8
+    needs { HistoryPlace, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let scope = scan_scope(root, std.sys.Fs.lstat(root)?.inode)
+    let scans: Vec<SavedScan> = if scope is .Some(only) { saved_scans(state, only)? } else { [] }
+    let rows = scan_rows(scans)
+    let reason: Option<str> = if scope.is_none() { .Some(NO_IDENTITY) } else { .None }
+    let unusable = scans.len() - rows.len()
+    if json {
+        std.sys.Stdio.write_out("${std.json.encode(SavedReport { root: root.clone(), scans: rows, unusable, reason })}\n")?
+        return 0
+    }
+    let text = "drift analyze --history  ${visible(root)}\n"
+    if reason is .Some(why) { text.push("$why\n") }
+    else if rows.is_empty() { text.push("No saved scans. drift analyze saves one when it finishes\n") }
+    else {
+        text.push("\nFinished          Allocated    Logical      Compare with\n")
+        for scan in scans {
+            let .Some(meta) = scan.meta else { continue }
+            text.push("${day_time(meta.finished)}  ${fit(readable(meta.allocated_bytes, false), 13)}${fit(readable(meta.logical_bytes, false), 13)}${meta.id}${if meta.unread > 0 { "  · ${meta.unread} not read" } else { "" }}\n")
+        }
+        text.push("\ndrift analyze --compare ID scans now and compares with one of them\n")
+    }
+    if unusable > 0 { text.push("$unusable damaged or from another version · not used\n") }
+    std.sys.Stdio.write_out(text)?
+    0
+}
+
+@derive(Copy, std.Json)
+priv struct ClearReport { removed: u64, remaining: u64 }
+
+// Without a folder this clears the history of all of them.
+priv fn clear_history(root: Option<str>, state: str, json: bool) -> u8
+    needs { HistoryPlace, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let only: Option<ScanScope> = .None
+    if root is .Some(path) {
+        only = scan_scope(path, std.sys.Fs.lstat(path)?.inode)
+        if only.is_none() { fail std.sys.io(.Invalid, NO_IDENTITY) }
+    }
+    let (removed, remaining) = clear_scans(state, only)?
+    if json { std.sys.Stdio.write_out("${std.json.encode(ClearReport { removed, remaining })}\n")? }
+    else {
+        std.sys.Stdio.write_out("Removed $removed saved ${if removed == 1 { "scan" } else { "scans" }}${if root is .Some(path) { " of ${visible(path)}" } else { "" }}\n")?
+        if remaining > 0 { std.sys.Stdio.eprintln("$remaining could not be removed") }
+    }
+    if remaining == 0 { 0 } else { 1 }
+}
+
+// Before a scan that may take minutes, make sure its question has an answer.
+priv fn known_reference(plan: HistoryPlan) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(id) = plan.wanted else { return true }
+    let .Some(scope) = plan.scope else { fail std.sys.io(.Invalid, NO_IDENTITY) }
+    if load_scan(plan.state, scope, id).is_some() { return true }
+    std.sys.Stdio.eprintln("No saved scan ${visible(id)} of this folder can be used")
+    let rows = scan_rows(saved_scans(plan.state, scope)?)
+    if rows.is_empty() { std.sys.Stdio.eprintln("Nothing is saved yet. drift analyze saves a scan when it finishes") }
+    for row in rows { std.sys.Stdio.eprintln("${row.id}  ${stamp(row.finished, "%Y-%m-%d %H:%M")}  ${readable(row.allocated_bytes, false)}") }
+    false
+}
+
+// The last line of a plain ranking: that this scan can be compared later, and
+// how much is different from the one before.
+priv fn history_line(history: ScanHistory) -> str needs { std.sys.Clock } {
+    let saved = if history.saved.is_empty() { if history.reason.is_empty() || history.reason == HISTORY_OFF { return "" }; "${visible(history.reason)}\n" } else { "Scan saved for comparison\n" }
+    if history.reference is .Some(before) {
+        // The same sum that --growth reports, without what one scan missed.
+        let growth = growth_of(history, false, .Some(1), 0)
+        let step = growth.gained - growth.lost
+        return "\n${readable(step, true)} since ${day_time(before.meta.finished)} · drift analyze --compare ${before.meta.id} shows where\n$saved"
+    }
+    "\n$saved"
+}

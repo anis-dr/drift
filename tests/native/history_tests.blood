@@ -1,0 +1,377 @@
+namespace drift
+
+// A small disk at two moments. Folders are numbered, and the one around a
+// folder always has a lower number, so no folder can end up in itself.
+@derive(std.Show)
+priv struct DiskFile {
+    // The folder at each moment. 99 is nowhere.
+    then: u64
+    here: u64
+    before: i64
+    now: i64
+}
+
+@derive(std.Show)
+priv struct DiskFolder {
+    then: u64
+    here: u64
+    old_name: str
+    name: str
+    // Whether each scan could read it.
+    read_then: bool = true
+    read_now: bool = true
+}
+
+@derive(std.Show)
+priv struct HistoryCase {
+    folders: Vec<DiskFolder> = []
+    files: Vec<DiskFile> = []
+    old_limit: u64 = 0
+    new_limit: u64 = 0
+}
+
+priv fn draw_history(mut t: std.Tape) -> HistoryCase {
+    let sizes: Vec<i64> = [1000, 400000, 1048576, 3000000, 9000000]
+    let c = HistoryCase { folders: [DiskFolder { then: 0, here: 0, old_name: "", name: "" }], old_limit: t.uint_span(1, 24), new_limit: t.uint_span(1, 24) }
+    // Everything is listed, or also small enough to belong to its folder.
+    let listing = t.pick(6)
+    if listing < 2 { c.old_limit = 100; c.new_limit = 100 }
+    let kinds: u64 = if listing == 0 { 2 } else { 5 }
+    for i in 1..t.uint_span(2, 7) {
+        let then = t.pick(i)
+        let folder = DiskFolder { then, here: then, old_name: "d$i", name: "d$i" }
+        match t.pick(8) {
+            0 => folder.here = t.pick(i),
+            1 => folder.name = "e$i",
+            2 => folder.read_then = false,
+            3 => folder.read_now = false,
+            _ => (),
+        }
+        c.folders.push(folder)
+    }
+    for _ in 0..t.uint_span(1, 12) {
+        let then = t.pick(c.folders.len())
+        let file = DiskFile { then, here: then, before: sizes[t.pick(kinds)], now: 0 }
+        file.now = if t.pick(2) == 0 { file.before } else { sizes[t.pick(kinds)] }
+        match t.pick(6) {
+            0 => file.then = 99,
+            1 => file.here = 99,
+            2 => file.here = t.pick(c.folders.len()),
+            _ => (),
+        }
+        c.files.push(file)
+    }
+    c
+}
+
+priv fn disk_path(c: HistoryCase, folder: u64, earlier: bool) -> str {
+    let path = ""
+    let i = folder
+    while i != 0 {
+        let f = c.folders[i]
+        let name = if earlier { f.old_name } else { f.name }
+        path = if path.is_empty() { name.clone() } else { "$name/$path" }
+        i = if earlier { f.then } else { f.here }
+    }
+    path
+}
+
+// Whether a scan saw what is directly in a folder.
+priv fn visible_at(c: HistoryCase, folder: u64, earlier: bool) -> bool {
+    let i = folder
+    while i != 0 {
+        if !(if earlier { c.folders[i].read_then } else { c.folders[i].read_now }) { return false }
+        i = if earlier { c.folders[i].then } else { c.folders[i].here }
+    }
+    true
+}
+
+// Whether a scan saw what is in a folder and the other one either saw the same
+// folder, or saw that nothing is in its place any more.
+priv fn comparable(c: HistoryCase, folder: u64, earlier: bool) -> bool {
+    if !visible_at(c, folder, earlier) { return false }
+    let i = folder
+    while i != 0 && !visible_at(c, i, !earlier) {
+        let f = c.folders[i]
+        // The other scan met it in the same place and could not read it.
+        if !(if earlier { f.read_now } else { f.read_then }) && f.then == f.here && f.old_name == f.name && visible_at(c, f.then, !earlier) { return false }
+        i = if earlier { f.then } else { f.here }
+    }
+    true
+}
+
+priv fn disk_mass(c: HistoryCase, folder: u64, earlier: bool) -> Mass {
+    let mass = Mass {}
+    for i in 0..c.files.len() {
+        let f = c.files[i]
+        if (if earlier { f.then } else { f.here }) != folder { continue }
+        let size = if earlier { f.before } else { f.now }
+        weigh_file(mut mass, "f$i", Charge { logical: size, allocated: size }, 1, 1, Sharing { uncertain: false }, 1000 + i, [])
+    }
+    for i in 1..c.folders.len() {
+        let f = c.folders[i]
+        if (if earlier { f.then } else { f.here }) != folder || !(if earlier { f.read_then } else { f.read_now }) { continue }
+        merge_mass(mut mass, close_mass(disk_mass(c, i, earlier), if earlier { f.old_name } else { f.name }, 100 + i, true))
+    }
+    sort_mass(mut mass)
+    mass
+}
+
+priv fn disk_scan(c: HistoryCase, earlier: bool, limit: u64) -> Snapshot {
+    let tree = UsageTree { inode: 99, root: "/disk", folders: [], skipped: [], core: disk_mass(c, 0, earlier) }
+    for i in 1..c.folders.len() {
+        let f = c.folders[i]
+        if (if earlier { f.read_then } else { f.read_now }) || !visible_at(c, if earlier { f.then } else { f.here }, earlier) { continue }
+        tree.skipped.push("${disk_path(c, i, earlier)} (Permission denied)")
+    }
+    let snapshot = snapshot_of(mut tree, "/state/history", 1, 2, limit) ?? Snapshot {}
+    snapshot.meta.id = "20261224-180005"
+    // What is compared was read back from the text of a saved scan.
+    read_snapshot(snapshot_text(snapshot)) ?? Snapshot {}
+}
+
+priv fn grown(before: Snapshot, now: Snapshot) -> Growth {
+    growth_in(join_scans(before, now, true), before, 0, false, .Some(0))
+}
+
+// Growth and loss of every file that both scans could have seen in the same
+// place. A place is a path or, when nothing is left out, the folder itself.
+priv fn real_change(c: HistoryCase) -> (i64, i64) {
+    let complete = c.old_limit == 100
+    let sizes: Map<str, (i64, i64)> = Map.new()
+    let paths: Set<str> = Set.new()
+    for i in 0..c.files.len() {
+        let f = c.files[i]
+        // Both scans met the file itself.
+        let met = f.then != 99 && f.here != 99 && visible_at(c, f.then, true) && visible_at(c, f.here, false)
+        if f.then != 99 && (met || comparable(c, f.then, true)) {
+            let path = if complete { "${f.then} f$i" } else { "${disk_path(c, f.then, true)}/f$i" }
+            let (_, now) = sizes.lookup(path) ?? (0, 0)
+            let _ = paths.insert(path.clone())
+            sizes.insert(path, (f.before, now))
+        }
+        if f.here != 99 && (met || comparable(c, f.here, false)) {
+            let path = if complete { "${f.here} f$i" } else { "${disk_path(c, f.here, false)}/f$i" }
+            let (before, _) = sizes.lookup(path) ?? (0, 0)
+            let _ = paths.insert(path.clone())
+            sizes.insert(path, (before, f.now))
+        }
+    }
+    let up: i64 = 0
+    let down: i64 = 0
+    for path in paths.items_view() {
+        let (before, now) = sizes.lookup(path) ?? (0, 0)
+        if now > before { up += now - before } else { down += before - now }
+    }
+    (up, down)
+}
+
+// The one amount that no snapshot can place: a folder too small to be listed
+// moved, and something in it can no longer be read. Then nothing says where
+// that was, so up to the listing floor counts as a change.
+priv fn unplaced(c: HistoryCase, earlier: bool, meta: ScanMeta) -> i64 {
+    let most: i64 = 0
+    for i in 1..c.folders.len() {
+        if if earlier { c.folders[i].read_now } else { c.folders[i].read_then } { continue }
+        let at = i
+        while at != 0 {
+            let f = c.folders[at]
+            if f.then != f.here || f.old_name != f.name { most += meta.floor; break }
+            at = f.here
+        }
+    }
+    most
+}
+
+// The change of everything, and what each folder itself gained and lost.
+priv fn exact_change(c: HistoryCase) -> (i64, i64, i64) {
+    let steps: Vec<i64> = Vec.filled(c.folders.len(), 0)
+    for f in c.files {
+        if f.then != 99 { steps[f.then] -= f.before }
+        if f.here != 99 { steps[f.here] += f.now }
+    }
+    let up: i64 = 0
+    let down: i64 = 0
+    for step in steps { if step > 0 { up += step } else { down -= step } }
+    (up - down, up, down)
+}
+
+test "generated histories add up and never claim more than what changed" {
+    verify.compare(.{ name: "history", seed: 2583, trials: 3000 }, draw_history, { c =>
+        let before = disk_scan(c, true, c.old_limit)
+        let now = disk_scan(c, false, c.new_limit)
+        let growth = grown(before, now)
+        let back = grown(now, before)
+        let faults: Vec<str> = []
+        if c.folders.all({ f => f.read_then && f.read_now }) {
+            let (total, up, down) = exact_change(c)
+            if growth.gained - growth.lost != total { faults.push("total ${growth.gained} ${growth.lost} of $total") }
+            let small = !c.files.any { f => f.before >= HEAVY || f.now >= HEAVY }
+            if c.old_limit == 100 && small && (growth.gained != up || growth.lost != down) { faults.push("exactly ${growth.gained} ${growth.lost} of $up $down") }
+        }
+        let sum: i64 = growth.other_now.allocated - growth.other_before.allocated
+        for change in growth.changes {
+            sum += step_of(change, false)
+            if change.before.allocated < 0 || change.now.allocated < 0 { faults.push("${change.path} is negative") }
+        }
+        if sum != growth.now.allocated - growth.before.allocated { faults.push("rows") }
+        if growth.gained - growth.lost != growth.now.allocated - growth.before.allocated { faults.push("net") }
+        if back.gained != growth.lost || back.lost != growth.gained { faults.push("reverse ${growth.gained} ${growth.lost} ${back.gained} ${back.lost}") }
+        let (up, down) = real_change(c)
+        if growth.gained > up + unplaced(c, false, now.meta) { faults.push("grew ${growth.gained} of $up") }
+        if growth.lost > down + unplaced(c, true, before.meta) { faults.push("lost ${growth.lost} of $down") }
+        faults
+    }) { _ => [] }
+}
+
+// Two folders, a large file, a gap and history of Drift itself.
+priv fn known_scan(finished: i64, bytes: i64) -> Snapshot {
+    let film = Mass {}
+    weigh_file(mut film, "film.mov", Charge { logical: bytes, allocated: bytes }, 1, 1, Sharing { uncertain: false }, 7, [])
+    let own = Mass {}
+    weigh_file(mut own, "scan", Charge { logical: 5000, allocated: 8192 }, 1, 1, Sharing { uncertain: false }, 8, [])
+    let state = Mass {}
+    merge_mass(mut state, close_mass(move own, "history", 5, true))
+    let core = Mass {}
+    merge_mass(mut core, close_mass(move film, "Films \"é\"", 4, true))
+    merge_mass(mut core, close_mass(move state, "state", 6, true))
+    sort_mass(mut core)
+    let tree = UsageTree { inode: 3, root: "/disk", folders: [], skipped: ["Films \"é\"/closed (Permission denied)", "cloud.mov (online only)"], core: move core }
+    snapshot_of(mut tree, "/disk/state/history", finished - 5, finished, 100) ?? Snapshot {}
+}
+
+test "a scan without its own history is read back exactly and a damaged one never" {
+    let scan = known_scan(1000000000, 3000000)
+    // What Drift writes itself is no growth, and a place in the cloud is no gap.
+    assert scan.meta.files == 1 && scan.meta.allocated_bytes == 3000000 && scan.meta.unread == 1
+    let names: Vec<str> = []
+    for i in 0..scan.nodes.len() { names.push(node_path(scan.nodes, i)) }
+    assert names == ["", "Films \"é\"", "Films \"é\"/film.mov", "Films \"é\"/closed"]
+    scan.meta.id = "19700101-000001"
+    let text = snapshot_text(scan)
+    let again = read_snapshot(text) ?? Snapshot {}
+    assert std.text.show(again.nodes) == std.text.show(scan.nodes) && std.text.show(again.meta) == std.text.show(scan.meta)
+    let bytes = std.bytes.of_str(text)
+    for i in 0..bytes.len() {
+        let changed = bytes.clone()
+        changed[i] = bytes[i] ^ 1
+        assert read_snapshot(std.text.from_utf8_lossy(changed)).is_none()
+        assert read_snapshot(std.text.from_utf8_lossy(bytes.slice(0, i))).is_none()
+    }
+    assert read_snapshot("$text ").is_none()
+}
+
+test "columns that are not one tree are refused with a correct checksum too" {
+    let meta = ScanMeta { id: "19700101-000001", files: 2, allocated_bytes: 20, logical_bytes: 20 }
+    let good = NodeColumns { names: ["", "a", "b"], up: [0, 0, 1], kinds: [0, 0, 1], inodes: [3, 4, 5], files: [2, 1, 1], allocated: [20, 10, 10], logical: [20, 10, 10] }
+    assert read_nodes(meta, good).is_some()
+    let bad: Vec<NodeColumns> = []
+    for _ in 0..10 { bad.push(std.json.decode<NodeColumns>(std.json.encode(good))?) }
+    bad[0].up[2] = 2
+    bad[1].up[0] = 1
+    bad[2].kinds[1] = 1
+    bad[3].kinds[0] = 2
+    bad[4].kinds[2] = 3
+    bad[5].allocated[2] = 11
+    bad[6].logical[2] = -1
+    bad[7].names[2] = "../b"
+    bad[8].files[1] = 3
+    let _ = bad[9].inodes.pop()?
+    for columns in bad { assert read_nodes(meta, columns).is_none() }
+    meta.files = 3
+    assert read_nodes(meta, good).is_none()
+}
+
+priv fn history_names(state: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(history_folder(state))? { names.push(entry.name.clone()) }
+    names.sort()
+    names
+}
+
+test "scans are kept by folder, thinned out and cleared without touching anything else" {
+    provide { std.sys.Host, HistoryPlace } {
+        let tmp = std.test.TempDir.with_prefix("drift-history")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let state = "${std.sys.Fs.resolve(tmp.path())?}/state"
+        let here = ScanScope { first: 1, second: 2, inode: 3 }
+        let there = ScanScope { first: 1, second: 2, inode: 4 }
+        assert saved_scans(state, here)?.is_empty() && clear_scans(state, .None)? == (0, 0) && !std.sys.Fs.exists(state)?
+        // Two in one second get names of their own.
+        let first = save_scan(state, here, mut known_scan(20000 * DAY, 3000000))?
+        assert first == "20241004-000000" && save_scan(state, here, mut known_scan(20000 * DAY, 4000000))? == "20241004-000000-2"
+        assert std.sys.Fs.lstat(history_folder(state))?.mode % 512 == 448
+        let _ = save_scan(state, there, mut known_scan(20000 * DAY, 5000000))?
+        // Files that only look like scans, and a damaged one.
+        let dir = history_folder(state)
+        for name in ["notes.txt", "scan-1-2-3-20241004.drift", "scan-1-2-03-20241004-000000.drift", "scan-1-2-3-20241004-000000-1.drift"] { std.sys.write_text("$dir/$name", "mine")? }
+        std.sys.write_text("$dir/${scan_leaf(here, "20241003-000000")}", "drift-scan 1 0\n")?
+        let listed = saved_scans(state, here)?
+        assert listed.len() == 3 && listed[0].file.id == "20241004-000000-2" && listed[2].meta.is_none()
+        assert load_scan(state, here, "20241003-000000").is_none() && load_scan(state, here, "../notes").is_none()
+        assert (load_scan(state, here, "20241004-000000-2") ?? Snapshot {}).meta.allocated_bytes == 4000000
+        // A copy under another name is not the scan of that moment.
+        std.sys.write_text("$dir/${scan_leaf(there, "20241005-000000")}", std.sys.Fs.read_text("$dir/${scan_leaf(there, first)}")?)?
+        assert load_scan(state, there, "20241005-000000").is_none()
+        // Two scans a day for a month, each thinning out what is older.
+        for hour in 1..60 { let _ = save_scan(state, here, mut known_scan(20000 * DAY + hour.to_i64() * 12 * HOUR, 3000000))? }
+        let kept = saved_scans(state, here)?
+        assert !kept.any { scan => scan.meta.is_none() }
+        // The last ten, noon of the last fourteen days, and the last noon of
+        // each week. Day 20000 is the second one of its week.
+        let hours: Vec<i64> = []
+        for scan in kept { hours.push((time_of(scan) - 20000 * DAY) / HOUR) }
+        assert hours == [708, 696, 684, 672, 660, 648, 636, 624, 612, 600, 588, 564, 540, 516, 492, 468, 444, 420, 396, 372, 300, 132]
+        assert saved_scans(state, there)?.len() == 2
+        assert clear_scans(state, .Some(here))? == (kept.len(), 0) && saved_scans(state, there)?.len() == 2
+        assert clear_scans(state, .None)? == (2, 0)
+        assert history_names(state)? == ["history.lock", "notes.txt", "scan-1-2-03-20241004-000000.drift", "scan-1-2-3-20241004-000000-1.drift", "scan-1-2-3-20241004.drift"]
+    }
+}
+
+test "the oldest scans of any folder make room and the new one always stays" {
+    provide { std.sys.Host, HistoryPlace } {
+        let tmp = std.test.TempDir.with_prefix("drift-room")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let state = std.sys.Fs.resolve(tmp.path())?
+        let dir = history_folder(state)
+        std.sys.Fs.make_dir_all(dir)?
+        // Nine files of 8 MiB with nothing on the disk.
+        for day in 1..10 {
+            let fd = std.sys.Fs.open("$dir/${scan_leaf(ScanScope { first: 9 - day, second: 0, inode: day }, "2024100$day-000000")}", .CreateNew)?
+            let put = try std.sys.Fs.write_at(fd, SCAN_SIZE - 1, "x")
+            std.sys.Fs.close(move fd)?
+            let _ = put?
+        }
+        let here = ScanScope { first: 1, second: 2, inode: 3 }
+        // The clock was set back, so by its name the new one is the oldest.
+        let id = save_scan(state, here, mut known_scan(DAY, 3000000))?
+        assert load_scan(state, here, id).is_some()
+        let left: Vec<str> = []
+        for (_, file) in scan_files(dir)? { left.push(file.id.clone()) }
+        left.sort()
+        assert left == ["19700102-000000", "20241003-000000", "20241004-000000", "20241005-000000", "20241006-000000", "20241007-000000", "20241008-000000", "20241009-000000"]
+    }
+}
+
+priv fn scope_on(facts: u64) -> Option<ScanScope> { lasting_scope(1, 2, facts, 3) }
+
+test "a volume without lasting file numbers is never compared by them" {
+    assert scope_on(0) == .None && scope_on(2) == .None
+    assert scope_on(1) == .Some(ScanScope { first: 1, second: 2, inode: 3, identities: false })
+    assert scope_on(3) == .Some(ScanScope { first: 1, second: 2, inode: 3, identities: true })
+    // The film gets another name and its number. Only a number that lasts
+    // says that it is the same film.
+    let before = known_scan(1, 3000000)
+    let now = known_scan(2, 3000000)
+    now.nodes[2].name = "cut.mov"
+    let same = growth_in(join_scans(before, now, true), before, 0, false, .None)
+    assert (same.gained, same.lost) == (0, 0)
+    let other = growth_in(join_scans(before, now, false), before, 0, false, .None)
+    assert (other.gained, other.lost) == (3000000, 3000000)
+    // Without lasting numbers the path decides, whatever the number is.
+    now.nodes[2].name = "film.mov"
+    now.nodes[2].inode = 70
+    let kept = growth_in(join_scans(before, now, false), before, 0, false, .None)
+    assert (kept.gained, kept.lost) == (0, 0)
+}
