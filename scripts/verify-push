@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check a branch before it leaves this Mac: the native tests, all proofs but the
-slowest, the scanner matrix and the quick critical cases below. The others and
-the mutants run only in scripts/verify-release.
+"""Check a branch before it leaves this Mac: all native tests, all proofs but
+those in SLOW of scripts/verify-proofs, the scanner matrix and the quick critical
+cases below. The rest and the mutants run only in scripts/verify-release.
 
 Only here may Blood answer a proof or native test from an earlier pass."""
 
@@ -108,7 +108,7 @@ def main():
         begun = time.monotonic()
         step()
         print(f"{label}: {time.monotonic() - begun:.0f} s", flush=True)
-    print(f"PASS push check in {time.monotonic() - started:.0f} s. Not run: {len(gate['PROOFS']['SLOW'])} slow proofs, "
+    print(f"PASS push check in {time.monotonic() - started:.0f} s. Not run: {len(gate['PROOFS']['SLOW'])} slow proof, "
           f"{len(gate['REQUIRED'] - CASES)} cases and the mutants. scripts/verify-release runs everything.")
 
 

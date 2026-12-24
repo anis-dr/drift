@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run every proof and every native test and require fresh, complete Blood verdicts.
 
-With --push, the slow proofs wait for the whole gate, and Blood may answer from
+With --push, the proofs in SLOW wait for the whole gate, and Blood may answer from
 an earlier pass when nothing that the test reaches has changed. It never does
 that for a test that touches files, processes or the clock."""
 
@@ -146,9 +146,9 @@ NATIVE = {
     "drift.a system removal names exact files and treats wildcards as text",
 }
 SUITES = {"proofs/": REQUIRED, "tests/native/": NATIVE}
-# These take as long as all others together, so a push goes without them.
+# A push goes without these. The proof of commits on real files takes longer, but
+# it holds the removal itself to every rule, so it runs before every push.
 SLOW = {
-    "drift.exhaustive commits on real files obey consent access expiry rules and identity",
     "drift.exhaustive catalog changes never open a personal place",
 }
 # Seconds for one test. The largest works on thousands of real files, and a

@@ -110,7 +110,10 @@ class Verification(unittest.TestCase):
                 run = subprocess.run([sys.executable, "-B", ROOT / "scripts/verify-proofs", *given], text=True, capture_output=True,
                                      env={**env, "PATH": f"{tmp}:{env['PATH']}"})
                 self.assertEqual((run.returncode, run.stderr.strip()), (3, asked), run)
+        # The user wants the proof of real removals before every push.
+        self.assertEqual(PROOFS["SLOW"], {"drift.exhaustive catalog changes never open a personal place"})
         self.assertLess(PROOFS["SLOW"], PROOFS["REQUIRED"])
+        self.assertIn("drift.exhaustive commits on real files obey consent access expiry rules and identity", PROOFS["REQUIRED"] - PROOFS["SLOW"])
 
     def test_matrix_completion(self):
         report = dict(ok=True, seed=3300, trees=2048, commands=["scan", "usage"],
@@ -256,7 +259,7 @@ class Verification(unittest.TestCase):
             push["main"]()
         cases = push["CASES"]
         self.assertEqual(done, [("prepare", True), ("run_proofs", "--push"), ("build",), ("run_matrix",), ("run_cases", cases)])
-        self.assertIn(f"{len(PROOFS['SLOW'])} slow proofs, {len(RELEASE['REQUIRED'] - cases)} cases and the mutants", said.getvalue())
+        self.assertIn(f"{len(PROOFS['SLOW'])} slow proof, {len(RELEASE['REQUIRED'] - cases)} cases and the mutants", said.getvalue())
         self.assertLess(cases, RELEASE["REQUIRED"])
         # Every area is checked before a push, but for scan budgets and providers.
         areas = lambda names: {name.split(".")[0] for name in names}

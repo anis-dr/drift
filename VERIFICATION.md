@@ -58,9 +58,15 @@ fixtures when adding a new rule or changing a decision.
 
 | When | Command | Work |
 | --- | --- | --- |
-| Before a push | [`scripts/verify-push`](scripts/verify-push) in the [pre-push hook](.githooks/pre-push), on a Mac | All native tests, all proofs but the two slowest, the scanner matrix and the quick critical cases in its `CASES` |
+| Before a push | [`scripts/verify-push`](scripts/verify-push) in the [pre-push hook](.githooks/pre-push), on a Mac | All native tests, 48 of the 49 proofs, the scanner matrix and the quick critical cases in its `CASES` |
 | Pull request, and `main` after a merge | [`scripts/verify-linux`](scripts/verify-linux) in [GitHub Actions](.github/workflows/proofs.yml), on Linux | The source with `blood check`, every proof and native test outside its `MAC_ONLY`, uncached, the list of registered names and the tests of the gate itself |
 | Before a release, and whenever you want | [`scripts/verify-release`](scripts/verify-release), on a Mac | Everything above in full, uncached |
+
+Every push runs `drift.exhaustive commits on real files obey consent access
+expiry rules and identity`. It is the slowest proof and holds the removal itself
+to every rule, so it stays in the push check even though it takes time. The push
+check leaves out only `drift.exhaustive catalog changes never open a personal
+place`, which runs on Linux for every pull request.
 
 Only the full gate runs all critical cases, the mutants and the scan budgets. A
 pull request may be merged without it, so these mistakes can reach `main` and

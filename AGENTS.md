@@ -92,6 +92,7 @@ with new figures and a reason.
 
 The pre-push hook runs `scripts/verify-push` for each distinct outgoing branch
 tip, skipping deletions. Pull request and `main` CI run `scripts/verify-linux`.
+Never take the proof of commits on real files out of the push check.
 Both leave work out, see [What runs when](VERIFICATION.md#push-and-pull-request-checks).
 Merge only after `scripts/ready-to-merge NUMBER` says that the pull request is
 ready. Run the full gate, `scripts/verify-release`, on a Mac before every
