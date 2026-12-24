@@ -58,6 +58,7 @@ REQUIRED = {
     "test_release.Release.test_a_release_appears_whole_and_a_repeated_run_completes_it",
     "test_release.Release.test_a_tag_alone_starts_no_machine_and_a_manual_run_publishes_nothing",
     "test_release.Release.test_a_wrong_tag_file_or_release_is_never_published",
+    "test_release.Release.test_drift_has_one_version",
     "test_release.Release.test_only_a_matching_stable_tag_on_main_is_released",
     "test_release.Release.test_only_a_verified_program_is_packed",
     "test_verification.Verification.test_proof_completion",

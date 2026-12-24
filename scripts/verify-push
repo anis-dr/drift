@@ -89,6 +89,7 @@ CASES = {
     "test_usage_workers.UsageWorkers.test_partial_oracle_across_lanes",
     "test_usage_workers.UsageWorkers.test_storage_live_inspection_cannot_preview_or_persist_a_cancelled_scan",
     "test_release.Release.test_a_tag_alone_starts_no_machine_and_a_manual_run_publishes_nothing",
+    "test_release.Release.test_drift_has_one_version",
     "test_verification.Verification.test_case_completion",
     "test_verification.Verification.test_every_mutant_is_one_change_of_the_current_source",
     "test_verification.Verification.test_matrix_completion",
