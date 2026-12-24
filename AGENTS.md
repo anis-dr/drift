@@ -36,6 +36,7 @@ decision changes.
 | One location per byte | Rankings at every depth, metric and period, links and clones, residuals, 1/2/4/8 workers |
 | Honest coverage | Depth 96/97, permissions, placeholders, mounts, churn and cancellation |
 | Stable classification | Detection, Git evidence and canonical package fingerprints |
+| Names only from evidence | Listings and lookalikes in any order, nesting, package stores, home folders, Git metadata |
 | Explicit scoped cleanup | Eligibility, exact consent, expiry, locked live checks, intent, identity and keeper |
 | Caches and logs only | Named jobs before other apps, reserved folders, kept apps, databases and personal names at any depth, container metadata, owner programs, `--kind junk` parity |
 | No answer is not an answer | Unreadable folders and settings, process and open-file failures, tool errors, exit 2 and `unknown` |

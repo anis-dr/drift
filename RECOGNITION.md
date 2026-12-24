@@ -1,10 +1,10 @@
 # How Drift names what it found
 
-Drift can say what a large folder is: a Rust project, a Logic session, a
-Photos library, a virtual machine. The name describes the folder. It does not
-change sizes, ranking or what any cleanup may remove, and it never says who
-caused growth or that space can be freed. A folder that Drift does not know is
-listed like any other, without a name.
+These rules say what a large folder is: a Rust project, a Logic session, a
+Photos library, a virtual machine. No command shows the names yet. A name
+describes the folder. It does not change sizes, ranking or what any cleanup may
+remove, and it never says who caused growth or that space can be freed. A
+folder that Drift does not know has no name.
 
 ## Evidence
 
@@ -106,6 +106,7 @@ the rules independently: 8,192 nestings of three folders and 3,072 listings
 with Git evidence. Taking the closest recognized folder as the owner must fail
 the first one. The models cover the rules for these inputs. They do not show
 that the list of formats is complete or that a name tells the truth.
+[Broken decisions](VERIFICATION.md#broken-decisions) include 13 of these rules.
 
 ## Cost
 
