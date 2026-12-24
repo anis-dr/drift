@@ -1,34 +1,37 @@
 name: Drift verification
 
-on: [push, pull_request]
+# A branch with an open pull request is checked once, by that pull request.
+# The full gate needs a Mac and is not started from here.
+on:
+  pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
+# A new push to a pull request ends the run of the commit that it replaces.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  proofs:
-    name: Proofs, differential scans and critical workflows
-    runs-on: macos-latest
-    timeout-minutes: 45
+  required:
+    name: Required checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Install Blood 0.0.22 for Apple silicon
-        shell: bash
+      - name: Install Blood 0.0.22
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 -o blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-macos-arm64.tar.gz
-          echo 'c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  blood.tar.gz' | shasum -a 256 -c -
+          curl -fsSL --retry 3 -o blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz
+          echo 'f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  blood.tar.gz' | sha256sum -c -
           mkdir blood-toolchain
           tar -xzf blood.tar.gz -C blood-toolchain
           echo "$RUNNER_TEMP/blood-toolchain" >> "$GITHUB_PATH"
-          if [[ -x /Library/Developer/CommandLineTools/usr/bin/clang ]]; then
-            echo 'DEVELOPER_DIR=/Library/Developer/CommandLineTools' >> "$GITHUB_ENV"
-          fi
-      - name: Ensure terminal fixture support
-        run: command -v tmux || brew install tmux
-      - name: Verify release invariants from source
-        run: scripts/verify-release
+      - name: Check what Linux can
+        run: scripts/verify-linux

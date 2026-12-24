@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Run every proof and every native test and require fresh, complete Blood verdicts."""
+"""Run every proof and every native test and require fresh, complete Blood verdicts.
+
+With --push, the proofs in SLOW wait for the whole gate, and Blood may answer from
+an earlier pass when nothing that the test reaches has changed. It never does
+that for a test that touches files, processes or the clock."""
 
 import json
 import os
@@ -142,35 +146,43 @@ NATIVE = {
     "drift.a system removal names exact files and treats wildcards as text",
 }
 SUITES = {"proofs/": REQUIRED, "tests/native/": NATIVE}
+# A push goes without these. The proof of commits on real files takes longer, but
+# it holds the removal itself to every rule, so it runs before every push.
+SLOW = {
+    "drift.exhaustive catalog changes never open a personal place",
+}
 # Seconds for one test. The largest works on thousands of real files, and a
 # busy Mac is no reason to fail. Reaching the limit still fails.
 LIMIT = "180"
 
 
-def check_report(report, required):
+def check_report(report, required, reuse=False):
     # A green exit can mean only one test matched. Check identities AND
     # execution evidence, including per-case status, before accepting it.
     choices = report["choices"]
     names = [case["name"] for case in choices]
     if sorted(names) != sorted(required):
         raise ValueError(f"missing {sorted(set(required) - set(names))}, not registered {sorted(set(names) - set(required))}, {len(names)} in all")
-    totals = dict.fromkeys(("picked", "executed", "passed"), len(required))
-    totals.update(cached=0, failed=0, skipped=0, refused=0, omitted=0, exit_code=0)
+    cached = sum(case["cached"] is True for case in choices) if reuse else 0
+    totals = dict(picked=len(required), executed=len(required) - cached, passed=len(required))
+    totals.update(cached=cached, failed=0, skipped=0, refused=0, omitted=0, exit_code=0)
     for key, expected in totals.items():
         if report[key] != expected:
             raise ValueError(f"expected {key}={expected}, received {report[key]}")
-    if report["ok"] is not True or report["listing"] is not False or report["requested_engine"] != "native" or report["exclusions"] or report["refusals"]:
+    if report["ok"] is not True or report["listing"] is not False or report["requested_engine"] != ("auto" if reuse else "native") or report["exclusions"] or report["refusals"]:
         raise ValueError("Blood did not complete the full suite")
     for case in choices:
         observed = case["observation"]
-        if (case["cached"] is not False or case["refusal"] or case["cases"] != 1 or case["engine"] != "native"
+        if (case["cached"] not in ((False, True) if reuse else (False,)) or case["refusal"] or case["cases"] != 1 or case["engine"] != "native"
                 or observed["engine"] != "native" or observed["stop"] != "Complete"
                 or observed["ran"] != 1 or observed["budget_reached"] is not False):
             raise ValueError(f"incomplete or cached test {case['name']}")
+    return cached
 
 
-def prepare():
-    os.environ["BLOOD_NO_VERDICT_CACHE"] = "1"
+def prepare(reuse=False):
+    if not reuse:
+        os.environ["BLOOD_NO_VERDICT_CACHE"] = "1"
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     os.environ.setdefault("BLOOD_CC", "/usr/bin/clang")
     for key in tuple(os.environ):
@@ -186,22 +198,34 @@ def prepare():
 
 
 def main():
-    if len(sys.argv) != 1:
-        sys.exit("Usage: scripts/verify-proofs (no filters)")
+    push = sys.argv[1:] == ["--push"]
+    if len(sys.argv) != 1 and not push:
+        sys.exit("Usage: scripts/verify-proofs [--push] (no filters)")
     os.chdir(ROOT)
-    prepare()
+    prepare(push)
+    # Blood reuses nothing when an engine is named. Its own choice is the
+    # native one too, and the report has to say so for every test.
+    engine = () if push else ("--engine", "native")
     for folder, required in SUITES.items():
-        result = subprocess.run(["blood", "test", "--engine", "native", "--timeout", LIMIT, "--json", folder],
+        named = [folder]
+        if push and required & SLOW:
+            required = required - SLOW
+            named = sorted(required)
+        result = subprocess.run(["blood", "test", *engine, "--timeout", LIMIT, "--json", *named],
                                 text=True, stdout=subprocess.PIPE)
         if result.returncode:
             print(result.stdout, file=sys.stderr)
             sys.exit(result.returncode)
         try:
-            check_report(json.loads(result.stdout), required)
+            report = json.loads(result.stdout)
+            cached = check_report(report, required, push)
         except (KeyError, TypeError, ValueError) as error:
             sys.exit(f"Check of {folder} failed: {error}")
+        again = {case["name"] for case in report["choices"] if case["cached"]}
         for name in sorted(required):
-            print(f"PASS (uncached) {name}")
+            print(f"PASS ({'reused' if name in again else 'uncached'}) {name}")
+        if push:
+            print(f"{folder} {len(required) - cached} ran, {cached} reused")
 
 
 if __name__ == "__main__":

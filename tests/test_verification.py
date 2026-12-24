@@ -1,9 +1,12 @@
 """Exercise the gate's failure paths without compiling a second copy of Drift."""
 
 import contextlib
+import fcntl
 import io
+import json
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -79,6 +82,39 @@ class Verification(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaises(ValueError):
                 check(dict(report, choices=[dict(choices[0], **fault), *choices[1:]]))
 
+    def test_only_a_push_may_reuse_a_verdict(self):
+        seen = dict(engine="native", stop="Complete", ran=1, budget_reached=False)
+        case = lambda name, cached: dict(name=name, engine="native", cached=cached, refusal=None, cases=1, observation=dict(seen))
+        report = dict(ok=True, listing=False, requested_engine="auto", picked=2, executed=1, passed=2, cached=1, failed=0, skipped=0,
+                      refused=0, omitted=0, exit_code=0, exclusions=[], refusals=[], choices=[case("a", True), case("b", False)])
+        check = PROOFS["check_report"]
+        self.assertEqual(check(report, ["a", "b"], True), 1)
+        self.assertEqual(check(dict(report, cached=0, executed=2, choices=[case("a", False), case("b", False)]), ["a", "b"], True), 0)
+        for engine in ("auto", "native"):
+            with self.subTest(engine=engine), self.assertRaises(ValueError):
+                check(dict(report, requested_engine=engine), ["a", "b"])
+        for fault in (dict(cached=0), dict(cached=2), dict(executed=2), dict(executed=0), dict(passed=1), dict(failed=1), dict(exit_code=1), dict(requested_engine="native"),
+                      dict(choices=[case("a", 1), case("b", False)]), dict(choices=[case("a", "yes"), case("b", False)]), dict(choices=[case("a", True)]),
+                      *(dict(choices=[dict(case("a", True), **wrong), case("b", False)]) for wrong in
+                        (dict(engine="vm"), dict(refusal="no"), dict(cases=0), dict(observation=dict(seen, engine="vm")), dict(observation=dict(seen, stop="Failed"))))):
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                check(dict(report, **fault), ["a", "b"], True)
+        # What the runners ask of Blood, and with which settings.
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "blood"
+            tool.write_text(f"#!{sys.executable}\nimport os, sys\nif sys.argv[1] == '--version': print('blood 0.0.22')\n"
+                            "if sys.argv[1] == 'test': print(os.environ.get('BLOOD_NO_VERDICT_CACHE'), *sys.argv[1:], file=sys.stderr); sys.exit(3)\n")
+            tool.chmod(0o755)
+            env = {key: value for key, value in os.environ.items() if key != "BLOOD_NO_VERDICT_CACHE"}
+            for given, asked in (([], "1 test --engine native --timeout 180 --json proofs/"), (["--push"], "None test --timeout 180 --json " + " ".join(sorted(PROOFS["REQUIRED"] - PROOFS["SLOW"])))):
+                run = subprocess.run([sys.executable, "-B", ROOT / "scripts/verify-proofs", *given], text=True, capture_output=True,
+                                     env={**env, "PATH": f"{tmp}:{env['PATH']}"})
+                self.assertEqual((run.returncode, run.stderr.strip()), (3, asked), run)
+        # The user wants the proof of real removals before every push.
+        self.assertEqual(PROOFS["SLOW"], {"drift.exhaustive catalog changes never open a personal place"})
+        self.assertLess(PROOFS["SLOW"], PROOFS["REQUIRED"])
+        self.assertIn("drift.exhaustive commits on real files obey consent access expiry rules and identity", PROOFS["REQUIRED"] - PROOFS["SLOW"])
+
     def test_matrix_completion(self):
         report = dict(ok=True, seed=3300, trees=2048, commands=["scan", "usage"],
                       metadata=["bulk", "stat"], workers=[1, 2, 4, 8], runs=32, partial_runs=16,
@@ -96,7 +132,7 @@ class Verification(unittest.TestCase):
 
     def test_case_completion(self):
         names = sorted(RELEASE["REQUIRED"])
-        self.assertEqual(len(names), 183)
+        self.assertEqual(len(names), 187)
         result = dict(wasSuccessful=lambda: True, skipped=[], expectedFailures=[],
                       passed=names, testsRun=len(names))
         check = RELEASE["check_cases"]
@@ -106,6 +142,132 @@ class Verification(unittest.TestCase):
                        dict(expectedFailures=[names[0]]), dict(wasSuccessful=lambda: False)):
             with self.assertRaises(ValueError):
                 check(SimpleNamespace(**dict(result, **change)))
+        # The names of a push are held to the same rule.
+        part = dict(result, passed=names[:2], testsRun=2)
+        check(SimpleNamespace(**part), set(names[:2]))
+        for wanted in (names[:1], names[1:3], names[:3]):
+            with self.subTest(wanted=wanted), self.assertRaises(ValueError):
+                check(SimpleNamespace(**part), set(wanted))
+
+    def test_only_a_verified_current_pull_request_may_be_merged(self):
+        ready = runpy.run_path(str(ROOT / "scripts/ready-to-merge"))
+        head = "a" * 40
+        pull = dict(state="OPEN", isDraft=False, headRefOid=head, baseRefName="docs/base")
+        run = dict(id=7, run_number=3, head_sha=head, status="completed", conclusion="success")
+        job = dict(name="Required checks", conclusion="success")
+
+        def ask(pull=pull, behind=0, runs=(run,), jobs=(dict(name="proofs", conclusion="success"), job), refuse=""):
+            """What the program says when GitHub gives these answers."""
+            def gh(command, **_):
+                asked = " ".join(command)
+                if refuse and refuse in asked:
+                    return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 502")
+                answers = {"gh pr view 12": pull, f"compare/docs/base...{head}": dict(behind_by=behind),
+                           f"proofs.yml/runs?event=pull_request&head_sha={head}": dict(workflow_runs=runs), "actions/runs/7/jobs": dict(jobs=jobs)}
+                [answer] = [answer for part, answer in answers.items() if part in asked]
+                return SimpleNamespace(returncode=0, stdout=json.dumps(answer), stderr="")
+            with mock.patch.object(subprocess, "run", gh), mock.patch.object(sys, "argv", ["ready-to-merge", "12"]), contextlib.redirect_stdout(io.StringIO()) as said:
+                try:
+                    ready["main"]()
+                except SystemExit as end:
+                    self.assertEqual(said.getvalue(), "")
+                    return end.code
+            return said.getvalue()
+        self.assertIn(f"gh pr merge 12 --match-head-commit {head}", ask())
+        self.assertIn("gh pr merge", ask(runs=(run, dict(run, run_number=2, id=6, conclusion="failure"))))
+        for fault, given, why in (
+                ("merged", dict(pull=dict(pull, state="MERGED")), "not open"), ("draft", dict(pull=dict(pull, isDraft=True)), "not open"),
+                ("behind", dict(behind=2), "docs/base has 2 commits"), ("no run", dict(runs=()), "nothing verified aaaaaaa"),
+                ("failed", dict(runs=(dict(run, conclusion="failure"),)), "is failure"), ("cancelled", dict(runs=(dict(run, conclusion="cancelled"),)), "is cancelled"),
+                ("running again", dict(runs=(dict(run, status="in_progress", conclusion=None),)), "is in_progress"),
+                ("a newer run", dict(runs=(run, dict(run, run_number=4, status="queued", conclusion=None))), "is queued"),
+                ("another commit", dict(runs=(dict(run, head_sha="b" * 40),)), "newest verification"),
+                ("no result", dict(jobs=(dict(name="proofs", conclusion="success"),)), "no passed job"), ("skipped", dict(jobs=(dict(job, conclusion="skipped"),)), "no passed job"),
+                *((f"no answer to {part}", dict(refuse=part), "GitHub did not answer: HTTP 502") for part in ("pr view", "compare", "proofs.yml", "/jobs")),
+                ("another shape", dict(pull={}), "headRefOid")):
+            with self.subTest(fault=fault):
+                self.assertRegex(ask(**given), f"^Do not merge #12: .*{why}")
+        for wrong in ([], ["x"], ["0"], ["12", "13"]):
+            with mock.patch.object(sys, "argv", ["ready-to-merge", *wrong]), self.assertRaisesRegex(SystemExit, "Usage"):
+                ready["main"]()
+
+    def test_the_routine_check_runs_all_that_linux_can(self):
+        linux = runpy.run_path(str(ROOT / "scripts/verify-linux"))
+        scope, mac_only = linux["main"].__globals__, linux["MAC_ONLY"]
+        registered = set().union(*PROOFS["SUITES"].values())
+        self.assertLess(mac_only, registered)
+        self.assertLess(linux["GATE"], RELEASE["REQUIRED"])
+        names = registered - mac_only
+        seen = dict(engine="native", stop="Complete", ran=1, budget_reached=False, detail="")
+        report = dict(ok=True, listing=False, requested_engine="native", picked=len(names), executed=len(names), passed=len(names), cached=0,
+                      failed=0, skipped=0, refused=0, omitted=0, exit_code=0, exclusions=[], refusals=[],
+                      choices=[dict(name=name, engine="native", cached=False, refusal="", cases=1, observation=seen) for name in sorted(names)])
+
+        def run(report=report, listed=registered, gate=lambda names: None, check=0):
+            done = []
+
+            def ask(*command):
+                done.append(command)
+                return dict(choices=[dict(name=name) for name in listed]) if command[0] == "--list" else report
+
+            def blood(command, **_):
+                done.append(tuple(command))
+                if check:
+                    raise subprocess.CalledProcessError(check, command)
+            err = io.StringIO()
+            with mock.patch.dict(scope, ask=ask, PROOFS={**PROOFS, "prepare": lambda: done.append("uncached")}), mock.patch.object(subprocess, "run", blood), \
+                    mock.patch.object(runpy, "run_path", lambda path: {"run_cases": lambda names: done.append(names) or gate(names)}), \
+                    mock.patch.object(sys, "argv", ["verify-linux"]), contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(err):
+                linux["main"]()
+            self.assertIn(f"PASS {len(names)} proofs and native tests on Linux. {len(mac_only)} need a Mac", said.getvalue())
+            return done
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        self.assertEqual(run(), ["uncached", linux["GATE"], ("blood", "check"), ("--list", "proofs/", "tests/native/"),
+                                 (*sorted(names), "--engine", "native", "--timeout", "180")])
+        first, *rest = report["choices"]
+        failed = dict(first, observation=dict(seen, stop="Failed", detail="assert"))
+        for fault, given, why in (
+                ("new test", dict(listed=registered | {"drift.new"}), "not registered .*drift.new"), ("lost test", dict(listed=names), "missing"),
+                ("failed", dict(report=dict(report, choices=[failed, *rest], passed=len(rest), failed=1, ok=False, exit_code=1)), "expected passed"),
+                ("needs a Mac", dict(report=dict(report, refused=1, refusals=[dict(name=first["name"], why="link")])), "MAC_ONLY"),
+                ("cached", dict(report=dict(report, cached=1)), "expected cached=0"), ("one less", dict(report=dict(report, choices=rest)), "missing")):
+            with self.subTest(fault=fault), self.assertRaisesRegex(SystemExit, why):
+                run(**given)
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(check=1)
+        with self.assertRaises(ValueError):
+            run(gate=lambda names: RELEASE["check_cases"](SimpleNamespace(wasSuccessful=lambda: False, passed=[]), names))
+        # The one job of the workflow is the result that a merge asks for.
+        text = (ROOT / ".github/workflows/proofs.yml").read_text()
+        for line in ("  pull_request:\n", "    branches: [main]\n", "    name: Required checks\n", "        run: scripts/verify-linux\n"):
+            self.assertIn(line, text)
+        for word in ("macos", "continue-on-error", "paths", " if:"):
+            self.assertNotIn(word, text)
+
+    def test_the_release_and_push_checks_run_their_whole_work(self):
+        order = ["prepare", "run_proofs", "build", "run_matrix", "run_cases", "run_mutants"]
+        done = []
+        fakes = {name: lambda *given, name=name: done.append((name, *given)) for name in order}
+        with mock.patch.dict(RELEASE["main"].__globals__, fakes), mock.patch.object(sys, "argv", ["verify-release"]):
+            RELEASE["main"]()
+        self.assertEqual(done, [(name, RELEASE["REQUIRED"]) if name == "run_cases" else (name,) for name in order])
+        done.clear()
+        push = runpy.run_path(str(ROOT / "scripts/verify-push"))
+        with mock.patch.object(runpy, "run_path", lambda path: {**RELEASE, **fakes}), mock.patch.object(sys, "argv", ["verify-push"]), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            push["main"]()
+        cases = push["CASES"]
+        self.assertEqual(done, [("prepare", True), ("run_proofs", "--push"), ("build",), ("run_matrix",), ("run_cases", cases)])
+        self.assertIn(f"{len(PROOFS['SLOW'])} slow proof, {len(RELEASE['REQUIRED'] - cases)} cases and the mutants", said.getvalue())
+        self.assertLess(cases, RELEASE["REQUIRED"])
+        # Every area is checked before a push, but for scan budgets and providers.
+        areas = lambda names: {name.split(".")[0] for name in names}
+        self.assertEqual(areas(RELEASE["REQUIRED"]) - areas(cases), {"test_performance", "test_provider"})
+        with mock.patch.dict(push["main"].__globals__, CASES={"test_x.X.test_gone"}), mock.patch.object(sys, "argv", ["verify-push"]),                 self.assertRaisesRegex(SystemExit, "Not registered .*test_gone"):
+            push["main"]()
+        with mock.patch.object(sys, "argv", ["verify-push", "x"]), self.assertRaisesRegex(SystemExit, "Usage"):
+            push["main"]()
 
     def test_only_a_fresh_failure_at_the_named_place_counts(self):
         mutant = MUTATIONS["Mutant"]("m", "src/a.blood", "a", "b", "drift.t", ("assert kept", '"2" != "1"'))
@@ -272,10 +434,12 @@ class Verification(unittest.TestCase):
                                                 *args], env=env, cwd=repo, text=True).strip()
 
             git("init", "-q")
-            gate = repo / "scripts" / "verify-release"
+            gate = repo / "scripts" / "verify-push"
             gate.parent.mkdir()
-            gate.write_text('#!/bin/sh\nvalue=$(cat "$(dirname "$0")/../marker")\n'
-                            'echo "$value"\n[ "$value" != outgoing ] || exit 13\n')
+            # Only the store of Blood is left from the push before.
+            gate.write_text('#!/bin/sh\ncd "$(dirname "$0")/.."\ncase "$PWD" in */.git/drift-push) ;; *) exit 9 ;; esac\n'
+                            '[ ! -e left ] || exit 8\nmkdir -p .blood\necho run >> .blood/runs\ntouch left\n'
+                            'value=$(cat marker)\necho "$value"\n[ "$value" != outgoing ] || exit 13\n')
             gate.chmod(0o755)
             marker = repo / "marker"
             marker.write_text("outgoing")
@@ -306,3 +470,36 @@ class Verification(unittest.TestCase):
             self.assertEqual(combined.stdout, "head\noutgoing\n", combined)
             self.assertEqual(combined.returncode, 13)
             self.assertEqual(marker.read_text(), "dirty")
+            # A commit from before the push check gets the whole gate instead.
+            git("mv", "scripts/verify-push", "scripts/verify-release")
+            marker.write_text("outgoing")
+            git("commit", "-qam", "old")
+            old = push(f"HEAD {git('rev-parse', 'HEAD')} refs/heads/old {zero}")
+            self.assertEqual((old.stdout, old.returncode), ("outgoing\n", 13), old)
+            self.assertEqual((repo / ".git/drift-push/.blood/runs").read_text(), "run\n" * 5)
+            # A file keeps its time as long as its content is the same, whatever
+            # its commit says, because Blood reuses nothing for a newer file.
+            copy = repo / ".git/drift-push/marker"
+            os.utime(copy, (1, 1))
+            git("commit", "-q", "--allow-empty", "-m", "same")
+            push(f"HEAD {git('rev-parse', 'HEAD')} refs/heads/old {zero}")
+            self.assertEqual((copy.read_text(), copy.stat().st_mtime), ("outgoing", 1))
+            # Other content of the same size and time is still replaced.
+            copy.write_text("OUTGOING")
+            os.utime(copy, (1, 1))
+            push(f"HEAD {git('rev-parse', 'HEAD')} refs/heads/old {zero}")
+            self.assertEqual(copy.read_text(), "outgoing")
+            self.assertGreater(copy.stat().st_mtime, 1)
+            # The check of another push is waited for.
+            with (repo / ".git/drift-push.lock").open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                waiting = subprocess.Popen([ROOT / ".githooks/pre-push"], cwd=repo, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.addCleanup(waiting.kill)
+                waiting.stdin.write(f"HEAD {head} refs/heads/topic {zero}\n")
+                waiting.stdin.close()
+                said = waiting.stderr.readline() + waiting.stderr.readline()
+                self.assertIn("Waiting for the check of another push", said)
+                self.assertIsNone(waiting.poll())
+            self.assertEqual((waiting.stdout.read(), waiting.wait(20)), ("head\n", 0))
+            waiting.stdout.close()
+            waiting.stderr.close()
