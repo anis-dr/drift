@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Check a branch before it leaves this Mac: all native tests, all proofs but
-those in SLOW of scripts/verify-proofs, the scanner matrix and the quick critical
-cases below. The rest and the mutants run only in scripts/verify-release.
+"""Check a branch before it leaves this Mac: the tests of the gate itself, all
+native tests, all proofs but those in SLOW of scripts/verify-proofs, and the
+release build. scripts/verify-integration runs the program on its own time.
 
-Only here may Blood answer a proof or native test from an earlier pass."""
+Only here may Blood answer a proof or native test from an earlier pass. Nothing
+here starts the program, so it never disturbs an integration run on this Mac."""
 
 from pathlib import Path
 import runpy
@@ -11,112 +12,20 @@ import sys
 import time
 
 
-# Quick cases of every area, about a second each on a developer's Mac. Scan
-# budgets and cloud providers have none, because all of their cases are slow.
-CASES = {
-    "test_analyze.Analyze.test_drill_mark_preview_filter_and_refresh",
-    "test_analyze.Analyze.test_scoped_locations_and_old_downloads",
-    "test_analyze.Analyze.test_shortcuts_never_reopen_external_paths",
-    "test_bulk.BulkUsage.test_apfs_and_per_entry_fallback",
-    "test_bulk.BulkUsage.test_partial_batch_and_invalid_name_restart_on_an_untouched_cursor",
-    "test_busy.BusyClean.test_nothing_goes_when_macos_cannot_refuse_open_files",
-    "test_choice.Choices.test_clean_now_leaves_system_files_and_never_asks_macos",
-    "test_choice.Choices.test_system_files_are_named_counted_and_asked_for_once",
-    "test_choice.Consent.test_no_terminal_no_question",
-    "test_choice.Docker.test_without_an_answer_only_the_disk_is_named",
-    "test_clean.Clean.test_sparse_selection_keeps_allocated_size",
-    "test_clean.Clean.test_worker_replay_keeps_one_charge",
-    "test_clones.Clones.test_hard_link_and_its_clone_are_counted_once_per_selection",
-    "test_entry.Entry.test_macos_itself_refuses_a_file_that_is_open",
-    "test_everyday.Everyday.test_home_and_direct_clean_show_blocked_installer",
-    "test_faults.CleanFaults.test_a_name_that_cannot_be_given_back_is_in_doubt_and_ends_the_run",
-    "test_faults.CleanFaults.test_a_write_in_small_parts_is_the_same_write",
-    "test_faults.SettingsFaults.test_a_rule_is_saved_whole_or_not_at_all",
-    "test_faults.SettingsFaults.test_every_command_that_saves_a_rule_names_the_lock",
-    "test_fuzz.Fuzz.test_file_names_from_the_corpus",
-    "test_fuzz.Fuzz.test_settings_from_the_corpus_and_at_the_limits",
-    "test_gravity.Gravity.test_a_question_it_cannot_answer_is_refused",
-    "test_gravity.Gravity.test_periods_count_current_files_by_their_real_times",
-    "test_gravity.Gravity.test_what_cannot_be_read_is_named_and_never_complete",
-    "test_guards.Guards.test_a_saved_rule_has_one_format",
-    "test_guards.Guards.test_every_kind_obeys_a_saved_location",
-    "test_guards.Guards.test_private_content_refuses_the_whole_location",
-    "test_guards.Guards.test_settings_that_cannot_be_read_stop_everything",
-    "test_launch.Launch.test_bare_launch_shortcuts_and_foreground_status",
-    "test_launch.Launch.test_optimize_scope_and_no_changes",
-    "test_metamorphic.Metamorphic.test_a_confirmed_run_takes_what_the_preview_offered",
-    "test_on_demand.OnDemand.test_current_data_ignores_old_state",
-    "test_on_demand.OnDemand.test_depth_and_hard_link_replay",
-    "test_on_demand.OnDemand.test_environment_order",
-    "test_on_demand.OnDemand.test_retired_surfaces_and_side_effects",
-    "test_optimize.Optimize.test_a_task_can_be_excluded_by_name",
-    "test_other.Other.test_changes_after_the_review_are_seen",
-    "test_other.Other.test_every_app_is_named_before_the_question",
-    "test_other.Other.test_exclusion_picker_keeps_one_app",
-    "test_other.Other.test_folders_that_cannot_be_read_are_unknown",
-    "test_other.Other.test_guarded_folders_of_macos_are_not_opened",
-    "test_other.Other.test_links_never_lead_anywhere_else",
-    "test_other.Other.test_named_jobs_reserve_their_folders",
-    "test_other.Other.test_recent_files_wait",
-    "test_overlap.Overlap.test_a_new_file_under_the_old_name_is_not_the_reviewed_one",
-    "test_overlap.Overlap.test_two_rules_saved_at_once_are_both_kept",
-    "test_permanent.Permanent.test_duplicate_requires_unchanged_survivor",
-    "test_permanent.Permanent.test_failed_intent_does_not_delete",
-    "test_permanent.Permanent.test_switched_location_loads_its_project_inventory",
-    "test_places.Places.test_a_late_exclusion_counts_under_another_spelling",
-    "test_places.Places.test_a_rule_that_cannot_be_compared_stops_the_run",
-    "test_places.Places.test_an_npx_install_is_no_project",
-    "test_review.Review.test_nested_protection_survives_rescans_and_invalidates_open_confirmation",
-    "test_screens.Screens.test_only_the_line_about_this_mac_is_replaced",
-    "test_storage.Storage.test_preview_is_bound_to_visible_selection_and_rechecked",
-    "test_sweep.Sweep.test_a_process_without_descriptors_does_not_block_the_check",
-    "test_sweep.Sweep.test_change_after_review_and_open_files_are_kept",
-    "test_sweep.Sweep.test_every_refusal_changes_nothing",
-    "test_sweep.Sweep.test_excluding_the_only_system_job_ends_the_run",
-    "test_sweep.Sweep.test_incomplete_checks_are_never_called_clean",
-    "test_sweep.Sweep.test_launcher_runs_clean_and_narrow_terminals_stay_readable",
-    "test_sweep.Sweep.test_links_and_clones_never_reach_other_data",
-    "test_sweep.Sweep.test_locked_and_half_removed_folders_are_reported",
-    "test_sweep.Sweep.test_personal_app_data_is_never_a_target",
-    "test_sweep.Sweep.test_plain_output_and_json_never_change_or_escape",
-    "test_sweep.Sweep.test_protection_added_while_the_question_is_open",
-    "test_sweep.Sweep.test_review_consent_and_honest_summary",
-    "test_uninstall.Uninstall.test_unchecked_app_cannot_inherit_search_identity",
-    "test_usage_workers.UsageWorkers.test_directory_moved_between_branches_is_refused",
-    "test_usage_workers.UsageWorkers.test_home_early_drill_metric_and_parent_after_late_delivery",
-    "test_usage_workers.UsageWorkers.test_late_shared_owner_preserves_focused_name_and_marks",
-    "test_usage_workers.UsageWorkers.test_live_filter_and_late_focus",
-    "test_usage_workers.UsageWorkers.test_partial_oracle_across_lanes",
-    "test_usage_workers.UsageWorkers.test_storage_live_inspection_cannot_preview_or_persist_a_cancelled_scan",
-    "test_verification.Verification.test_case_completion",
-    "test_verification.Verification.test_every_mutant_is_one_change_of_the_current_source",
-    "test_verification.Verification.test_matrix_completion",
-    "test_verification.Verification.test_only_a_changed_program_and_the_named_assertion_count",
-    "test_verification.Verification.test_only_a_fresh_failure_at_the_named_place_counts",
-    "test_verification.Verification.test_only_a_push_may_reuse_a_verdict",
-    "test_verification.Verification.test_only_a_verified_current_pull_request_may_be_merged",
-    "test_verification.Verification.test_proof_completion",
-    "test_verification.Verification.test_the_release_and_push_checks_run_their_whole_work",
-    "test_verification.Verification.test_the_routine_check_runs_all_that_linux_can",
-    "test_worktrees.Worktrees.test_git_evidence_and_misleading_paths",
-}
-
-
 def main():
     if len(sys.argv) != 1:
         sys.exit("Usage: scripts/verify-push (no filters)")
-    gate = runpy.run_path(str(Path(__file__).resolve().parent / "verify-release"))
-    if not CASES <= gate["REQUIRED"]:
-        sys.exit(f"Not registered in verify-release: {sorted(CASES - gate['REQUIRED'])}")
+    scripts = Path(__file__).resolve().parent
+    gate = runpy.run_path(str(scripts / "verify-release"))
+    own = runpy.run_path(str(scripts / "verify-linux"))["GATE"]
     started = time.monotonic()
     gate["prepare"](True)
-    for label, step in (("proofs and native tests", lambda: gate["run_proofs"]("--push")), ("build", gate["build"]),
-                        ("scanner matrix", gate["run_matrix"]), (f"{len(CASES)} cases", lambda: gate["run_cases"](CASES))):
+    for label, step in (("tests of the gate", lambda: gate["run_cases"](own)), ("build", gate["build"]),
+                        ("proofs and native tests", lambda: gate["run_proofs"]("--push"))):
         begun = time.monotonic()
         step()
         print(f"{label}: {time.monotonic() - begun:.0f} s", flush=True)
-    print(f"PASS push check in {time.monotonic() - started:.0f} s. Not run: {len(gate['PROOFS']['SLOW'])} slow proof, "
-          f"{len(gate['REQUIRED'] - CASES)} cases and the mutants. scripts/verify-release runs everything.")
+    print(f"PASS push check in {time.monotonic() - started:.0f} s. The program itself was not run: scripts/verify-integration does that.")
 
 
 if __name__ == "__main__":
