@@ -32,7 +32,8 @@ priv fn context_cases() -> Vec<ContextCase> {
         ("lab", "pyproject.toml | src/", "strong: Python project (pyproject.toml)"),
         ("old", "requirements.txt | setup.py", "strong: Python project (requirements.txt · setup.py)"),
         ("srv", "go.mod | go.sum", "strong: Go module (go.mod)"),
-        ("site", "Gemfile | Gemfile.lock", "strong: Ruby project (Gemfile)"),
+        ("site", "Gemfile | Gemfile.lock", "strong: Ruby project (Gemfile or gem specification)"),
+        ("tool", "lib/ | tool.gemspec", "strong: Ruby project (Gemfile or gem specification)"),
         ("shop", "composer.json", "strong: PHP project (composer.json)"),
         ("kit", "Package.swift | Sources/", "strong: Swift package (Package.swift)"),
         ("ios", "App.xcodeproj/ | App/", "strong: Xcode project (Xcode project or workspace)"),
@@ -42,7 +43,8 @@ priv fn context_cases() -> Vec<ContextCase> {
         ("sc", "build.sbt", "strong: Scala project (build.sbt)"),
         ("clj", "deps.edn", "strong: Clojure project (Clojure project file)"),
         ("app", "lib/ | pubspec.yaml", "strong: Dart or Flutter project (pubspec.yaml)"),
-        ("net", "Shop.sln | Shop/", "strong: .NET project (.NET solution or project)"),
+        ("net", "Shop.sln | Shop/", "strong: .NET project (.NET solution)"),
+        ("Shop", "Shop.csproj | bin/ | obj/", "strong: .NET project (.NET project file)"),
         ("ex", "mix.exs", "strong: Elixir project (mix.exs)"),
         ("erl", "rebar.config", "strong: Erlang project (rebar.config)"),
         ("cpp", "CMakeLists.txt | main.cpp", "strong: CMake project (CMakeLists.txt)"),
@@ -95,12 +97,14 @@ priv fn context_cases() -> Vec<ContextCase> {
         // Design and 3D
         ("Ship", "scenes/ | workspace.mel", "strong: Maya project (workspace.mel · scenes)"),
         ("pcb", "amp.kicad_pcb | amp.kicad_pro", "strong: KiCad project (KiCad project file · KiCad board or schematic)"),
+        ("pi", "pi.kicad_pcb | pi.pro | pi.sch", "hint: Contains KiCad files (KiCad board or schematic)"),
+        ("show", "show.toe | wave.tox", "hint: Contains TouchDesigner projects (TouchDesigner files)"),
         ("Book", "Book.indd | Document fonts/ | Links/", "strong: InDesign document folder (InDesign document · Links)"),
         ("robot", "robot.blend", "hint: Contains Blender files (Blender files)"),
         ("poster", "Poster.PSD | logo.ai", "hint: Contains Illustrator documents (Illustrator files · Photoshop files)"),
         ("house", "house.skp | plan.dwg", "hint: Contains CAD drawings (CAD drawings · SketchUp files)"),
         // Games
-        ("Quest", "Assembly-CSharp.csproj | Assets/ | Library/ | Packages/ | ProjectSettings/", "strong: Unity project (Assets · ProjectSettings · .NET solution or project)"),
+        ("Quest", "Assembly-CSharp.csproj | Assets/ | Library/ | Packages/ | ProjectSettings/", "strong: Unity project (Assets · ProjectSettings · .NET project file)"),
         ("Arena", "Arena.uproject | Config/ | Content/", "strong: Unreal Engine project (Unreal project file)"),
         ("Pong", ".godot/ | project.godot", "strong: Godot project (project.godot)"),
         ("Maze", "Maze.yyp", "strong: GameMaker project (GameMaker project file)"),
@@ -140,6 +144,20 @@ priv fn context_cases() -> Vec<ContextCase> {
         ("registry", "cache/ | index/ | src/", "strong: Cargo package registry (index · cache)"),
         ("mod", "cache/ | github.com/", "strong: Go module cache (cache · github.com)"),
         ("caches", "jars-9/ | modules-2/", "strong: Gradle cache (modules-2)"),
+        ("cache", "left@1.0.0@@@1/ | right@2.0.0@@@1/", "strong: Bun package cache (Bun package folders)"),
+        ("3.4.0", "build_info/ | cache/ | gems/ | specifications/", "strong: Installed Ruby gems (gems · specifications)"),
+        (".build", "CACHEDIR.TAG | checkouts/ | repositories/ | workspace-state.json", "strong: Swift package dependencies (workspace-state.json · checkouts)"),
+        ("git", "CACHEDIR.TAG | checkouts/ | db/", "strong: Cargo Git dependencies (checkouts · db)"),
+        (".pub-cache", "hosted/ | hosted-hashes/", "strong: Dart package cache (hosted · hosted-hashes)"),
+        ("npm", "registry.npmjs.org/", "strong: Packages from the npm registry (registry.npmjs.org)"),
+        ("extensions", "extensions.json | someone.theme-1.0.0/", "strong: Code editor extensions (extensions.json)"),
+        ("App-abcdef", "Build/ | Index.noindex/ | info.plist", "strong: Xcode build data (Build · Index.noindex)"),
+        ("out", "CMakeCache.txt | CMakeFiles/ | Makefile", "strong: CMake build folder (CMakeCache.txt)"),
+        ("uv", "CACHEDIR.TAG | wheels-v5/", "strong: Folder marked as a cache (CACHEDIR.TAG)"),
+        // A tool's own mark does not hide the project that it was left in
+        ("src", "CMakeCache.txt | CMakeLists.txt", "strong: CMake project (CMakeLists.txt)"),
+        ("app", "CACHEDIR.TAG | package.json", "strong: JavaScript package (package.json)"),
+        ("mono", "Gemfile | gems/ | specifications/", "strong: Ruby project (Gemfile or gem specification)"),
         ("homebrew", "Cellar/ | bin/ | opt/", "strong: Homebrew installation (Cellar · opt)"),
         ("someone", "Desktop/ | Documents/ | package.json", "strong: Home folder (Desktop · Documents)"),
     ]
@@ -157,13 +175,13 @@ test "folders of every supported kind are recognized with what was seen" {
 
 test "loose files of every known format give a hint in either case" {
     let rows: Vec<(str, str)> = [
-        ("blend", "Blender files"), ("c4d", "Cinema 4D files"), ("hip", "Houdini files"), ("hipnc", "Houdini files"), ("ztl", "ZBrush files"),
+        ("blend", "Blender files"), ("c4d", "Cinema 4D files"), ("hipnc", "Houdini files"), ("hiplc", "Houdini files"), ("toe", "TouchDesigner projects"), ("ztl", "ZBrush files"),
         ("skp", "SketchUp models"), ("3dm", "Rhino models"), ("fcstd", "FreeCAD documents"), ("f3d", "Fusion designs"), ("dxf", "CAD drawings"),
         ("psb", "Photoshop documents"), ("ai", "Illustrator documents"), ("indd", "InDesign documents"), ("sketch", "Sketch documents"),
         ("afphoto", "Affinity documents"), ("procreate", "Procreate artwork"), ("prproj", "Premiere Pro projects"),
         ("aep", "After Effects projects"), ("drp", "DaVinci Resolve projects"), ("r3d", "camera footage"), ("mxf", "camera footage"),
         ("flp", "FL Studio projects"), ("cpr", "Cubase projects"), ("rpp", "Reaper projects"), ("bwproject", "Bitwig projects"),
-        ("ptx", "Pro Tools sessions"), ("nef", "camera RAW photos"), ("dng", "camera RAW photos"), ("rbxl", "Roblox places"),
+        ("kicad_pcb", "KiCad files"), ("nef", "camera RAW photos"), ("dng", "camera RAW photos"), ("rbxl", "Roblox places"),
         ("safetensors", "safetensors model weights"), ("gguf", "GGUF model weights"), ("ipynb", "Jupyter notebooks"),
         ("vmdk", "virtual disks"), ("qcow2", "virtual disks"), ("iso", "disk images"), ("mkv", "videos"), ("flac", "audio files"),
     ]
@@ -202,6 +220,14 @@ test "names alone and shared names stay unknown" {
         ("Desktop", "Documents/"), ("store", "blobs/ | manifests/"), ("project", "cache/ | index/ | src/"),
         // The Alloy language also uses .als, and only Ableton writes its folder
         ("specs", "model.als"),
+        // GPU compilers and their build files use the endings of Houdini and Pro Tools
+        ("kernels", "add.hip | sum.ptx"), ("Modules", "CMakeDetermineHIPCompiler.cmake | CMakeHIPInformation.hip.in | t.hip"),
+        // Web addresses and other names that end like a package
+        ("site.vercel.app", "index.html | static/"), ("test.app", "script | script.sh"), ("garage.band", "notes.txt"),
+        // Half of a package store, or its names somewhere else
+        ("ruby", "gems/"), ("git", "checkouts/"), ("repo", "checkouts/ | db/"), ("pub", "hosted/"), ("x", "workspace-state.json"),
+        ("App", "Build/"), (".vscode", "extensions.json"), ("extensions", "one/"), ("cache", "left@1.0.0/"), ("x", "a@@@1"),
+        ("x", "CACHEDIR.TAG/"), ("x", "CMakeFiles/"),
         // The wrong kind of entry, links and other spellings
         ("x", "package.json/"), ("x", "package.json@"), ("x", "Cargo.toml@"), ("x", "Ableton Project Info"), ("x", "conda-meta"),
         ("x", "Package.json"), ("x", "xpackage.json"), ("x", "package.json.bak"), ("x", ".blend"), ("x", "blend"), ("x", "a.blend/"),
@@ -258,6 +284,25 @@ test "a row belongs to the nearest project and dependencies open none" {
         ("a/lib/sub", [(1, "a", "CMakeLists.txt", 0), (2, "lib", "CMakeLists.txt", 0), (3, "sub", "CMakeLists.txt", 0)], "1: CMake project"),
         ("a/crate/src", [(1, "a", "Cargo.toml", 0), (2, "crate", "Cargo.toml", 0)], "2: Rust project, in 1: Rust project"),
         ("q/Library/PackageCache/p", [(1, "q", "Assets/ | ProjectSettings/", 0), (4, "p", "package.json", 0)], "1: Unity project, engine cache"),
+        // Many projects keep scripts, icons or release tools under these names
+        ("a/build/icons", [(1, "a", "package.json | build/", 0)], "1: JavaScript package"),
+        ("a/build/icons", [(1, "a", "pyproject.toml | build/", 0)], "1: Python project"),
+        ("a/.yarn/patches", [(1, "a", "package.json", 0)], "1: JavaScript package"),
+        ("a/bin", [(1, "a", "Shop.sln", 0)], "1: .NET project"),
+        ("a/bin/Debug", [(1, "a", "Shop.csproj", 0)], "1: .NET project, build output"),
+        ("a/dist/js", [(1, "a", "package.json", 0)], "1: JavaScript package, build output"),
+        ("a/build/libs", [(1, "a", "build.gradle", 0)], "1: Gradle project, build output"),
+        ("a/out/CMakeFiles", [(1, "a", "CMakeLists.txt", 0), (2, "out", "CMakeCache.txt", 0)], "2: CMake build folder, in 1: CMake project"),
+        // A store holds packages with manifests, which are not projects
+        ("cache/l@1@@@1/dist", [(1, "cache", "l@1@@@1/", 0), (2, "l@1@@@1", "package.json", 0)], "1: Bun package cache"),
+        ("g/gems/rack/lib", [(1, "g", "gems/ | specifications/", 0), (3, "rack", "rack.gemspec", 0)], "1: Installed Ruby gems"),
+        ("git/checkouts/x/1", [(1, "git", "checkouts/ | db/", 0), (4, "1", "Cargo.toml", 1)], "1: Cargo Git dependencies"),
+        ("p/hosted/pub.dev/x", [(1, "p", "hosted/ | hosted-hashes/", 0), (4, "x", "pubspec.yaml", 0)], "1: Dart package cache"),
+        ("n/registry.npmjs.org/x", [(1, "n", "registry.npmjs.org/", 0), (3, "x", "package.json", 0)], "1: Packages from the npm registry"),
+        ("extensions/x/out", [(1, "extensions", "extensions.json", 0), (2, "x", "package.json", 0)], "1: Code editor extensions"),
+        ("D/SourcePackages/checkouts/x", [(1, "D", "Build/ | Index.noindex/", 0), (4, "x", "Package.swift", 1)], "1: Xcode build data"),
+        ("c/env/x", [(1, "c", "CACHEDIR.TAG", 0), (3, "x", "setup.py", 0)], "1: Folder marked as a cache"),
+        ("s/.build/checkouts/x", [(1, "s", "Package.swift", 0), (2, ".build", "checkouts/ | workspace-state.json", 0), (4, "x", "Package.swift", 1)], "1: Swift package, build output"),
         // Packages keep what is inside them
         ("E.app/Contents/app", [(1, "E.app", "Contents/", 0), (3, "app", "package.json", 0)], "1: Application"),
         ("E.app/Contents/H.app", [(1, "E.app", "Contents/", 0), (3, "H.app", "Contents/", 0)], "1: Application"),
@@ -305,7 +350,7 @@ test "a single file is named by its format only" {
     let rows: Vec<(str, str)> = [
         ("Docker.raw", "Docker disk"), ("win.VMDK", "Virtual disk"), ("os.iso", "Disk image"), ("m.gguf", "Model weights (GGUF)"),
         ("a.MOV", "Video"), ("A.braw", "Camera footage"), ("b.wav", "Audio"), ("P.psb", "Photoshop document"),
-        ("config.json", ""), ("package.json", ""), ("big.bin", ""), ("raw", ""), (".mov", ""), ("", ""),
+        ("config.json", ""), ("package.json", ""), ("big.bin", ""), ("raw", ""), (".mov", ""), ("", ""), ("kernel.ptx", ""), ("add.hip", ""), ("specs.als", ""),
     ]
     for (name, want) in rows { assert file_format(name) == want }
 }

@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(Copy, Eq, std.Json)
-priv enum ContextKind { Code, Repository, Environment, Packages, Music, Video, Photography, Design, Game, Models, Machine, App, Library, Personal }
+priv enum ContextKind { Code, Repository, Environment, Packages, Build, Cache, Music, Video, Photography, Design, Game, Models, Machine, App, Library, Personal }
 
 @derive(Copy, Eq)
 priv enum Product {
@@ -12,6 +12,7 @@ priv enum Product {
     CamtasiaPackage, CoreMlPackage, CoreMlModel, MusicLibrary, TvLibrary, UtmMachine, ParallelsMachine, VmwareMachine
     AndroidDevice, SimulatorDevice, SparseBundle, DeviceBackup, PythonEnvironment, CondaEnvironment, NpmCache, CargoRegistry
     GoModules, GradleCache, Homebrew, GitStorage, OllamaStore, HubRepository, SteamLibrary, LimaMachine, TartMachine
+    BunCache, GemHome, SwiftDependencies, CargoGit, PubCache, RegistryPackages, EditorExtensions, XcodeData, CMakeBuild, MarkedCache
     // Projects and collections that can hold other ones
     Unity, Unreal, Godot, GameMaker, Defold
     Ableton, AbletonFolder, LogicFolder, ProTools, Cubase, Kontakt
@@ -28,8 +29,8 @@ priv enum Product {
     // Files of a common format. They describe this folder and nothing below it
     BlenderFiles, Cinema4DFiles, HoudiniFiles, ZBrushFiles, SketchUpFiles, RhinoFiles, FreeCadFiles, FusionFiles, CadFiles
     PhotoshopFiles, IllustratorFiles, InDesignFiles, SketchFiles, AffinityFiles, ProcreateFiles
-    PremiereFiles, AfterEffectsFiles, ResolveFiles, FootageFiles, FlStudioFiles, CubaseFiles, ReaperFiles, BitwigFiles, ProToolsFiles
-    RawPhotos, RobloxFiles, SafetensorFiles, GgufFiles, NotebookFiles, VirtualDisks, DiskImages, VideoFiles, AudioFiles
+    PremiereFiles, AfterEffectsFiles, ResolveFiles, FootageFiles, FlStudioFiles, CubaseFiles, ReaperFiles, BitwigFiles
+    KiCadFiles, TouchDesignerFiles, RawPhotos, RobloxFiles, SafetensorFiles, GgufFiles, NotebookFiles, VirtualDisks, DiskImages, VideoFiles, AudioFiles
 }
 
 @derive(Copy, Eq, std.Json)
@@ -107,6 +108,8 @@ priv fn sealed_product(mut e: Evidence, name: str) -> bool {
     if package { return true }
     if name == "models" && shows(mut e, .OllamaStore, [.Blobs, .Manifests]) { return true }
     if name == "registry" && either(mut e, .CargoRegistry, .IndexDir, [.CacheDir, .SrcDir]) { return true }
+    if name == "git" && shows(mut e, .CargoGit, [.Checkouts, .GitDb]) { return true }
+    if name == "extensions" && shows(mut e, .EditorExtensions, [.ExtensionList]) { return true }
     if name == "mod" && shows(mut e, .GoModules, [.CacheDir, .GitHubDir]) { return true }
     if name == "steamapps" && either(mut e, .SteamLibrary, .SteamCommon, [.SteamManifest]) { return true }
     if (name.starts_with("models--") || name.starts_with("datasets--")) &&
@@ -114,6 +117,11 @@ priv fn sealed_product(mut e: Evidence, name: str) -> bool {
     shows(mut e, .PythonEnvironment, [.PyVenv]) ||
         shows(mut e, .CondaEnvironment, [.CondaMeta]) ||
         shows(mut e, .NpmCache, [.CacacheContent, .CacacheIndex]) ||
+        shows(mut e, .BunCache, [.BunPackage]) ||
+        shows(mut e, .SwiftDependencies, [.WorkspaceState, .Checkouts]) ||
+        shows(mut e, .PubCache, [.Hosted, .HostedHashes]) ||
+        shows(mut e, .RegistryPackages, [.NpmRegistry]) ||
+        shows(mut e, .XcodeData, [.BuildDir, .IndexData]) ||
         shows(mut e, .GradleCache, [.GradleModules]) ||
         either(mut e, .Homebrew, .Cellar, [.Caskroom, .Opt]) ||
         shows(mut e, .GitStorage, [.Head, .Objects, .Refs]) ||
@@ -142,7 +150,7 @@ priv fn manifest_product(sign: Sign) -> Product {
         .XcodeProject | .Podfile => .Xcode, .PackageSwift => .Swift, .CargoToml => .Rust, .PackageJson => .Node
         .DenoJson => .Deno, .PyProject | .SetupPy | .Requirements => .Python, .GoMod => .Go, .Gemfile => .Ruby
         .Composer => .Php, .Pom => .Maven, .Gradle => .Gradle, .Sbt => .Scala, .Clojure => .Clojure, .Pubspec => .Dart
-        .DotNet => .DotNet, .Mix => .Elixir, .Rebar => .Erlang, .CMake => .CMake, .Meson => .Meson, .Bazel => .Bazel
+        .DotNet | .DotNetProject => .DotNet, .Mix => .Elixir, .Rebar => .Erlang, .CMake => .CMake, .Meson => .Meson, .Bazel => .Bazel
         .Zig => .Zig, .Cabal | .Stack => .Haskell, .Dune => .OCaml, .Blood => .Blood, .Nix => .Nix
         .Terraform => .Terraform, .Compose => .Compose, .PlatformIo => .PlatformIo
         _ => .None,
@@ -156,7 +164,7 @@ priv fn files_product(sign: Sign) -> Product {
         .Photoshop => .PhotoshopFiles, .Illustrator => .IllustratorFiles, .InDesign => .InDesignFiles, .Sketch => .SketchFiles
         .Affinity => .AffinityFiles, .Procreate => .ProcreateFiles, .Premiere => .PremiereFiles, .AfterEffects => .AfterEffectsFiles
         .ResolveProject => .ResolveFiles, .Footage => .FootageFiles, .FlStudio => .FlStudioFiles, .Cubase => .CubaseFiles
-        .Reaper => .ReaperFiles, .Bitwig => .BitwigFiles, .ProTools => .ProToolsFiles, .CameraRaw => .RawPhotos
+        .Reaper => .ReaperFiles, .Bitwig => .BitwigFiles, .KiCadProject | .KiCadBoard => .KiCadFiles, .TouchDesigner => .TouchDesignerFiles, .CameraRaw => .RawPhotos
         .Roblox => .RobloxFiles, .Safetensors => .SafetensorFiles, .Gguf => .GgufFiles, .Notebook => .NotebookFiles
         .VirtualDisk => .VirtualDisks, .DiskImage => .DiskImages, .VideoFile => .VideoFiles, .AudioFile => .AudioFiles
         _ => .None,
@@ -220,6 +228,12 @@ priv fn recognize(name: str, entries: Vec<std.sys.DirEntry>, checkout: i32) -> O
         if product != .None { claim(mut e, product); note(mut e, sign) }
     }
     let basis: Basis = .Strong
+    // Tools leave these in a folder of any name. A project with the same entries,
+    // such as one built inside its own sources, stays the project.
+    if e.products[0] == .None {
+        let _ = shows(mut e, .GemHome, [.Gems, .Specifications]) || shows(mut e, .CMakeBuild, [.CMakeCache]) ||
+                shows(mut e, .MarkedCache, [.CacheTag])
+    }
     if e.products[0] == .None && git != 0 { claim(mut e, .Repository); basis = .Verified }
     if e.products[0] == .None {
         basis = .Hint

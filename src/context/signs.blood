@@ -9,11 +9,13 @@ priv enum Sign {
     PackageJson, DenoJson, CargoToml, PyProject, SetupPy, Requirements, GoMod, Gemfile, Composer, PackageSwift
     XcodeProject, Podfile, Pom, Gradle, Sbt, Clojure, Pubspec, DotNet, Mix, Rebar, CMake, Meson, Bazel, Zig
     Cabal, Stack, Dune, JuliaProject, JuliaManifest, RDescription, RNamespace, Blood, Nix, Terraform, Compose
-    PlatformIo, Notebook
+    PlatformIo, Notebook, DotNetProject, CMakeCache, CacheTag
     // Git storage
     Head, Objects, Refs
     // Installed environments and package stores
     PyVenv, CondaMeta, CacacheContent, CacacheIndex, Cellar, Caskroom, GradleModules, CacheDir, SrcDir, IndexDir, GitHubDir, Opt
+    BunPackage, Gems, Specifications, Checkouts, GitDb, WorkspaceState, Hosted, HostedHashes, NpmRegistry, ExtensionList
+    BuildDir, IndexData
     // Music
     AbletonProject, AbletonFolder, AbletonSet, LogicProject, GarageBand, AudioFiles, AudioDir, ProTools, SessionBackups
     WaveCache, FlStudio, Cubase, Reaper, Bitwig, Kontakt, AudioFile
@@ -24,7 +26,7 @@ priv enum Sign {
     PhotoDatabase, Originals, Masters, LightroomCatalog, LightroomPreviews, CaptureCatalog, CaptureSession, Dcim, CameraRaw
     // Design and 3D
     Blender, MayaWorkspace, MayaScenes, Cinema4D, Houdini, ZBrush, SketchUp, Rhino, FreeCad, Fusion
-    KiCadProject, KiCadBoard, InDesign, Links, DocumentFonts, Photoshop, Illustrator, Sketch, Affinity, Procreate, Cad
+    KiCadProject, KiCadBoard, TouchDesigner, InDesign, Links, DocumentFonts, Photoshop, Illustrator, Sketch, Affinity, Procreate, Cad
     // Games
     UnityAssets, UnitySettings, Unreal, Godot, GameMaker, Defold, Roblox, SteamCommon, SteamManifest
     // Models
@@ -44,10 +46,10 @@ priv fn sign_text(sign: Sign) -> str {
     match sign {
         .None => "",
         .PackageJson => "package.json", .DenoJson => "deno.json", .CargoToml => "Cargo.toml", .PyProject => "pyproject.toml"
-        .SetupPy => "setup.py", .Requirements => "requirements.txt", .GoMod => "go.mod", .Gemfile => "Gemfile"
+        .SetupPy => "setup.py", .Requirements => "requirements.txt", .GoMod => "go.mod", .Gemfile => "Gemfile or gem specification"
         .Composer => "composer.json", .PackageSwift => "Package.swift", .XcodeProject => "Xcode project or workspace"
         .Podfile => "Podfile", .Pom => "pom.xml", .Gradle => "Gradle build file", .Sbt => "build.sbt"
-        .Clojure => "Clojure project file", .Pubspec => "pubspec.yaml", .DotNet => ".NET solution or project"
+        .Clojure => "Clojure project file", .Pubspec => "pubspec.yaml", .DotNet => ".NET solution", .DotNetProject => ".NET project file", .CMakeCache => "CMakeCache.txt", .CacheTag => "CACHEDIR.TAG"
         .Mix => "mix.exs", .Rebar => "rebar.config", .CMake => "CMakeLists.txt", .Meson => "meson.build"
         .Bazel => "Bazel workspace file", .Zig => "build.zig", .Cabal => "Cabal package file", .Stack => "stack.yaml"
         .Dune => "dune-project", .JuliaProject => "Project.toml", .JuliaManifest => "Manifest.toml"
@@ -56,7 +58,10 @@ priv fn sign_text(sign: Sign) -> str {
         .Head => "HEAD", .Objects => "objects", .Refs => "refs"
         .PyVenv => "pyvenv.cfg", .CondaMeta => "conda-meta", .CacacheContent => "content-v2", .CacacheIndex => "index-v5"
         .Cellar => "Cellar", .Caskroom => "Caskroom", .GradleModules => "modules-2", .CacheDir => "cache", .SrcDir => "src"
-        .IndexDir => "index", .GitHubDir => "github.com", .Opt => "opt"
+        .IndexDir => "index", .GitHubDir => "github.com", .Opt => "opt", .BunPackage => "Bun package folders", .Gems => "gems", .Specifications => "specifications"
+        .Checkouts => "checkouts", .GitDb => "db", .WorkspaceState => "workspace-state.json", .Hosted => "hosted"
+        .HostedHashes => "hosted-hashes", .NpmRegistry => "registry.npmjs.org", .ExtensionList => "extensions.json"
+        .BuildDir => "Build", .IndexData => "Index.noindex"
         .AbletonProject => "Ableton Project Info", .AbletonFolder => "Ableton Folder Info", .AbletonSet => ".als files"
         .LogicProject => "Logic project package", .GarageBand => "GarageBand project package", .AudioFiles => "Audio Files"
         .AudioDir => "Audio", .ProTools => "Pro Tools session", .SessionBackups => "Session File Backups"
@@ -73,7 +78,7 @@ priv fn sign_text(sign: Sign) -> str {
         .Blender => "Blender files", .MayaWorkspace => "workspace.mel", .MayaScenes => "scenes", .Cinema4D => "Cinema 4D files"
         .Houdini => "Houdini files", .ZBrush => "ZBrush files", .SketchUp => "SketchUp files", .Rhino => "Rhino files"
         .FreeCad => "FreeCAD files", .Fusion => "Fusion files", .KiCadProject => "KiCad project file"
-        .KiCadBoard => "KiCad board or schematic", .InDesign => "InDesign document", .Links => "Links"
+        .KiCadBoard => "KiCad board or schematic", .TouchDesigner => "TouchDesigner files", .InDesign => "InDesign document", .Links => "Links"
         .DocumentFonts => "Document fonts", .Photoshop => "Photoshop files", .Illustrator => "Illustrator files"
         .Sketch => "Sketch files", .Affinity => "Affinity files", .Procreate => "Procreate files", .Cad => "CAD drawings"
         .UnityAssets => "Assets", .UnitySettings => "ProjectSettings", .Unreal => "Unreal project file", .Godot => "project.godot"
@@ -99,7 +104,10 @@ priv fn sign_text(sign: Sign) -> str {
 priv fn file_sign(name: str, first: u8) -> Sign {
     match first {
         'B' => if name == "BUILD.bazel" { .Bazel } else { .None },
-        'C' => match name { "Cargo.toml" => .CargoToml, "CMakeLists.txt" => .CMake, _ => .None },
+        'C' => match name {
+            "Cargo.toml" => .CargoToml, "CMakeLists.txt" => .CMake, "CMakeCache.txt" => .CMakeCache,
+            "CACHEDIR.TAG" => .CacheTag, _ => .None,
+        },
         'D' => if name == "DESCRIPTION" { .RDescription } else if name == "Docker.raw" || name == "Docker.qcow2" { .DockerDisk } else { .None },
         'G' => if name == "Gemfile" { .Gemfile } else { .None },
         'H' => if name == "HEAD" { .Head } else { .None },
@@ -127,6 +135,7 @@ priv fn file_sign(name: str, first: u8) -> Sign {
             "disk.img" => .TartDisk, "diffdisk" | "disk" => .LimaDisk,
             "draft_content.json" | "draft_info.json" => .CapCutDraft, "draft_meta_info.json" => .CapCutMeta, _ => .None,
         },
+        'e' => if name == "extensions.json" { .ExtensionList } else { .None },
         'f' => if name == "flake.nix" { .Nix } else { .None },
         'g' => match name { "go.mod" => .GoMod, "game.project" => .Defold, _ => .None },
         'l' => if name == "lima.yaml" { .LimaConfig } else { .None },
@@ -144,7 +153,7 @@ priv fn file_sign(name: str, first: u8) -> Sign {
         's' => match name {
             "setup.py" => .SetupPy, "stack.yaml" => .Stack, "settings.gradle" | "settings.gradle.kts" => .Gradle, _ => .None,
         },
-        'w' => if name == "workspace.mel" { .MayaWorkspace } else { .None },
+        'w' => match name { "workspace.mel" => .MayaWorkspace, "workspace-state.json" => .WorkspaceState, _ => .None },
         'z' => if name == "zotero.sqlite" { .Zotero } else { .None },
         _ => .None,
     }
@@ -159,12 +168,13 @@ priv fn folder_sign(name: str, first: u8) -> Sign {
             "Adobe Premiere Pro Video Previews" | "Adobe Premiere Pro Audio Previews" => .PremierePreviews,
             "Adobe After Effects Auto-Save" => .AfterEffectsSaves, _ => .None,
         },
+        'B' => if name == "Build" { .BuildDir } else { .None },
         'C' => match name { "Contents" => .Contents, "Cellar" => .Cellar, "Caskroom" => .Caskroom, _ => .None },
         'D' => match name {
             "Data" => .DataDir, "DCIM" => .Dcim, "Desktop" => .Desktop, "Documents" => .Documents,
             "Downloads" => .Downloads, "Document fonts" => .DocumentFonts, _ => .None,
         },
-        'I' => if name == "Images" { .UtmImages } else { .None },
+        'I' => match name { "Images" => .UtmImages, "Index.noindex" => .IndexData, _ => .None },
         'L' => if name == "Links" { .Links } else { .None },
         'M' => if name == "Masters" { .Masters } else { .None },
         'P' => if name == "ProjectSettings" { .UnitySettings } else { .None },
@@ -172,18 +182,19 @@ priv fn folder_sign(name: str, first: u8) -> Sign {
         'b' => match name { "blobs" => .Blobs, "bands" => .Bands, _ => .None },
         'c' => match name {
             "conda-meta" => .CondaMeta, "cache" => .CacheDir, "common" => .SteamCommon, "content-v2" => .CacacheContent,
-            "checkpoints" => .Checkpoints, _ => .None,
+            "checkpoints" => .Checkpoints, "checkouts" => .Checkouts, _ => .None,
         },
-        'd' => if name == "database" { .PhotoDatabase } else if name == "data" { .DeviceData }
+        'd' => if name == "database" { .PhotoDatabase } else if name == "data" { .DeviceData } else if name == "db" { .GitDb }
                else if name.starts_with("datasets--") { .HubModel } else { .None },
-        'g' => if name == "github.com" { .GitHubDir } else { .None },
+        'g' => match name { "github.com" => .GitHubDir, "gems" => .Gems, _ => .None },
+        'h' => match name { "hosted" => .Hosted, "hosted-hashes" => .HostedHashes, _ => .None },
         'i' => match name { "index" => .IndexDir, "index-v5" => .CacacheIndex, _ => .None },
         'l' => if name == "loras" { .Loras } else { .None },
         'm' => if name == "manifests" { .Manifests } else if name == "modules-2" { .GradleModules }
                else if name.starts_with("models--") { .HubModel } else { .None },
         'o' => match name { "objects" => .Objects, "opt" => .Opt, "originals" => .Originals, _ => .None },
-        'r' => if name == "refs" { .Refs } else { .None },
-        's' => match name { "src" => .SrcDir, "scenes" => .MayaScenes, "snapshots" => .Snapshots, "storage" => .ZoteroStorage, _ => .None },
+        'r' => match name { "refs" => .Refs, "registry.npmjs.org" => .NpmRegistry, _ => .None },
+        's' => match name { "src" => .SrcDir, "scenes" => .MayaScenes, "snapshots" => .Snapshots, "specifications" => .Specifications, "storage" => .ZoteroStorage, _ => .None },
         _ => .None,
     }
 }
@@ -209,10 +220,12 @@ priv fn short_extension(name: str) -> str {
     ""
 }
 
+// GPU tools write .hip and .ptx, so for Houdini only the endings of its other
+// editions count, and a Pro Tools session needs a second sign beside it.
 priv fn file_extension_sign(ext: str) -> Sign {
     match ext {
         "xcodeproj" | "xcworkspace" => .None,
-        "sln" | "slnx" | "csproj" | "fsproj" | "vbproj" => .DotNet,
+        "sln" | "slnx" => .DotNet, "csproj" | "fsproj" | "vbproj" => .DotNetProject, "gemspec" => .Gemfile,
         "cabal" => .Cabal, "tf" => .Terraform, "ipynb" => .Notebook,
         "als" => .AbletonSet, "logicx" => .LogicProject, "band" => .GarageBand, "ptx" => .ProTools,
         "flp" => .FlStudio, "cpr" => .Cubase, "rpp" => .Reaper, "bwproject" => .Bitwig, "nicnt" => .Kontakt,
@@ -222,7 +235,7 @@ priv fn file_extension_sign(ext: str) -> Sign {
         "flexolibrary" | "imovielibrary" => .CurrentVersion,
         "lrcat" => .LightroomCatalog, "cocatalogdb" => .CaptureCatalog, "cosessiondb" => .CaptureSession,
         "cr2" | "cr3" | "nef" | "arw" | "raf" | "orf" | "rw2" | "dng" | "pef" => .CameraRaw,
-        "blend" => .Blender, "c4d" => .Cinema4D, "hip" | "hipnc" | "hiplc" => .Houdini, "ztl" | "zpr" => .ZBrush,
+        "blend" => .Blender, "c4d" => .Cinema4D, "hipnc" | "hiplc" => .Houdini, "toe" => .TouchDesigner, "ztl" | "zpr" => .ZBrush,
         "skp" => .SketchUp, "3dm" => .Rhino, "fcstd" => .FreeCad, "f3d" | "f3z" => .Fusion,
         "kicad_pro" => .KiCadProject, "kicad_pcb" | "kicad_sch" => .KiCadBoard, "indd" => .InDesign,
         "psd" | "psb" => .Photoshop, "ai" => .Illustrator, "sketch" => .Sketch,
@@ -252,6 +265,7 @@ priv fn sign_of(name: str, kind: std.sys.FileKind) -> Sign {
     let first = name.byte(0)
     let exact = if file { file_sign(name, first) } else { folder_sign(name, first) }
     if exact != .None { return exact }
+    if !file && name.ends_with("@@@1") { return .BunPackage }
     let ext = short_extension(name)
     if ext.is_empty() { return .None }
     if file { file_extension_sign(ext) } else { folder_extension_sign(ext) }
@@ -271,7 +285,7 @@ priv fn file_format(name: str) -> str {
         .Cad => "CAD drawing", .LightroomCatalog => "Lightroom catalog", .Premiere => "Premiere Pro project",
         .AfterEffects => "After Effects project", .ResolveProject => "DaVinci Resolve project", .LogicProject => "Logic project"
         .FlStudio => "FL Studio project", .Cubase => "Cubase project", .Reaper => "Reaper project", .Bitwig => "Bitwig project"
-        .ProTools => "Pro Tools session", .Roblox => "Roblox place", .Notebook => "Jupyter notebook",
+        .TouchDesigner => "TouchDesigner project", .Roblox => "Roblox place", .Notebook => "Jupyter notebook",
         _ => "",
     }
 }

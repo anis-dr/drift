@@ -37,21 +37,24 @@ priv fn context_kind(product: Product) -> ContextKind {
         .None | .Home => .Personal,
         .Repository | .GitStorage => .Repository,
         .PythonEnvironment | .CondaEnvironment => .Environment,
-        .NpmCache | .CargoRegistry | .GoModules | .GradleCache | .Homebrew => .Packages,
+        .NpmCache | .CargoRegistry | .GoModules | .GradleCache | .Homebrew | .BunCache | .GemHome | .SwiftDependencies | .CargoGit |
+        .PubCache | .RegistryPackages => .Packages,
+        .XcodeData | .CMakeBuild => .Build,
+        .MarkedCache => .Cache,
         .AudioPlugin | .LogicPackage | .BandPackage | .Ableton | .AbletonFolder | .LogicFolder | .ProTools | .Cubase | .Kontakt |
-        .FlStudioFiles | .CubaseFiles | .ReaperFiles | .BitwigFiles | .ProToolsFiles | .AudioFiles => .Music,
+        .FlStudioFiles | .CubaseFiles | .ReaperFiles | .BitwigFiles | .AudioFiles => .Music,
         .FinalCutLibrary | .IMovieLibrary | .CamtasiaPackage | .Premiere | .AfterEffects | .CapCut |
         .PremiereFiles | .AfterEffectsFiles | .ResolveFiles | .FootageFiles | .VideoFiles => .Video,
         .PhotosLibrary | .CaptureOneCatalog | .Lightroom | .CaptureOneSession | .CameraCard | .RawPhotos => .Photography,
-        .Maya | .KiCad | .InDesign | .BlenderFiles | .Cinema4DFiles | .HoudiniFiles | .ZBrushFiles | .SketchUpFiles |
-        .RhinoFiles | .FreeCadFiles | .FusionFiles | .CadFiles | .PhotoshopFiles | .IllustratorFiles | .InDesignFiles |
+        .Maya | .KiCad | .KiCadFiles | .TouchDesignerFiles | .InDesign | .BlenderFiles | .Cinema4DFiles | .HoudiniFiles |
+        .ZBrushFiles | .SketchUpFiles | .RhinoFiles | .FreeCadFiles | .FusionFiles | .CadFiles | .PhotoshopFiles | .IllustratorFiles | .InDesignFiles |
         .SketchFiles | .AffinityFiles | .ProcreateFiles => .Design,
         .SteamLibrary | .Unity | .Unreal | .Godot | .GameMaker | .Defold | .RobloxFiles => .Game,
         .CoreMlPackage | .CoreMlModel | .OllamaStore | .HubStore | .HubRepository | .ModelFolder | .DiffusionModels |
         .SafetensorFiles | .GgufFiles => .Models,
         .UtmMachine | .ParallelsMachine | .VmwareMachine | .AndroidDevice | .SimulatorDevice | .LimaMachine | .TartMachine |
         .VirtualBoxMachine | .DockerDisk | .VirtualDisks | .SparseBundle | .DiskImages => .Machine,
-        .MacApp => .App,
+        .MacApp | .EditorExtensions => .App,
         .MusicLibrary | .TvLibrary | .DeviceBackup | .Calibre | .Zotero | .Obsidian => .Library,
         .Xcode | .Swift | .Rust | .Node | .Deno | .Python | .Go | .Ruby | .Php | .Maven | .Gradle | .Scala | .Clojure | .Dart |
         .DotNet | .Elixir | .Erlang | .CMake | .Meson | .Bazel | .Zig | .Haskell | .OCaml | .Julia | .R | .Blood | .Nix |
@@ -68,7 +71,9 @@ priv fn reach_of(found: Recognition) -> Reach {
         .CaptureOneCatalog | .CamtasiaPackage | .CoreMlPackage | .CoreMlModel | .MusicLibrary | .TvLibrary | .UtmMachine |
         .ParallelsMachine | .VmwareMachine | .AndroidDevice | .SimulatorDevice | .SparseBundle | .DeviceBackup |
         .PythonEnvironment | .CondaEnvironment | .NpmCache | .CargoRegistry | .GoModules | .GradleCache | .Homebrew |
-        .GitStorage | .OllamaStore | .HubRepository | .SteamLibrary | .LimaMachine | .TartMachine => .Sealed,
+        .GitStorage | .OllamaStore | .HubRepository | .SteamLibrary | .LimaMachine | .TartMachine | .BunCache |
+        .GemHome | .SwiftDependencies | .CargoGit | .PubCache | .RegistryPackages | .EditorExtensions | .XcodeData | .CMakeBuild |
+        .MarkedCache => .Sealed,
         _ => .Below,
     }
 }
@@ -83,11 +88,13 @@ priv fn holds(found: Recognition, product: Product) -> bool {
 }
 
 // Folders that a tool fills, by the usual name and the evidence beside them.
-// It describes the folder and never says that something may be removed.
+// It describes the folder and never says that something may be removed. Only
+// names that the tool itself chooses count. JavaScript has no such tool for
+// build, where many projects keep scripts and icons.
 priv fn part_of(name: str, beside: Recognition) -> Part {
     match name {
         ".git" => if beside.git != 0 { .GitData } else { .None },
-        "bower_components" | ".yarn" => if holds(beside, .Node) { .Dependencies } else { .None },
+        "bower_components" => if holds(beside, .Node) { .Dependencies } else { .None },
         "Pods" | "Carthage" => if holds(beside, .Xcode) || holds(beside, .Swift) { .Dependencies } else { .None },
         "vendor" => if holds(beside, .Php) || holds(beside, .Go) || holds(beside, .Ruby) { .Dependencies } else { .None },
         "deps" => if holds(beside, .Elixir) { .Dependencies } else { .None },
@@ -96,10 +103,9 @@ priv fn part_of(name: str, beside: Recognition) -> Part {
         ".build" => if holds(beside, .Swift) { .Output } else { .None },
         "DerivedData" => if holds(beside, .Xcode) || holds(beside, .Swift) { .Output } else { .None },
         "dist" => if holds(beside, .Node) || holds(beside, .Python) { .Output } else { .None },
-        "build" => if holds(beside, .Node) || holds(beside, .Python) || holds(beside, .Gradle) || holds(beside, .CMake) ||
-                      holds(beside, .Dart) || holds(beside, .Xcode) { .Output } else { .None },
+        "build" => if holds(beside, .Gradle) || holds(beside, .Dart) { .Output } else { .None },
         ".next" | ".nuxt" | ".svelte-kit" | ".turbo" | ".output" => if holds(beside, .Node) { .Output } else { .None },
-        "bin" | "obj" => if holds(beside, .DotNet) { .Output } else { .None },
+        "bin" | "obj" => if beside.seen[0] == .DotNetProject || beside.seen[1] == .DotNetProject { .Output } else { .None },
         "_build" => if holds(beside, .Elixir) || holds(beside, .Erlang) || holds(beside, .OCaml) { .Output } else { .None },
         ".dart_tool" => if holds(beside, .Dart) { .Output } else { .None },
         ".gradle" => if holds(beside, .Gradle) { .Output } else { .None },
