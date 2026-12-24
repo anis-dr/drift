@@ -277,7 +277,9 @@ class UsageWorkers(unittest.TestCase):
             f.truncate(16 * 1024**2)
         view = self.browser()
         view(until="Analyze")
-        self.assertIn("Scanning", view(b"4", until="quick/"))
+        self.assertIn("Scanning", view(b"4", until="b browse"))
+        # The tree opens while the scan still runs.
+        self.assertIn("Scanning", view(b"b", until="quick/"))
         view(b"/quick\r\r", until="› ready")
         self.assertIn("Scanning", view(b"a", until="ALLOCATED     LOGICAL"))
         gate.touch()
