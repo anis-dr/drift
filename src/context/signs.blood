@@ -1,0 +1,277 @@
+namespace drift
+
+// One observation about a direct entry of a folder: an exact name, or the
+// extension of a file format. A sign alone claims nothing.
+@derive(Copy, Eq)
+priv enum Sign {
+    None,
+    // Package managers and build tools
+    PackageJson, DenoJson, CargoToml, PyProject, SetupPy, Requirements, GoMod, Gemfile, Composer, PackageSwift
+    XcodeProject, Podfile, Pom, Gradle, Sbt, Clojure, Pubspec, DotNet, Mix, Rebar, CMake, Meson, Bazel, Zig
+    Cabal, Stack, Dune, JuliaProject, JuliaManifest, RDescription, RNamespace, Blood, Nix, Terraform, Compose
+    PlatformIo, Notebook
+    // Git storage
+    Head, Objects, Refs
+    // Installed environments and package stores
+    PyVenv, CondaMeta, CacacheContent, CacacheIndex, Cellar, Caskroom, GradleModules, CacheDir, SrcDir, IndexDir, GitHubDir, Opt
+    // Music
+    AbletonProject, AbletonFolder, AbletonSet, LogicProject, GarageBand, AudioFiles, AudioDir, ProTools, SessionBackups
+    WaveCache, FlStudio, Cubase, Reaper, Bitwig, Kontakt, AudioFile
+    // Video
+    CurrentVersion, Premiere, PremiereSaves, PremierePreviews, AfterEffects, AfterEffectsSaves, ResolveProject
+    CapCutDraft, CapCutMeta, Camtasia, Footage, VideoFile
+    // Photography
+    PhotoDatabase, Originals, Masters, LightroomCatalog, LightroomPreviews, CaptureCatalog, CaptureSession, Dcim, CameraRaw
+    // Design and 3D
+    Blender, MayaWorkspace, MayaScenes, Cinema4D, Houdini, ZBrush, SketchUp, Rhino, FreeCad, Fusion
+    KiCadProject, KiCadBoard, InDesign, Links, DocumentFonts, Photoshop, Illustrator, Sketch, Affinity, Procreate, Cad
+    // Games
+    UnityAssets, UnitySettings, Unreal, Godot, GameMaker, Defold, Roblox, SteamCommon, SteamManifest
+    // Models
+    Blobs, Manifests, Snapshots, ModelConfig, Safetensors, Gguf, ManifestJson, DataDir, CoreMlData, Checkpoints, Loras, HubModel
+    // Virtual machines, devices and disk images
+    VmwareConfig, VirtualBox, ParallelsConfig, ConfigPlist, UtmImages, LimaConfig, LimaDisk, AvdConfig, DevicePlist, DeviceData
+    DockerDisk, TartDisk, TartMemory, VirtualDisk, DiskImage, Bands
+    // Apps and libraries
+    Contents, InfoPlist, MusicDatabase, TvDatabase, CalibreDatabase, CalibreSettings, Zotero, ZoteroStorage, Obsidian
+    BackupManifest, BackupList, BackupStatus
+    // A personal home folder
+    Desktop, Documents, Downloads
+}
+
+// Text for evidence: the entry's own name, or what a group of names stands for.
+priv fn sign_text(sign: Sign) -> str {
+    match sign {
+        .None => "",
+        .PackageJson => "package.json", .DenoJson => "deno.json", .CargoToml => "Cargo.toml", .PyProject => "pyproject.toml"
+        .SetupPy => "setup.py", .Requirements => "requirements.txt", .GoMod => "go.mod", .Gemfile => "Gemfile"
+        .Composer => "composer.json", .PackageSwift => "Package.swift", .XcodeProject => "Xcode project or workspace"
+        .Podfile => "Podfile", .Pom => "pom.xml", .Gradle => "Gradle build file", .Sbt => "build.sbt"
+        .Clojure => "Clojure project file", .Pubspec => "pubspec.yaml", .DotNet => ".NET solution or project"
+        .Mix => "mix.exs", .Rebar => "rebar.config", .CMake => "CMakeLists.txt", .Meson => "meson.build"
+        .Bazel => "Bazel workspace file", .Zig => "build.zig", .Cabal => "Cabal package file", .Stack => "stack.yaml"
+        .Dune => "dune-project", .JuliaProject => "Project.toml", .JuliaManifest => "Manifest.toml"
+        .RDescription => "DESCRIPTION", .RNamespace => "NAMESPACE", .Blood => "package.blood", .Nix => "flake.nix"
+        .Terraform => "Terraform files", .Compose => "Compose file", .PlatformIo => "platformio.ini", .Notebook => "Jupyter notebooks"
+        .Head => "HEAD", .Objects => "objects", .Refs => "refs"
+        .PyVenv => "pyvenv.cfg", .CondaMeta => "conda-meta", .CacacheContent => "content-v2", .CacacheIndex => "index-v5"
+        .Cellar => "Cellar", .Caskroom => "Caskroom", .GradleModules => "modules-2", .CacheDir => "cache", .SrcDir => "src"
+        .IndexDir => "index", .GitHubDir => "github.com", .Opt => "opt"
+        .AbletonProject => "Ableton Project Info", .AbletonFolder => "Ableton Folder Info", .AbletonSet => ".als files"
+        .LogicProject => "Logic project package", .GarageBand => "GarageBand project package", .AudioFiles => "Audio Files"
+        .AudioDir => "Audio", .ProTools => "Pro Tools session", .SessionBackups => "Session File Backups"
+        .WaveCache => "WaveCache.wfm", .FlStudio => "FL Studio files", .Cubase => "Cubase files", .Reaper => "Reaper files"
+        .Bitwig => "Bitwig files", .Kontakt => "Kontakt library file", .AudioFile => "audio files"
+        .CurrentVersion => "CurrentVersion", .Premiere => "Premiere Pro project file"
+        .PremiereSaves => "Adobe Premiere Pro Auto-Save", .PremierePreviews => "Adobe Premiere Pro Video Previews"
+        .AfterEffects => "After Effects project file", .AfterEffectsSaves => "Adobe After Effects Auto-Save"
+        .ResolveProject => "DaVinci Resolve project file", .CapCutDraft => "CapCut draft file", .CapCutMeta => "draft_meta_info.json"
+        .Camtasia => "Camtasia project file", .Footage => "camera footage", .VideoFile => "video files"
+        .PhotoDatabase => "database", .Originals => "originals", .Masters => "Masters", .LightroomCatalog => "Lightroom catalog file"
+        .LightroomPreviews => "Lightroom previews", .CaptureCatalog => "Capture One catalog file"
+        .CaptureSession => "Capture One session file", .Dcim => "DCIM", .CameraRaw => "camera RAW files"
+        .Blender => "Blender files", .MayaWorkspace => "workspace.mel", .MayaScenes => "scenes", .Cinema4D => "Cinema 4D files"
+        .Houdini => "Houdini files", .ZBrush => "ZBrush files", .SketchUp => "SketchUp files", .Rhino => "Rhino files"
+        .FreeCad => "FreeCAD files", .Fusion => "Fusion files", .KiCadProject => "KiCad project file"
+        .KiCadBoard => "KiCad board or schematic", .InDesign => "InDesign document", .Links => "Links"
+        .DocumentFonts => "Document fonts", .Photoshop => "Photoshop files", .Illustrator => "Illustrator files"
+        .Sketch => "Sketch files", .Affinity => "Affinity files", .Procreate => "Procreate files", .Cad => "CAD drawings"
+        .UnityAssets => "Assets", .UnitySettings => "ProjectSettings", .Unreal => "Unreal project file", .Godot => "project.godot"
+        .GameMaker => "GameMaker project file", .Defold => "game.project", .Roblox => "Roblox places", .SteamCommon => "common"
+        .SteamManifest => "Steam app manifests"
+        .Blobs => "blobs", .Manifests => "manifests", .Snapshots => "snapshots", .ModelConfig => "config.json"
+        .Safetensors => "safetensors weights", .Gguf => "GGUF weights", .ManifestJson => "Manifest.json", .DataDir => "Data"
+        .CoreMlData => "coremldata.bin", .Checkpoints => "checkpoints", .Loras => "loras", .HubModel => "model or dataset repositories"
+        .VmwareConfig => "VMware configuration", .VirtualBox => "VirtualBox machine file", .ParallelsConfig => "config.pvs"
+        .ConfigPlist => "config.plist", .UtmImages => "Images", .LimaConfig => "lima.yaml", .LimaDisk => "Lima disk"
+        .AvdConfig => "config.ini", .DevicePlist => "device.plist", .DeviceData => "data", .DockerDisk => "Docker disk", .TartDisk => "disk.img"
+        .TartMemory => "nvram.bin", .VirtualDisk => "virtual disks", .DiskImage => "disk images", .Bands => "bands"
+        .Contents => "Contents", .InfoPlist => "Info.plist", .MusicDatabase => "Library.musicdb", .TvDatabase => "Library.tvdb"
+        .CalibreDatabase => "metadata.db", .CalibreSettings => "metadata_db_prefs_backup.json", .Zotero => "zotero.sqlite"
+        .ZoteroStorage => "storage", .Obsidian => ".obsidian", .BackupManifest => "Manifest.db", .BackupList => "Manifest.plist"
+        .BackupStatus => "Status.plist"
+        .Desktop => "Desktop", .Documents => "Documents", .Downloads => "Downloads"
+    }
+}
+
+// Exact names are compared as written. Only names with a known first letter
+// reach a comparison, because this runs for every entry of a scan.
+priv fn file_sign(name: str, first: u8) -> Sign {
+    match first {
+        'B' => if name == "BUILD.bazel" { .Bazel } else { .None },
+        'C' => match name { "Cargo.toml" => .CargoToml, "CMakeLists.txt" => .CMake, _ => .None },
+        'D' => if name == "DESCRIPTION" { .RDescription } else if name == "Docker.raw" || name == "Docker.qcow2" { .DockerDisk } else { .None },
+        'G' => if name == "Gemfile" { .Gemfile } else { .None },
+        'H' => if name == "HEAD" { .Head } else { .None },
+        'I' => if name == "Info.plist" { .InfoPlist } else { .None },
+        'L' => match name { "Library.musicdb" => .MusicDatabase, "Library.tvdb" => .TvDatabase, _ => .None },
+        'M' => match name {
+            "MODULE.bazel" => .Bazel, "Manifest.toml" => .JuliaManifest, "Manifest.json" => .ManifestJson,
+            "Manifest.db" => .BackupManifest, "Manifest.plist" => .BackupList, _ => .None,
+        },
+        'N' => if name == "NAMESPACE" { .RNamespace } else { .None },
+        'P' => match name { "Package.swift" => .PackageSwift, "Podfile" => .Podfile, "Project.toml" => .JuliaProject, _ => .None },
+        'S' => if name == "Status.plist" { .BackupStatus } else { .None },
+        'W' => match name { "WORKSPACE" | "WORKSPACE.bazel" => .Bazel, "WaveCache.wfm" => .WaveCache, _ => .None },
+        'b' => match name {
+            "build.gradle" | "build.gradle.kts" => .Gradle, "build.sbt" => .Sbt, "build.zig" => .Zig, "basedisk" => .LimaDisk, _ => .None,
+        },
+        'c' => match name {
+            "composer.json" => .Composer, "config.json" => .ModelConfig, "config.plist" => .ConfigPlist,
+            "config.pvs" => .ParallelsConfig, "config.ini" => .AvdConfig, "compose.yaml" | "compose.yml" => .Compose,
+            "coremldata.bin" => .CoreMlData, _ => .None,
+        },
+        'd' => match name {
+            "deno.json" | "deno.jsonc" => .DenoJson, "deps.edn" => .Clojure, "dune-project" => .Dune,
+            "docker-compose.yml" | "docker-compose.yaml" => .Compose, "device.plist" => .DevicePlist,
+            "disk.img" => .TartDisk, "diffdisk" | "disk" => .LimaDisk,
+            "draft_content.json" | "draft_info.json" => .CapCutDraft, "draft_meta_info.json" => .CapCutMeta, _ => .None,
+        },
+        'f' => if name == "flake.nix" { .Nix } else { .None },
+        'g' => match name { "go.mod" => .GoMod, "game.project" => .Defold, _ => .None },
+        'l' => if name == "lima.yaml" { .LimaConfig } else { .None },
+        'm' => match name {
+            "meson.build" => .Meson, "mix.exs" => .Mix, "metadata.db" => .CalibreDatabase,
+            "metadata_db_prefs_backup.json" => .CalibreSettings, _ => .None,
+        },
+        'n' => if name == "nvram.bin" { .TartMemory } else { .None },
+        'p' => match name {
+            "package.json" => .PackageJson, "pyproject.toml" => .PyProject, "pom.xml" => .Pom, "pubspec.yaml" => .Pubspec,
+            "package.blood" => .Blood, "platformio.ini" => .PlatformIo, "pyvenv.cfg" => .PyVenv, "project.godot" => .Godot,
+            "project.clj" => .Clojure, _ => .None,
+        },
+        'r' => match name { "requirements.txt" => .Requirements, "rebar.config" => .Rebar, _ => .None },
+        's' => match name {
+            "setup.py" => .SetupPy, "stack.yaml" => .Stack, "settings.gradle" | "settings.gradle.kts" => .Gradle, _ => .None,
+        },
+        'w' => if name == "workspace.mel" { .MayaWorkspace } else { .None },
+        'z' => if name == "zotero.sqlite" { .Zotero } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn folder_sign(name: str, first: u8) -> Sign {
+    match first {
+        '.' => if name == ".obsidian" { .Obsidian } else { .None },
+        'A' => match name {
+            "Ableton Project Info" => .AbletonProject, "Ableton Folder Info" => .AbletonFolder, "Audio Files" => .AudioFiles,
+            "Audio" => .AudioDir, "Assets" => .UnityAssets, "Adobe Premiere Pro Auto-Save" => .PremiereSaves,
+            "Adobe Premiere Pro Video Previews" | "Adobe Premiere Pro Audio Previews" => .PremierePreviews,
+            "Adobe After Effects Auto-Save" => .AfterEffectsSaves, _ => .None,
+        },
+        'C' => match name { "Contents" => .Contents, "Cellar" => .Cellar, "Caskroom" => .Caskroom, _ => .None },
+        'D' => match name {
+            "Data" => .DataDir, "DCIM" => .Dcim, "Desktop" => .Desktop, "Documents" => .Documents,
+            "Downloads" => .Downloads, "Document fonts" => .DocumentFonts, _ => .None,
+        },
+        'I' => if name == "Images" { .UtmImages } else { .None },
+        'L' => if name == "Links" { .Links } else { .None },
+        'M' => if name == "Masters" { .Masters } else { .None },
+        'P' => if name == "ProjectSettings" { .UnitySettings } else { .None },
+        'S' => if name == "Session File Backups" { .SessionBackups } else { .None },
+        'b' => match name { "blobs" => .Blobs, "bands" => .Bands, _ => .None },
+        'c' => match name {
+            "conda-meta" => .CondaMeta, "cache" => .CacheDir, "common" => .SteamCommon, "content-v2" => .CacacheContent,
+            "checkpoints" => .Checkpoints, _ => .None,
+        },
+        'd' => if name == "database" { .PhotoDatabase } else if name == "data" { .DeviceData }
+               else if name.starts_with("datasets--") { .HubModel } else { .None },
+        'g' => if name == "github.com" { .GitHubDir } else { .None },
+        'i' => match name { "index" => .IndexDir, "index-v5" => .CacacheIndex, _ => .None },
+        'l' => if name == "loras" { .Loras } else { .None },
+        'm' => if name == "manifests" { .Manifests } else if name == "modules-2" { .GradleModules }
+               else if name.starts_with("models--") { .HubModel } else { .None },
+        'o' => match name { "objects" => .Objects, "opt" => .Opt, "originals" => .Originals, _ => .None },
+        'r' => if name == "refs" { .Refs } else { .None },
+        's' => match name { "src" => .SrcDir, "scenes" => .MayaScenes, "snapshots" => .Snapshots, "storage" => .ZoteroStorage, _ => .None },
+        _ => .None,
+    }
+}
+
+// The extension in lower case, or empty when it cannot be a known one. Cameras
+// and older apps write capitals. Text this short needs no heap memory.
+priv fn short_extension(name: str) -> str {
+    let bytes: [u8] = name
+    let size = bytes.len()
+    let upper = false
+    let i = size
+    while i > 0 && size - i < 14 {
+        i -= 1
+        let c = bytes[i]
+        if c == '.' {
+            if i == 0 || size - i < 3 { return "" }
+            let text = name[i + 1..size].clone()
+            return if upper { std.text.ascii_lower_str(text) } else { move text }
+        }
+        if c >= 'A' && c <= 'Z' { upper = true }
+        else if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') { return "" }
+    }
+    ""
+}
+
+priv fn file_extension_sign(ext: str) -> Sign {
+    match ext {
+        "xcodeproj" | "xcworkspace" => .None,
+        "sln" | "slnx" | "csproj" | "fsproj" | "vbproj" => .DotNet,
+        "cabal" => .Cabal, "tf" => .Terraform, "ipynb" => .Notebook,
+        "als" => .AbletonSet, "logicx" => .LogicProject, "band" => .GarageBand, "ptx" => .ProTools,
+        "flp" => .FlStudio, "cpr" => .Cubase, "rpp" => .Reaper, "bwproject" => .Bitwig, "nicnt" => .Kontakt,
+        "wav" | "aif" | "aiff" | "flac" | "mp3" | "m4a" | "caf" => .AudioFile,
+        "prproj" => .Premiere, "aep" => .AfterEffects, "drp" => .ResolveProject, "tscproj" => .Camtasia,
+        "braw" | "r3d" | "mxf" => .Footage, "mov" | "mp4" | "mkv" | "m4v" | "avi" => .VideoFile,
+        "flexolibrary" | "imovielibrary" => .CurrentVersion,
+        "lrcat" => .LightroomCatalog, "cocatalogdb" => .CaptureCatalog, "cosessiondb" => .CaptureSession,
+        "cr2" | "cr3" | "nef" | "arw" | "raf" | "orf" | "rw2" | "dng" | "pef" => .CameraRaw,
+        "blend" => .Blender, "c4d" => .Cinema4D, "hip" | "hipnc" | "hiplc" => .Houdini, "ztl" | "zpr" => .ZBrush,
+        "skp" => .SketchUp, "3dm" => .Rhino, "fcstd" => .FreeCad, "f3d" | "f3z" => .Fusion,
+        "kicad_pro" => .KiCadProject, "kicad_pcb" | "kicad_sch" => .KiCadBoard, "indd" => .InDesign,
+        "psd" | "psb" => .Photoshop, "ai" => .Illustrator, "sketch" => .Sketch,
+        "afdesign" | "afphoto" | "afpub" => .Affinity, "procreate" => .Procreate, "dwg" | "dxf" => .Cad,
+        "uproject" => .Unreal, "yyp" => .GameMaker, "rbxl" | "rbxlx" => .Roblox, "acf" => .SteamManifest,
+        "safetensors" => .Safetensors, "gguf" => .Gguf,
+        "vmx" => .VmwareConfig, "vbox" => .VirtualBox,
+        "vmdk" | "vdi" | "vhd" | "vhdx" | "qcow2" | "hdd" => .VirtualDisk,
+        "dmg" | "iso" | "sparseimage" => .DiskImage,
+        _ => .None,
+    }
+}
+
+priv fn folder_extension_sign(ext: str) -> Sign {
+    match ext {
+        "xcodeproj" | "xcworkspace" => .XcodeProject,
+        "logicx" => .LogicProject, "band" => .GarageBand, "lrdata" => .LightroomPreviews,
+        _ => .None,
+    }
+}
+
+// What one direct entry shows. Links prove nothing about this folder.
+priv fn sign_of(name: str, kind: std.sys.FileKind) -> Sign {
+    if name.is_empty() { return .None }
+    let file = kind is .File
+    if !file && !(kind is .Dir) { return .None }
+    let first = name.byte(0)
+    let exact = if file { file_sign(name, first) } else { folder_sign(name, first) }
+    if exact != .None { return exact }
+    let ext = short_extension(name)
+    if ext.is_empty() { return .None }
+    if file { file_extension_sign(ext) } else { folder_extension_sign(ext) }
+}
+
+// The format of one file by its name, for a large file that is listed itself.
+// Names that mean something only beside others, such as config.json, say nothing.
+priv fn file_format(name: str) -> str {
+    match sign_of(name, .File) {
+        .DockerDisk => "Docker disk", .VirtualDisk => "Virtual disk", .DiskImage => "Disk image",
+        .Safetensors => "Model weights (safetensors)", .Gguf => "Model weights (GGUF)",
+        .AudioFile => "Audio", .Footage => "Camera footage", .VideoFile => "Video", .CameraRaw => "Camera RAW photo",
+        .Photoshop => "Photoshop document", .Illustrator => "Illustrator document", .InDesign => "InDesign document",
+        .Sketch => "Sketch document", .Affinity => "Affinity document", .Procreate => "Procreate artwork"
+        .Blender => "Blender file", .Cinema4D => "Cinema 4D file", .Houdini => "Houdini file", .ZBrush => "ZBrush file",
+        .SketchUp => "SketchUp model", .Rhino => "Rhino model", .FreeCad => "FreeCAD document", .Fusion => "Fusion design",
+        .Cad => "CAD drawing", .LightroomCatalog => "Lightroom catalog", .Premiere => "Premiere Pro project",
+        .AfterEffects => "After Effects project", .ResolveProject => "DaVinci Resolve project", .LogicProject => "Logic project"
+        .FlStudio => "FL Studio project", .Cubase => "Cubase project", .Reaper => "Reaper project", .Bitwig => "Bitwig project"
+        .ProTools => "Pro Tools session", .Roblox => "Roblox place", .Notebook => "Jupyter notebook",
+        _ => "",
+    }
+}

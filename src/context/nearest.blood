@@ -1,0 +1,179 @@
+namespace drift
+
+// What a context says about the folders below it.
+@derive(Copy, Eq)
+priv enum Reach {
+    // Only the folder itself
+    Own,
+    // Everything below, until another context starts
+    Below,
+    // Everything below, and no other context starts there
+    Sealed,
+}
+
+// A recognized folder on the way to a row. Depth 0 is the scan root, and the
+// first depth parts of the row's path are the folder.
+@derive(Copy)
+priv struct ContextMark {
+    depth: u64
+    found: Recognition
+}
+
+@derive(Copy)
+priv struct ContextAnswer {
+    // The context that the row lies in, or is.
+    near: ContextMark
+    // The next one around it.
+    outer: Option<ContextMark> = .None
+    // Where the row lies in that context, when the folder's usual use is known.
+    part: Part = .None
+}
+
+@derive(Copy, Eq)
+priv enum Part { None, Dependencies, Output, EngineCache, GitData }
+
+priv fn context_kind(product: Product) -> ContextKind {
+    match product {
+        .None | .Home => .Personal,
+        .Repository | .GitStorage => .Repository,
+        .PythonEnvironment | .CondaEnvironment => .Environment,
+        .NpmCache | .CargoRegistry | .GoModules | .GradleCache | .Homebrew => .Packages,
+        .AudioPlugin | .LogicPackage | .BandPackage | .Ableton | .AbletonFolder | .LogicFolder | .ProTools | .Cubase | .Kontakt |
+        .FlStudioFiles | .CubaseFiles | .ReaperFiles | .BitwigFiles | .ProToolsFiles | .AudioFiles => .Music,
+        .FinalCutLibrary | .IMovieLibrary | .CamtasiaPackage | .Premiere | .AfterEffects | .CapCut |
+        .PremiereFiles | .AfterEffectsFiles | .ResolveFiles | .FootageFiles | .VideoFiles => .Video,
+        .PhotosLibrary | .CaptureOneCatalog | .Lightroom | .CaptureOneSession | .CameraCard | .RawPhotos => .Photography,
+        .Maya | .KiCad | .InDesign | .BlenderFiles | .Cinema4DFiles | .HoudiniFiles | .ZBrushFiles | .SketchUpFiles |
+        .RhinoFiles | .FreeCadFiles | .FusionFiles | .CadFiles | .PhotoshopFiles | .IllustratorFiles | .InDesignFiles |
+        .SketchFiles | .AffinityFiles | .ProcreateFiles => .Design,
+        .SteamLibrary | .Unity | .Unreal | .Godot | .GameMaker | .Defold | .RobloxFiles => .Game,
+        .CoreMlPackage | .CoreMlModel | .OllamaStore | .HubStore | .HubRepository | .ModelFolder | .DiffusionModels |
+        .SafetensorFiles | .GgufFiles => .Models,
+        .UtmMachine | .ParallelsMachine | .VmwareMachine | .AndroidDevice | .SimulatorDevice | .LimaMachine | .TartMachine |
+        .VirtualBoxMachine | .DockerDisk | .VirtualDisks | .SparseBundle | .DiskImages => .Machine,
+        .MacApp => .App,
+        .MusicLibrary | .TvLibrary | .DeviceBackup | .Calibre | .Zotero | .Obsidian => .Library,
+        .Xcode | .Swift | .Rust | .Node | .Deno | .Python | .Go | .Ruby | .Php | .Maven | .Gradle | .Scala | .Clojure | .Dart |
+        .DotNet | .Elixir | .Erlang | .CMake | .Meson | .Bazel | .Zig | .Haskell | .OCaml | .Julia | .R | .Blood | .Nix |
+        .Terraform | .Compose | .PlatformIo | .NotebookFiles => .Code,
+    }
+}
+
+priv fn reach_of(found: Recognition) -> Reach {
+    if found.basis is .Hint { return .Own }
+    match found.products[0] {
+        // Live also leaves its folder in any place that a user adds to its browser.
+        .Home | .AbletonFolder => .Own,
+        .MacApp | .AudioPlugin | .LogicPackage | .BandPackage | .FinalCutLibrary | .IMovieLibrary | .PhotosLibrary |
+        .CaptureOneCatalog | .CamtasiaPackage | .CoreMlPackage | .CoreMlModel | .MusicLibrary | .TvLibrary | .UtmMachine |
+        .ParallelsMachine | .VmwareMachine | .AndroidDevice | .SimulatorDevice | .SparseBundle | .DeviceBackup |
+        .PythonEnvironment | .CondaEnvironment | .NpmCache | .CargoRegistry | .GoModules | .GradleCache | .Homebrew |
+        .GitStorage | .OllamaStore | .HubRepository | .SteamLibrary | .LimaMachine | .TartMachine => .Sealed,
+        _ => .Below,
+    }
+}
+
+// Tools that describe one build with a file in many of its folders.
+priv fn one_build(product: Product) -> bool {
+    product is .CMake | .Meson | .Bazel | .Maven | .Gradle | .DotNet | .Terraform
+}
+
+priv fn holds(found: Recognition, product: Product) -> bool {
+    found.products[0] == product || found.products[1] == product || found.products[2] == product
+}
+
+// Folders that a tool fills, by the usual name and the evidence beside them.
+// It describes the folder and never says that something may be removed.
+priv fn part_of(name: str, beside: Recognition) -> Part {
+    match name {
+        ".git" => if beside.git != 0 { .GitData } else { .None },
+        "bower_components" | ".yarn" => if holds(beside, .Node) { .Dependencies } else { .None },
+        "Pods" | "Carthage" => if holds(beside, .Xcode) || holds(beside, .Swift) { .Dependencies } else { .None },
+        "vendor" => if holds(beside, .Php) || holds(beside, .Go) || holds(beside, .Ruby) { .Dependencies } else { .None },
+        "deps" => if holds(beside, .Elixir) { .Dependencies } else { .None },
+        ".terraform" => if holds(beside, .Terraform) { .Dependencies } else { .None },
+        "target" => if holds(beside, .Rust) || holds(beside, .Maven) || holds(beside, .Scala) || holds(beside, .Clojure) { .Output } else { .None },
+        ".build" => if holds(beside, .Swift) { .Output } else { .None },
+        "DerivedData" => if holds(beside, .Xcode) || holds(beside, .Swift) { .Output } else { .None },
+        "dist" => if holds(beside, .Node) || holds(beside, .Python) { .Output } else { .None },
+        "build" => if holds(beside, .Node) || holds(beside, .Python) || holds(beside, .Gradle) || holds(beside, .CMake) ||
+                      holds(beside, .Dart) || holds(beside, .Xcode) { .Output } else { .None },
+        ".next" | ".nuxt" | ".svelte-kit" | ".turbo" | ".output" => if holds(beside, .Node) { .Output } else { .None },
+        "bin" | "obj" => if holds(beside, .DotNet) { .Output } else { .None },
+        "_build" => if holds(beside, .Elixir) || holds(beside, .Erlang) || holds(beside, .OCaml) { .Output } else { .None },
+        ".dart_tool" => if holds(beside, .Dart) { .Output } else { .None },
+        ".gradle" => if holds(beside, .Gradle) { .Output } else { .None },
+        ".zig-cache" | "zig-cache" | "zig-out" => if holds(beside, .Zig) { .Output } else { .None },
+        "Library" | "Temp" => if holds(beside, .Unity) { .EngineCache } else { .None },
+        "Intermediate" | "DerivedDataCache" => if holds(beside, .Unreal) { .EngineCache } else { .None },
+        ".godot" => if holds(beside, .Godot) { .EngineCache } else { .None },
+        _ => .None,
+    }
+}
+
+// Installed packages carry their own manifests wherever they are installed.
+priv fn installed_packages(name: str) -> bool { name == "node_modules" || name == "site-packages" }
+
+// The folders that macOS puts in every home. A stray manifest in one of them
+// does not turn all documents into a project.
+priv fn home_folder(name: str) -> bool {
+    match name {
+        "Desktop" | "Documents" | "Downloads" | "Library" | "Movies" | "Music" | "Pictures" | "Public" | "Applications" => true,
+        _ => false,
+    }
+}
+
+// Does a context start at this folder, inside the one around it?
+priv fn starts(found: Recognition, around: Recognition) -> bool {
+    let product = found.products[0]
+    if around.products[0] == .CondaEnvironment { return product == .CondaEnvironment }
+    if reach_of(around) is .Sealed { return false }
+    if found.git != 0 { return true }
+    if found.basis is .Hint { return context_kind(product) != context_kind(around.products[0]) }
+    if one_build(product) && holds(around, product) { return false }
+    // A project folder and the package of the same session are one project.
+    !(product == .LogicPackage && around.products[0] == .LogicFolder)
+}
+
+// Combine what the folders on one path prove. marks are the recognized ones
+// from the root down to the row itself. A row without one gets no answer, and
+// neither does one whose only evidence is a home folder around it.
+priv fn context_of(path: str, marks: Vec<ContextMark>) -> Option<ContextAnswer> {
+    let parts = path.split("/")
+    let last: u64 = if path.is_empty() { 0 } else { parts.len() }
+    // Contexts that reach further down, the nearest last.
+    let open: Vec<ContextMark> = []
+    let next: u64 = 0
+    let before: Option<Recognition> = .None
+    for depth in 0..last + 1 {
+        let name = if depth == 0 { "" } else { parts[depth - 1].clone() }
+        let here: Option<ContextMark> = .None
+        while next < marks.len() && marks[next].depth <= depth {
+            if marks[next].depth == depth { here = .Some(marks[next]) }
+            next += 1
+        }
+        let at_home = before is .Some(parent) && parent.products[0] == .Home
+        if !open.is_empty() {
+            let near = open[open.len() - 1]
+            let part: Part = if installed_packages(name) { .Dependencies }
+                             else if before is .Some(parent) && near.depth + 1 == depth { part_of(name, parent) } else { .None }
+            if part != .None && !(reach_of(near.found) is .Sealed) { return .Some(answer(open, part)) }
+        } else if installed_packages(name) {
+            // Packages of the whole account or a tool belong to no project.
+            return .None
+        }
+        before = .None
+        let .Some(mark) = here else { continue }
+        before = .Some(mark.found)
+        if !open.is_empty() && !starts(mark.found, open[open.len() - 1].found) { continue }
+        let own = reach_of(mark.found) is .Own || (at_home && home_folder(name))
+        if depth == last || !own { open.push(mark) }
+    }
+    if open.is_empty() { return .None }
+    .Some(answer(open, .None))
+}
+
+priv fn answer(open: Vec<ContextMark>, part: Part) -> ContextAnswer {
+    let near = open[open.len() - 1]
+    ContextAnswer { near, part, outer: if open.len() > 1 { .Some(open[open.len() - 2]) } else { .None } }
+}
