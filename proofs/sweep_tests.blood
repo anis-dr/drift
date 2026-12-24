@@ -212,9 +212,9 @@ priv fn hostile_patterns() -> Vec<str> {
     ["", "Library/Caches/*", "Library/Containers/*/Data/tmp/*", "Library/Application Support/*/*", "Library/*/*", "*/*", "Library/Containers/*/Data/Library/Caches/*", "Library/Application Support/*/*/*", ".npm/*"]
 }
 
-// Every named job is taken away once. 48 places, 9 patterns.
-priv const PLACE_JOBS: u64 = 87
-priv const PLACE_CASES: u64 = 37584
+// Every named job is taken away once, so the model grows with the catalog.
+// 48 places and 9 patterns for each job.
+priv const PLACE_CASES: u64 = 432
 
 @derive(Copy)
 priv struct CachePlaceCases {}
@@ -226,9 +226,7 @@ impl CaseRule for CachePlaceCases {
         // A control stays removable until its own job is the one taken away, or a
         // fallback claims the same place and leaves it with no single owner.
         let (id, _) = known_places()[place - 44]
-        let lost = i / 432
-        let jobs = clean_jobs()
-        if lost < jobs.len() && job_id(jobs[lost]) == id { return 0 }
+        if job_id(clean_jobs()[i / PLACE_CASES]) == id { return 0 }
         let extra = i / 48 % 9
         let hit: bool = match extra {
             1 => place == 45, 3 => place == 46, 4 | 5 => place > 44, 6 => place == 47, 7 => place == 46, 8 => place == 44, _ => false,
@@ -239,8 +237,7 @@ impl CaseRule for CachePlaceCases {
 
 priv fn changed_catalog(i: u64) -> Vec<CleanJob> {
     let jobs = clean_jobs()
-    let lost = i / 432
-    if lost < jobs.len() { jobs[lost].paths = [] }
+    jobs[i / PLACE_CASES].paths = []
     let extra = hostile_patterns()[i / 48 % 9].clone()
     if !extra.is_empty() { jobs.push(job("Any", "Fallback", NOBODY, 0, [extra])) }
     jobs
@@ -461,9 +458,11 @@ impl verify.Sut<CasePoint, u64> for PlaceAdapter {
 }
 
 test "exhaustive catalog changes never open a personal place" {
-    assert personal_places().len() == 44 && known_places().len() == 4 && hostile_patterns().len() == 9 && clean_jobs().len() <= PLACE_JOBS
+    assert personal_places().len() == 44 && known_places().len() == 4 && hostile_patterns().len() == 9
+    // The four controls each lose their job once, and every job is a case.
+    let inputs = PLACE_CASES * clean_jobs().len()
     let sut = PlaceAdapter {}
-    assert prove_adapter<CachePlaceCases, PlaceAdapter>(mut sut, PLACE_CASES) == PLACE_CASES + 1
+    assert prove_adapter<CachePlaceCases, PlaceAdapter>(mut sut, inputs) == inputs + 1
     let broken = PlaceAdapter { patterns_only: true }
     reject_adapter<CachePlaceCases, PlaceAdapter>(mut broken, 352, "patterns alone")
 }

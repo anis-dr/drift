@@ -245,6 +245,33 @@ test "a tunnel is ruled out only by complete evidence" {
     assert tunnel_state(ToolRun {}, wired) is .Unknown && tunnel_state(services, ToolRun { ran: true, ok: true }) is .Unknown
 }
 
+// What docs/reference/clean-jobs.md has to say below its introduction.
+priv fn job_page() -> str {
+    let jobs = clean_jobs()
+    for item in other_jobs() { jobs.push(item.clone()) }
+    for item in system_jobs(SystemScope { available: true }) { jobs.push(item.clone()) }
+    let lines: Vec<str> = []
+    let section = ""
+    for item in jobs {
+        if item.section != section {
+            section = item.section.clone()
+            for line in ["", "## $section", "", "| Job | Exclude it with | Waits after the last change |", "| --- | --- | --- |"] { lines.push(line.clone()) }
+        }
+        lines.push("| ${item.label} | `job:${job_id(item)}` | ${if item.days == 0 { "${RECENT / 60000000000} minutes" } else { plural(item.days.to_u64(), "day", "days") }} |")
+    }
+    std.text.join(lines, "\n")
+}
+
+test "the documented jobs are exactly the jobs of clean" {
+    provide { std.sys.Host } {
+        let page = std.sys.Fs.read_text("docs/reference/clean-jobs.md")?
+        let listed = page[page.find("\n## ") ?? page.len()..page.len()].trim().split("\n")
+        let wanted = job_page().trim().split("\n")
+        for i in 0..wanted.len() { assert (if i < listed.len() { listed[i] } else { "" }) == wanted[i] }
+        assert listed.len() == wanted.len()
+    }
+}
+
 test "system jobs and tasks never share a name" {
     let place = SystemScope { available: true }
     let ids: Set<str> = Set.new()

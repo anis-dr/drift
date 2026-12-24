@@ -69,6 +69,7 @@ REQUIRED = {
     "drift.exhaustive periods include both ends and never a missing creation time",
 }
 NATIVE = {
+    "drift.the documented jobs are exactly the jobs of clean",
     "drift.journal makes room by evicting only entire earlier batches",
     "drift.clone discounts require a valid matching data stream and file observation",
     "drift.only the data fork is shared and different stream IDs remain independent",
