@@ -89,9 +89,10 @@ this table. The gate requires exactly these numbers.
 
 | When | Command | Work |
 | --- | --- | --- |
-| Before a push | [`scripts/verify-push`](scripts/verify-push) in the [pre-push hook](.githooks/pre-push), on a Mac | All native tests, all proofs but one, the scanner matrix and the quick critical cases in its `CASES` |
+| Before a push | [`scripts/verify-push`](scripts/verify-push) in the [pre-push hook](.githooks/pre-push), on a Mac | The tests of the gate itself, the release build, all native tests and all proofs but one. It never starts the program |
 | Pull request, and `main` after a merge | [`scripts/verify-linux`](scripts/verify-linux) in [GitHub Actions](.github/workflows/proofs.yml), on Linux | The source with `blood check`, every proof and native test outside its `MAC_ONLY`, uncached, the list of registered names and the tests of the gate itself |
-| Before a release, and whenever you want | [`scripts/verify-release`](scripts/verify-release), on a Mac | Everything above in full, uncached |
+| Separately, when somebody starts it | [`scripts/verify-integration`](scripts/verify-integration), on a Mac | A new build of one commit, the scanner matrix and all critical cases, with the screens and the scan budgets |
+| Before a release, and whenever you want | [`scripts/verify-release`](scripts/verify-release), on a Mac | Everything above in full, uncached, and the mutants |
 
 Every push runs `drift.exhaustive commits on real files obey consent access
 expiry rules and identity`. It is the slowest proof and holds the removal itself
@@ -99,20 +100,39 @@ to every rule, so it stays in the push check even though it takes time. The push
 check leaves out only `drift.exhaustive catalog changes never open a personal
 place`, which runs on Linux for every pull request.
 
-Only the full gate runs all critical cases, the mutants and the scan budgets. A
-pull request may be merged without it, so these mistakes can reach `main` and
-first show at a release:
-
-- A slower critical case, a mutant or a scan budget that fails.
-- With a push that skipped the hook, anything that needs macOS: the program
-  itself, its C and Objective-C sources, the scanner matrix, the screens and
-  the tests in `MAC_ONLY`. Linux does not build any of these.
-
-Run `scripts/verify-release` before you merge a change to removal, consent,
-saved records, macOS calls or scan speed. This is advice. No check asks for it.
-
 A new proof or native test has to pass on Linux too, or be named in `MAC_ONLY`.
-A new critical case runs before a push only when it is named in `CASES`.
+
+#### Integration tests
+
+```bash
+scripts/verify-integration          # the commit at HEAD
+scripts/verify-integration 1a2b3c4  # any other commit
+scripts/verify-integration --here   # the files as they are, shown nowhere
+```
+
+A push does not wait for them, so a branch and the branches on top of it can be
+published first. Start them after the push. They test a clean copy of the
+commit, never the files beside it, and reuse nothing. GitHub shows the result
+as `Integration tests (Mac)` at the commit and its pull request: running,
+passed or failed, with the time. Without an answer from GitHub, the exit status
+and the output still say it.
+
+Program tests see every process of the login. So this command and the full gate
+take one lock and wait for each other, from any worktree. Pushes need no such
+lock. Test files that you start by hand do not take it.
+
+Nothing requires this run or the full gate before a merge. Without them, these
+mistakes can reach `main`:
+
+- Without integration tests, a program that builds and behaves wrongly: a failed
+  critical case, a screen, a scan budget or a difference between scanners.
+- Without the full gate, a mutant that no test catches any more.
+- With a push that skipped the hook, also a program that does not build and
+  whatever the tests in `MAC_ONLY` check.
+
+Run the integration tests for every change of the program, and the full gate
+before you merge a change to removal, consent, saved records, macOS calls or
+scan speed.
 
 #### Reused verdicts
 
@@ -120,8 +140,7 @@ The push check lets Blood answer from an earlier pass, and only there. Blood
 does this for a test that has no effects and no fibers, and only while the
 compiler, its settings, the time limit and all the code that the test reaches
 are the same. It never saves a failure. About a quarter of the native tests
-qualify, all of them short. Tests of files, processes or time and the exhaustive proofs always run,
-as do the scanner matrix and the critical cases.
+qualify, all of them short. Tests of files, processes or time and the exhaustive proofs always run.
 
 Blood also needs the package at the same place and its files with the same
 times. So the hook checks every commit in one folder, `drift-push` in the Git
@@ -142,7 +161,9 @@ verification of its current commit passed with its `Required checks` job. In any
 other case, also when GitHub does not answer, it says why and exits 1. A branch
 that is behind its base has to be updated and verified again, because its run
 tested another merge. The same holds after a pull request gets another base.
-It does not ask for the full gate.
+It also names the result of the integration tests. If they failed for this
+commit, it says no. If they did not run, it says so and leaves the decision to
+you. It does not ask for the full gate.
 
 GitHub enforces this only with a rule for `main`, and there is none now. To add
 one, require a pull request, the status check `Required checks` and branches
