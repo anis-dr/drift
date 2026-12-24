@@ -36,6 +36,10 @@ python3 -m unittest discover -s tests -v
 python3 tests/contracts.py
 ```
 
+While you work, `blood check`, `blood test --timeout 180` and the Python file of
+the command that you change answer soonest. Blood reuses verdicts there when it
+can. `--engine native` or `BLOOD_NO_VERDICT_CACHE=1` makes it run everything.
+
 Run suites that share a login serially: one fixture is a program nobody can
 identify, which changes the process checks of every other test.
 
@@ -78,17 +82,75 @@ this table. The gate requires exactly these numbers.
 | --- | ---: | --- |
 | Named proofs | 53: 48 positive graphs and 5 required counterexamples | [verify-proofs](scripts/verify-proofs) |
 | Native tests | 86 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 212 | [verify-release](scripts/verify-release) |
+| Critical cases | 216 | [verify-release](scripts/verify-release) |
 | Mutants | 57: 43 for proofs and native tests, 14 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### Push and pull request checks
 
-[GitHub Actions](.github/workflows/proofs.yml) runs the same command on
-push and pull request events using a checksum-pinned Blood 0.0.22 release.
-A failing check reports the problem after a push. It cannot prevent a direct
-push or require a passing check for merge without repository rules.
+| When | Command | Work |
+| --- | --- | --- |
+| Before a push | [`scripts/verify-push`](scripts/verify-push) in the [pre-push hook](.githooks/pre-push), on a Mac | All native tests, all proofs but one, the scanner matrix and the quick critical cases in its `CASES` |
+| Pull request, and `main` after a merge | [`scripts/verify-linux`](scripts/verify-linux) in [GitHub Actions](.github/workflows/proofs.yml), on Linux | The source with `blood check`, every proof and native test outside its `MAC_ONLY`, uncached, the list of registered names and the tests of the gate itself |
+| Before a release, and whenever you want | [`scripts/verify-release`](scripts/verify-release), on a Mac | Everything above in full, uncached |
 
-To enable [the pre-push hook](.githooks/pre-push) in a new clone, inspect
+Every push runs `drift.exhaustive commits on real files obey consent access
+expiry rules and identity`. It is the slowest proof and holds the removal itself
+to every rule, so it stays in the push check even though it takes time. The push
+check leaves out only `drift.exhaustive catalog changes never open a personal
+place`, which runs on Linux for every pull request.
+
+Only the full gate runs all critical cases, the mutants and the scan budgets. A
+pull request may be merged without it, so these mistakes can reach `main` and
+first show at a release:
+
+- A slower critical case, a mutant or a scan budget that fails.
+- With a push that skipped the hook, anything that needs macOS: the program
+  itself, its C and Objective-C sources, the scanner matrix, the screens and
+  the tests in `MAC_ONLY`. Linux does not build any of these.
+
+Run `scripts/verify-release` before you merge a change to removal, consent,
+saved records, macOS calls or scan speed. This is advice. No check asks for it.
+
+A new proof or native test has to pass on Linux too, or be named in `MAC_ONLY`.
+A new critical case runs before a push only when it is named in `CASES`.
+
+#### Reused verdicts
+
+The push check lets Blood answer from an earlier pass, and only there. Blood
+does this for a test that has no effects and no fibers, and only while the
+compiler, its settings, the time limit and all the code that the test reaches
+are the same. It never saves a failure. About a quarter of the native tests
+qualify, all of them short. Tests of files, processes or time and the exhaustive proofs always run,
+as do the scanner matrix and the critical cases.
+
+Blood also needs the package at the same place and its files with the same
+times. So the hook checks every commit in one folder, `drift-push` in the Git
+folder of the clone. It replaces each file whose content differs, removes what
+the commit does not have and keeps `.blood`. One changed file is enough for Blood
+to run a test again when the test reaches it. Delete the folder to start fresh. A
+second push waits for the first, also from another worktree.
+
+#### Before you merge
+
+```bash
+scripts/ready-to-merge 12
+```
+
+[It](scripts/ready-to-merge) changes nothing. It prints the merge command only
+when pull request 12 is open, contains all of its base branch, and the newest
+verification of its current commit passed with its `Required checks` job. In any
+other case, also when GitHub does not answer, it says why and exits 1. A branch
+that is behind its base has to be updated and verified again, because its run
+tested another merge. The same holds after a pull request gets another base.
+It does not ask for the full gate.
+
+GitHub enforces this only with a rule for `main`, and there is none now. To add
+one, require a pull request, the status check `Required checks` and branches
+that are up to date.
+
+#### The hook
+
+To enable the hook in a new clone, inspect
 `git config --show-origin --get core.hooksPath` and existing hooks first.
 If you already use hooks, chain this hook from your existing pre-push
 handler with the same ref input. Otherwise run once from the checkout.
@@ -98,10 +160,11 @@ git config --local core.hooksPath .githooks
 ```
 
 This config applies to the clone and its linked worktrees. The hook checks a
-temporary Git archive of every distinct outgoing branch tip (`refs/heads/*`),
+Git archive of every distinct outgoing branch tip (`refs/heads/*`),
 even if HEAD or local edits differ. It skips deletions and non-branch refs.
-Two branches pointing at the same commit share one check within that push. A missing tool, failed package
-fetch or failed stage blocks that push. Git can bypass local hooks with
+Two branches pointing at the same commit share one check within that push. A
+commit without a push check gets the full gate. A missing tool, failed package
+fetch or failed step blocks that push. Git can bypass local hooks with
 `--no-verify`, a different hooks path or a checkout without the hook.
 Other clones need their own setup. Only outgoing tips are verified.
 Neither runner can decide whether a human

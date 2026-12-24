@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Verify the exported tree. Never reuse a local executable or test report."""
+"""Verify the exported tree. Never reuse a local executable or test report.
+
+This is the whole gate. It is required for a release and can be run at any
+other time. scripts/verify-push runs a part of it before each push."""
 
 import json
 import os
@@ -11,6 +14,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PROOFS = runpy.run_path(str(ROOT / "scripts/verify-proofs"))
 REQUIRED = {
     "test_cli.DriftCLI.test_unknown_kinds_list_the_choices_and_valid_kinds_still_match",
     "test_clean.Clean.test_unchecked_same_length_replacement_requires_new_scan",
@@ -59,6 +63,10 @@ REQUIRED = {
     "test_verification.Verification.test_only_a_changed_program_and_the_named_assertion_count",
     "test_verification.Verification.test_every_mutant_is_one_change_of_the_current_source",
     "test_verification.Verification.test_the_mutation_gate_accepts_nothing_but_a_caught_change",
+    "test_verification.Verification.test_the_release_and_push_checks_run_their_whole_work",
+    "test_verification.Verification.test_only_a_verified_current_pull_request_may_be_merged",
+    "test_verification.Verification.test_only_a_push_may_reuse_a_verdict",
+    "test_verification.Verification.test_the_routine_check_runs_all_that_linux_can",
     "test_verification.Verification.test_hook_exports_outgoing_commit",
     "test_usage_workers.UsageWorkers.test_storage_and_usage_split_inside_a_wide_root",
     "test_clones.Clones.test_hard_link_and_its_clone_are_counted_once_per_selection",
@@ -249,27 +257,53 @@ class Evidence(unittest.TextTestResult):
         self.passed.append(test.id())
 
 
-def check_cases(result):
+def check_cases(result, names=frozenset(REQUIRED)):
     if (not result.wasSuccessful() or result.skipped or result.expectedFailures or
-            result.testsRun != len(REQUIRED) or sorted(result.passed) != sorted(REQUIRED)):
-        raise ValueError(f"critical cases missing or unsuccessful: {sorted(REQUIRED - set(result.passed))}")
+            result.testsRun != len(names) or sorted(result.passed) != sorted(names)):
+        raise ValueError(f"critical cases missing or unsuccessful: {sorted(names - set(result.passed))}")
 
 
-def main():
-    if len(sys.argv) != 1 or not __debug__:
-        sys.exit("Usage: scripts/verify-release (no filtering or optimization)")
-    os.chdir(ROOT)
-    runpy.run_path(str(ROOT / "scripts/verify-proofs"))["prepare"]()
-    subprocess.run([ROOT / "scripts/verify-proofs"], check=True)
+def run_proofs(*options):
+    subprocess.run([ROOT / "scripts/verify-proofs", *options], check=True)
+
+
+def build():
     subprocess.run(["blood", "build", "--release"], check=True)
+
+
+def run_matrix():
     matrix = subprocess.check_output([sys.executable, "-B", "tests/differential.py", "--seed", "3300"],
                                      text=True, timeout=300)
     print(matrix, flush=True)
     check_matrix(json.loads(matrix))
+
+
+def run_cases(names):
     sys.path.insert(0, str(ROOT / "tests"))
-    suite = unittest.defaultTestLoader.loadTestsFromNames(sorted(REQUIRED))
-    check_cases(unittest.TextTestRunner(verbosity=2, resultclass=Evidence).run(suite))
+    suite = unittest.defaultTestLoader.loadTestsFromNames(sorted(names))
+    check_cases(unittest.TextTestRunner(verbosity=2, resultclass=Evidence).run(suite), names)
+
+
+def run_mutants():
     subprocess.run([ROOT / "scripts/verify-mutations"], check=True)
+
+
+def prepare(reuse=False):
+    if not __debug__:
+        sys.exit("The gate needs its assertions. Run Python without -O")
+    os.chdir(ROOT)
+    PROOFS["prepare"](reuse)
+
+
+def main():
+    if len(sys.argv) != 1:
+        sys.exit("Usage: scripts/verify-release (no filters)")
+    prepare()
+    run_proofs()
+    build()
+    run_matrix()
+    run_cases(REQUIRED)
+    run_mutants()
 
 
 if __name__ == "__main__":

@@ -59,9 +59,13 @@ Never accept a compile error, time limit, trap or another failure as caught.
 
 ## Release gate
 
-Run `scripts/verify-release` before every branch push. The hook checks each
-distinct outgoing branch tip, skipping deletions. macOS CI runs the same
-gate on pushes and pull requests. It includes:
+The pre-push hook runs `scripts/verify-push` for each distinct outgoing branch
+tip, skipping deletions. Pull request and `main` CI run `scripts/verify-linux`.
+Never take the proof of commits on real files out of the push check.
+Both leave work out, see [What runs when](VERIFICATION.md#push-and-pull-request-checks).
+Merge only after `scripts/ready-to-merge NUMBER` says that the pull request is
+ready. Run the full gate, `scripts/verify-release`, on a Mac before every
+release. Before a merge it is optional. It includes:
 
 - `scripts/verify-proofs`, which runs every named proof and native test uncached
 - a new release build
@@ -75,8 +79,9 @@ The gate requires the exact numbers in
 Require exact exploration and conformance with `.Proved` for every
 positive graph. Preserve counterexamples for broken consent, stale rules,
 lost keepers, provider and app evidence, depth gaps, misplaced charges and
-unsorted signatures. Never replace these checks with filters, cached
-verdicts, sampling, search budgets, skips or unknown results. Register
+unsorted signatures. In the full gate, never replace these checks with filters, cached
+verdicts, sampling, search budgets, skips or unknown results. Only the push
+check may reuse a verdict of Blood. Register
 new names deliberately and document graph sizes, assumptions and gaps.
 
 ## Agent skills
