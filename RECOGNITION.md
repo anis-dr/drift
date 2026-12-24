@@ -106,3 +106,9 @@ the rules independently: 8,192 nestings of three folders and 3,072 listings
 with Git evidence. Taking the closest recognized folder as the owner must fail
 the first one. The models cover the rules for these inputs. They do not show
 that the list of formats is complete or that a name tells the truth.
+
+## Cost
+
+`python3 tests/context_cost.py` measures the names alone, in memory and in CPU
+time, for many small folders, one large folder, projects and nested projects.
+`--make DIR` writes the same shapes to disk, to compare two builds of Drift.
