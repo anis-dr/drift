@@ -1,4 +1,22 @@
-# Verifying Drift 3.3
+# Verifying Drift
+
+What the release gate checks, what each check can show and where it stops.
+The rules for a change are in [AGENTS.md](AGENTS.md) and
+[Tests, mutants and fixtures](docs/agents/testing.md).
+
+| To find | Read |
+| --- | --- |
+| Commands, the gate, the hook and CI | [Required checks](#required-checks), [current counts](#current-counts), [push and pull request checks](#push-and-pull-request-checks) |
+| Which code, model and test covers a rule | [Coverage matrix](#coverage-matrix) |
+| Decisions of one command | [Analyze rankings](#rankings-of-analyze), [Clean discovery](#clean-discovery-and-selection), [cache cleanup and maintenance](#cache-cleanup-and-maintenance), [focus during a scan](#analyze-focus-during-a-scan) |
+| Comparison with an independent scanner | [Differential tests](#differential-tests) |
+| Proofs, graph sizes and assumptions | [Exhaustive checks](#exhaustive-checks): [traversal](#traversal-and-attribution), [authority](#authority-and-expiry), [permanent actions](#permanent-actions-and-interrupted-work) |
+| Tests with replaced answers, drawn input or faults | [Controlled effects](#controlled-effects), [generated cases](#generated-cases), [stopped and overlapping runs](#stopped-and-overlapping-runs), [hostile input](#hostile-input) |
+| How Drift saves its own files | [How a file is saved](#how-a-file-is-saved) |
+| Terminal output, CPU time and memory | [Whole screens](#whole-screens), [work and memory of a scan](#work-and-memory-of-a-scan) |
+| Mutants and contracts | [Broken decisions](#broken-decisions), [runtime contracts](#runtime-contracts) |
+
+Timed comparisons on large trees are in [Benchmarks](BENCHMARK.md).
 
 ## Required checks
 
@@ -18,37 +36,50 @@ python3 -m unittest discover -s tests -v
 python3 tests/contracts.py
 ```
 
-Run suites that share a login serially: one fixture is a program nobody can identify, which changes the process checks of every other test.
+Run suites that share a login serially: one fixture is a program nobody can
+identify, which changes the process checks of every other test.
 
 [The release gate](scripts/verify-release) runs four mandatory stages.
 
 1. [verify-proofs](scripts/verify-proofs) checks the compiler version, fetches
-   locked dependencies and runs all 53 proofs and 86 native tests with the
-   native engine and `BLOOD_NO_VERDICT_CACHE=1`. It checks exact names, counts and individual
-   completion records. Filtering, cached results, skips, exclusions, refusals,
-   incomplete exploration and extra or missing names fail. Each test has 180
+   locked dependencies and runs every registered proof and native test with
+   the native engine and `BLOOD_NO_VERDICT_CACHE=1`. It checks exact names,
+   counts and individual completion records. Filtering, cached results,
+   skips, exclusions, refusals, incomplete exploration and extra or missing names fail. Each test has 180
    seconds, because one works on thousands of real files. Reaching the limit
    fails. Pass `--timeout 180` to `blood test` on a slow or busy Mac.
 2. Build the release executable and run the [independent scanner](tests/differential.py)
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 211 individually registered critical cases against the exported
+3. Run the individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests, [stopped and overlapping runs](#stopped-and-overlapping-runs),
    [hostile input](#hostile-input), [whole screens](#whole-screens), [work and
    memory budgets](#work-and-memory-of-a-scan) and [gate regressions](tests/test_verification.py).
    Run the broader suites above for the additional OS and category fixtures.
-4. [verify-mutations](scripts/verify-mutations) breaks 57 decisions, one at a
-   time, and requires that the named test fails at the named place. See
+4. [verify-mutations](scripts/verify-mutations) breaks one decision at a
+   time and requires that the named test fails at the named place. See
    [Broken decisions](#broken-decisions).
 
 The gate accepts no report file or filter. Register new names with the
-corresponding script and update these counts, the bounds below and the
-gate regression tests in the same change. Keep independent specifications
+corresponding script and update the [current counts](#current-counts), the
+bounds below and the gate regression tests in the same change. Keep independent specifications
 separate from production decisions. Extend both the model and concrete
 fixtures when adding a new rule or changing a decision.
+
+### Current counts
+
+The number of registered checks is written only here. Other documents link to
+this table. The gate requires exactly these numbers.
+
+| Registered | Count | Defined in |
+| --- | ---: | --- |
+| Named proofs | 53: 48 positive graphs and 5 required counterexamples | [verify-proofs](scripts/verify-proofs) |
+| Native tests | 86 | [verify-proofs](scripts/verify-proofs) |
+| Critical cases | 211 | [verify-release](scripts/verify-release) |
+| Mutants | 57: 43 for proofs and native tests, 14 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### Push and pull request checks
 
@@ -91,7 +122,6 @@ The final answer includes the completeness status and ownership of bytes.
 | 5. Classification and signatures are independent of order | `enter`, `leave`, `emit_item`, `review_evidence` | [Classification](proofs/inventory_tests.blood), [attribution](proofs/attribution_tests.blood), [detectors](proofs/isolation_tests.blood), [app hints](proofs/leftovers_tests.blood) | Reversed package names, real [Git worktrees](tests/test_worktrees.py) and misleading markers. The Python oracle implements a documented subset of detector inputs. A matching fingerprint is only a hint. |
 | 6. Only an approved, unchanged, eligible target can be acted on | `ready_for_review`, `scoped_approval`, `commit_batch`, `commit_sweep`, `sweep_system`, `apply_task`, `journal_item`, native claim or provider call | [Scoped approval](proofs/approval_tests.blood), [locked review](proofs/authority_tests.blood), [interleavings](proofs/interleavings_tests.blood), [journal](proofs/permanent_tests.blood), [cache removal and maintenance](proofs/sweep_tests.blood), [real cleanup commits](proofs/commit_tests.blood), [saved exclusions and exit statuses](proofs/outcome_tests.blood), [the choices of Clean](proofs/choice_tests.blood) and evidence models below | [CLI](tests/test_on_demand.py), [durability](tests/test_permanent.py), [claim race and open files](tests/test_entry.py), [files that open last](tests/test_busy.py), [provider doubles](tests/test_provider.py). The caller obtains human authorization. A phrase alone cannot establish intent. |
 | 7. Text, JSON and TUI use the same policy | `cache_refusal`, `governing_job`, `job_excluded`, `check_candidate`, `mark_candidate`, `clean`, `purge`, `review_selection`, terminal review and locked recheck | [Clean marks](proofs/clean_mark_tests.blood), [Consent](proofs/cleanup_tests.blood), [groups](proofs/group_consent_tests.blood), [quiet selection](proofs/review_tests.blood), [other apps](proofs/sweep_tests.blood), [protection](proofs/protection_tests.blood) | Compare project reason and eligibility in text, JSON, purge and PTY, then exercise stale scope and refusals. Terminal rendering and every possible combination of UI events remain outside the model. |
-
 | 8. A ranking gives every byte to one location | `weigh_file`, `merge_mass`, `settle`, `gather`, `natural_depth`, `rank_spots`, `in_window` | [Rankings and periods](proofs/gravity_tests.blood) | [Generated trees](tests/native/gravity_tests.blood), every tree of the differential matrix as a root of its own, and [whole situations](tests/test_gravity.py) in JSON, text and a terminal. |
 
 ### Rankings of Analyze
@@ -403,8 +433,8 @@ must also trip the negative controls below.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 53 named proofs. All positive models require `.Proved` for exact graph exploration and for conformance
-against every reachable edge. They run without depth or state budgets,
+All positive models require `.Proved` for exact graph exploration and for
+conformance against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
 
@@ -459,7 +489,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Ends of a period](proofs/gravity_tests.blood) | 73 | 72 | Proved | Proved |
 | [Sweep journal and crashes](proofs/sweep_tests.blood) | 23 | 184 | Proved | Proved |
 
-The 47 positive graphs include [one-step tables](proofs/cases_tests.blood)
+The positive graphs include [one-step tables](proofs/cases_tests.blood)
 with a distinct terminal point for each finite input. Five additional
 named tests and controls within positive tests require counterexamples
 for unsorted signatures, lost gaps, wrong ownership, changed approval,
@@ -848,8 +878,8 @@ figures and the reason for it. For larger trees use
 
 [verify-mutations](scripts/verify-mutations) copies the sources to a temporary
 folder for every mutant and replaces one piece of production code there. The
-43 mutants for proofs and native tests run up to four at a time. The other 14
-for the program are built and then run alone, one by one. No mutant touches
+mutants for proofs and native tests run up to four at a time. Those for the
+program are built and then run alone, one by one. No mutant touches
 the checkout or an installed Drift, and all targets are disposable. They cover
 consent, changed and expired reviews, overlapping items, running programs and
 open files, saved rules under the lock, the journal, unfinished saves, linked

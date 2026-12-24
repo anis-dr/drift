@@ -6,6 +6,17 @@ Storage and **25.61 s** in Explore. The first usable rows arrived in
 130.62 s and 126.80 s to finish. Mole Analyze took 52.46 s on Explore's
 workload. These large-tree results are single observations.
 
+This page records the measurements for Drift 3.3. The budgets that every
+release must meet are in
+[Work and memory of a scan](VERIFICATION.md#work-and-memory-of-a-scan).
+
+- [Environment and evidence](#environment-and-evidence)
+- Results: [initial runs](#initial-runs), [repeat scans](#repeat-scans),
+  [Explore workers](#explore-worker-comparison) and
+  [flat directories](#flat-directory-reader-choice)
+- [Reproduce the runs](#reproduce-the-runs) and
+  [read the measurements](#reading-the-measurements)
+
 The gains cost memory. Peak resident memory on the large Storage TUI rose
 from 9.41 to 39.16 MiB. Explore used 23.23 MiB versus 17.53 MiB before.
 Both used more process CPU in these terminal runs. On the smaller
