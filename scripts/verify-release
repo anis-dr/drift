@@ -2,14 +2,18 @@
 """Verify the exported tree. Never reuse a local executable or test report.
 
 This is the whole gate. It is required for a release and can be run at any
-other time. scripts/verify-push runs a part of it before each push."""
+other time. scripts/verify-push runs a part of it before each push, and
+scripts/verify-integration another part whenever somebody asks."""
 
+import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
 import runpy
 import subprocess
 import sys
+import tempfile
 import unittest
 
 
@@ -294,15 +298,28 @@ def prepare(reuse=False):
     PROOFS["prepare"](reuse)
 
 
+@contextlib.contextmanager
+def alone():
+    """Program tests see every process of this login. One run at a time."""
+    with open(Path(tempfile.gettempdir()) / "drift-program-tests.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Waiting for another run of the program tests", file=sys.stderr, flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def main():
     if len(sys.argv) != 1:
         sys.exit("Usage: scripts/verify-release (no filters)")
     prepare()
-    run_proofs()
-    build()
-    run_matrix()
-    run_cases(REQUIRED)
-    run_mutants()
+    with alone():
+        run_proofs()
+        build()
+        run_matrix()
+        run_cases(REQUIRED)
+        run_mutants()
 
 
 if __name__ == "__main__":
