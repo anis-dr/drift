@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""The routine check of a pull request, on a Linux machine.
+
+Drift is a program for macOS, so nothing here builds or starts it. Linux can
+check all of its source, and run every proof and native test that needs no code
+of macOS, each one uncached. scripts/verify-release checks the rest on a Mac."""
+
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PROOFS = runpy.run_path(str(ROOT / "scripts/verify-proofs"))
+# These call macOS, or expect its answer. Linux refuses to link most of them.
+MAC_ONLY = {
+    "drift.a file that opens during a removal stops it at that file",
+    "drift.a journal that cannot be written stops the run and hides nothing",
+    "drift.a location is known by every name and by its identity",
+    "drift.a location that cannot be looked at is never free",
+    "drift.a place that the disk refuses to show is never free",
+    "drift.a review names what runs and what could not be checked",
+    "drift.a review of single items also ends while waiting for the rules",
+    "drift.a review that ends while waiting for the rules starts nothing",
+    "drift.a rule saved after the review counts at the removal",
+    "drift.an app that starts during a removal stops it at the next entry",
+    "drift.an old review never reaches a removal",
+    "drift.app data has one row even for copies and conflicting name matches across roots",
+    "drift.app removal checks the local bundle and separately tagged disposable cache",
+    "drift.app removal refuses nested components, links, personal data and incomplete apps",
+    "drift.bulk batches preserve sorted no-follow metadata, links and clone measurements",
+    "drift.catalog installer ZIPs require local directory evidence and never inspect cloud ZIPs",
+    "drift.catalog metadata distinguishes personal media, cloud uncertainty and cache locations",
+    "drift.catalog packages count members once and nested cache roots keep their context",
+    "drift.catalog roots and links are isolated and cancellation is explicit",
+    "drift.duplicate verification rejects digest collisions and stale snapshots",
+    "drift.exhaustive commits on real files obey consent access expiry rules and identity",
+    "drift.exhaustive inventory classification and package fingerprints survive worker order",
+    "drift.exhaustive ordered inventory replay preserves depth coverage and hard link ownership",
+    "drift.folded names agree with the volume",
+    "drift.generated exclusions reach every name of a place and only grow",
+    "drift.generated interruptions remove a counted part and nothing beside it",
+    "drift.inventory rejects package fingerprints in worker arrival order",
+    "drift.keeper rechecks pinned names even when only an ancestor moved",
+    "drift.keeper refuses ambiguous metadata resource forks and APFS clones",
+    "drift.keeper refuses cloud partial and empty copies",
+    "drift.keeper requires complete equal data and live separate paths",
+    "drift.no command treats a folder of installed programs as a cache",
+    "drift.one rule decides exclusions for every command",
+    "drift.only the recorded file of an interrupted save is removed",
+    "drift.ordered inventory rejects lost depth gaps and misplaced hard link charges",
+    "drift.provider refuses malformed paths before accessing any provider",
+    "drift.rules that become unreadable under the lock stop every later job",
+    "drift.rules that cannot be used stop reviewed items before the first removal",
+    "drift.system jobs and tasks never share a name",
+}
+# The parts of the gate that work without macOS.
+GATE = {
+    "test_verification.Verification.test_case_completion",
+    "test_verification.Verification.test_every_mutant_is_one_change_of_the_current_source",
+    "test_verification.Verification.test_matrix_completion",
+    "test_verification.Verification.test_only_a_changed_program_and_the_named_assertion_count",
+    "test_verification.Verification.test_only_a_fresh_failure_at_the_named_place_counts",
+    "test_verification.Verification.test_only_a_push_may_reuse_a_verdict",
+    "test_verification.Verification.test_only_a_verified_current_pull_request_may_be_merged",
+    "test_verification.Verification.test_proof_completion",
+    "test_verification.Verification.test_the_release_and_push_checks_run_their_whole_work",
+    "test_verification.Verification.test_the_routine_check_runs_all_that_linux_can",
+}
+
+
+def ask(*command):
+    """The report of Blood, also when a test failed."""
+    run = subprocess.run(["blood", "test", *command, "--json"], text=True, stdout=subprocess.PIPE)
+    try:
+        return json.loads(run.stdout)
+    except ValueError:
+        sys.exit(f"Blood gave no report, exit {run.returncode}")
+
+
+def check_registry(names, registered):
+    """Every test of the package is registered, on whatever machine it runs."""
+    if sorted(names) != sorted(registered) or not MAC_ONLY < registered:
+        raise ValueError(f"not registered {sorted(set(names) - registered)}, missing {sorted((registered | MAC_ONLY) - set(names))}")
+
+
+def main():
+    if len(sys.argv) != 1:
+        sys.exit("Usage: scripts/verify-linux (no filters)")
+    os.chdir(ROOT)
+    PROOFS["prepare"]()
+    gate = runpy.run_path(str(ROOT / "scripts/verify-release"))
+    gate["run_cases"](GATE)
+    subprocess.run(["blood", "check"], check=True)
+    registered = set().union(*PROOFS["SUITES"].values())
+    names = registered - MAC_ONLY
+    try:
+        check_registry([case["name"] for case in ask("--list", *PROOFS["SUITES"])["choices"]], registered)
+        report = ask(*sorted(names), "--engine", "native", "--timeout", PROOFS["LIMIT"])
+        for refusal in report["refusals"]:
+            print(f"REFUSED {refusal['name']}: {str(refusal['why'])[:300]}", file=sys.stderr)
+        for case in report["choices"]:
+            if case["observation"] and case["observation"]["stop"] != "Complete":
+                print(f"FAILED {case['name']}: {case['observation']['detail'][:2000]}", file=sys.stderr)
+        PROOFS["check_report"](report, names)
+    except (KeyError, TypeError, ValueError) as error:
+        sys.exit(f"Routine check failed: {error}\nA test that needs macOS belongs in MAC_ONLY of scripts/verify-linux.")
+    print(f"PASS {len(names)} proofs and native tests on Linux. {len(MAC_ONLY)} need a Mac, like the program itself.")
+
+
+if __name__ == "__main__":
+    main()

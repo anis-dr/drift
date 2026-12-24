@@ -90,15 +90,19 @@ every terminal session a limit. When a screen changes on purpose, run
 `tests/screens` like code. Change a budget in `tests/test_performance.py` only
 with new figures and a reason.
 
-Run `scripts/verify-release` before every branch push. The hook checks each
-distinct outgoing branch tip, skipping deletions. macOS CI runs the same
-gate on pushes and pull requests. It
+The pre-push hook runs `scripts/verify-push` for each distinct outgoing branch
+tip, skipping deletions. Pull request and `main` CI run `scripts/verify-linux`.
+Both leave work out, see [What runs when](VERIFICATION.md#push-and-pull-request-checks).
+Merge only after `scripts/ready-to-merge NUMBER` says that the pull request is
+ready. Run the full gate, `scripts/verify-release`, on a Mac before every
+release. Before a merge it is optional. It
 includes `scripts/verify-proofs` (49 uncached named proofs and 79 native
 tests), a new release build, the seeded 2,048-tree differential matrix,
 mandatory end-to-end cases and `scripts/verify-mutations` (40 broken
 decisions). Require exact exploration and conformance with `.Proved` for every
 positive graph. Preserve counterexamples for broken consent, stale rules,
 lost keepers, provider and app evidence, depth gaps, misplaced charges and
-unsorted signatures. Never replace these checks with filters, cached
-verdicts, sampling, search budgets, skips or unknown results. Register
+unsorted signatures. In the full gate, never replace these checks with filters, cached
+verdicts, sampling, search budgets, skips or unknown results. Only the push
+check may reuse a verdict of Blood. Register
 new names deliberately and document graph sizes, assumptions and gaps.
