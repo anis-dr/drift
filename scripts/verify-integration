@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Run the program of one commit against the scanner matrix and all critical
+cases, and show the result at that commit on GitHub.
+
+    scripts/verify-integration [COMMIT]   a clean copy of COMMIT, or of HEAD
+    scripts/verify-integration --here     the files as they are, shown nowhere
+
+It takes minutes and needs a Mac. No push waits for it. Runs on one Mac wait for
+each other. The mutants and uncached proofs run only in scripts/verify-release."""
+
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CONTEXT = "Integration tests (Mac)"
+
+
+def run_here():
+    gate = runpy.run_path(str(ROOT / "scripts/verify-release"))
+    gate["prepare"]()
+    with gate["alone"]():
+        for label, step in (("build", gate["build"]), ("scanner matrix", gate["run_matrix"]),
+                            (f"{len(gate['REQUIRED'])} critical cases", lambda: gate["run_cases"](gate["REQUIRED"]))):
+            begun = time.monotonic()
+            step()
+            print(f"{label}: {time.monotonic() - begun:.0f} s", flush=True)
+
+
+def show(commit, state, text):
+    """A result that GitHub does not take is still the result."""
+    run = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/statuses/{commit}", "-f", f"state={state}", "-f", f"context={CONTEXT}",
+                          "-f", f"description={text}"], cwd=ROOT, text=True, capture_output=True)
+    if run.returncode:
+        print(f"Not shown on GitHub: {(run.stderr.strip() or 'no answer').splitlines()[0]}", file=sys.stderr)
+
+
+def run_commit(name):
+    commit = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", f"{name}^{{commit}}"], cwd=ROOT, text=True).strip()
+    if subprocess.run(["git", "cat-file", "-e", f"{commit}:scripts/verify-integration"], cwd=ROOT, capture_output=True).returncode:
+        sys.exit(f"{commit} has no scripts/verify-integration. Merge a newer base first")
+    started = time.monotonic()
+    show(commit, "pending", "Running or waiting for another run")
+    state, text = "error", "Stopped before the end"
+    try:
+        with tempfile.TemporaryDirectory(prefix="drift-integration-") as folder:
+            archive = subprocess.run(["git", "archive", "--format=tar", commit], cwd=ROOT, stdout=subprocess.PIPE, check=True).stdout
+            subprocess.run(["tar", "-xf", "-", "-C", folder], input=archive, check=True)
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            code = subprocess.run([f"{folder}/scripts/verify-integration", "--here"], cwd=folder, env=env).returncode
+        spent = f"{time.monotonic() - started:.0f} s"
+        state, text = ("failure", f"Failed after {spent}") if code else ("success", f"Passed in {spent}")
+    finally:
+        show(commit, state, text)
+        print(f"{text}: integration tests of {commit}")
+    return code
+
+
+def main():
+    if len(sys.argv) > 2 or sys.argv[1:] and sys.argv[1].startswith("-") and sys.argv[1] != "--here":
+        sys.exit("Usage: scripts/verify-integration [COMMIT | --here]")
+    if sys.argv[1:] == ["--here"]:
+        return run_here()
+    return run_commit(*sys.argv[1:] or ["HEAD"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
