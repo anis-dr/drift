@@ -62,7 +62,9 @@ Never accept a compile error, time limit, trap or another failure as caught.
 The pre-push hook runs `scripts/verify-push` for each distinct outgoing branch
 tip, skipping deletions. Pull request and `main` CI run `scripts/verify-linux`.
 Never take the proof of commits on real files out of the push check.
-Both leave work out, see [What runs when](VERIFICATION.md#push-and-pull-request-checks).
+Neither starts the program. After a push that changes it, run
+`scripts/verify-integration` for the commit. No push waits for that run, and
+GitHub shows its result at the commit. See [What runs when](VERIFICATION.md#push-and-pull-request-checks).
 Merge only after `scripts/ready-to-merge NUMBER` says that the pull request is
 ready. Run the full gate, `scripts/verify-release`, on a Mac before every
 release. Before a merge it is optional. It includes:
