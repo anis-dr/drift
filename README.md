@@ -640,7 +640,7 @@ Ordinary scans do not save a file inventory.
 
 ## Build and install locally
 
-Build with Blood 0.0.19 and the macOS Command Line Tools on Apple silicon.
+Build with Blood 0.0.22 and the macOS Command Line Tools on Apple silicon.
 Selecting Apple Clang keeps the linker and SDK together.
 
 ```bash

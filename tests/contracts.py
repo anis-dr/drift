@@ -1,4 +1,4 @@
-"""Exercise Blood 0.0.19 contracts in isolation. Never run Drift or touch its state."""
+"""Exercise Blood 0.0.22 contracts in isolation. Never run Drift or touch its state."""
 
 from pathlib import Path
 import os

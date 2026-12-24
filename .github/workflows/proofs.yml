@@ -14,14 +14,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Install Blood 0.0.19 for Apple silicon
+      - name: Install Blood 0.0.22 for Apple silicon
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 -o blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-macos-arm64.tar.gz
-          echo '7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128  blood.tar.gz' | shasum -a 256 -c -
+          curl -fsSL --retry 3 -o blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-macos-arm64.tar.gz
+          echo 'c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  blood.tar.gz' | shasum -a 256 -c -
           mkdir blood-toolchain
           tar -xzf blood.tar.gz -C blood-toolchain
           echo "$RUNNER_TEMP/blood-toolchain" >> "$GITHUB_PATH"

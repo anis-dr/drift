@@ -22,7 +22,7 @@ MISSED = MUTATIONS["Missed"]
 # text after "value: " says what the test makes of it.
 STAND_IN = """#!{python}
 import hashlib, json, pathlib, sys, time
-if sys.argv[1] == "--version": print("blood 0.0.19"); sys.exit()
+if sys.argv[1] == "--version": print("blood 0.0.22"); sys.exit()
 if sys.argv[1] == "pkg": sys.exit()
 source = pathlib.Path("src/rule.blood").read_text()
 value = source.split("value: ")[1].strip()

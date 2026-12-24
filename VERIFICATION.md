@@ -3,7 +3,7 @@
 ## Required checks
 
 Run from the package root as a non-root user on Apple silicon macOS with
-APFS, Command Line Tools, Blood 0.0.19, Python 3 and tmux. Use a private
+APFS, Command Line Tools, Blood 0.0.22, Python 3 and tmux. Use a private
 temporary directory outside personal files. All filesystem tests must use
 disposable targets and isolated HOME and DRIFT_STATE_DIR.
 
@@ -53,7 +53,7 @@ fixtures when adding a new rule or changing a decision.
 ### Push and pull request checks
 
 [GitHub Actions](.github/workflows/proofs.yml) runs the same command on
-push and pull request events using a checksum-pinned Blood 0.0.19 release.
+push and pull request events using a checksum-pinned Blood 0.0.22 release.
 A failing check reports the problem after a push. It cannot prevent a direct
 push or require a passing check for merge without repository rules.
 
@@ -774,7 +774,7 @@ not a mutation score for the rest of the source.
 
 ## Runtime contracts
 
-Blood 0.0.19 checks `requires` and `ensures` at runtime. Run the disposable
+Blood 0.0.22 checks `requires` and `ensures` at runtime. Run the disposable
 [contract probe](tests/contracts.py) with `python3 tests/contracts.py`. It
 builds an isolated package with a nonnegative argument requirement and a
 positive result guarantee. Passing −1 triggers `requires_violation`.

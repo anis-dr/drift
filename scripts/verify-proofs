@@ -171,8 +171,8 @@ def prepare():
     if (tools / "usr/bin/clang").is_file():
         os.environ.setdefault("DEVELOPER_DIR", str(tools))
     version = subprocess.check_output(["blood", "--version"], text=True).split()
-    if version[:2] != ["blood", "0.0.19"]:
-        sys.exit("Proofs require Blood 0.0.19")
+    if version[:2] != ["blood", "0.0.22"]:
+        sys.exit("Proofs require Blood 0.0.22")
     subprocess.run(["blood", "pkg", "fetch"], check=True, cwd=ROOT)
 
 
