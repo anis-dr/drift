@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Say whether a pull request may be merged now. It changes nothing.
+
+No rule on GitHub requires a check here, so whoever merges runs this first. The
+full gate is optional and not asked for. It exits 0 only when the pull request is open, contains its whole base
+branch, and the newest verification of its current commit passed."""
+
+import json
+import re
+import subprocess
+import sys
+
+
+REQUIRED = "Required checks"
+
+
+class NotReady(Exception):
+    pass
+
+
+def ask(*args):
+    run = subprocess.run(["gh", *args], text=True, capture_output=True)
+    if run.returncode:
+        raise NotReady(f"GitHub did not answer: {run.stderr.strip()}")
+    return json.loads(run.stdout)
+
+
+def check(number):
+    """The commit that may be merged."""
+    pull = ask("pr", "view", number, "--json", "state,isDraft,headRefOid,baseRefName")
+    head, base = pull["headRefOid"], pull["baseRefName"]
+    if pull["state"] != "OPEN" or pull["isDraft"]:
+        raise NotReady("it is not open for merging")
+    # A run tests the merge with the base of its time. When nothing is missing
+    # from the base, that is still what a merge gives.
+    behind = ask("api", f"repos/{{owner}}/{{repo}}/compare/{base}...{head}")["behind_by"]
+    if behind:
+        raise NotReady(f"{base} has {behind} commits that it does not contain. Update the branch and wait for its checks")
+    runs = ask("api", f"repos/{{owner}}/{{repo}}/actions/workflows/proofs.yml/runs?event=pull_request&head_sha={head}")["workflow_runs"]
+    if not runs:
+        raise NotReady(f"nothing verified {head[:7]}")
+    run = max(runs, key=lambda run: run["run_number"])
+    if (run["head_sha"], run["status"], run["conclusion"]) != (head, "completed", "success"):
+        raise NotReady(f"the newest verification of {head[:7]} is {run['conclusion'] or run['status']}")
+    jobs = ask("api", f"repos/{{owner}}/{{repo}}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+    if [job["conclusion"] for job in jobs if job["name"] == REQUIRED] != ["success"]:
+        raise NotReady(f"its verification has no passed job called {REQUIRED}")
+    return head
+
+
+def main():
+    if len(sys.argv) != 2 or not re.fullmatch(r"[1-9]\d*", sys.argv[1]):
+        sys.exit("Usage: scripts/ready-to-merge NUMBER")
+    try:
+        head = check(sys.argv[1])
+    except (NotReady, KeyError, TypeError, ValueError) as reason:
+        sys.exit(f"Do not merge #{sys.argv[1]}: {reason}")
+    # The option refuses a commit that was pushed after this check.
+    print(f"Ready. Merge with --squash or --merge:\ngh pr merge {sys.argv[1]} --match-head-commit {head} --squash")
+
+
+if __name__ == "__main__":
+    main()
