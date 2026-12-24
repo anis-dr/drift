@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Cut a release: check it, build and verify it, then publish it on GitHub.
+
+    scripts/release check [TAG]        nothing is changed
+    scripts/release build FOLDER       the whole gate, then the archive
+    scripts/release publish TAG FOLDER the only step that changes GitHub
+
+A Mac and GitHub Actions use the same steps. Each one can be repeated: a
+release that is published is never changed, and a draft only gets the files
+that it lacks."""
+
+import gzip
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO = "repos/{owner}/{repo}"  # gh fills this in.
+SUMS = "SHA256SUMS"
+
+
+class Refused(Exception):
+    pass
+
+
+def output(*command):
+    run = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)
+    if run.returncode:
+        raise Refused(f"{' '.join(command[:3])} failed: {run.stderr.strip()}")
+    return run.stdout.strip()
+
+
+def ask(*args):
+    return json.loads(output("gh", "api", *args))
+
+
+def version():
+    """The version of the package, which the program must show everywhere."""
+    found = re.findall(r'^    version: "([^"]*)"$', (ROOT / "package.blood").read_text(), re.M)
+    if len(found) != 1 or not re.fullmatch(r"(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}", found[0]):
+        raise Refused(f"package.blood has no single stable version: {found}")
+    for path in sorted((ROOT / "src").rglob("*.blood")):
+        for shown in re.findall(r"\bdrift (\d+\.\d+\.\d+)", path.read_text(), re.I):
+            if shown != found[0]:
+                raise Refused(f"{path.relative_to(ROOT)} shows {shown}, but package.blood has {found[0]}")
+    return found[0]
+
+
+def head():
+    return output("git", "rev-parse", "HEAD")
+
+
+def clean_head():
+    """The commit that holds exactly these files."""
+    if changed := output("git", "status", "--porcelain"):
+        raise Refused(f"these files are not committed:\n{changed}")
+    return head()
+
+
+def check_tag(tag):
+    if tag != f"v{version()}":
+        raise Refused(f"the tag {tag} does not belong to version {version()}")
+    if ask(f"{REPO}/compare/main...{head()}")["ahead_by"]:
+        raise Refused(f"main does not contain {head()[:7]}")
+
+
+def find(tag):
+    """The release of a tag, also when it is still a draft."""
+    pages = ask("--paginate", "--slurp", f"{REPO}/releases?per_page=100")
+    found = [release for page in pages for release in page if release["tag_name"] == tag]
+    if len(found) > 1:
+        raise Refused(f"GitHub has {len(found)} releases for {tag}. Delete the wrong drafts first")
+    return found[0] if found else None
+
+
+def check(tag=None):
+    if tag is None:
+        return print(f"The sources agree on version {version()}")
+    check_tag(tag)
+    release = find(tag)
+    if release and not release["draft"]:
+        raise Refused(f"{tag} is already published at {release['html_url']}")
+    print(f"{tag} can be built from {head()}")
+
+
+def archive_name(number):
+    return f"drift-{number}-macos-arm64.tar.gz"
+
+
+def pack(program, commit):
+    """An archive with the program. Like git archive, it names its commit."""
+    data = io.BytesIO()
+    # Without times and owners, the same program gives the same archive.
+    with gzip.GzipFile(filename="", fileobj=data, mode="wb", mtime=0) as packed, \
+            tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT, pax_headers={"comment": commit}) as archive:
+        entry = tarfile.TarInfo("drift")
+        entry.size, entry.mode = len(program), 0o755
+        archive.addfile(entry, io.BytesIO(program))
+    return data.getvalue()
+
+
+def build(folder):
+    folder = Path(folder).resolve()
+    number, commit = version(), clean_head()
+    if folder.exists():
+        raise Refused(f"{folder} already exists")
+    subprocess.run([ROOT / "scripts/verify-release"], cwd=ROOT, check=True)
+    if clean_head() != commit:
+        raise Refused(f"the checkout moved away from {commit[:7]} during the gate")
+    if (shown := output("./drift", "--version")) != f"drift {number}":
+        raise Refused(f"the program calls itself {shown}")
+    if (kind := output("lipo", "-archs", "drift")) != "arm64":
+        raise Refused(f"the program is for {kind}")
+    data, name = pack((ROOT / "drift").read_bytes(), commit), archive_name(number)
+    folder.mkdir(parents=True)
+    (folder / name).write_bytes(data)
+    (folder / SUMS).write_text(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+    print(f"Built {folder / name} from {commit}")
+
+
+def built(folder, number, commit):
+    """The digests of the two files, if they are whole and of this commit."""
+    name = archive_name(number)
+    if (names := sorted(path.name for path in folder.iterdir())) != sorted((name, SUMS)):
+        raise Refused(f"{folder} holds {names}")
+    files = {name: (folder / name).read_bytes(), SUMS: (folder / SUMS).read_bytes()}
+    digests = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    if files[SUMS] != f"{digests[name]}  {name}\n".encode():
+        raise Refused(f"{name} does not match {SUMS}")
+    with tarfile.open(folder / name) as archive:
+        source = archive.pax_headers.get("comment")
+    if source != commit:
+        raise Refused(f"{name} was built from {source}, not from {commit}")
+    return digests
+
+
+def assets(release):
+    return {asset["name"]: asset["digest"].removeprefix("sha256:") if asset["state"] == "uploaded" and asset["digest"] else None
+            for asset in release["assets"]}
+
+
+def check_remote_tag(tag, commit):
+    if (there := ask(f"{REPO}/commits/tags/{tag}")["sha"]) != commit:
+        raise Refused(f"{tag} is {there[:7]} on GitHub, not {commit[:7]}")
+
+
+def publish(tag, folder):
+    check_tag(tag)
+    folder, commit = Path(folder).resolve(), head()
+    check_remote_tag(tag, commit)
+    digests = built(folder, version(), commit)
+    release = find(tag)
+    if release and not release["draft"]:
+        if assets(release) != digests:
+            raise Refused(f"{tag} is already published with other files. It stays as it is")
+        return print(f"{tag} was already published: {release['html_url']}")
+    if not release:
+        release = ask("-X", "POST", f"{REPO}/releases", "-f", f"tag_name={tag}", "-F", "draft=true", "-F", "generate_release_notes=true")
+    for name, digest in assets(release).items():
+        if digests.get(name) != digest:
+            raise Refused(f"the draft holds another {name}. Nothing was replaced. Look at the draft, and delete it to start again")
+    for name in sorted(set(digests) - set(assets(release))):
+        check_remote_tag(tag, commit)
+        # Without --clobber, gh refuses a name that appeared in the meantime.
+        output("gh", "release", "upload", tag, str(folder / name))
+    there = f"{REPO}/releases/{release['id']}"
+    draft = ask(there)
+    if not draft["draft"] or draft["tag_name"] != tag or assets(draft) != digests:
+        raise Refused("the draft changed, or does not hold the same files as this folder. It was not published")
+    # GitHub would create a missing tag.
+    check_remote_tag(tag, commit)
+    # legacy: a fix for an older version does not become the latest release.
+    ask("-X", "PATCH", there, "-F", "draft=false", "-f", "make_latest=legacy")
+    # Only a published release has this address.
+    final = ask(f"{REPO}/releases/tags/{tag}")
+    if final["id"] != release["id"] or final["tag_name"] != tag or assets(final) != digests:
+        raise Refused(f"{final['html_url']} is published, but is not what was checked. Look at it now")
+    check_remote_tag(tag, commit)
+    print(f"Published {final['html_url']}")
+
+
+def main():
+    match sys.argv[1:]:
+        case ["check"]:
+            step = check
+        case ["check", tag]:
+            step = lambda: check(tag)
+        case ["build", folder] if folder:
+            step = lambda: build(folder)
+        case ["publish", tag, folder] if folder:
+            step = lambda: publish(tag, folder)
+        case _:
+            sys.exit("Usage: scripts/release check [TAG] | build FOLDER | publish TAG FOLDER")
+    try:
+        step()
+    except (Refused, OSError, KeyError, TypeError, ValueError, tarfile.TarError) as reason:
+        sys.exit(f"No release: {reason}")
+    except subprocess.CalledProcessError as failed:
+        sys.exit(f"No release: the gate failed with {failed.returncode}")
+
+
+if __name__ == "__main__":
+    main()

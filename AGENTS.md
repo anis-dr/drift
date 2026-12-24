@@ -65,7 +65,8 @@ Never take the proof of commits on real files out of the push check.
 Both leave work out, see [What runs when](VERIFICATION.md#push-and-pull-request-checks).
 Merge only after `scripts/ready-to-merge NUMBER` says that the pull request is
 ready. Run the full gate, `scripts/verify-release`, on a Mac before every
-release. Before a merge it is optional. It includes:
+release. Before a merge it is optional. Release only through `scripts/release`,
+see [Cut a release](VERIFICATION.md#cut-a-release). The gate includes:
 
 - `scripts/verify-proofs`, which runs every named proof and native test uncached
 - a new release build
