@@ -249,6 +249,10 @@ MUTANTS = (
            "(c >= 127 && c <= 159)", "c == 127",
            "test_fuzz.Fuzz.test_file_names_from_the_corpus",
            ('self.quiet(self.drift(machine, "clean", "--dry-run").stdout)', "Items in the first set but not the second:\n'\\x9b'")),
+    Mutant("a process that is starting hides all others", "src/platform/activity.c",
+           "if (ok || !next.blocked || next.blocked == silent ||", "if (ok || next.blocked ||",
+           "test_guards.Guards.test_a_process_that_macos_describes_late_is_waited_for",
+           ('self.assertEqual(self.eligible(), {f"{LIMA}/one"})', "2 != 0 : ")),
 )
 # One case of the built program, reported as data. The place of a failure is
 # the last line that the test itself was at.

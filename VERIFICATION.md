@@ -33,14 +33,14 @@ Run suites that share a login serially: one fixture is a program nobody can iden
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 202 individually registered critical cases against the exported
+3. Run the 203 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests, [stopped and overlapping runs](#stopped-and-overlapping-runs),
    [hostile input](#hostile-input), [whole screens](#whole-screens), [work and
    memory budgets](#work-and-memory-of-a-scan) and [gate regressions](tests/test_verification.py).
    Run the broader suites above for the additional OS and category fixtures.
-4. [verify-mutations](scripts/verify-mutations) breaks 48 decisions, one at a
+4. [verify-mutations](scripts/verify-mutations) breaks 49 decisions, one at a
    time, and requires that the named test fails at the named place. See
    [Broken decisions](#broken-decisions).
 
@@ -299,9 +299,14 @@ and end as `Requested`.
 Terminal cases compare the program status bytes for completion, refusal,
 cancellation, interruption and error, and require none in pipes or JSON.
 macOS can refuse to describe a process that is starting or ending. Drift asks
-again for a short time and then reports that it could not check. One guard case
-starts and ends programs all the time during repeated previews. A process that
-stays unreadable keeps every named app unknown, and nothing is removed.
+again for 32 ms. Then it takes the whole view anew for up to three seconds, so
+what it knows about the other processes stays as fresh as before, and reports
+that it could not check. A service that launchd started on this Mac refused for
+367 ms, which stopped two Clean cases before Drift waited this long. One guard
+case starts and ends programs all the time during repeated previews. Another
+makes one process refuse for 700 ms and then forever. A process that never
+answers costs the wait once, keeps every named app unknown, and nothing is
+removed.
 
 The models assume that process and open-file observations are correct. They
 do not cover processes of other users, the rules a third-party app uses for

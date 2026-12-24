@@ -168,6 +168,7 @@ REQUIRED = {
     "test_guards.Guards.test_a_tool_inside_an_interpreter_counts_as_running",
     "test_guards.Guards.test_a_program_that_was_replaced_while_running_is_still_known",
     "test_guards.Guards.test_processes_that_come_and_go_do_not_hide_the_others",
+    "test_guards.Guards.test_a_process_that_macos_describes_late_is_waited_for",
     "test_places.Places.test_a_picked_file_stays_under_every_spelling",
     "test_places.Places.test_rules_reach_ancestors_descendants_and_aliases",
     "test_places.Places.test_an_exact_path_needs_the_stored_name",
