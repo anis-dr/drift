@@ -1,0 +1,137 @@
+=== start
+
+➤ System · needs administrator access
+  ✓ System crash reports · 1 item, 4KB
+
+➤ Apps & utilities
+  ✓ VLC logs · 1 item, 8KB
+
+➤ Other apps
+  ✓ Other app caches · 1 item, 12KB
+    com.example.editor
+
+➤ Docker · separate from this cleanup
+  ⊙ Images · 12 · 18.4GB · 10.2GB reclaimable
+  ⊙ Containers · 3 · 120MB · 0B reclaimable
+  ⊙ Volumes · 5 · 2.1GB · 512.3MB reclaimable
+  ⊙ Build cache · 40 · 3GB · 3GB reclaimable
+
+➤ Review yourself
+  ⊙ Projects and large files · drift review
+
+◎ 1 item stays · D shows why
+◎ 1 location of apps without a rule. Customize keeps any.
+
+➤ Clean now             20KB · 2 items
+  Include system files  25KB · 3 items
+  Customize cleanup
+  Cancel
+
+Permanently removes 2 items, 20KB. No undo.
+↑↓ move  Enter choose  D details  Esc cancel
+=== \x1b[B
+
+➤ System · needs administrator access
+  ✓ System crash reports · 1 item, 4KB
+
+➤ Apps & utilities
+  ✓ VLC logs · 1 item, 8KB
+
+➤ Other apps
+  ✓ Other app caches · 1 item, 12KB
+    com.example.editor
+
+➤ Docker · separate from this cleanup
+  ⊙ Images · 12 · 18.4GB · 10.2GB reclaimable
+  ⊙ Containers · 3 · 120MB · 0B reclaimable
+  ⊙ Volumes · 5 · 2.1GB · 512.3MB reclaimable
+  ⊙ Build cache · 40 · 3GB · 3GB reclaimable
+
+➤ Review yourself
+  ⊙ Projects and large files · drift review
+
+◎ 1 item stays · D shows why
+◎ 1 location of apps without a rule. Customize keeps any.
+
+  Clean now             20KB · 2 items
+➤ Include system files  25KB · 3 items
+  Customize cleanup
+  Cancel
+
+Permanently removes 3 items, 25KB. No undo. macOS asks for administrator access to 1 system item.
+↑↓ move  Enter choose  D details  Esc cancel
+=== \r
+
+➤ System · needs administrator access
+  ✓ System crash reports · 1 item, 4KB
+
+➤ Apps & utilities
+  ✓ VLC logs · 1 item, 8KB
+
+➤ Other apps
+  ✓ Other app caches · 1 item, 12KB
+    com.example.editor
+
+➤ Docker · separate from this cleanup
+  ⊙ Images · 12 · 18.4GB · 10.2GB reclaimable
+  ⊙ Containers · 3 · 120MB · 0B reclaimable
+  ⊙ Volumes · 5 · 2.1GB · 512.3MB reclaimable
+  ⊙ Build cache · 40 · 3GB · 3GB reclaimable
+
+➤ Review yourself
+  ⊙ Projects and large files · drift review
+
+◎ 1 item stays · D shows why
+◎ 1 location of apps without a rule. Customize keeps any.
+
+➤ Include system files · permanently remove 3 items, 25KB
+
+➤ macOS asks for administrator access to the system files.
+Password:
+=== \r
+
+Clean Your Mac
+
+⚙ Home | Free space: <free>
+⚙ Protections: 30 built in
+
+➤ System · needs administrator access
+  ✓ System crash reports · 1 item, 4KB
+
+➤ Apps & utilities
+  ✓ VLC logs · 1 item, 8KB
+
+➤ Other apps
+  ✓ Other app caches · 1 item, 12KB
+    com.example.editor
+
+➤ Docker · separate from this cleanup
+  ⊙ Images · 12 · 18.4GB · 10.2GB reclaimable
+  ⊙ Containers · 3 · 120MB · 0B reclaimable
+  ⊙ Volumes · 5 · 2.1GB · 512.3MB reclaimable
+  ⊙ Build cache · 40 · 3GB · 3GB reclaimable
+
+➤ Review yourself
+  ⊙ Projects and large files · drift review
+
+◎ 1 item stays · D shows why
+◎ 1 location of apps without a rule. Customize keeps any.
+
+➤ Include system files · permanently remove 3 items, 25KB
+
+➤ macOS asks for administrator access to the system files.
+Password:
+
+
+➤ Cleaning
+  ◎ System crash reports · kept 1 item: no administrator access
+  ✓ VLC logs · 1 item, 8KB
+  ✓ Other app caches · 1 item, 12KB
+
+======================================================================
+Cleanup finished, some items were kept
+Removed: 20KB · 2 items
+System files skipped: 1 item, no administrator access
+Free space: <free> (<change> measured)
+======================================================================
+[exit 2]

@@ -59,6 +59,8 @@ REQUIRED = {
     "drift.exhaustive group reviews stop at a failure and never call it cancelled",
     "drift.exhaustive leftovers are removed only with the recorded identity",
     "drift.exhaustive saved exclusions reach every place of a job for every command",
+    "drift.exhaustive clean choices take only what they name after a deliberate return",
+    "drift.exhaustive returns count only alone and after a rest longer than a held key",
 }
 NATIVE = {
     "drift.journal makes room by evicting only entire earlier batches",
@@ -93,6 +95,9 @@ NATIVE = {
     "drift.every failed step of a save says what failed and leaves the old version",
     "drift.a lock that cannot be taken is named and an error under it is not",
     "drift.every line of keys fits at every width of its page",
+    "drift.the question of Clean fits every width and names what it takes",
+    "drift.an answer of Docker is used whole or not at all",
+    "drift.Docker without an answer is a size on disk or unknown and never empty",
     "drift.the chosen tab is whole at every width and hidden ones are marked",
     "drift.a place that the disk refuses to show is never free",
     "drift.keeper requires complete equal data and live separate paths",

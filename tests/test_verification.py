@@ -53,7 +53,7 @@ sys.exit(dict({"caught quietly": 0, "crashes": 139, "caught twice": 3}).get(valu
 
 class Verification(unittest.TestCase):
     def test_proof_completion(self):
-        self.assertEqual({folder: len(names) for folder, names in PROOFS["SUITES"].items()}, {"proofs/": 49, "tests/native/": 79})
+        self.assertEqual({folder: len(names) for folder, names in PROOFS["SUITES"].items()}, {"proofs/": 51, "tests/native/": 82})
         for names in PROOFS["SUITES"].values():
             self.check_completion(names)
 
@@ -96,7 +96,7 @@ class Verification(unittest.TestCase):
 
     def test_case_completion(self):
         names = sorted(RELEASE["REQUIRED"])
-        self.assertEqual(len(names), 183)
+        self.assertEqual(len(names), 202)
         result = dict(wasSuccessful=lambda: True, skipped=[], expectedFailures=[],
                       passed=names, testsRun=len(names))
         check = RELEASE["check_cases"]
@@ -176,7 +176,7 @@ class Verification(unittest.TestCase):
 
     def test_every_mutant_is_one_change_of_the_current_source(self):
         mutants = MUTATIONS["MUTANTS"]
-        self.assertEqual(len(mutants), 40)
+        self.assertEqual(len(mutants), 48)
         check = MUTATIONS["check_mutants"]
         check(mutants)
         first = mutants[0]

@@ -10,6 +10,10 @@ priv extern service TtySession {
     fn flush() -> i32 = "drift_tty_flush"
     fn columns() -> i32 = "drift_tty_columns"
     fn key(wait_ms: i32) -> i32 = "drift_tty_key"
+    fn rows() -> i32 = "drift_tty_rows"
+    fn asked() = "drift_tty_asked"
+    fn pause(which: i32) -> i32 = "drift_tty_pause"
+    fn resumed() -> i32 = "drift_tty_resumed"
 }
 
 priv struct Inline {

@@ -21,7 +21,7 @@ import tempfile
 import time
 import unittest
 
-from machine import Machine
+from machine import READY, Machine
 from terminal_session import Terminal
 from test_cli import BINARY
 
@@ -29,6 +29,7 @@ SCREENS = Path(__file__).with_name("screens")
 SIZES = ((100, 30), (44, 24))
 LOG = "Library/Logs/VLC/run.log"
 CANCEL = "Enter to cancel"
+CRASH = "machine/Library/Logs/DiagnosticReports/app.ips"
 PREFIX = "drift-screen-"
 SYSTEM = "\u2699 System  "
 # The few things that belong to this Mac or to this moment. Everything else on
@@ -46,8 +47,11 @@ VOLATILE = (
 # Name, command, and then the keys and what has to be on the screen after them.
 SESSIONS = (
     ("launcher", (), ((b"", "Q Quit"), (b"\x1b[B", "\u27a4 2."), (b"m", "\u203a Storage"), (b"G", "\u203a Settings"), (b"\x1b", "Q Quit"), (b"v", "Native macOS"))),
-    ("clean", ("clean",), ((b"", CANCEL), (b"e\r", "Exclusions"), (b"j ", "\u25cf"), (b"/vlc", "/vlc"), (b"\r\r", CANCEL), (b"yes\r", "[exit 0]"))),
-    ("clean-cancelled", ("clean",), ((b"", CANCEL), (b"YES\r", "[exit 0]"))),
+    ("clean", ("clean",), ((b"", READY), (b"d", "Enter back"), (b"\x1b", READY), (b"\x1b[B", "Choose what stays"), (b"\r", "Exclusions"), (b"j ", "\u25cf"), (b"/vlc", "/vlc"), (b"\r\r", READY), (b"\r", "[exit 0]"))),
+    ("clean-cancelled", ("clean",), ((b"", READY), (b"yes\r", "Enter in a moment"), (b"\x1b", "[exit 0]"))),
+    ("clean-system", ("clean",), ((b"", READY), (b"\x1b[B", "macOS asks"), (b"\r", "Password:"), (b"\r", "[exit 2]"))),
+    ("clean-system-only", ("clean",), ((b"", READY), (b"\r", "[exit 0]"))),
+    ("clean-dry-run", ("clean", "--dry-run"), ((b"", "[exit 0]"),)),
     ("optimize", ("optimize",), ((b"", CANCEL), (b"\r", "[exit 0]"))),
     ("usage", ("usage",), ((b"", ("Downloads/", "q quit")), (b" ", "\u25cf"), (b"t", "Treemap"), (b"t/do\r", "/do"), (b"a", "q quit"), (b"q", "[exit 0]"))),
     ("storage", ("storage",), ((b"", ("old.dmg", "q quit")), (b"j", "\u203a Installer"), (b"\r", "Prevention"), (b"q", "[exit 0]"))),
@@ -57,11 +61,11 @@ SESSIONS = (
     ("settings", (), ((b"m", "\u203a Storage"), (b"G\r", "Home"))),
 )
 # These work on the whole account. The others get a folder of their own.
-ACCOUNT = ("launcher", "clean", "clean-cancelled", "optimize", "settings")
+ACCOUNT = ("launcher", "clean", "clean-cancelled", "clean-system", "clean-system-only", "clean-dry-run", "optimize", "settings")
 APPS = ("uninstall",)
 
 
-def home(case):
+def home(case, name=""):
     # The length of this path is always the same, so lines wrap alike.
     temporary = tempfile.TemporaryDirectory(prefix=PREFIX, dir="/private/tmp")
     case.addCleanup(temporary.cleanup)
@@ -71,6 +75,12 @@ def home(case):
                              ("files/" + LOG, 5000, 40), ("files/Library/Caches/com.example.editor/data", 9000, 40), ("files/Downloads/film.mp4", 3000000, 200),
                              ("files/Downloads/old.dmg", 200000, 200), ("files/Documents/notes.pdf", 20000, 10), ("files/site/node_modules/a/index.js", 6000, 100)):
         machine.file(path, size, days)
+    if name == "clean-system-only":
+        for path in (LOG, "Library/Caches/com.example.editor/data"):
+            (machine.home / path).unlink()
+    if name in ("clean-system", "clean-system-only", "clean-dry-run"):
+        machine.file(CRASH, 4000)
+        machine.docker(case, running=name != "clean-dry-run")
     (machine.home / "files/site/package.json").write_text("{}")
     machine.file("files/tool/.pytest_cache/CACHEDIR.TAG", 6000, 100)
     (machine.home / "files/tool/.gitignore").write_text(".pytest_cache/\n")
@@ -104,7 +114,7 @@ def capture(view, *more):
 
 
 def record(case, name, command, steps, cols, rows):
-    machine = home(case)
+    machine = home(case, name)
     env = machine.environment(NO_COLOR="1", **({} if name in ACCOUNT else {"DRIFT_ROOT": str(machine.home if name in APPS else machine.home / "files")}))
     # The shell keeps the last screen of a program that has ended.
     view = Terminal(case, env, "/bin/sh", "-c", '"$@"; echo "[exit $?]"; exec /bin/cat >/dev/null', "sh", BINARY, *command, cols=cols, rows=rows)

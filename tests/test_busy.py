@@ -56,7 +56,7 @@ class BusyClean(unittest.TestCase):
         first = [self.mac.file(f"{test_sweep.CACHE}/one/{name}", 9000) for name in ("a", "late", "z")]
         other = self.mac.file(f"{test_sweep.CACHE}/two/data", 9000)
         view = Session(self, dict(self.env, **world), BINARY, "clean")
-        view.expect(test_sweep.ASK, b"yes\r")
+        view.choose()
         return view, view.finish(), first, other
 
     def test_a_file_that_opens_after_every_check_stays(self):

@@ -3,7 +3,7 @@ namespace drift
 // Each action selects one complete input or trace. Keep its index in the
 // observation so equivalent outcomes never collapse different test inputs.
 @derive(Copy)
-priv enum Domain { Approval, Parallel, Cleanup, Protection, Accounting, Delivery, DirectoryJoin, Recovery, GroupConsent, Locations, Isolation, Attribution, Allocation, Review, CleanMark, CleanSize, Summary, DiscoveryIdentity, Authority, Leftovers, Personal, CacheRule, SweepResult, SweepPlan, Maintenance, SystemEnd, CachePlace, OtherPlace, ExitStatus, Exclusion, Attempt, GroupTurn, Staged }
+priv enum Domain { Approval, Parallel, Cleanup, Protection, Accounting, Delivery, DirectoryJoin, Recovery, GroupConsent, Locations, Isolation, Attribution, Allocation, Review, CleanMark, CleanSize, Summary, DiscoveryIdentity, Authority, Leftovers, Personal, CacheRule, SweepResult, SweepPlan, Maintenance, SystemEnd, CachePlace, OtherPlace, ExitStatus, Exclusion, Attempt, GroupTurn, Staged, CleanChoice, ReturnKey }
 
 @derive(Copy)
 priv struct Cases {
@@ -62,6 +62,8 @@ impl verify.Model<CasePoint, u64> for Cases {
             .Attempt => expect_attempt(i),
             .GroupTurn => expect_group_turn(i),
             .Staged => expect_staged(i),
+            .CleanChoice => expect_clean_choice(i),
+            .ReturnKey => expect_return_key(i),
         }
         .Some(CasePoint { index: i + 1, value })
     }
@@ -125,6 +127,8 @@ impl verify.Sut<CasePoint, u64> for CaseAdapter {
             .Attempt => observe_attempt(i, sut.ignore_scope),
             .GroupTurn => observe_group_turn(i, sut.ignore_scope),
             .Staged => observe_staged(i, sut.ignore_scope),
+            .CleanChoice => observe_clean_choice(i, sut.ignore_scope),
+            .ReturnKey => observe_return_key(i),
         }
         sut.point = CasePoint { index: i + 1, value }
     }

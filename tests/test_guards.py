@@ -15,7 +15,6 @@ from pathlib import Path
 from machine import Machine, Session
 from test_cli import BINARY
 
-ASK = "to cancel: "
 LIMA = "Library/Caches/lima/download/by-url-sha256"
 BOX = "Library/Containers"
 SUPPORT = "Library/Application Support"
@@ -59,7 +58,7 @@ class Guards(unittest.TestCase):
 
     def clean(self, status=0):
         view = Session(self, self.env, BINARY, "clean")
-        view.expect(ASK, b"yes\r")
+        view.choose()
         self.assertEqual(view.finish(), status, view.text)
         return view
 

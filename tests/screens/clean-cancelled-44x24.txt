@@ -1,4 +1,5 @@
 === start
+
 ⚙ Home | Free space: <free>
 ⚙ Protections: 30 built in
 
@@ -7,28 +8,50 @@
 
 ➤ Other apps
   ✓ Other app caches · 1 item, 12KB
-      ~/Library/Caches/com.example.editor ·
-12KB
-  ◎ Other app caches · skipped 1 item: prote
-cted
+    com.example.editor
 
 ➤ Review yourself
-  ⊙ Caches that Clean left alone · drift ana
-lyze
-  ⊙ Projects, installers and personal files
-· drift review
+  ⊙ Projects and large files · drift review
 
-◎ Other apps: 1 location without a rule for
-the app. Type e to keep any of them.
+◎ 1 item stays · D shows why
+◎ 1 location of apps without a rule.
+  Customize keeps any.
 
-➤ Permanently remove 2 items, 20KB? Type yes
- to remove, e to exclude, Enter to cancel:
-=== YES\r
+➤ Clean now             20KB · 2 items
+  Customize cleanup
+  Cancel
+
+Permanently removes 2 items, 20KB. No undo.
+↑↓ move  Enter choose  D details  Esc cancel
+=== yes\r
+
+⚙ Home | Free space: <free>
+⚙ Protections: 30 built in
+
+➤ Apps & utilities
+  ✓ VLC logs · 1 item, 8KB
+
+➤ Other apps
+  ✓ Other app caches · 1 item, 12KB
+    com.example.editor
+
+➤ Review yourself
+  ⊙ Projects and large files · drift review
+
+◎ 1 item stays · D shows why
+◎ 1 location of apps without a rule.
+  Customize keeps any.
+
+➤ Clean now             20KB · 2 items
+  Customize cleanup
+  Cancel
+
+Permanently removes 2 items, 20KB. No undo.
+↑↓ Enter in a moment  D details  Esc
+=== \x1b
 
 Clean Your Mac
 
-◎ Use --dry-run to preview, --exclusions to
-manage what stays
 ⚙ Home | Free space: <free>
 ⚙ Protections: 30 built in
 
@@ -37,23 +60,14 @@ manage what stays
 
 ➤ Other apps
   ✓ Other app caches · 1 item, 12KB
-      ~/Library/Caches/com.example.editor ·
-12KB
-  ◎ Other app caches · skipped 1 item: prote
-cted
+    com.example.editor
 
 ➤ Review yourself
-  ⊙ Caches that Clean left alone · drift ana
-lyze
-  ⊙ Projects, installers and personal files
-· drift review
+  ⊙ Projects and large files · drift review
 
-◎ Other apps: 1 location without a rule for
-the app. Type e to keep any of them.
-
-➤ Permanently remove 2 items, 20KB? Type yes
- to remove, e to exclude, Enter to cancel: Y
-ES
+◎ 1 item stays · D shows why
+◎ 1 location of apps without a rule.
+  Customize keeps any.
 
 ============================================
 Cleanup cancelled

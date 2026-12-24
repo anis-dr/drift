@@ -27,14 +27,14 @@ priv struct CacheReport {
 
 // Print finished jobs as they arrive and redraw the current target between
 // them. Escape, q or Control-C stops the work at the next entry.
-priv fn follow(mut ui: Inline, ctx: CacheContext, control: SweepControl, feed: std.sync.Mutex<SweepFeed>, verb: str, mut reports: Vec<JobReport>)
+priv fn follow(mut ui: Inline, ctx: CacheContext, control: SweepControl, feed: std.sync.Mutex<SweepFeed>, verb: str, mut reports: Vec<JobReport>, whole: bool)
     needs { TtySession, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     loop {
         let last = control.done.load(.Acquire)
         let (found, removed, label, target, at, total) = feed.with { mut f =>
             (std.mem.take(mut f.reports), std.mem.take(mut f.removed), f.label.clone(), f.target.clone(), f.at, f.total) }
         for report in move found {
-            print_job(mut ui, ctx.jobs[report.index], report)?
+            if whole { print_job(mut ui, ctx.jobs[report.index], report)? } else { print_ready(mut ui, ctx.jobs[report.index], report)? }
             reports.push(report)
         }
         for job in removed { print_removed(mut ui, job_label(ctx, job.job), job)? }
@@ -70,7 +70,7 @@ priv fn background_sweep(plan: SweepPlan, control: SweepControl, feed: std.sync.
     commit_sweep(plan, true, control, feed, lock, place)
 }
 
-priv fn live_scan(mut ui: Inline, ctx: CacheContext, control: SweepControl) -> Vec<JobReport>
+priv fn live_scan(mut ui: Inline, ctx: CacheContext, control: SweepControl, whole: bool) -> Vec<JobReport>
     needs { PathNames, ActivityInfo, CloneInfo, CatalogInfo, TtySession, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let feed = std.sync.Mutex.new(SweepFeed {})
     defer { let _ = std.sync.Mutex.into_inner(move feed) }
@@ -81,7 +81,7 @@ priv fn live_scan(mut ui: Inline, ctx: CacheContext, control: SweepControl) -> V
             if !control.done.load(.Acquire) { control.cancelled.store(true, .Relaxed) }
             std.tasks.Task.join_ok(move worker)
         }
-        follow(mut ui, ctx, control, feed, "Checking", mut reports)?
+        follow(mut ui, ctx, control, feed, "Checking", mut reports, whole)?
     }
     reports
 }
@@ -94,7 +94,7 @@ priv fn live_sweep(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, control: 
     let reports: Vec<JobReport> = []
     scope {
         let worker = fork { background_sweep(plan, control, feed, lock, place) }
-        let drawn = try follow(mut ui, ctx, control, feed, "Removing", mut reports)
+        let drawn = try follow(mut ui, ctx, control, feed, "Removing", mut reports, false)
         if drawn is .Err(_) { control.cancelled.store(true, .Relaxed) }
         std.tasks.Task.join_ok(move worker)
     }
@@ -125,7 +125,7 @@ priv fn clean_json(ctx: CacheContext) -> CacheReport
 priv fn target_path(home: str, relative: str) -> str { if relative.starts_with("/") { relative.clone() } else { std.path.join(home, relative) } }
 
 priv fn clean_caches(home: str, root: str, state: str, whole: bool, dry_run: bool, json: bool) -> u8
-    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, SearchText, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup,
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, SearchText, ProbeIO, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup,
         terminal.HostSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let ctx = cache_context(home, root, state, whole)?
     if json {
@@ -147,83 +147,115 @@ priv struct SessionEnd {
     code: u8
 }
 
+// Wait a little for Docker once the caches are known. Any key that stops the
+// scan also stops this.
+priv fn wait_docker(mut ui: Inline, probe: DockerProbe, control: SweepControl) -> Vec<DockerRow>
+    needs { ProbeIO, TtySession, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let from = std.sys.Clock.now()
+    loop {
+        if docker_answer(probe, std.sys.Clock.now() - from) is .Some(rows) { return rows }
+        spinner_line(mut ui, "Checking Docker...")?
+        if ui.tty {
+            let key = TtySession.key(80)
+            if key == 27 || key == 'q' || key == 3 || key == -2 || TtySession.stopped() != 0 { control.cancelled.store(true, .Relaxed); return [] }
+        } else { std.sys.Clock.sleep(std.time.millis(20)) }
+    }
+}
+
+priv fn cancelled_clean(mut ui: Inline, code: u8) -> SessionEnd needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
+    summary_block(mut ui, "Cleanup cancelled", .Yellow, [NOTHING_REMOVED])?
+    SessionEnd { state: .Idle, code }
+}
+
+priv const UNSEEN: str = "Some locations could not be checked."
+
+// A dry run lists every path, because no question follows that could show
+// them. Otherwise the list is short and the question opens the rest.
 priv fn clean_session(mut ui: Inline, ctx: CacheContext, dry_run: bool) -> SessionEnd
-    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, SearchText, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup,
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, SearchText, ProbeIO, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup,
         terminal.HostSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     clean_header(mut ui, ctx, dry_run)?
-    let control = SweepControl {}
-    let reports = live_scan(mut ui, ctx, control)?
-    if control.cancelled.load(.Relaxed) {
-        summary_block(mut ui, "Cleanup cancelled", .Yellow, ["Nothing was removed."])?
-        return SessionEnd { state: .Idle, code: 130 }
-    }
-    review_hints(mut ui, ctx.home)?
-    let partial = false
-    let skipped: u64 = 0
-    let targets: Vec<CacheTarget> = []
-    for report in reports {
-        for row in report.ready { targets.push(row.clone()) }
-        for row in report.skipped {
-            if row.unknown { partial = true }
-            skipped += 1
-        }
-    }
-    let code: u8 = if partial { 2 } else { 0 }
-    let items = targets.len()
-    let others = app_rows(targets.filter { row => other_job(ctx.jobs, row.job) }).len()
-    let bytes = total_allocated(targets)
-    let unseen = "Some locations could not be checked."
-    if items == 0 {
-        let lines: Vec<str> = [if skipped > 0 { "Nothing to remove. ${plural(skipped, "item", "items")} skipped." } else { "Nothing to remove." }]
-        if partial { lines.push(unseen) }
-        summary_block(mut ui, if partial { "Check incomplete" } else if skipped > 0 { "Nothing to remove now" } else { "Already clean" },
-            if partial { .Yellow } else { .Blue }, lines)?
-        return SessionEnd { state: .Done, code }
-    }
-    if dry_run {
-        let lines: Vec<str> = ["Potential space: ${size_text(ui, bytes)} · ${plural(items, "item", "items")}", "Remove with: drift clean"]
-        if partial { lines.push(unseen) }
-        summary_block(mut ui, "Dry run complete, no changes made", .Blue, lines)?
-        return SessionEnd { state: .Done, code }
-    }
-    let plan = SweepPlan { state: ctx.state.clone(), home: ctx.home.clone(), root: ctx.root.clone(), review: std.sys.Clock.wall().ns, targets }
-    if others > 0 {
-        say(mut ui, "")?
-        say(mut ui, "${hue(ui, .Yellow, "◎")} Other apps: ${plural(others, "location", "locations")} without a rule for the app. Type e to keep any of them.")?
-    }
-    // One question covers everything listed above, and only that.
+    let probe = ask_docker(ctx.home, ctx.place.prefix)
+    defer { ProbeIO.stop() }
+    let now = ctx.clone()
+    let again = false
     loop {
-        let stamp = sweep_stamp(plan)
-        let count = plan.targets.len()
-        let size = total_allocated(plan.targets)
-        if count == 0 {
-            summary_block(mut ui, "Everything is excluded", .Blue, ["Nothing was removed."])?
-            return SessionEnd { state: .Done, code: if partial { 2 } else { 0 } }
+        let control = SweepControl {}
+        let reports = live_scan(mut ui, now, control, dry_run)?
+        if !again && !control.cancelled.load(.Relaxed) {
+            let docker = wait_docker(mut ui, probe, control)?
+            if !control.cancelled.load(.Relaxed) {
+                print_docker(mut ui, now, probe, docker)?
+                review_hints(mut ui, now.home)?
+            }
         }
-        report_state(ui, .Permission)
+        if control.cancelled.load(.Relaxed) { return cancelled_clean(mut ui, 130)? }
+        let n = tally_scan(reports)
+        let partial = !n.unsure.is_empty()
+        let targets: Vec<CacheTarget> = []
+        for report in reports { for row in report.ready { targets.push(row.clone()) } }
+        let others = app_rows(targets.filter { row => other_job(now.jobs, row.job) }).len()
+        if !dry_run || n.items > 0 { print_tally(mut ui, if dry_run { ScanTally {} } else { n.clone() }, others)? }
+        let code: u8 = if partial { 2 } else { 0 }
+        if n.items == 0 {
+            let lines: Vec<str> = [if !n.kept.is_empty() { "Nothing to remove. ${plural(n.kept.len(), "item", "items")} skipped." } else { "Nothing to remove." }]
+            if again { lines = [NOTHING_REMOVED] }
+            if partial { lines.push(UNSEEN.clone()) }
+            summary_block(mut ui, if partial { "Check incomplete" } else if again { "Nothing left to remove" } else if !n.kept.is_empty() { "Nothing to remove now" } else { "Already clean" },
+                if partial { .Yellow } else { .Blue }, lines)?
+            return SessionEnd { state: .Done, code }
+        }
+        if dry_run {
+            let lines: Vec<str> = ["Potential space: ${size_text(ui, total_allocated(targets))} · ${plural(n.items, "item", "items")}", "Remove with: drift clean"]
+            if partial { lines.push(UNSEEN.clone()) }
+            summary_block(mut ui, "Dry run complete, no changes made", .Blue, lines)?
+            return SessionEnd { state: .Done, code }
+        }
+        let plan = SweepPlan { state: now.state.clone(), home: now.home.clone(), root: now.root.clone(), review: std.sys.Clock.wall().ns, targets }
+        let offer = clean_offer(plan.targets)
+        let menu = CleanMenu { cursor: first_choice(offer) }
+        let rescan = false
+        while !rescan {
+            report_state(ui, .Permission)
+            let stamp = sweep_stamp(plan)
+            let end = ask_choice(mut ui, offer, mut menu)?
+            let choice = if end is .Chosen { clean_choices(offer)[menu.cursor] } else { CleanChoice.Cancel }
+            let deliberate = end is .Chosen && deliberate_return()
+            if end is .Details {
+                let _ = TtySession.end()
+                let staying = n.kept.len() + n.unsure.len()
+                read_panel("Details · ${n.items} can go, $staying ${if staying == 1 { "stays" } else { "stay" }}", detail_lines(now, reports))?
+                let _ = TtySession.begin(1)
+                let _ = TtySession.quiet(1)
+                continue
+            }
+            clear_menu(mut ui, mut menu)?
+            report_state(ui, .Working)
+            if choice is .Customize {
+                let _ = TtySession.end()
+                let kept = edit_exclusions(now, reports)?
+                let _ = TtySession.begin(1)
+                let _ = TtySession.quiet(1)
+                if kept == now.prefs.excluded { continue }
+                // A rule can take locations out or bring them back, so all of
+                // it is reviewed again and gets a time of its own.
+                use_rules(mut now, preferences()?)
+                rescan = true
+                continue
+            }
+            if !choice_consent(ui.tty, deliberate, choice, stamp, sweep_stamp(plan)) || TtySession.stopped() != 0 {
+                return cancelled_clean(mut ui, if TtySession.stopped() != 0 { 130 } else { 0 })?
+            }
+            say(mut ui, "")?
+            say(mut ui, "${hue(ui, .Purple, "➤ ${choice_label(choice, offer)}")} · permanently remove ${plural(choice_items(choice, offer), "item", "items")}, ${size_text(ui, choice_bytes(choice, offer))}")?
+            return apply_session(mut ui, now, chosen_plan(plan, choice), partial, if choice is .User { offer } else { CleanOffer {} })?
+        }
+        again = true
+        ui.section = ""
+        ui.pending = false
         say(mut ui, "")?
-        let reply = ask_line(mut ui, "${hue(ui, .Purple, "➤")} Permanently remove ${plural(count, "item", "items")}, ${size_text(ui, size)}? Type ${hue(ui, .Green, SWEEP_PHRASE)} to remove, ${hue(ui, .Blue, "e")} to exclude, Enter to cancel: ")?
-        report_state(ui, .Working)
-        if reply == .Some("e") || reply == .Some("E") {
-            let _ = TtySession.end()
-            let _ = edit_exclusions(ctx, reports)?
-            let _ = TtySession.begin(1)
-            let _ = TtySession.quiet(1)
-            let now = ctx.clone()
-            use_rules(mut now, preferences()?)
-            let unsure: u64 = 0
-            plan = without_excluded(plan, now.jobs, now.rules, mut unsure)
-            if unsure > 0 { partial = true; say(mut ui, "${plural(unsure, "item", "items")} left out. Your exclusions could not be compared with every location.")? }
-            continue
-        }
-        let accepted = consent(ui.tty, stamp, sweep_stamp(plan), SWEEP_PHRASE, "${reply ?? ""}\n")
-        if !accepted || control.cancelled.load(.Relaxed) || TtySession.stopped() != 0 {
-            summary_block(mut ui, "Cleanup cancelled", .Yellow, ["Nothing was removed."])?
-            return SessionEnd { state: .Idle, code: if TtySession.stopped() != 0 { 130 } else { 0 } }
-        }
-        break
+        say(mut ui, hue(ui, .Purple, "New review with your exclusions"))?
     }
-    apply_session(mut ui, ctx, plan, partial)?
 }
 
 priv fn refused(mut ui: Inline, reason: str) -> SessionEnd needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
@@ -231,7 +263,8 @@ priv fn refused(mut ui: Inline, reason: str) -> SessionEnd needs { TtySession, s
     SessionEnd { state: if reason == EXPIRED { .Idle } else { .Failed }, code: 1 }
 }
 
-priv fn apply_session(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, partial: bool) -> SessionEnd
+// left holds the system items that this choice did not include.
+priv fn apply_session(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, partial: bool, left: CleanOffer) -> SessionEnd
     needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
         std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if !review_current(plan.review, std.sys.Clock.wall().ns) { return refused(mut ui, EXPIRED)? }
@@ -240,7 +273,7 @@ priv fn apply_session(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, partia
     let opened = false
     let admin = false
     for row in plan.targets { if row.admin { admin = true } }
-    if admin { place.granted = authorize_system(mut ui, place, "System files", mut opened)? }
+    if admin { place.granted = authorize_system(mut ui, place, "", mut opened)? }
     defer { if opened { let _ = sudo_status(place, ["-k"], false) } }
     // A finished scan must not look like finished removal work.
     let control = SweepControl {}
@@ -251,6 +284,7 @@ priv fn apply_session(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, partia
     let n = SweepCounts {}
     let bytes: i64 = 0
     let unseen = partial
+    let denied: u64 = 0
     for job in result.jobs {
         n.removed += job.counts.removed
         n.partial += job.counts.partial
@@ -259,18 +293,23 @@ priv fn apply_session(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, partia
         n.unknown += job.counts.unknown
         n.waiting += job.counts.waiting
         bytes += job.allocated_bytes
-        for row in job.kept { if row.unknown { unseen = true } }
+        for row in job.kept {
+            if row.unknown { unseen = true }
+            if row.reason == NO_ADMIN { denied += 1 }
+        }
     }
     n.waiting += plan.targets.len() - counted(n)
     let expired = !result.reason.is_empty()
     let stopped = control.cancelled.load(.Relaxed) || TtySession.stopped() != 0
     let lines: Vec<str> = ["Removed: ${size_text(ui, bytes)} · ${plural(n.removed, "item", "items")}${if n.partial > 0 { ", ${n.partial} partly" } else { "" }}"]
     if n.failed > 0 { lines.push("Refused: ${plural(n.failed, "item", "items")} that macOS did not remove") }
-    if n.kept > 0 { lines.push("Kept: ${plural(n.kept, "item", "items")} (changed, in use or protected)") }
+    if denied > 0 { lines.push("System files skipped: ${plural(denied, "item", "items")}, $NO_ADMIN") }
+    if n.kept > denied { lines.push("Kept: ${plural(n.kept - denied, "item", "items")} (changed, in use or protected)") }
     if n.unknown > 0 { lines.push("Unconfirmed: ${plural(n.unknown, "item", "items")}. The removal could not be confirmed. See drift receipts.") }
     if n.waiting > 0 { lines.push("Not started: ${plural(n.waiting, "item", "items")}") }
     if !result.reason.is_empty() { lines.push(result.reason.clone()) }
-    if unseen { lines.push("Some locations could not be checked.") }
+    if left.system > 0 { lines.push("Not chosen: ${plural(left.system, "system item", "system items")}, ${size_text(ui, left.system_bytes)}") }
+    if unseen { lines.push(UNSEEN.clone()) }
     // Two separate facts. Other apps, snapshots and shared blocks all move
     // free space, so the difference is reported and never called removed.
     if before is .Some(a) && after is .Some(b) {

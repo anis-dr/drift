@@ -16,6 +16,7 @@ test "every line of keys fits at every width of its page" {
             lines.push((map_keys(w), "q quit"))
             lines.push((apps_keys(w), "q quit"))
             lines.push((exclusion_keys(w), "Esc back"))
+            for ready in [false, true] { lines.push((choice_keys(w, ready), "Esc")) }
         }
         if w >= 40 {
             for grouping in [false, true] {

@@ -52,6 +52,9 @@ Every entry was checked live and lists its `job`, `kind`, `eligible`,
 Report it as unchecked, never as safe, idle or protected. Entries of kind `system` have absolute paths and need the user's own
 terminal session. If `complete` is false, say that the check is unfinished
 and never report the Mac as already clean.
+The question of `drift clean` in a terminal belongs to the user. One Return on
+**Clean now** removes everything listed, so never send keys to it. Approved
+items go through the exact commands below.
 For projects, installers and personal files start with
 `drift review --root "$root" --json`. Verify `read_only`, `root`,
 `complete` and `skipped`. For each entry check `path`, `relative`, `kind`,

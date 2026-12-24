@@ -23,7 +23,7 @@ Run suites that share a login serially: one fixture is a program nobody can iden
 [The release gate](scripts/verify-release) runs four mandatory stages.
 
 1. [verify-proofs](scripts/verify-proofs) checks the compiler version, fetches
-   locked dependencies and runs all 49 proofs and 79 native tests with the
+   locked dependencies and runs all 51 proofs and 82 native tests with the
    native engine and `BLOOD_NO_VERDICT_CACHE=1`. It checks exact names, counts and individual
    completion records. Filtering, cached results, skips, exclusions, refusals,
    incomplete exploration and extra or missing names fail. Each test has 180
@@ -33,14 +33,14 @@ Run suites that share a login serially: one fixture is a program nobody can iden
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 183 individually registered critical cases against the exported
+3. Run the 202 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests, [stopped and overlapping runs](#stopped-and-overlapping-runs),
    [hostile input](#hostile-input), [whole screens](#whole-screens), [work and
    memory budgets](#work-and-memory-of-a-scan) and [gate regressions](tests/test_verification.py).
    Run the broader suites above for the additional OS and category fixtures.
-4. [verify-mutations](scripts/verify-mutations) breaks 40 decisions, one at a
+4. [verify-mutations](scripts/verify-mutations) breaks 48 decisions, one at a
    time, and requires that the named test fails at the named place. See
    [Broken decisions](#broken-decisions).
 
@@ -89,7 +89,7 @@ The final answer includes the completeness status and ownership of bytes.
 | 3. Logical lengths and allocation follow documented ownership | `combine_root`, `collect_usage`, listing and mark accounting, `selection_size` | [Selection totals](proofs/clean_mark_tests.blood), [Storage](proofs/allocation_tests.blood), [Analyze](proofs/accounting_tests.blood), [marks](proofs/selection_tests.blood) | [APFS clones](tests/test_clones.py), resource forks, sparse files, hard links and [metric changes](tests/test_allocation.py). Partial extent overlap and recoverable space are unknown. |
 | 4. Gaps remain visible and cannot authorize project cleanup | `scan_folder`, `discover`, `project_inventory`, Storage and Analyze terminal loops | [Depth and skipped paths](proofs/replay_tests.blood), [incomplete selection](proofs/selection_tests.blood), [eligibility](proofs/cleanup_tests.blood) | Seeded permission denials, exit 2, injected cloud and mount evidence, PTY cancellation and a moved directory. A changing tree has no atomic observation guarantee. |
 | 5. Classification and signatures are independent of order | `enter`, `leave`, `emit_item`, `review_evidence` | [Classification](proofs/inventory_tests.blood), [attribution](proofs/attribution_tests.blood), [detectors](proofs/isolation_tests.blood), [app hints](proofs/leftovers_tests.blood) | Reversed package names, real [Git worktrees](tests/test_worktrees.py) and misleading markers. The Python oracle implements a documented subset of detector inputs. A matching fingerprint is only a hint. |
-| 6. Only an approved, unchanged, eligible target can be acted on | `ready_for_review`, `scoped_approval`, `commit_batch`, `commit_sweep`, `sweep_system`, `apply_task`, `journal_item`, native claim or provider call | [Scoped approval](proofs/approval_tests.blood), [locked review](proofs/authority_tests.blood), [interleavings](proofs/interleavings_tests.blood), [journal](proofs/permanent_tests.blood), [cache removal and maintenance](proofs/sweep_tests.blood), [real cleanup commits](proofs/commit_tests.blood), [saved exclusions and exit statuses](proofs/outcome_tests.blood) and evidence models below | [CLI](tests/test_on_demand.py), [durability](tests/test_permanent.py), [claim race and open files](tests/test_entry.py), [files that open last](tests/test_busy.py), [provider doubles](tests/test_provider.py). The caller obtains human authorization. A phrase alone cannot establish intent. |
+| 6. Only an approved, unchanged, eligible target can be acted on | `ready_for_review`, `scoped_approval`, `commit_batch`, `commit_sweep`, `sweep_system`, `apply_task`, `journal_item`, native claim or provider call | [Scoped approval](proofs/approval_tests.blood), [locked review](proofs/authority_tests.blood), [interleavings](proofs/interleavings_tests.blood), [journal](proofs/permanent_tests.blood), [cache removal and maintenance](proofs/sweep_tests.blood), [real cleanup commits](proofs/commit_tests.blood), [saved exclusions and exit statuses](proofs/outcome_tests.blood), [the choices of Clean](proofs/choice_tests.blood) and evidence models below | [CLI](tests/test_on_demand.py), [durability](tests/test_permanent.py), [claim race and open files](tests/test_entry.py), [files that open last](tests/test_busy.py), [provider doubles](tests/test_provider.py). The caller obtains human authorization. A phrase alone cannot establish intent. |
 | 7. Text, JSON and TUI use the same policy | `cache_refusal`, `governing_job`, `job_excluded`, `check_candidate`, `mark_candidate`, `clean`, `purge`, `review_selection`, terminal review and locked recheck | [Clean marks](proofs/clean_mark_tests.blood), [Consent](proofs/cleanup_tests.blood), [groups](proofs/group_consent_tests.blood), [quiet selection](proofs/review_tests.blood), [other apps](proofs/sweep_tests.blood), [protection](proofs/protection_tests.blood) | Compare project reason and eligibility in text, JSON, purge and PTY, then exercise stale scope and refusals. Terminal rendering and every possible combination of UI events remain outside the model. |
 
 ### Clean discovery and selection
@@ -182,6 +182,37 @@ programs that only resemble the folder's name, changes after the review,
 unreadable folders and exact paths. The preview must name each of 40 apps on a
 narrow and a wide terminal. All of them fail on the release before this
 change.
+
+One question decides what Clean removes. `clean_choices` offers the rows,
+`choice_takes` says which items a row covers and `choice_consent` whether it
+counts. The [choice model](proofs/choice_tests.blood) crosses up to two items
+of the user and two of the system with each row, a terminal, a deliberate
+Return, an unchanged review and administrator access. It states which items go,
+the number on the screen, the row that is marked first and whether macOS is
+asked. A **Clean now** that takes system files along must fail conformance.
+`return_counts` judges one Return from four measurements. Its model puts each on
+both sides of its limit, among them the 1.8 seconds that a held key can pause on
+macOS. The measurements come from [tty.c](src/platform/tty.c), which no model
+covers.
+
+[Sessions at the question](tests/test_choice.py) hold Return from the launcher
+at three speeds, type during the scan, paste, leave the details and the
+exclusions with a held key, go to the shell and back, and block the terminal
+between two keys of a paste. Nothing may start. They also check that **Clean
+now** never calls `sudo`, that a refused or interrupted prompt removes no system
+file, that a changed exclusion leads to a new review, and that a window that
+shrinks shows one whole question. A Return is judged by its time and what
+surrounds it. A program that sends a single Return after two quiet seconds
+looks like a person, and a key set by other software to repeat more slowly than
+macOS allows would too.
+
+A [stand-in for Docker](tests/test_choice.py) answers, hangs, fails, or writes
+ten kinds of wrong output. Its question may take two seconds after the scan and
+its process must be gone afterwards, also when Clean is cancelled. Its
+environment must name the socket in the home folder and no other engine, even
+if the user's own names one. No test talks to a real Docker, so a change of its
+output format would show as **no answer from Docker**. Only the location of
+Docker Desktop is known, so other engines are not shown.
 
 `meets` is the only comparison between a target and a saved, protected or
 private location. `place_of` gives it every name of both sides, as written and
@@ -339,7 +370,7 @@ must also trip the negative controls below.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 49 named proofs. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 51 named proofs. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
@@ -389,12 +420,15 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Removal attempts](proofs/outcome_tests.blood) | 43 | 42 | Proved | Proved |
 | [Reviews of several groups](proofs/outcome_tests.blood) | 257 | 256 | Proved | Proved |
 | [Leftovers of a save](proofs/outcome_tests.blood) | 73 | 72 | Proved | Proved |
+| [Choices of Clean](proofs/choice_tests.blood) | 577 | 576 | Proved | Proved |
+| [Returns that choose](proofs/choice_tests.blood) | 161 | 160 | Proved | Proved |
 | [Sweep journal and crashes](proofs/sweep_tests.blood) | 23 | 184 | Proved | Proved |
 
-The 43 positive graphs include [one-step tables](proofs/cases_tests.blood)
+The 45 positive graphs include [one-step tables](proofs/cases_tests.blood)
 with a distinct terminal point for each finite input. Five additional
 named tests and controls within positive tests require counterexamples
 for unsorted signatures, lost gaps, wrong ownership, changed approval,
+system files that nobody chose,
 interrupted consent, stale rules, invalid keepers, missing upload and
 competing ownership. Failure to detect the modeled fault fails verification.
 No claim extends beyond these explicit domains.
@@ -661,13 +695,14 @@ test a second time, from the documentation and without code from Drift.
 | `settings` | 1,500 | Settings with damaged bytes, tokens, fields, types and names | Exactly the settings that the bytes say, or exit 1 with the path. The file never changes |
 | `names` | 16 homes of 24 | Folder names with control, bidirectional and invisible characters, accents in both forms, quotes and long names | No name can steer the terminal. Clean offers the plain ones, keeps the excluded ones and removes only the one that was confirmed |
 | `paths` | 400 | Paths with parts inserted, removed or repeated | Only the exact spelling of an offered place is eligible |
-| `answers` | 90 runs of up to 4 answers | Keys at the question of Clean | Only `yes` and Return removes anything |
+| `answers` | 30 sessions with 278 groups of keys | Keys at the question of Clean, each group sent at once | The mark is where the keys put it. Only a Return by itself chooses, and only on **Clean now** does it remove |
 | `phrases` | 40 | Words close to the exact confirmation, typed and as an option | Refused, and nothing changes |
 | `keys` | 40 | Random keys on ten screens, half of them before the screen is there | Nothing changes, the screen can be left and no program starts that does more than answer a question |
 
-[The corpus](tests/fuzz_corpus.json) holds 70 single inputs with the answer
+[The corpus](tests/fuzz_corpus.json) holds 81 single inputs with the answer
 written beside each. Settings are also tried at their limits of 2 MiB and 64
-levels. The keys leave out `y`, so any removal is an accident. `open` is
+levels. The keys leave out `y`, and a Return in Clean comes with a second one
+behind it, so any removal is an accident. `open` is
 refused, so no test starts Finder.
 
 A failure prints the command that repeats it. The same command searches further
@@ -697,7 +732,8 @@ Drift, but one inside a saved location is ignored.
 
 [Screen tests](tests/test_screens.py) type fixed keys in tmux and compare each
 whole screen with the reviewed one in [tests/screens](tests/screens): the
-launcher, Clean with its exclusions, Optimize, Usage, Storage, Review, Purge,
+launcher, Clean with its details, exclusions, system files and Docker, a dry
+run, Optimize, Usage, Storage, Review, Purge,
 Uninstall and Settings, each with 100 by 30 and 44 by 24 cells, and the message
 for a terminal that is too small.
 

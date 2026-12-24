@@ -93,9 +93,9 @@ with new figures and a reason.
 Run `scripts/verify-release` before every branch push. The hook checks each
 distinct outgoing branch tip, skipping deletions. macOS CI runs the same
 gate on pushes and pull requests. It
-includes `scripts/verify-proofs` (49 uncached named proofs and 79 native
+includes `scripts/verify-proofs` (51 uncached named proofs and 82 native
 tests), a new release build, the seeded 2,048-tree differential matrix,
-mandatory end-to-end cases and `scripts/verify-mutations` (40 broken
+mandatory end-to-end cases and `scripts/verify-mutations` (48 broken
 decisions). Require exact exploration and conformance with `.Proved` for every
 positive graph. Preserve counterexamples for broken consent, stale rules,
 lost keepers, provider and app evidence, depth gaps, misplaced charges and

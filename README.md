@@ -20,7 +20,7 @@ Press **Enter** to open Clean. Use the arrow keys and **Enter**, or press
 a number to open an action immediately.
 
 1. **Clean** checks caches and logs, printing each result as it
-   arrives. Nothing is removed until you confirm once.
+   arrives. Nothing is removed until you choose **Clean now**.
 2. **Uninstall** searches applications and shows individual cache entries.
    Mark each item explicitly. You can still cancel at final review.
 3. **Optimize** checks 18 maintenance tasks, then applies the ones that are
@@ -202,8 +202,9 @@ backups and downloads. It lists individual files from 100 MiB, logs from
 10 MiB, and directories with at least 100 MiB of unexplained files. Grouped
 stores can absorb files. Nested findings consume their bytes first, so the
 parent shows only the remainder. Small unlisted files still count in the total.
-Add `--docker` to request separate read-only Docker Desktop usage and exited
-container counts through the local socket. These figures can overlap VM files.
+Add `--docker` to request separate read-only Docker Desktop usage, the sizes
+that Docker calls reclaimable and exited container counts through the local
+socket. These figures can overlap VM files.
 
 Three matching sets of Python package names and versions can flag repeated
 environments. Equal names and lengths can flag possible duplicates. Check
@@ -294,7 +295,7 @@ work by location and leave out what could be more than a cache:
 The last two take nothing else from `~/Library/Application Support`. Each line
 says which of them it means. The job of a named app can include its logs and
 finished crash reports too. The list shows every app that these jobs matched,
-before Drift asks. Type **e** to keep one of them. That keeps everything Clean
+before Drift asks. **Customize cleanup** keeps any of them. That keeps everything Clean
 found in the app's folder, both web caches and crash reports. An app that a
 named job covers stays with that job, so its age limit, running programs and
 exclusion hold for its other caches too.
@@ -331,12 +332,30 @@ drift clean --json
 drift clean --exclusions
 ```
 
-- Each line shows the job, the number of items and their allocated size.
-  Skipped items show a reason, such as a running app, an open file, recent
-  use or a protected name.
+In a terminal, Clean lists what it can remove and then asks one question.
+Move with the arrow keys and press **Enter** on a choice:
+
+| Choice | What it does |
+| --- | --- |
+| **Clean now** | Permanently removes your own files from the list. It never asks for administrator access |
+| **Include system files** | Removes the system files as well, after macOS has asked for administrator access |
+| **Customize cleanup** | Opens the list of exclusions, then shows a new review. Removes nothing |
+| **Cancel** | Removes nothing, like **Esc** and **q** |
+
+Each choice shows its number of items and their allocated size. System files
+are offered only when there are any. When there is nothing else to remove, the
+choice is called **Clean system files** and **Cancel** is marked first.
+
+- Each line of the list shows the job, the number of items and their allocated
+  size. Press **D** for every path and the reason of each item that stays, such
+  as a running app, an open file, recent use or a protected name.
+  `drift clean --dry-run` prints the same without a question.
+- **Enter** counts only by itself, after the question has been on the screen
+  for half a second and two seconds after the last **Enter**. Until then the
+  last line says **Enter in a moment**. A held key, a pasted line and keys that
+  were typed during the scan choose nothing. Neither do pipes or the end of
+  input.
 - A job stops looking after 20 seconds and reports what it could not check.
-- Type `yes` to remove everything listed, **e** to exclude jobs or single
-  locations, or press **Enter** to cancel. Removal is permanent.
 - A review expires after five minutes, including time spent in the exclusion
   list, at the password prompt or waiting for another Drift. Run Clean again
   after that.
@@ -376,13 +395,26 @@ Built-in protections always apply and cannot be turned off.
 
 Two groups of system files need administrator access: system crash reports
 and rotated system logs that are at least a week old. They are part of the
-same list, exclusions, confirmation and final check as your own files. After
-you confirm, macOS `sudo` asks for the password in the terminal.
-Drift never reads or stores it, and only the listed files use the access.
+same list, exclusions and final check as your own files, and are removed only
+with **Include system files**. macOS `sudo` then asks for the password in the
+terminal, or for Touch ID if you have set up macOS to use it for `sudo`. Drift
+does not change that setup. It never reads or stores the password, never runs
+as root itself, and only the listed files use the access.
 Each file must still have its reviewed name, identity and change time, and
 counts as removed only when the removal finished and the file is gone.
-Decline to clean your own files only. A dry run and JSON output never ask.
+If access is refused, your own files are still removed and the summary says
+how many system files were skipped. Ctrl-C at the password prompt starts
+nothing. A dry run and JSON output never ask.
 One run reviews up to 500 files in each system folder.
+
+If Docker Desktop is installed, Clean also shows what its images, containers,
+volumes and build cache take, and how much of it Docker calls reclaimable.
+These figures come from Docker on this Mac, are never part of the cleanup or its
+totals, and can overlap the disk image. Drift does not start Docker, never asks
+an engine on another machine and removes nothing from it. Docker gets at most
+two seconds after the scan. Without an answer Clean shows the size of the disk
+image on this Mac, or says that the size is unknown. Use Docker's own commands
+to free that space. JSON output leaves Docker out.
 
 `drift clean --json` reports `entries` with `path`, `relative`, `group`,
 `job`, `kind`, sizes, `eligible`, `reason` and `unknown`, plus `complete` and
@@ -393,7 +425,7 @@ only be removed from the interactive list. Preview a cache entry with
 
 | Exit | `drift clean` | Exact paths, Review, Purge and Uninstall |
 | --- | --- | --- |
-| 0 | Finished, or cancelled at the prompt | Everything approved is gone, or a preview finished |
+| 0 | Finished, or cancelled at the question | Everything approved is gone, or a preview finished |
 | 2 | Something was kept, partly removed or could not be checked, or you declined administrator access | Only some of it is gone, or a preview could not check everything |
 | 1 | The review expired, or a removal failed or could not be confirmed | Nothing was removed, or a removal failed or could not be confirmed |
 | 130 | Interrupted | Interrupted |
@@ -433,8 +465,8 @@ deletes your download history.
 Protected paths, saved exclusions and the five-minute expiry apply to every
 file a task may change. Exclude a whole task from the list in
 `drift clean --exclusions`.
-Steps that need administrator access use the same `sudo` prompt as Clean.
-Decline it and the other tasks still run, with exit 2. Optimize works only on your own
+Steps that need administrator access use the same `sudo` prompt as Clean,
+after a question of their own. Decline it and the other tasks still run, with exit 2. Optimize works only on your own
 account. It refuses `--root` and running as root. The DNS check looks up
 `example.com`. Use `--dry-run` or `--json` to check without applying.
 

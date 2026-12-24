@@ -14,7 +14,6 @@ from pathlib import Path
 from machine import Machine, Session
 from test_cli import BINARY
 
-ASK = "to cancel: "
 CACHES, LOGS, SUPPORT = "Library/Caches", "Library/Logs", "Library/Application Support"
 NEW = "com.example.New"
 MANUAL = "holds files that need a manual review"
@@ -47,9 +46,9 @@ class Other(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"excluded": excluded}))
 
-    def clean(self, status=0, reply=b"yes\r", **size):
+    def clean(self, status=0, choice="Clean now", **size):
         view = Session(self, self.env, BINARY, "clean", **size)
-        view.expect(ASK, reply)
+        view.choose(choice)
         self.assertEqual(view.finish(), status, view.text)
         return view
 
@@ -96,7 +95,7 @@ class Other(unittest.TestCase):
         self.assertEqual([name for name in gone if not any(t == name or t.startswith(name + "/") for t in taken)], [])
         # The folder of an app in the support folder always stays.
         self.assertTrue((self.home / SUPPORT / "New App/Code Cache").is_dir())
-        for text in ("Other apps", "Other app caches", "Other app logs", "Other app web caches", "Other app crash reports", f"~/{CACHES}/{NEW}", f"~/{SUPPORT}/New App \u00b7 web caches only \u00b7", f"~/{SUPPORT}/New App \u00b7 crash reports only \u00b7", "Other apps: 7 locations without a rule"):
+        for text in ("Other apps", "Other app caches", "Other app logs", "Other app web caches", "Other app crash reports", NEW, "web caches only: ", "crash reports only: New App", "7 locations of apps without a rule"):
             self.assertIn(text, view.text)
         journal = json.loads((self.home / "state/activity.json").read_text())
         self.assertEqual({row["state"] for row in journal}, {"deleted"})
@@ -107,10 +106,10 @@ class Other(unittest.TestCase):
         for number, name in enumerate(names):
             self.mac.file(f"{CACHES}/{name}/data", 200000 - number * 4096)
         for cols in (40, 100):
-            view = self.clean(reply=b"\r", cols=cols)
-            listing = view.text.split("Other app caches", 1)[1].split("Permanently remove")[0]
+            view = self.clean(choice="Cancel", cols=cols)
+            listing = view.text.split("Other app caches", 1)[1].split("Clean now")[0]
             self.assertEqual([name for name in names if name not in listing], [])
-            self.assertEqual([line for line in listing.splitlines() if "app" in line and "/" not in line and "without a rule" not in line and len(line) > cols], [])
+            self.assertEqual([line for line in listing.splitlines() if "com.example" in line and len(line) > cols], [])
         dry = self.run_drift("clean", "--dry-run").stdout
         self.assertEqual([name for name in names if name not in dry], [])
         self.assertTrue(all((self.home / CACHES / name / "data").exists() for name in names))
@@ -125,8 +124,14 @@ class Other(unittest.TestCase):
                 self.mac.file(f"{SUPPORT}/{app}/{name}", 4096 if app.startswith("Small") else 90000)
                 self.mac.file(f"{SUPPORT}/{app}/state.json")
         for cols in (48, 100):
-            view = self.clean(reply=b"\r", cols=cols)
-            shown = view.text.split("Other app web caches", 1)[1].split("Other apps:")[0]
+            # The short list has every name behind the scope.
+            text = " ".join(self.clean(choice="Cancel", cols=cols).text.split())
+            for scope, outside in (("web caches only: ", "Dump"), ("crash reports only: ", "Web")):
+                named = text.split(scope)[1].split(" \u2713 ")[0].split(" \u27a4 ")[0].split(", ")
+                self.assertEqual(sorted(named), sorted(name for name in apps if name != outside))
+            view = Session(self, self.env, BINARY, "clean", "--dry-run", cols=cols)
+            self.assertEqual(view.finish(), 0)
+            shown = view.text.split("Other app web caches", 1)[1].split("Review yourself")[0]
             caches, reports = shown.split("Other app crash reports")
             for text, scope, inside, outside in ((caches, "web caches only", "Web", "Dump"), (reports, "crash reports only", "Dump", "Web")):
                 rows = [line for line in text.splitlines() if "~/" in line]
@@ -139,9 +144,8 @@ class Other(unittest.TestCase):
         # The picker has one row for an app and says all that it keeps.
         for app, scope in (("Web", "web caches"), ("Dump", "crash reports"), ("Mixed", "web caches + crash reports")):
             view = Session(self, self.env, BINARY, "clean")
-            view.expect(ASK, b"e")
-            view.expect("e", b"\r").expect("Exclusions", f"/{app}\r".encode()).expect(f"\u00b7 {scope}", b"q")
-            view.expect(ASK, b"\r")
+            view.choose("Customize cleanup").expect("Exclusions", f"/{app}\r".encode()).expect(f"\u00b7 {scope}", b"q")
+            view.choose("Cancel")
             view.finish()
             self.assertRegex(view.text, rf"/{app} +\d+KB \u00b7 {re.escape(scope)}(?! \+)")
         self.rules("job:other-app-crash-reports")
@@ -158,9 +162,8 @@ class Other(unittest.TestCase):
         first = [self.mac.file(f"{SUPPORT}/New App/{name}", 50000) for name in ("Code Cache/js/index", "GPUCache/data_0", "Crashpad/completed/a.dmp")]
         second = self.mac.file(f"{CACHES}/{NEW}/data")
         view = Session(self, self.env, BINARY, "clean")
-        view.expect(ASK, b"e")
-        view.expect("e", b"\r").expect("Exclusions", b"/New App\r").expect("New App", b" ").expect("\u25cf", b"\r")
-        view.expect(ASK, b"yes\r")
+        view.choose("Customize cleanup").expect("Exclusions", b"/New App\r").expect("New App", b" ").expect("\u25cf", b"\r")
+        view.choose()
         self.assertEqual(view.finish(), 0, view.text)
         self.assertTrue(all(path.exists() for path in first))
         self.assertFalse(second.exists())
@@ -344,14 +347,14 @@ class Other(unittest.TestCase):
         for name in ("grown", "opened", "ruled", "swapped", "plain"):
             self.mac.file(f"{CACHES}/{name}/data")
         view = Session(self, self.env, BINARY, "clean")
-        view.expect(ASK)
+        view.ask()
         folder = self.home / CACHES
         (folder / "grown/late").write_text("arrived after the review")
         self.rules(f"path:{CACHES}/RULED")
         (folder / "swapped").rename(self.home / "real")
         (folder / "swapped").symlink_to(self.home / "real")
         with (folder / "opened/data").open("rb"):
-            os.write(view.fd, b"yes\r")
+            view.choose()
             self.assertEqual(view.finish(), 2, view.text)
         self.assertEqual({path.name for path in folder.iterdir()}, {"grown", "opened", "ruled", "swapped"})
         self.assertTrue(all((folder / name / "data").exists() for name in ("grown", "opened", "ruled", "swapped")))

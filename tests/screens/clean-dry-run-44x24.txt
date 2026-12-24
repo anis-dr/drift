@@ -1,0 +1,38 @@
+=== start
+
+Clean Your Mac
+
+◎ Dry run, nothing will be removed
+⚙ Home | Free space: <free>
+⚙ Protections: 30 built in
+
+➤ System
+  ✓ System crash reports · 1 item, 4KB · nee
+ds administrator access
+
+➤ Apps & utilities
+  ✓ VLC logs · 1 item, 8KB
+
+➤ Other apps
+  ✓ Other app caches · 1 item, 12KB
+      ~/Library/Caches/com.example.editor ·
+12KB
+  ◎ Other app caches · skipped 1 item: prote
+cted
+
+➤ Docker · separate from this cleanup
+  ⊙ Disk image · 3.0MB · Docker is not runni
+ng
+
+➤ Review yourself
+  ⊙ Projects and large files · drift review
+
+◎ 1 location of apps without a rule.
+  Customize keeps any.
+
+============================================
+Dry run complete, no changes made
+Potential space: 25KB · 3 items
+Remove with: drift clean
+============================================
+[exit 0]

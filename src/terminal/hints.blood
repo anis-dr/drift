@@ -84,6 +84,12 @@ priv fn exclusion_keys(width: u64) -> str {
     fitting(width, ["↑↓ move  |  Space keep  |  / Filter  |  Enter save  |  Esc back", "↑↓ Space keep / Filter Enter save Esc back", "↑↓ Space / Filter Enter save Esc back", "↑↓ Space / Find Enter save Esc back"])
 }
 
+// Return counts only after a rest, so until then its hint says so.
+priv fn choice_keys(width: u64, rested: bool) -> str {
+    if rested { fitting(width, ["↑↓ move  Enter choose  D details  Esc cancel", "↑↓ Enter choose  D details  Esc cancel", "↑↓ Enter choose  D details  Esc", "Enter choose  Esc"]) }
+    else { fitting(width, ["↑↓ move  Enter in a moment  D details  Esc cancel", "↑↓ Enter in a moment  D details  Esc", "Enter in a moment  Esc"]) }
+}
+
 priv fn menu_keys(width: u64) -> str {
     tiered(width, [(51, " ↑↓ move   Enter open   Esc back   q quit"), (0, " ↑↓ move  Enter open  q quit")])
 }
