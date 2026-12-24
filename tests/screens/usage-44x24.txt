@@ -52,7 +52,7 @@ Treemap  1/5 · Downloads/ · 3.1 MiB
 
 ────────────────────────────────────────────
 Recoverable space unknown
-↑↓ select  Enter open  t list  a size  q qui
+↑↓ Enter open  t list  a size  q quit
 === t/do\r
 ≋ drift  Usage  ~/files
 ────────────────────────────────────────────

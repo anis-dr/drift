@@ -24,7 +24,7 @@ Groups overlap · savings unknown
 Enter open  v review  m more  q back
 === \r
 ≋ drift   Review   ~/files
-Caches & logs 1  Installers 1  [Projects 2]
+‹ Installers 1  [Projects 2]  Personal 1
 ────────────────────────────────────────────
 Projects                           ALLOCATED
   – Blocked  site/node_modules         8 KiB
@@ -46,7 +46,7 @@ Shared blocks possible · savings unknown
 ────────────────────────────────────────────
 0 selected · 0 B allocated
 v review   m more   q back
-Space mark  Enter info  p info  Esc
+Tab group  Space mark  Enter info  Esc
 === p
 Review · Projects
 ────────────────────────────────────────────
@@ -62,7 +62,7 @@ Space marks this item from the list.
 ↑↓ scroll   Enter back   q quit
 === \r
 ≋ drift   Review   ~/files
-Caches & logs 1  Installers 1  [Projects 2]
+‹ Installers 1  [Projects 2]  Personal 1
 ────────────────────────────────────────────
 Projects                           ALLOCATED
   – Blocked  site/node_modules         8 KiB
@@ -84,10 +84,10 @@ Shared blocks possible · savings unknown
 ────────────────────────────────────────────
 0 selected · 0 B allocated
 v review   m more   q back
-Space mark  Enter info  p info  Esc
+Tab group  Space mark  Enter info  Esc
 === \t
 ≋ drift   Review   ~/files
-Caches & logs 1  Installers 1  Projects 2  [
+‹ Installers 1  Projects 2  [Personal 1]
 ────────────────────────────────────────────
 Personal · verify your backup      ALLOCATED
 › ○ Ready    Downloads/film.mp4      2.9 MiB
@@ -109,10 +109,10 @@ Shared blocks possible · savings unknown
 ────────────────────────────────────────────
 0 selected · 0 B allocated
 v review   m more   q back
-Space mark  Enter info  p info  Esc
+Tab group  Space mark  Enter info  Esc
 === <Space>
 ≋ drift   Review   ~/files
-Caches & logs 1  Installers 1  Projects 2  [
+‹ Installers 1  Projects 2  [Personal 1]
 ────────────────────────────────────────────
 Personal · verify your backup      ALLOCATED
 › ● Marked   Downloads/film.mp4      2.9 MiB
@@ -134,7 +134,7 @@ Shared blocks possible · savings unknown
 ────────────────────────────────────────────
 1 selected · 2.9 MiB allocated
 v review   m more   q back
-Space mark  Enter review  p info  Esc
+Tab group  Space mark  Enter review  Esc
 === v
  ≋ drift   1 selected · 2.9 MiB allocated
  2.9 MiB logical · blocks may… space unknown

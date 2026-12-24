@@ -77,6 +77,6 @@ priv fn configure()
                     remove: if removing { .Some(path.clone()) } else { .None } })?
             } else { edit_guard(path, removing)? }
             true
-        } catch { e => { read_panel("Setting unchanged", [visible(e.path), std.text.show(e.kind)])?; false } }
+        } catch { e => { read_panel("Setting unchanged", [problem(e)])?; false } }
     }
 }

@@ -533,7 +533,11 @@ records intent before acting. A refusal requires a fresh review.
 
 Check the exit status and JSON together. `accepted` reports acceptance of
 the batch, `done` counts completed items and `outcomes` lists individual
-results. Inspect `reason` on refusal. Failures before review can write only
+results. `failed` says that a lock, the settings or the receipts stopped the
+run, and `reason` names the file and the cause. `saved` is false when the
+receipts do not have these results, so trust `outcomes` and not
+`drift receipts` for that run. A failed run always exits 1, also when
+everything is already gone. Failures before review can write only
 a diagnostic to stderr. After interruption inspect `drift receipts --json`
 before doing anything else.
 
@@ -593,6 +597,12 @@ before each action. An exclusive same-directory rename to a visible
 If the check fails, Drift attempts to return the name without overwriting
 anything. A crash or collision can leave the temporary name in place.
 Inspect both paths in Receipts. Drift never retries automatically.
+
+If a receipt cannot be saved, for example because the disk is full, Drift stops
+there and exits with 1. It still says what is gone and what did not start, and
+that the receipts may show an earlier state. A sudden end while Drift saves can
+leave one file such as `.activity.json.drift-new-1` beside the receipts. The next
+save removes it if Drift can prove that it is its own. Otherwise it stays.
 
 `drift receipts` shows up to 256 item records, dropping whole earlier
 batches when space is needed. Deleted, download removed, skipped, failed,

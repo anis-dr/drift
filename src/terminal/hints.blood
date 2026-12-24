@@ -1,0 +1,125 @@
+namespace drift
+
+// The keys of each page, from the longest wording to the shortest. A terminal
+// cuts what does not fit without a word, so a page never prints a line of keys
+// that it did not get from here.
+priv fn fitting(width: u64, lines: Vec<str>) -> str
+    requires !lines.is_empty() {
+    for line in lines { if std.text.str_width(line) <= width { return line.clone() } }
+    lines[lines.len() - 1].clone()
+}
+
+// The same, where a shorter line is also easier to read below some width.
+priv fn tiered(width: u64, lines: Vec<(u64, str)>) -> str
+    requires !lines.is_empty() {
+    let left: Vec<str> = []
+    for (least, line) in lines { if width >= least { left.push(line.clone()) } }
+    if left.is_empty() { return "" }
+    fitting(width, left)
+}
+
+// Shorten only what is too long, without padding the rest.
+priv fn cut(text: str, width: u64) -> str {
+    if std.text.str_width(text) <= width { text.clone() } else { fit(text, width) }
+}
+
+priv fn launch_keys(width: u64) -> str {
+    fitting(width, ["↑↓  |  Enter  |  M More  |  V Version  |  Q Quit", "↑↓ Enter   M More  V Version  Q Quit", "↑↓ Enter M More V Version Q Quit"])
+}
+
+priv fn filter_keys(width: u64) -> str { fitting(width, ["Type to filter  Enter done  Esc clear", "Type  Enter done  Esc clear"]) }
+
+// Two rows where one is not enough.
+priv fn purge_keys(width: u64, search: bool, grouping: bool) -> Vec<str> {
+    if search { return ["Type to filter   Enter done   Esc clear"] }
+    let whole = if grouping { "Tab group  Enter open  Space mark quiet  e eligible  / search  v review  q quit" }
+                else { "Tab group  Backspace up  Space select  / search  e eligible  Enter review  q quit" }
+    if std.text.str_width(whole) <= width { return [whole.clone()] }
+    if grouping { ["Tab group  Enter open  Space mark quiet", "e eligible  / search  v review  q quit"] }
+    else { ["Tab group  Backspace up  Space select", fitting(width, ["/ search  e eligible  Enter review  q quit", "/ find  e eligible  Enter review  q quit"])] }
+}
+
+priv fn map_keys(width: u64) -> str {
+    fitting(width, ["↑↓ select  Enter open  t list  a size  q quit", "↑↓ Enter open  t list  a size  q quit", "↑↓ Enter  t list  a size  q quit"])
+}
+
+priv fn list_keys(width: u64, analyzing: bool) -> str {
+    let own: Vec<(u64, str)> = if analyzing { [(88, "↑↓ move  → open  Space mark  / find  p preview  l locations  r refresh  Esc back  q quit"),
+        (58, "Enter open  Space mark  / find  l locations  Esc back  q quit")] } else { [(72, "/ find  Space mark  t map  a size  f Finder  r refresh  q quit")] }
+    own.push((46, "/ find  Space mark  t map  a size  q quit"))
+    own.push((0, "↑↓ Enter  Backspace  a size  q quit"))
+    tiered(width, own)
+}
+
+// The second row, for what the first one leaves out at the same width.
+priv fn more_keys(width: u64) -> str
+    requires width >= 58 {
+    tiered(width, [(88, "1–9 open  t map  a allocated/logical  f files only  ← back"), (0, "1–9 open  t map  a size  p preview  f files  r refresh")])
+}
+
+priv fn review_keys(width: u64, tabs: bool, marked: bool) -> str {
+    let group = if tabs { "Tab group  " } else { "" }
+    let rest = "${group}Space mark  Enter ${if marked { "review" } else { "info" }}"
+    tiered(width, [(60, "↑↓  $rest  p info  Esc back"), (0, "$rest  p info  Esc"), (0, "$rest  Esc")])
+}
+
+priv fn storage_keys(width: u64, partial: bool) -> str {
+    if partial { fitting(width, ["↑↓  Enter inspect  Tab skipped  a size  q quit", "↑↓  Enter  Tab skipped  a size  q quit", "↑↓ Enter Tab skipped a size q quit"]) }
+    else { "↑↓  Enter inspect  a size  q quit" }
+}
+
+priv fn metric_keys(width: u64, other: str, detail: bool, more: bool) -> str {
+    let view = if more { "Tab view   " } else { "" }
+    let keys = if detail { "↑↓ scroll   Enter back   p preview   ${view}q quit" } else { "↑↓ move   Enter inspect   p preview   ${view}q quit" }
+    tiered(width, [(70, "$keys   a $other"), (0, "a $other  Enter  p  ${view}q quit"), (0, "a size  Enter  p  Tab view  q quit")])
+}
+
+priv fn location_keys(width: u64, live: bool) -> str {
+    if live { return " ↑↓ move  Enter open  q cancel" }
+    tiered(width, [(82, " ↑↓ move  → Enter open  p preview  f files  a size  r refresh  Esc back  q quit"),
+        (65, " ↑↓ move  → Enter open  a size  r refresh  Esc back  q quit"), (0, " ↑↓ Enter open  r refresh  q quit")])
+}
+
+priv fn exclusion_keys(width: u64) -> str {
+    fitting(width, ["↑↓ move  |  Space keep  |  / Filter  |  Enter save  |  Esc back", "↑↓ Space keep / Filter Enter save Esc back", "↑↓ Space / Filter Enter save Esc back", "↑↓ Space / Find Enter save Esc back"])
+}
+
+priv fn menu_keys(width: u64) -> str {
+    tiered(width, [(51, " ↑↓ move   Enter open   Esc back   q quit"), (0, " ↑↓ move  Enter open  q quit")])
+}
+
+priv fn apps_keys(width: u64) -> str {
+    fitting(width, ["↑↓ move  Enter details  Tab switch  / find  l leftovers  q quit", "Enter view  Tab next  / find  q quit"])
+}
+
+// What a scan left open, with the key that shows it.
+priv fn coverage_note(width: u64, scanning: bool, uncertain: bool, skipped: bool) -> str {
+    let more = if skipped { " · Partial · s skipped" } else { "" }
+    if scanning { fitting(width, ["Scanning · totals may change$more", "Scanning$more"]) }
+    else { fitting(width, ["Sharing uncertain · allocated sizes may overlap$more", "Sharing uncertain · sizes may overlap$more", "Sharing uncertain$more", "Sharing unsure$more"]) }
+}
+
+priv struct TabLine {
+    before: str
+    chosen: str
+    after: str
+}
+
+// The chosen tab is always whole. Where the others do not fit, ‹ and › stand
+// for the ones on each side.
+priv fn tab_line(names: Vec<str>, chosen: u64, width: u64) -> TabLine
+    requires chosen < names.len() {
+    let first: u64 = 0
+    let end = names.len()
+    let line = TabLine { before: "", chosen: "[${cut(names[chosen], width - 6)}]", after: "" }
+    loop {
+        line.before = if first > 0 { "‹ " } else { "" }
+        for i in first..chosen { line.before.push("${names[i]}  ") }
+        line.after = ""
+        for i in (chosen + 1)..end { line.after.push("  ${names[i]}") }
+        if end < names.len() { line.after.push(" ›") }
+        if std.text.str_width("${line.before}${line.chosen}${line.after}") <= width { return line }
+        // Give up the farthest one, and what comes later before what came first.
+        if end > chosen + 1 && end - chosen > chosen - first { end -= 1 } else if first < chosen { first += 1 } else if end > chosen + 1 { end -= 1 } else { return line }
+    }
+}

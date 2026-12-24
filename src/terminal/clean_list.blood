@@ -101,12 +101,10 @@ priv fn clean_page(mut out: Page, report: CleanReport, groups: Vec<CleanSection>
     if groups.is_empty() {
         tint(mut out, .Dim, "No cleanup candidates found here")
     } else {
-        for i in 0..groups.len() {
-            let g = groups[i]
-            let label = if g.label == "Personal · check backups" { "Personal" } else { g.label.clone() }
-            let text = "$label ${g.end - g.first}"
-            if i == tab { tint(mut out, .Mint, "[$text]  ") } else { tint(mut out, .Dim, "$text  ") }
-        }
+        let line = tab_line(groups.map { g => "${if g.label == "Personal · check backups" { "Personal" } else { g.label.clone() }} ${g.end - g.first}" }, tab, w)
+        tint(mut out, .Dim, line.before)
+        tint(mut out, .Mint, line.chosen)
+        tint(mut out, .Dim, line.after)
     }
     divider(mut out, w)
     if groups.is_empty() {
@@ -169,10 +167,7 @@ priv fn clean_page(mut out: Page, report: CleanReport, groups: Vec<CleanSection>
     tint(mut out, .Dim, "$tools   q back")
     newline(mut out)
     if !groups.is_empty() {
-        let tabs = if groups.len() > 1 { "Tab group  " } else { "" }
-        let enter = if basket.is_empty() { "info" } else { "review" }
-        tint(mut out, .Dim, if w >= 60 { "↑↓  ${tabs}Space mark  Enter $enter  p info  Esc back" }
-             else { "Space mark  Enter $enter  p info  Esc" })
+        tint(mut out, .Dim, review_keys(w, groups.len() > 1, !basket.is_empty()))
     }
 }
 
@@ -301,7 +296,7 @@ priv fn clean_browser(root: str, state: str, locations: HomeLocations, mode: Cle
             let .Some(next) = choose_root(locations.available)? else { continue }
             if next == current { continue }
             let replacement = clean_progress(next, state, mode) catch { e => {
-                read_panel("Cannot switch location", [visible(e.path), "Previous selection retained."])?
+                read_panel("Cannot switch location", [problem(e), "Previous selection retained."])?
                 continue
             } }
             list = match move replacement { .Some(found) => found, .None => continue }
@@ -314,7 +309,7 @@ priv fn clean_browser(root: str, state: str, locations: HomeLocations, mode: Cle
                 option("Duplicates", "Read file contents and choose a keeper")]
             let .Some(i) = choose("More cleanup tools", short_root(current), tools, 0, .None)? else { continue }
             let rows = cleanup_candidates(current, state, tools[i].label, locations.unavailable) catch { e => {
-                read_panel("Cannot inspect this location", [visible(e.path)])?
+                read_panel("Cannot inspect this location", [problem(e)])?
                 continue
             } }
             if rows.is_empty() { read_panel("No candidates", [tools[i].label.clone()])?; continue }

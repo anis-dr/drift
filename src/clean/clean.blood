@@ -65,9 +65,9 @@ priv fn background_scan(ctx: CacheContext, control: SweepControl, feed: std.sync
 }
 
 priv fn background_sweep(plan: SweepPlan, control: SweepControl, feed: std.sync.Mutex<SweepFeed>, lock: str, place: SystemScope) -> SweepResult
-    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     defer { control.done.store(true, .Release) }
-    commit_sweep(plan, true, control, feed, lock, place)?
+    commit_sweep(plan, true, control, feed, lock, place)
 }
 
 priv fn live_scan(mut ui: Inline, ctx: CacheContext, control: SweepControl) -> Vec<JobReport>
@@ -87,18 +87,17 @@ priv fn live_scan(mut ui: Inline, ctx: CacheContext, control: SweepControl) -> V
 }
 
 priv fn live_sweep(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, control: SweepControl, place: SystemScope) -> SweepResult
-    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let lock = guard_lock() catch { e => return SweepResult { reason: "${problem(e)} $NOTHING_REMOVED", failed: true } }
     let feed = std.sync.Mutex.new(SweepFeed {})
     defer { let _ = std.sync.Mutex.into_inner(move feed) }
-    let lock = guard_lock()?
     let reports: Vec<JobReport> = []
-    let result = scope {
-        let worker = fork { background_sweep(plan, control, feed, lock, place)? }
+    scope {
+        let worker = fork { background_sweep(plan, control, feed, lock, place) }
         let drawn = try follow(mut ui, ctx, control, feed, "Removing", mut reports)
         if drawn is .Err(_) { control.cancelled.store(true, .Relaxed) }
-        std.tasks.Task.join(move worker)
+        std.tasks.Task.join_ok(move worker)
     }
-    match move result { .Ok(value) => value, .Err(e) => fail e }
 }
 
 priv fn clean_json(ctx: CacheContext) -> CacheReport
@@ -229,7 +228,7 @@ priv fn clean_session(mut ui: Inline, ctx: CacheContext, dry_run: bool) -> Sessi
 
 priv fn refused(mut ui: Inline, reason: str) -> SessionEnd needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
     summary_block(mut ui, "Cleanup not started", .Yellow, [reason.clone()])?
-    SessionEnd { state: .Idle, code: 1 }
+    SessionEnd { state: if reason == EXPIRED { .Idle } else { .Failed }, code: 1 }
 }
 
 priv fn apply_session(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, partial: bool) -> SessionEnd
@@ -246,7 +245,7 @@ priv fn apply_session(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, partia
     // A finished scan must not look like finished removal work.
     let control = SweepControl {}
     let result = SweepResult { accepted: true }
-    if TtySession.stopped() == 0 { result = live_sweep(mut ui, ctx, plan, control, place)? }
+    if TtySession.stopped() == 0 { result = live_sweep(mut ui, ctx, plan, control, place) }
     if !result.accepted { return refused(mut ui, result.reason)? }
     let after = free_bytes(ctx.home)
     let n = SweepCounts {}
@@ -278,10 +277,10 @@ priv fn apply_session(mut ui: Inline, ctx: CacheContext, plan: SweepPlan, partia
         lines.push("Free space: ${compact(b)} (${if b >= a { "+" } else { "-" }}${compact(b - a)} measured)")
     } else { lines.push("Free space: unknown") }
     let rest = n.partial + n.failed + n.kept
-    let title = if n.unknown > 0 || n.failed > 0 { "Cleanup incomplete" } else if stopped || expired { "Cleanup interrupted" } else if n.removed + n.partial == 0 { "Nothing was removed" }
+    let title = if !result.saved { "Cleanup stopped, record not saved" } else if n.unknown > 0 || n.failed > 0 { "Cleanup incomplete" } else if stopped || expired { "Cleanup interrupted" } else if n.removed + n.partial == 0 { "Nothing was removed" }
                 else if rest > 0 { "Cleanup finished, some items were kept" } else { "Cleanup complete" }
     summary_block(mut ui, title, if n.unknown > 0 || stopped || expired || rest > 0 { .Yellow } else { .Blue }, lines)?
-    if n.unknown > 0 { return SessionEnd { state: .Failed, code: 1 } }
+    if n.unknown > 0 || result.failed { return SessionEnd { state: .Failed, code: 1 } }
     if stopped { return SessionEnd { state: .Idle, code: 130 } }
     if n.failed > 0 { return SessionEnd { state: .Failed, code: 1 } }
     if expired { return SessionEnd { state: .Failed, code: if n.removed + n.partial > 0 { 2 } else { 1 } } }

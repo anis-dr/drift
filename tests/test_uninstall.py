@@ -87,6 +87,33 @@ class Uninstall(unittest.TestCase):
         self.assertEqual((cache / "blob.cache").read_bytes(), b"cache")
         self.assertFalse(self.state.exists())
 
+    def test_a_failed_lock_or_record_ends_with_an_error(self):
+        import errno
+        import re
+        from edges import Edges, rule
+        for how, said, gone in ((rule("lock", "activity.lock", 1, "refuse", errno.ENOLCK), "Could not lock", False),
+                                (rule("replace", "activity.json", 1, "refuse", errno.ENOSPC), "Could not save", False),
+                                (rule("lock", "operations.lock", 1, "refuse", errno.ENOLCK), "The rest was not started", False),
+                                (rule("replace", "activity.json", 6, "refuse", errno.ENOSPC), "Receipts may show an earlier state", True)):
+            with self.subTest(how=how):
+                self.setUp()
+                app, cache = self.bundle(), self.cache()
+                edges = Edges(self, {key: value for key, value in self.env.items()}, how)
+                library = edges.env.pop("DYLD_INSERT_LIBRARIES")
+                view = Terminal(self, edges.env, "/bin/sh", "-c", f'DYLD_INSERT_LIBRARIES={library} "$@"; echo "[exit $?]"; exec /bin/cat >/dev/null', "sh", BINARY, *self.command)
+                view(until=("0/2 selected", "Self-contained application"))
+                view(b"\x1b[B ", until=("1/2 selected", "Exclusive app cache"))
+                view(b"v", until="Final review")
+                prompt = view(b"j\r", until="to confirm")
+                page = view(re.search(r"DELETE \d+", prompt)[0].encode() + b"\r", until="Enter back")
+                self.assertIn(said, " ".join(page.split()))
+                self.assertNotIn("Cancelled", page)
+                end = view(b"q", until=("[exit " if "Not started" in page else "Remaining groups were not attempted"))
+                if "[exit " not in end:
+                    end = view(b"q", until="[exit ")
+                self.assertIn("[exit 1]", end)
+                self.assertEqual((edges.applied(), cache.exists(), app.exists()), (["refuse"], not gone, True))
+
     def test_sort_page_and_mark_beyond_initial_checks(self):
         for i in range(8):
             app = self.bundle(f"Editor{i}", f"org.driftfixture.Editor{i}")

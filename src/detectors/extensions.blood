@@ -64,8 +64,8 @@ priv fn scan_detectors(root: str, options: Discovery) -> Vec<Detector> needs { s
     let rules = load_detectors(path)?
     let body = std.json.encode(rules)
     if body.len() > 2097152 { fail std.sys.io(.Invalid, path) }
-    let _ = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
-        std.sys.Fs.write_durable(detector_path(root)?, body, .Stable)?
+    let _ = locked(guard_lock()?) { held =>
+        save_file(held, app_leaf(detector_path(root)?), body)?
         true
     }?
     rules

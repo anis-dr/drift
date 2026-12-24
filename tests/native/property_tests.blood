@@ -405,7 +405,7 @@ priv fn interrupted_run(base: str, c: RemovalCase, world: std.sync.Shared<std.sy
     world.with_mutex { mut w => w = World {} }
     let row = effect_review(ctx, "Library/Caches/com.example.Reef")
     world.with_mutex { mut w => w.files = 0; w.from_file = c.stop; w.answer = c.answer }
-    let result = effect_commit(ctx, [row])?
+    let result = effect_commit(ctx, [row])
     let left: u64 = 0
     let whole = left_of(ctx)? == "abc/" && std.sys.Fs.exists("${ctx.home}/$LOOM/today.log")?
     for i in 0..files.len() {

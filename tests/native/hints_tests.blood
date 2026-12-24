@@ -1,0 +1,63 @@
+namespace drift
+
+// Every line of keys at every width that its page draws at, in every state.
+// The smallest widths are the ones below which a page asks for a larger window.
+test "every line of keys fits at every width of its page" {
+    for w in 32..200 {
+        let lines: Vec<(str, str)> = [(launch_keys(w), "Q Quit"), (menu_keys(w), "q quit")]
+        if w >= 36 {
+            for on in [false, true] {
+                lines.push((list_keys(w, on), "q quit"))
+                lines.push((storage_keys(w, on), "q quit"))
+                lines.push((location_keys(w - 1, on), if on { "q cancel" } else { "q quit" }))
+                for other in ["logical", "allocated"] { for more in [false, true] { lines.push((metric_keys(w, other, on, more), "q quit")) } }
+            }
+            lines.push((filter_keys(w), "Esc clear"))
+            lines.push((map_keys(w), "q quit"))
+            lines.push((apps_keys(w), "q quit"))
+            lines.push((exclusion_keys(w), "Esc back"))
+        }
+        if w >= 40 {
+            for grouping in [false, true] {
+                let rows = purge_keys(w, false, grouping)
+                for row in rows { assert std.text.str_width(row) <= w }
+                lines.push((rows[rows.len() - 1].clone(), "q quit"))
+                assert rows.len() <= 2 && (rows.len() == 1 || w < 90)
+            }
+            lines.push((purge_keys(w, true, false)[0].clone(), "Esc clear"))
+        }
+        if w >= 58 { lines.push((more_keys(w), if w >= 88 { "← back" } else { "r refresh" })) }
+        if w >= 40 { for tabs in [false, true] { for marked in [false, true] { lines.push((review_keys(w, tabs, marked), "Esc")) } } }
+        let wrong: Vec<str> = []
+        for (line, way_out) in lines { if std.text.str_width(line) > w || !line.contains(way_out) { wrong.push("$w: $line") } }
+        assert std.text.join(wrong, "\n") == ""
+        for skipped in [false, true] { for scanning in [false, true] {
+            if w >= 36 {
+                // The locations start their note one column in, and never say
+                // that paths were skipped. The file list does.
+                let room = if skipped { w } else { w - 1 }
+                let note = coverage_note(room, scanning, true, skipped)
+                assert std.text.str_width(note) <= room && note.contains("s skipped") == skipped
+            }
+        } }
+    }
+}
+
+test "the chosen tab is whole at every width and hidden ones are marked" {
+    let sets: Vec<Vec<str>> = [["Only 1"], ["Caches 12", "Logs 3"], ["Caches 128", "Developer 64", "Applications 32", "Personal 16", "Downloads 8", "Duplicates 4", "Cloud 2"]]
+    for names in sets { for chosen in 0..names.len() { for w in 40..140 {
+        let line = tab_line(names, chosen, w)
+        assert line.chosen == "[${names[chosen]}]" && std.text.str_width("${line.before}${line.chosen}${line.after}") <= w
+        // A tab is shown whole or not at all, and an arrow stands for the rest.
+        let before: u64 = 0
+        let after: u64 = 0
+        for i in 0..names.len() {
+            if i < chosen && line.before.contains(names[i]) { before += 1 }
+            if i > chosen && line.after.contains(names[i]) { after += 1 }
+        }
+        assert line.before.starts_with("‹") == (before < chosen) && line.after.ends_with("›") == (after + chosen + 1 < names.len())
+        // Neighbours stay before tabs that are further away.
+        if before > 0 { assert line.before.contains(names[chosen - 1]) }
+        if after > 0 { assert line.after.contains(names[chosen + 1]) }
+    } } }
+}

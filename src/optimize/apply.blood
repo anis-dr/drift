@@ -68,84 +68,110 @@ priv fn result_of(prior: TaskCheck, state: TaskState, note: str) -> TaskCheck {
     TaskCheck { id: prior.id.clone(), label: prior.label.clone(), state, note: note.clone(), partial: state is .Failed | .Unknown | .Partial }
 }
 
+// How one task ended, and why its record is behind.
+priv struct TaskEnd {
+    check: TaskCheck
+    fault: str = ""
+}
+
 // Check again under the rules as they are now, record a durable intent, run
 // the fixed steps, then look again. Refusals are recorded too. A crash
 // leaves the record unknown and nothing resumes it.
-priv fn apply_task(ctx: TaskContext, prior: TaskCheck, review: i64, confirmed: bool, control: SweepControl, lock: str) -> TaskCheck
-    needs { PathNames, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
-    fails { std.sys.IoError } {
+priv fn apply_task(ctx: TaskContext, prior: TaskCheck, review: i64, confirmed: bool, control: SweepControl, lock: str) -> TaskEnd
+    needs { PathNames, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let state = ctx.cache.state
+    let held = try {
+        std.sys.Fs.make_dir_all(state)?
+        locked(batch_lock(state)) { held => locked(lock) { _ => run_task(held, ctx, prior, review, confirmed, control)? }? }?
+    }
+    match move held { .Ok(end) => end, .Err(e) => TaskEnd { check: not_started(prior), fault: problem(e) } }
+}
+
+priv fn not_started(prior: TaskCheck) -> TaskCheck {
+    let left = result_of(prior, .Skipped, "not started")
+    left.partial = true
+    left
+}
+
+priv fn run_task(held: Held, ctx: TaskContext, prior: TaskCheck, review: i64, confirmed: bool, control: SweepControl) -> TaskEnd
+    needs { PathNames, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let state = ctx.cache.state
     let rules = "${ctx.cache.settings}/rules.json"
-    std.sys.Fs.make_dir_all(state)?
-    std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
-        std.sys.Fs.with_lock(lock, .Exclusive) {
-            let batch = std.sys.Clock.wall().ns
-            if !review_current(review, batch) { return result_of(prior, .Skipped, "review expired") }
-            let now = ctx.clone()
-            match (try read_preferences(rules)) {
-                .Ok(prefs) => { use_rules(mut now.cache, prefs) },
-                .Err(e) => { let left = result_of(prior, .Skipped, settings_refusal(e)); left.partial = true; return left },
-            }
-            let access = sweep_authorized(confirmed, prior.admin, ctx.place.granted)
-            let fresh = if access { check_task(now, prior.id) } else { result_of(prior, .Skipped, NO_ADMIN) }
-            if control.cancelled.load(.Relaxed) { return result_of(prior, .Skipped, "stopped before it started") }
-            let authorized = action_allowed(access, fresh.state is .Ready, same_task(prior, fresh))
-            let rows = activity_records(state)?
-            if !reserve_batch(mut rows, batch, ACTIVITY_LIMIT) { fail std.sys.io(.Invalid, "Activity journal full") }
-            let row = ActivityRecord { batch, batch_id: "$batch", original: "Optimize · ${prior.label}", action: "maintenance", category: "maintenance",
-                device: 0, inode: 0, parent: 0, logical_bytes: 0, digest: std.hash.fnv1a(std.json.encode(prior)), reviewed_entries: prior.work.len(),
-                state: "unknown", reason: "Interrupted. The step may have finished. Never resumed.", items: prior.targets.clone() }
-            let note = if fresh.state is .Ready { "changed since the check" } else { fresh.note.clone() }
-            let run = StepRun { count: fresh.work.len() }
-            let refused = false
-            let stale = ""
-            if authorized {
-                rows.push(row.clone())
-                persist_activity(state, rows)?
-                for step in fresh.work {
-                    if control.cancelled.load(.Relaxed) { break }
-                    if run.done > 0 {
-                        match (try read_preferences(rules)) {
-                            .Ok(prefs) => { use_rules(mut now.cache, prefs) },
-                            .Err(e) => { stale = settings_refusal(e); break },
-                        }
-                        let again = check_task(now, prior.id)
-                        if !step_current(prior, again, step) {
-                            stale = if again.state is .Ready { "changed since the check" } else { again.note.clone() }
-                            break
-                        }
-                    }
-                    let one = run_tool(ctx.place, step)
-                    if one.late { run.late = true; break }
-                    if !one.ok && !step.optional { run.touched = one.ran && !step.reads; break }
-                    if !one.ok { refused = true }
-                    run.done += 1
+    let batch = std.sys.Clock.wall().ns
+    if !review_current(review, batch) { return TaskEnd { check: result_of(prior, .Skipped, "review expired") } }
+    let now = ctx.clone()
+    match (try read_preferences(rules)) {
+        .Ok(prefs) => { use_rules(mut now.cache, prefs) },
+        .Err(e) => { let left = result_of(prior, .Skipped, settings_refusal(e)); left.partial = true; return TaskEnd { check: left } },
+    }
+    let access = sweep_authorized(confirmed, prior.admin, ctx.place.granted)
+    let fresh = if access { check_task(now, prior.id) } else { result_of(prior, .Skipped, NO_ADMIN) }
+    if control.cancelled.load(.Relaxed) { return TaskEnd { check: result_of(prior, .Skipped, "stopped before it started") } }
+    let authorized = action_allowed(access, fresh.state is .Ready, same_task(prior, fresh))
+    let rows = activity_records(state)?
+    if !reserve_batch(mut rows, batch, ACTIVITY_LIMIT) { fail std.sys.io(.Invalid, "Activity journal full") }
+    let row = ActivityRecord { batch, batch_id: "$batch", original: "Optimize · ${prior.label}", action: "maintenance", category: "maintenance",
+        device: 0, inode: 0, parent: 0, logical_bytes: 0, digest: std.hash.fnv1a(std.json.encode(prior)), reviewed_entries: prior.work.len(),
+        state: "unknown", reason: "Interrupted. The step may have finished. Never resumed.", items: prior.targets.clone() }
+    if authorized {
+        rows.push(row.clone())
+        persist_activity(held, rows)?
+    }
+    run_steps(held, now, prior, fresh, authorized, control, move rows, move row)
+}
+
+// This cannot fail, because no error may hide a step that already ran.
+priv fn run_steps(held: Held, ctx: TaskContext, prior: TaskCheck, fresh: TaskCheck, authorized: bool, control: SweepControl, move rows: Vec<ActivityRecord>, move row: ActivityRecord) -> TaskEnd
+    needs { PathNames, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let rules = "${ctx.cache.settings}/rules.json"
+    let now = ctx.clone()
+    let note = if fresh.state is .Ready { "changed since the check" } else { fresh.note.clone() }
+    let run = StepRun { count: fresh.work.len() }
+    let refused = false
+    let stale = ""
+    if authorized {
+        for step in fresh.work {
+            if control.cancelled.load(.Relaxed) { break }
+            if run.done > 0 {
+                match (try read_preferences(rules)) {
+                    .Ok(prefs) => { use_rules(mut now.cache, prefs) },
+                    .Err(e) => { stale = settings_refusal(e); break },
+                }
+                let again = check_task(now, prior.id)
+                if !step_current(prior, again, step) {
+                    stale = if again.state is .Ready { "changed since the check" } else { again.note.clone() }
+                    break
                 }
             }
-            let finished = authorized && run.done == run.count
-            let seen = if finished && prior.settles { task_settled(prior, check_task(now, prior.id)) } else { Known.Unknown }
-            let end = task_outcome(authorized, run, prior.settles, seen)
-            if authorized {
-                note = match end {
-                    "applied" | "requested" => past_note(prior.id, prior),
-                    "unknown" => if finished { "the steps ran, their result could not be confirmed" } else { "step ${run.done + 1} of ${run.count} did not finish, its result is unknown" },
-                    _ => if finished { "macOS did not keep the change" }
-                         else if !stale.is_empty() { "stopped after ${run.done} of ${run.count} steps, $stale" }
-                         else if control.cancelled.load(.Relaxed) { "stopped after ${run.done} of ${run.count} steps" }
-                         else if run.touched { "step ${run.done + 1} of ${run.count} failed and may have changed something" }
-                         else { "step ${run.done + 1} of ${run.count} failed before any change" },
-                }
-                if end == "requested" && refused { note.push(", the resolver refused the signal") }
-            }
-            row.completed_entries = recorded_prefix(run.done, row.reviewed_entries)
-            row.state = end.clone()
-            row.reason = if end == "applied" { "" } else { note.clone() }
-            if authorized { rows[rows.len() - 1] = row } else { rows.push(row) }
-            persist_activity(state, rows)?
-            let done = result_of(prior, task_state(end), note)
-            // Refused because the check could not establish something.
-            if !authorized && fresh.partial { done.partial = true }
-            done
-        }?
-    }?
+            let one = run_tool(ctx.place, step)
+            if one.late { run.late = true; break }
+            if !one.ok && !step.optional { run.touched = one.ran && !step.reads; break }
+            if !one.ok { refused = true }
+            run.done += 1
+        }
+    }
+    let finished = authorized && run.done == run.count
+    let seen = if finished && prior.settles { task_settled(prior, check_task(now, prior.id)) } else { Known.Unknown }
+    let end = task_outcome(authorized, run, prior.settles, seen)
+    if authorized {
+        note = match end {
+            "applied" | "requested" => past_note(prior.id, prior),
+            "unknown" => if finished { "the steps ran, their result could not be confirmed" } else { "step ${run.done + 1} of ${run.count} did not finish, its result is unknown" },
+            _ => if finished { "macOS did not keep the change" }
+                 else if !stale.is_empty() { "stopped after ${run.done} of ${run.count} steps, $stale" }
+                 else if control.cancelled.load(.Relaxed) { "stopped after ${run.done} of ${run.count} steps" }
+                 else if run.touched { "step ${run.done + 1} of ${run.count} failed and may have changed something" }
+                 else { "step ${run.done + 1} of ${run.count} failed before any change" },
+        }
+        if end == "requested" && refused { note.push(", the resolver refused the signal") }
+    }
+    row.completed_entries = recorded_prefix(run.done, row.reviewed_entries)
+    row.state = end.clone()
+    row.reason = if end == "applied" { "" } else { note.clone() }
+    if authorized { rows[rows.len() - 1] = row } else { rows.push(row) }
+    let fault = record_fault(held, rows)
+    let done = result_of(prior, task_state(end), note)
+    // Refused because the check could not establish something.
+    if !authorized && fresh.partial { done.partial = true }
+    TaskEnd { check: done, fault: if fault.is_empty() { fault } else { "$fault $STALE_RECEIPT" } }
 }

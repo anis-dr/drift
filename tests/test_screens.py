@@ -177,6 +177,33 @@ class Screens(unittest.TestCase):
                 seen = without_system(screen, capture(view, "-S", "-", "-J"), cols)
                 self.assertEqual(seen.rstrip("\n").split("\n"), [f"{SYSTEM}<this Mac>" if line.startswith(SYSTEM) else line for line in text] + ["end"])
 
+    def test_the_last_line_is_whole_at_every_width(self):
+        """The keys of a page end with the way out of it. A line that is too
+        long loses exactly that. The native cases cover every width, these are
+        the ones around which a page changes its wording."""
+        pages = (("analyze", b"", "q quit"), ("usage", b"", "q quit"), ("usage", b"t", "q quit"), ("storage", b"", "q quit"),
+                 ("review", b"\r", "Esc"), ("review", b"\r ", "Esc"), ("purge", b"", "q quit"), ("purge", b"\t", "q quit"), ("purge", b"/", "Esc clear"))
+        machine = home(self)
+        env = machine.environment(NO_COLOR="1", DRIFT_ROOT=str(machine.home / "files"))
+        for command, keys, way_out in pages:
+            view = Terminal(self, env, BINARY, command, cols=108, rows=24)
+            view(until="v review" if command == "review" else "q quit")
+            if keys:
+                view(keys, until=way_out)
+            for cols in (90, 88, 87, 82, 81, 72, 71, 70, 69, 65, 64, 60, 59, 58, 57, 51, 47, 46, 45, 44, 43, 42, 41, 40):
+                with self.subTest(command, keys=keys, cols=cols):
+                    subprocess.run([*view.tmux, "resize-window", "-x", str(cols)], check=True)
+                    end = time.monotonic() + 5
+                    while True:
+                        lines = capture(view).rstrip().split("\n")
+                        # The line across the page says that it was drawn anew.
+                        if "\u2500" * (cols - 1) in map(str.strip, lines) or "\u2500" * cols in lines:
+                            # Analyze has a second row where there is room.
+                            if re.search(way_out + "( back|   a logical)?$", lines[-2 if command == "analyze" and cols >= 58 else -1]):
+                                break
+                        self.assertLess(time.monotonic(), end, "\n".join(lines))
+                        time.sleep(.02)
+
     def test_every_screen_is_the_reviewed_one(self):
         self.assertEqual({path.name for path in SCREENS.iterdir()}, set(files()))
         for name, session in files().items():

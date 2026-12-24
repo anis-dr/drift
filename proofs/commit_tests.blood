@@ -181,7 +181,7 @@ priv fn commit_one(base: str, i: u64, review: CacheTarget) -> RealCommit
     let plan = SweepPlan { state: "$home/state", home: home.clone(), root: home.clone(), review: if c.current { now } else { now - REVIEW_LIFETIME - 1 }, targets: [row] }
     let feed = std.sync.Mutex.new(SweepFeed {})
     defer { let _ = std.sync.Mutex.into_inner(move feed) }
-    let result = commit_sweep(plan, c.confirmed, SweepControl {}, feed, "$home/settings/operations.lock", commit_place(home, c.granted))?
+    let result = commit_sweep(plan, c.confirmed, SweepControl {}, feed, "$home/settings/operations.lock", commit_place(home, c.granted))
     let records = activity_records(plan.state)?
     let point = RealCommit { index: i + 1, bystander: std.sys.Fs.exists("$home/$COMMIT_SYSTEM/z.txt")? &&
         std.sys.Fs.exists("$home/Library/Caches/com.apple.example/data")? && std.sys.Fs.exists("$home/$COMMIT_BOX/Data/tmp/Report.docx")? }

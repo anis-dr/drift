@@ -47,14 +47,12 @@ priv fn launch_menu(entries: Vec<Choice>, start: u64, unavailable: u64) -> Optio
                 for i in 0..entries.len() {
                     let row = entries[i]
                     tint(mut out, if cursor == i { .Mint } else { .Plain }, if cursor == i { "➤ " } else { "  " })
-                    tint(mut out, if cursor == i { .Mint } else { .Bold }, "${i + 1}. ${fit(row.label, 13)}")
+                    tint(mut out, if cursor == i { .Mint } else { .Bold }, "${i + 1}. ${fit(row.label, if w >= 45 { 13 } else { 11 })}")
                     if w >= 43 { tint(mut out, if cursor == i { .Plain } else { .Dim }, row.hint) }
                     newline(mut out)
                 }
                 newline(mut out)
-                tint(mut out, .Dim, if w >= 52 { "↑↓  |  Enter  |  M More  |  V Version  |  Q Quit" }
-                    else if w >= 37 { "↑↓ Enter   M More  V Version  Q Quit" }
-                    else { "↑↓ Enter M More V Version Q Quit" })
+                tint(mut out, .Dim, launch_keys(w))
             }
             present(mut host, mut out)?
             let .Some(key) = next_key(mut host, mut out, false) else { continue }

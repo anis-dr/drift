@@ -1,0 +1,215 @@
+namespace drift
+
+// What another file at the reserved name can look like. None of them is the
+// file that the last save recorded, whatever it is called and holds.
+priv const LOOKALIKES: [str; 5] = ["", "[", "[{\"batch\":1,", "[{\"batch\":1,\"original\":\"/caf", "notes"]
+
+priv fn staged_left(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? { if entry.name.contains(".drift-new-") { names.push(entry.name.clone()) } }
+    std.text.join(names, " ")
+}
+
+// A file as an ended Drift leaves it: recorded, with as much as was written.
+priv fn interrupted_save(lock: str, held: Vec<u8>) -> Staged needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(lock) ?? ""
+    locked(lock) { owner =>
+        let made = Staged {}
+        let fd = create_staged(dir, "activity.json", mut made)?
+        let put = try std.sys.Fs.write_all(fd, held)
+        std.sys.Fs.close(move fd)?
+        put?
+        let st = std.sys.Fs.lstat("$dir/${made.name}")?
+        made.device = st.dev
+        made.inode = st.inode
+        write_staged(owner, made)?
+        made
+    }?
+}
+
+priv fn save_as(lock: str, leaf: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    locked(lock) { held => save_file(held, leaf, body)? }?
+}
+
+priv fn refusal_text(end: Result<(), std.sys.IoError>) -> str { match end { .Ok(_) => "", .Err(e) => problem(e) } }
+
+test "only the recorded file of an interrupted save is removed" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("drift-staged")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        // The bytes of an interrupted write do not matter, not even half of é.
+        let torn: Vec<Vec<u8>> = [[], [91], [91, 123, 34, 195], [255, 0], [110, 111]]
+        for i in 0..torn.len() {
+            let dir = "$base/own$i"
+            std.sys.Fs.make_dir_all(dir)?
+            let made = interrupted_save("$dir/activity.lock", torn[i])?
+            assert staged_left(dir)? == made.name && made.name == ".activity.json.drift-new-1"
+            save_as("$dir/activity.lock", "activity.json", "next $i")?
+            assert staged_left(dir)? == "" && std.sys.Fs.read_text("$dir/activity.json")? == "next $i"
+        }
+        for i in 0..LOOKALIKES.len() { for how in ["never recorded", "replaced", "a link", "a second name", "a folder"] {
+            let dir = "$base/$i-${how.replace(" ", "-")}"
+            let next = "$dir/.activity.json.drift-new-1"
+            let other = "$dir/other"
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text(other, LOOKALIKES[i])?
+            if how != "never recorded" { let _ = interrupted_save("$dir/activity.lock", [91])? }
+            if how == "a second name" { std.sys.Fs.link_os(std.path.OsPath.from_str(next), std.path.OsPath.from_str("$dir/second"))? }
+            if how == "replaced" || how == "a link" || how == "a folder" { std.sys.Fs.remove(next)? }
+            if how == "never recorded" || how == "replaced" { std.sys.write_text(next, LOOKALIKES[i])? }
+            if how == "a link" { std.sys.Fs.symlink(other, next)? }
+            if how == "a folder" { std.sys.Fs.make_dir_all(next)?; std.sys.write_text("$next/inside", LOOKALIKES[i])? }
+            let before = std.sys.Fs.lstat(next)?
+            // It stays as it is, and does not stop the save.
+            for round in 0..2 {
+                save_as("$dir/activity.lock", "activity.json", "$round")?
+                assert std.sys.Fs.read_text("$dir/activity.json")? == "$round" && staged_left(dir)? == ".activity.json.drift-new-1"
+            }
+            let after = std.sys.Fs.lstat(next)?
+            assert after.inode == before.inode && after.changed.ns == before.changed.ns && std.sys.Fs.read_text(other)? == LOOKALIKES[i]
+        } }
+    }
+}
+
+test "a save never writes to a file of somebody else" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("drift-place")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let lock = "$dir/operations.lock"
+        let file = "$dir/rules.json"
+        save_as(lock, "rules.json", "first")?
+        let record = std.sys.Fs.read_text(lock)?
+        assert record.len() == STAGED_SIZE
+        // Only a whole record with a name that this lock gives out is one.
+        let foreign: Vec<str> = ["my notes", "$record$record", std.text.repeat(" ", STAGED_SIZE), std.text.repeat("x", STAGED_SIZE)]
+        for name in ["", "rules.json", "../.rules.json.drift-new-1", ".rules.json.drift-new-0", ".rules.json.drift-new-10", ".activity.json.drift-new-1", ".x.rules.json.drift-new-1",
+                     ".detectors-01.json.drift-new-1", ".detectors-x.json.drift-new-1", ".detectors-.json.drift-new-1", ".detectors-7.json.drift-new-1 ", ".é12345678901", "é.rules.json.drift-new-1", ".rules.jsoné.drift-new-1", ".detectors-é.json.drift-new-1", ".rules.json.drift-new-é", ".drift-new-1"] {
+            let text = std.json.encode(Staged { name: name.clone(), device: 1, inode: 1 })
+            while text.len() < STAGED_SIZE { text.push(" ") }
+            foreign.push(text)
+        }
+        for text in foreign {
+            std.sys.write_text(lock, text)?
+            assert refusal_text(try save_as(lock, "rules.json", "second")) == "$lock holds something that is not from Drift. Move it to another place."
+            assert std.sys.Fs.read_text(lock)? == text && std.sys.Fs.read_text(file)? == "first"
+        }
+        for (name, under) in [(".rules.json.drift-new-9", "operations.lock"), (".detectors-7.json.drift-new-1", "operations.lock"), (".activity.json.drift-new-3", "activity.lock")] {
+            assert staged_under(under, name) && !staged_under(if under == "activity.lock" { "operations.lock" } else { "activity.lock" }, name) && !staged_under("other.lock", name)
+        }
+        std.sys.write_text(lock, record)?
+        assert refusal_text(try save_as(lock, "activity.json", "second")) == "Could not save $dir/activity.json under $lock."
+        // Every name is taken by files that nobody can say anything about.
+        for number in 1..=STAGED_NAMES { std.sys.write_text("$dir/${staged_name("rules.json", number)}", "$number")? }
+        assert refusal_text(try save_as(lock, "rules.json", "second")) == "Could not save $file. Move the files from $dir/.rules.json.drift-new-1 to $dir/.rules.json.drift-new-9 to another place."
+        for number in 1..=STAGED_NAMES { assert std.sys.Fs.read_text("$dir/${staged_name("rules.json", number)}")? == "$number" }
+        assert std.sys.Fs.read_text(file)? == "first"
+    }
+}
+
+test "a lock file with a second name is never written" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("drift-second")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let lock = "$dir/activity.lock"
+        let other = "$dir/thesis.txt"
+        std.sys.write_text(other, "")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(other), std.path.OsPath.from_str(lock))?
+        assert refusal_text(try save_as(lock, "activity.json", "new")) == "Could not lock, because $lock has a second name."
+        assert std.sys.Fs.lstat(other)?.len == 0 && !std.sys.Fs.exists("$dir/activity.json")?
+        // The second name comes only when the lock is held, or its own name
+        // leads to another file by then.
+        std.sys.Fs.remove(lock)?
+        let late = try locked(lock) { held =>
+            std.sys.Fs.link_os(std.path.OsPath.from_str(lock), std.path.OsPath.from_str("$dir/late"))?
+            save_file(held, "activity.json", "new")?
+        }
+        assert refusal_text(late) == "Could not save $dir/activity.json, because $lock has a second name."
+        assert std.sys.Fs.lstat("$dir/late")?.len == 0 && !std.sys.Fs.exists("$dir/activity.json")? && staged_left(dir)? == ""
+        std.sys.Fs.remove("$dir/late")?
+        locked(lock) { held =>
+            std.sys.Fs.rename(lock, "$dir/moved")?
+            std.sys.Fs.symlink(other, lock)?
+            save_file(held, "activity.json", "new")?
+        }?
+        assert std.sys.Fs.lstat(other)?.len == 0 && std.sys.Fs.lstat("$dir/moved")?.len == STAGED_SIZE
+    }
+}
+
+test "every failed step of a save says what failed and leaves the old version" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { std.sys.Host, std.os.Libc, RefusingFs(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-steps")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        for (step, stuck) in [("record", false), ("replace", false), ("open", false), ("settle", false), ("replace", true)] {
+            let dir = "$base/$step$stuck"
+            let lock = "$dir/activity.lock"
+            let file = "$dir/activity.json"
+            let next = "$dir/.activity.json.drift-new-1"
+            std.sys.Fs.make_dir_all(dir)?
+            save_as(lock, "activity.json", "old")?
+            let path = match step { "record" => "", "replace" => file.clone(), "open" => next.clone(), _ => dir.clone() }
+            world.with_mutex { mut w => w.refused = Refused { step: step.clone(), path }; if stuck { w.also = Refused { step: "drop", path: next.clone() } } }
+            let end = try save_as(lock, "activity.json", "new")
+            world.with_mutex { mut w => w.refused = Refused {}; w.also = Refused {} }
+            assert refusal_text(end) == "Could not save $file${if stuck { " or remove $next" } else { "" }}: Permission denied."
+            assert std.sys.Fs.read_text(file)? == (if step == "settle" { "new" } else { "old" }) && (staged_left(dir)? == "") == !stuck
+            if stuck {
+                // The next save still knows it, and says so when it stays.
+                world.with_mutex { mut w => w.also = Refused { step: "drop", path: next.clone() } }
+                let again = try save_as(lock, "activity.json", "new")
+                world.with_mutex { mut w => w.also = Refused {} }
+                assert refusal_text(again) == "Could not remove $next, which an interrupted save left: Permission denied."
+                save_as(lock, "activity.json", "new")?
+                assert std.sys.Fs.read_text(file)? == "new" && staged_left(dir)? == ""
+            }
+        }
+        // Another program puts its own file there, or gives it a second name.
+        for act in ["replace", "link"] {
+            let dir = "$base/$act-by-another"
+            let next = "$dir/.activity.json.drift-new-1"
+            std.sys.Fs.make_dir_all(dir)?
+            save_as("$dir/activity.lock", "activity.json", "old")?
+            world.with_mutex { mut w => w.meddle = act.clone(); w.meddled = next.clone() }
+            let end = try save_as("$dir/activity.lock", "activity.json", "new")
+            world.with_mutex { mut w => w.meddle = "" }
+            assert refusal_text(end) == "Could not save $dir/activity.json, because another program changed $next."
+            assert std.sys.Fs.read_text("$dir/activity.json")? == "old" && std.sys.Fs.read_text(next)? == (if act == "replace" { "notes" } else { "new" })
+            save_as("$dir/activity.lock", "activity.json", "newer")?
+            assert std.sys.Fs.read_text("$dir/activity.json")? == "newer" && std.sys.Fs.exists(next)?
+        }
+    }
+}
+
+test "a lock that cannot be taken is named and an error under it is not" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { std.sys.Host, std.os.Libc, RefusingFs(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-lock")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let ran = false
+        let causes: [(i32, str); 3] = [(77, "No locks available"), (69, "Disk quota exceeded"), (70, "Stale file handle")]
+        for (code, cause_) in causes {
+            world.with_mutex { mut w => w.refused = Refused { step: "lock", path: "", from: 1, kind: .Other { code } } }
+            let end = try locked("$dir/a.lock") { _ => ran = true }
+            world.with_mutex { mut w => w.refused = Refused {} }
+            assert !ran && match end { .Ok(_) => false, .Err(e) => problem(e) == "Could not lock $dir/a.lock: $cause_." }
+        }
+        std.sys.Fs.make_dir_all("$dir/folder")?
+        std.sys.write_text("$dir/other", "")?
+        std.sys.Fs.symlink("$dir/other", "$dir/link")?
+        for name in ["folder", "link", "missing/a.lock"] {
+            let end = try locked("$dir/$name") { _ => ran = true }
+            assert !ran && match end { .Ok(_) => false, .Err(e) => problem(e).starts_with(if name == "folder" { "Could not lock" } else { "Could not lock $dir/$name" }) }
+        }
+        let inner = try locked("$dir/a.lock") { _ => std.sys.Fs.lstat("$dir/absent")?.len }
+        assert match inner { .Ok(_) => false, .Err(e) => e.path == "$dir/absent" }
+        // The failed work gave the lock back.
+        assert locked("$dir/a.lock") { _ => true }?
+    }
+}

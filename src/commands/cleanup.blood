@@ -44,10 +44,10 @@ priv fn selected_item(inv: Inventory, path: str, kind: str) -> Option<Finding> {
     .Some(Finding { path: path.clone(), rule: rule(kind, .File, REVIEW, "", ""), logical_bytes: 0, modified_ns: 0 })
 }
 
-priv fn refusal(options: Cleanup, reason: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn refusal(options: Cleanup, reason: str, failed: bool = false) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     if options.output.json {
         if options.apply {
-            std.sys.Stdio.write_out("${std.json.encode(BatchResult { reason: reason.clone() })}\n")?
+            std.sys.Stdio.write_out("${std.json.encode(BatchResult { reason: reason.clone(), failed })}\n")?
         } else {
             let blocked = Preview { target: options.target.clone() ?? "", category: options.kind.clone() ?? "project", reason: reason.clone() }
             std.sys.Stdio.write_out("${std.json.encode(blocked)}\n")?
@@ -77,9 +77,9 @@ priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
             std.sys.Stdio.write_out("${std.json.encode(plan)}\n")?
             return if plan.unknown { 2 } else { 0 }
         }
-        let result = apply_scoped(move batch, options.confirm ?? "")?
+        let result = apply_scoped(move batch, options.confirm ?? "")
         std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
-        return if result.accepted { outcome_code(record_states(result.outcomes)) } else { 1 }
+        return batch_code(result)
     }
     if !options.apply || !plan.eligible {
         std.sys.Stdio.write_out("Cleanup preview\n${std.text.join(plan_lines(plan), "\n")}\n")?
@@ -88,6 +88,6 @@ priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
     let batch = plan_items(inv, state, [ReviewedItem { item: item.clone(), plan }])
     let result = review_batch(move batch)?
     if !result.accepted { std.sys.Stdio.eprintln(if result.reason.is_empty() { "Cancelled or stale review" } else { result.reason.clone() }); return 1 }
-    std.sys.Stdio.write_out("${std.text.join(activity_lines(result.outcomes), "\n")}\n")?
-    outcome_code(record_states(result.outcomes))
+    std.sys.Stdio.write_out("${std.text.join(batch_lines(result), "\n")}\n")?
+    batch_code(result)
 }

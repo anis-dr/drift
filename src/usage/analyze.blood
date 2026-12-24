@@ -103,18 +103,14 @@ priv fn analyze_page(mut out: Page, tree: UsageTree, menu: AnalyzeMenu, root: st
     tint(mut out, .Dim, fit(" ${visible(std.path.join(root, path))}", w))
     newline(mut out)
     if live { tint(mut out, .Warning, " Scanning · $visited entries inspected") }
-    else if !tree.skipped.is_empty() { tint(mut out, .Warning, " Partial · ${tree.skipped.len()} skipped · open root for details") }
-    else if listing.sharing_uncertain { tint(mut out, .Warning, " Sharing uncertain · allocated sizes may overlap") }
+    else if !tree.skipped.is_empty() { tint(mut out, .Warning, fitting(w, [" Partial · ${tree.skipped.len()} skipped · open root for details", " Partial · ${tree.skipped.len()} skipped · open root"])) }
+    else if listing.sharing_uncertain { tint(mut out, .Warning, " ${coverage_note(w - 1, false, true, false)}") }
     else { tint(mut out, .Dim, " Locations overlap · read only") }
     newline(mut out)
     if w >= 78 { tint(mut out, .Dim, " Share of ${metric(logical)} space in this root") }
     else { tint(mut out, .Mint, " ${readable(total, false)} ${metric(logical)}") }
     newline(mut out)
-    let keys = if live { " ↑↓ move  Enter open  q cancel" }
-               else if w >= 82 { " ↑↓ move  → Enter open  p preview  f files  a size  r refresh  Esc back  q quit" }
-               else if w >= 65 { " ↑↓ move  → Enter open  a size  r refresh  Esc back  q quit" }
-               else { " ↑↓ Enter open  r refresh  q quit" }
-    tint(mut out, .Dim, keys)
+    tint(mut out, .Dim, location_keys(w, live))
 }
 
 priv fn place_preview(place: AnalyzePlace, tree: UsageTree, menu: AnalyzeMenu, root: str) -> Vec<str> {

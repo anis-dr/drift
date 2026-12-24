@@ -59,13 +59,14 @@ priv fn clean_cache_item(home: str, root: str, state: str, options: Cleanup) -> 
     }
     let feed = std.sync.Mutex.new(SweepFeed {})
     defer { let _ = std.sync.Mutex.into_inner(move feed) }
-    let result = commit_sweep(plan, confirmed, control, feed, guard_lock()?, ctx.place)?
-    if !result.accepted { return refusal(options, result.reason)? }
-    let done: u64 = 0
-    for job in result.jobs { done += job.counts.removed }
-    if options.output.json { std.sys.Stdio.write_out("${std.json.encode(BatchResult { accepted: result.accepted, done, outcomes: result.outcomes.clone(), reason: result.reason.clone() })}\n")? }
-    else { std.sys.Stdio.write_out("${std.text.join(activity_lines(result.outcomes), "\n")}\n")? }
-    outcome_code(record_states(result.outcomes))
+    let lock = guard_lock() catch { e => return refusal(options, "${problem(e)} $NOTHING_REMOVED", true)? }
+    let swept = commit_sweep(plan, confirmed, control, feed, lock, ctx.place)
+    let result = BatchResult { accepted: swept.accepted, saved: swept.saved, failed: swept.failed, outcomes: swept.outcomes.clone(), reason: swept.reason.clone() }
+    for job in swept.jobs { result.done += job.counts.removed }
+    if options.output.json { std.sys.Stdio.write_out("${std.json.encode(result)}\n")? }
+    else if !result.accepted { std.sys.Stdio.eprintln(result.reason) }
+    else { std.sys.Stdio.write_out("${std.text.join(batch_lines(result), "\n")}\n")? }
+    batch_code(result)
 }
 
 priv fn manage_exclusions(home: str, root: str, state: str, json: bool) -> u8

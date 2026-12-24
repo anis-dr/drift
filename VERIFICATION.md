@@ -23,7 +23,7 @@ Run suites that share a login serially: one fixture is a program nobody can iden
 [The release gate](scripts/verify-release) runs four mandatory stages.
 
 1. [verify-proofs](scripts/verify-proofs) checks the compiler version, fetches
-   locked dependencies and runs all 47 proofs and 72 native tests with the
+   locked dependencies and runs all 49 proofs and 79 native tests with the
    native engine and `BLOOD_NO_VERDICT_CACHE=1`. It checks exact names, counts and individual
    completion records. Filtering, cached results, skips, exclusions, refusals,
    incomplete exploration and extra or missing names fail. Each test has 180
@@ -33,14 +33,14 @@ Run suites that share a login serially: one fixture is a program nobody can iden
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 176 individually registered critical cases against the exported
+3. Run the 183 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests, [stopped and overlapping runs](#stopped-and-overlapping-runs),
    [hostile input](#hostile-input), [whole screens](#whole-screens), [work and
    memory budgets](#work-and-memory-of-a-scan) and [gate regressions](tests/test_verification.py).
    Run the broader suites above for the additional OS and category fixtures.
-4. [verify-mutations](scripts/verify-mutations) breaks 34 decisions, one at a
+4. [verify-mutations](scripts/verify-mutations) breaks 40 decisions, one at a
    time, and requires that the named test fails at the named place. See
    [Broken decisions](#broken-decisions).
 
@@ -218,8 +218,12 @@ while the question is open and folders that cannot be read. A volume that
 keeps names of different case apart gets the same answers, so there one rule
 can keep two files. An exact path must use the stored name, because the rules
 about cloud, private and personal names read that text. `outcome_code` is the only exit status for exact paths, Review, Purge
-and Uninstall. Its model covers up to three results in every order.
- Outcome, plan, system result and maintenance
+and Uninstall. Its model covers up to three results in every order, each with a
+run that a lock, the settings or the receipts stopped and one that they did not.
+`group_turn` decides after each confirmed group whether the next one may be
+offered. Its table crosses the status so far, acceptance, failure and the ends
+of two items. A failure always ends the review with exit 1, and only a refused
+or expired answer keeps the status of the groups before it. Outcome, plan, system result and maintenance
 tables cover short or uncertain removals, overlapping paths, unfit rows,
 stale phrases, changed steps and steps without an observed result. These
 tables also take their observations as given.
@@ -335,7 +339,7 @@ must also trip the negative controls below.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 47 named proofs. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 49 named proofs. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
@@ -347,7 +351,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Group readiness and sizes](proofs/clean_mark_tests.blood) | 65 | 64 | Proved | Proved |
 | [Clean allocation totals](proofs/clean_mark_tests.blood) | 17 | 16 | Proved | Proved |
 | [Cleanup consent and eligibility](proofs/cleanup_tests.blood) | 1,025 | 1,024 | Proved | Proved |
-| [Permanent journal and crashes](proofs/permanent_tests.blood) | 12 | 96 | Proved | Proved |
+| [Permanent journal and crashes](proofs/permanent_tests.blood) | 15 | 120 | Proved | Proved |
 | [Scope, prefix outcomes and space observations](proofs/permanent_tests.blood) | 6,145 | 6,144 | Proved | Proved |
 | [Action, volume and keeper isolation](proofs/group_consent_tests.blood) | 129 | 128 | Proved | Proved |
 | [Duplicate pair validation](proofs/keeper_tests.blood) | 32,257 | 32,256 | Proved | Proved |
@@ -380,12 +384,14 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Cleanup commits on real files](proofs/commit_tests.blood) | 1,569 | 1,568 | Proved | Proved |
 | [Catalog changes and personal places](proofs/sweep_tests.blood) | 37,585 | 37,584 | Proved | Proved |
 | [Other apps, reserved folders and hostile shapes](proofs/sweep_tests.blood) | 3,841 | 3,840 | Proved | Proved |
-| [Exit statuses](proofs/outcome_tests.blood) | 730 | 729 | Proved | Proved |
+| [Exit statuses](proofs/outcome_tests.blood) | 1,459 | 1,458 | Proved | Proved |
 | [Saved exclusions](proofs/outcome_tests.blood) | 781 | 780 | Proved | Proved |
 | [Removal attempts](proofs/outcome_tests.blood) | 43 | 42 | Proved | Proved |
+| [Reviews of several groups](proofs/outcome_tests.blood) | 257 | 256 | Proved | Proved |
+| [Leftovers of a save](proofs/outcome_tests.blood) | 73 | 72 | Proved | Proved |
 | [Sweep journal and crashes](proofs/sweep_tests.blood) | 23 | 184 | Proved | Proved |
 
-The 41 positive graphs include [one-step tables](proofs/cases_tests.blood)
+The 43 positive graphs include [one-step tables](proofs/cases_tests.blood)
 with a distinct terminal point for each finite input. Five additional
 named tests and controls within positive tests require counterexamples
 for unsorted signatures, lost gaps, wrong ownership, changed approval,
@@ -479,9 +485,11 @@ The adapter invokes the actual selection, readiness and challenge functions.
 
 The [journal model](proofs/permanent_tests.blood) follows a two-member item
 through eight events. It distinguishes the completed prefix from the last
-durable prefix. Crash and write failure terminate authority. The adapter
+durable prefix. Crash and write failure terminate authority. After a write
+failure the run still says how much is gone, and never with exit 0. The adapter
 uses production consent, authorization, checkpoint and outcome functions.
-An adapter that resumes after interruption must return a counterexample.
+An adapter that resumes after interruption and one that reports a failed write
+as a run that changed nothing must return a counterexample.
 The separate 6,144-case table crosses path containment, device, descendant
 protection, linkage, consent, eligibility, freshness, durable outcome,
 action, the three prefix lengths, and two independent volume observations.
@@ -529,14 +537,15 @@ about programs and open files through the `ActivityInfo` service. The program
 provides `LiveActivity`, which calls macOS. A test provides `KnownActivity`,
 which answers idle, running or unknown for each name, or changes its answer at
 the nth file or snapshot. `RefusingFs` refuses one operation on one path from
-the nth time, and `LaterClock` makes every snapshot too old to use again. The
+the nth time, or acts as another program that replaces or links a file while
+Drift saves it. `LaterClock` makes every snapshot too old to use again. The
 program has no switch for any of this.
 
 The tests cross three programs with three answers. They open a file and start
 an app at every step of a removal, once as running and once as unknown. They
 refuse the look at the rules, break the rules before every job, save a rule
-after the review, refuse each write of the journal and hide a folder from the
-protection check. The expected files are written in each test.
+after the review, refuse each write of the journal before and after it is in
+place and hide a folder from the protection check. The expected files are written in each test.
 
 The stand-ins show what Drift does with an answer, not that macOS gives the
 right one. The native probes and [open file cases](tests/test_busy.py) still
@@ -581,7 +590,7 @@ its preview offered.
 [Fault tests](tests/test_faults.py) and [overlap tests](tests/test_overlap.py)
 run the release binary on a disposable home. [edges.c](tests/edges.c) is loaded
 into it with `DYLD_INSERT_LIBRARIES` and stands between Drift and the calls that
-lock, write, sync, replace, claim, remove, return, unlink and release. A rule
+lock, record, write, sync, replace, claim, remove, return, unlink and release. A rule
 names one call by its kind, its path and its number and makes it fail, write
 only a part, end the process with SIGKILL or wait. The steps that were reached
 are read back in order. No disk is filled, and the program has no switch for
@@ -589,11 +598,13 @@ any of this.
 
 | Case | What is tried | What must hold |
 | --- | --- | --- |
-| Sudden end | Every step of a Clean run with two jobs, of one reviewed item with three entries and of saving a rule | Something that moved or went has its intent on the disk. The record has exactly the state of its last finished write. A name in doubt is in the record. Looking resumes nothing. The next run gets the locks, asks again and keeps the old record |
-| Record not saved | No space, quota or I/O error at each journal write, sync and replace, also after half of a write | Exit 1, no "Cleanup complete", nothing removed after the failure |
+| Sudden end | Every step of a Clean run with two jobs, of one reviewed item with three entries and of saving a rule | Something that moved or went has its intent on the disk. The record has exactly the state of its last finished write. A name in doubt is in the record. Looking resumes nothing. The next run gets the locks, asks again and keeps the old record. An unfinished save leaves one file at most, and the next save removes it if its record exists |
+| Record not saved | No space, quota or I/O error at each journal write, sync and replace, also after half of a write | Exit 1, no "Cleanup complete", nothing removed after the failure. The screen and the JSON count what is gone, name what did not start and say that receipts are behind. No unfinished file is left |
 | Short writes | Seven bytes at a time | The same result as whole writes |
 | Refused removal | Six answers of macOS while a file is claimed or removed | The file has its own name again, the result is partial and the other job goes on. If the name cannot be given back, the run ends in doubt |
-| No lock | `ENOLCK` for each lock, and an interrupted wait | Nothing starts. An interrupted wait asks again |
+| No lock | `ENOLCK` for each lock, and an interrupted wait | Nothing starts, and the path and the cause are named, also by the commands that save a rule. An interrupted wait asks again |
+| Several confirmations | A refused lock and a failed record in the first and the second group of a review, in Uninstall, Purge and at each of four Optimize tasks, beside plain refusals | A failure ends the review with exit 1 and no further question. The warning is above the list of items |
+| Files that are not from Drift | An empty file, `[`, the beginning of a journal and other text at the name of an unfinished save. A replaced one, a link, a folder and a second name. The same for the lock file, and other text in it | Nothing of it is changed or removed. A save uses the next free name. A lock with a second name or other text is refused |
 | Two runs, one file | Both confirmed before either starts, two kinds each, with the first run held at five steps | One removal, two records, and the second run changes nothing |
 | A run that ends | While it removes, and while it waits | Locks pass on and no record is lost |
 | Rules | Two saved at once, and one saved between two jobs | Both are kept, and the next job obeys the new one |
@@ -611,16 +622,33 @@ The model of [interleavings](proofs/interleavings_tests.blood) does that for
 small plans. The remaining race after the last lookup is described
 [above](#permanent-actions-and-interrupted-work).
 
-These runs also showed the following. No protection depends on it, and it is
-recorded here so that nobody takes it for tested behavior:
+### How a file is saved
 
-- When the journal cannot be written after a removal, Drift stops with exit 1
-  and names the journal and the error. It does not say on the screen that items
-  were already removed or that others did not start. The record keeps the last
-  intent, which `drift receipts` shows as unknown.
-- A refused lock is reported without its path, as `drift ·  · Unknown error: 77`.
-- A process that is killed while it saves can leave a
-  `.activity.json.blood-tmp-*` file in the state folder. Nothing reads it.
+The journal, the rules and the detectors are saved by one function,
+`save_file` in [saved.blood](src/safety/saved.blood). It needs the held lock.
+Each new version is a new file such as `.activity.json.drift-new-1` beside the
+old one. Before anything is written to it, its name, device and inode go into
+the lock file, through the descriptor that holds the lock. After the content
+has reached the disk, Drift looks at the new file again and renames it over the
+old one. The next save removes an unfinished file only when it is a regular
+file with one name and the recorded identity. Its name and its content prove
+nothing. A lock file with a second name or with any other content is refused
+and never written. The lock files are 256 bytes long from the first save on.
+
+These limits remain:
+
+- A sudden end between the creation of the new file and its record leaves an
+  empty file. Nothing proves who made it, so it stays and the next save takes
+  the next of nine names. When all nine are taken, a save fails and names them.
+- The record is not flushed on its own. After a power loss an unfinished file
+  can stay without a record that names it, and is then left alone too.
+- macOS has no call that compares and replaces or removes in one step. Another
+  program could still put its file there between the last look and that call.
+- If only the flush of the folder fails, the new version is in place while Drift
+  reports a failed save. The journal can then call something unknown that never
+  started.
+- `.activity.json.blood-tmp-*` files come from earlier versions. Drift cannot
+  tell whose they are and leaves them. They can be deleted when no Drift runs.
 
 ## Hostile input
 
@@ -690,8 +718,16 @@ python3 tests/test_screens.py --write    # takes the new screens over
 
 Use `--write` only for a change that you intended, and read the change of
 `tests/screens` like code. The gate never writes. The saved screens show what
-Drift does today and are not all good: with 44 columns, the hint of the
-launcher, the footers of Purge and the treemap, and the tabs of Review are cut.
+Drift does today, not that every choice in them is good.
+
+A line of keys comes from [hints.blood](src/terminal/hints.blood), which picks
+the longest wording that fits. A [native test](tests/native/hints_tests.blood)
+measures every line in every state at each width from the smallest one that its
+page supports to 199 columns, and requires the key that leaves the page. The
+chosen tab of Review is always whole, and `‹` and `›` stand for hidden tabs. A
+screen test then resizes real sessions of Analyze, Usage, the treemap, Storage,
+Review and Purge to 24 widths between 90 and 40 columns and reads the last line.
+Names, paths and reasons are still shortened with `…`.
 
 ## Work and memory of a scan
 
@@ -711,19 +747,18 @@ has no budget. A fixed number switches both off.
 
 | Measure | Seen | Budget | With a mistake |
 | --- | ---: | ---: | ---: |
-| CPU, one worker | 0.67 to 0.92 walks | 1.5 | 2.4 to 7.6 |
-| CPU, two workers | 0.80 to 1.04 walks | 1.5 | 3.2 to 10.7 |
+| CPU, one worker | 0.67 to 0.95 walks | 1.5 | 2.4 to 7.6 |
+| CPU, two workers | 0.77 to 1.12 walks | 1.5 | 3.2 to 10.7 |
 | CPU, usual workers | 0.92 to 1.94 walks | none | |
 | CPU for three times the entries, one or two workers | 2.0 to 3.0 times | 5 | over 5 |
 | Memory, one worker | 8.4 to 9.5 MiB | 16 MiB | 29 to 68 MiB |
-| Memory, two workers | 9.8 to 10.8 MiB | 16 MiB | 29 to 70 MiB |
+| Memory, two workers | 9.3 to 10.8 MiB | 16 MiB | 29 to 70 MiB |
 | Memory, usual workers | 10.9 to 14.6 MiB | 24 MiB | 31 to 72 MiB |
 | Memory for three times the entries | up to 1.5 MiB more | 6 MiB more | over 6 MiB |
 
 The figures are from 24 December 2026: an M1 Max with a system load between 3 and
-40, and one CI run without the two workers, which were added after it. Two workers
-were measured on the M1 Max only, idle and beside eight busy processes. The number
-of workers is also limited by the Mac, so two need at least two cores.
+40, and CI runs. The number of workers is also limited by the Mac, so two need at
+least two cores.
 
 [slower.c](tests/slower.c) makes the mistakes in the release binary: it asks about every entry again, costs more with every entry, keeps memory for
 every entry or leaves out a folder. Each must break exactly its own budgets, the
@@ -742,11 +777,12 @@ figures and the reason for it. For larger trees use
 
 [verify-mutations](scripts/verify-mutations) copies the sources to a temporary
 folder for every mutant and replaces one piece of production code there. The
-27 mutants for proofs and native tests run up to four at a time. The seven
+32 mutants for proofs and native tests run up to four at a time. The eight
 for the program are built and then run alone, one by one. No mutant touches
 the checkout or an installed Drift, and all targets are disposable. They cover
 consent, changed and expired reviews, overlapping items, running programs and
-open files, saved rules under the lock, the journal, protection, accounting,
+open files, saved rules under the lock, the journal, unfinished saves, linked
+lock files, reviews of several groups, lines of keys, protection, accounting,
 unknown sizes, provider evidence, browser settings, exit statuses, the answer
 at the end of input and control characters in file names.
 
@@ -769,7 +805,7 @@ stand-in for Blood through each of these paths.
 When you change a decision, change its mutant with it. When you add a cleanup
 rule, add a mutant and pin its evidence from a run that you have read. If a
 contract stops the program first, change the contract in the same replacement.
-Thirty-four chosen changes show that these tests notice these mistakes. They are
+Forty chosen changes show that these tests notice these mistakes. They are
 not a mutation score for the rest of the source.
 
 ## Runtime contracts

@@ -126,7 +126,10 @@ to another service or connect preview output directly to execution. If
 anything changes or expires, stop for a new preview and approval. Do not
 automate batches or use a different tool to bypass Drift.
 
-Check the exit code, `accepted`, `done`, `reason` and each `outcomes` entry.
+Check the exit code, `accepted`, `done`, `failed`, `saved`, `reason` and each
+`outcomes` entry. With `failed` true, a lock, the settings or the receipts
+stopped the run. Report `reason` and what `outcomes` says is gone, even when
+`accepted` is false. With `saved` false, the receipts are behind these outcomes.
 Exit 0 means that everything approved is gone, 2 that only some of it is, and
 1 that nothing was removed or that a removal failed or is unconfirmed.
 Report completed, partial, skipped, failed, unknown and unattempted actions

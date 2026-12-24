@@ -133,7 +133,7 @@ pub fn main() -> u8 {
             return if cli.report(move usage) == 0 { 0 } else { 1 }
         } }
         run(invocation) catch { e => {
-            std.sys.Stdio.eprintln("drift · ${visible(e.path)} · ${std.text.show(e.kind)}")
+            std.sys.Stdio.eprintln("drift · ${visible(e.path)} · ${cause(e.kind)}")
             1
         } }
     }

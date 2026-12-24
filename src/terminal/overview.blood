@@ -139,8 +139,14 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
             let .Some(tool) = choose("More · Command reference", "drift clean   drift uninstall   drift optimize   drift analyze   drift status", more, 0, .None)? else { continue }
             section = more[tool].label.clone()
         }
-        if section == "Settings" { configure() catch { e => read_panel("Settings unavailable", [visible(e.path)])? }; continue }
-        if section == "Receipts" { read_panel("Receipts", activity_lines(activity_records(state)?))?; continue }
+        if section == "Settings" { configure() catch { e => read_panel("Settings unavailable", [problem(e)])? }; continue }
+        if section == "Receipts" {
+            match (try activity_records(state)) {
+                .Ok(rows) => read_panel("Receipts", activity_lines(rows))?,
+                .Err(e) => read_panel("Receipts unavailable", [problem(e)])?,
+            }
+            continue
+        }
         if section == "Clean" {
             let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
             return clean_caches(std.sys.Fs.resolve(home)?, std.sys.Fs.resolve(fallback)?, state, defaults, false, false)?
@@ -152,12 +158,12 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         if section == "Duplicates" {
             if choose("Compare local file contents?", "${roots.len()} available locations · read only · cloud folders skipped",
                       [option("Cancel", ""), option("Compare files", "Read data forks and verify matches")], 0, .None)? == .Some(1) {
-                let _ = duplicates(roots, state, false) catch { e => { read_panel("Comparison unavailable", [visible(e.path)])?; 1u8 } }
+                let _ = duplicates(roots, state, false) catch { e => { read_panel("Comparison unavailable", [problem(e)])?; 1u8 } }
             }
             continue
         }
         if section == "Apps" {
-            let _ = applications(app_locations(roots, defaults && preferences()?.locations.is_empty()), state, false, locations.unavailable) catch { e => { read_panel("Applications unavailable", [visible(e.path)])?; 1u8 } }
+            let _ = applications(app_locations(roots, defaults && preferences()?.locations.is_empty()), state, false, locations.unavailable) catch { e => { read_panel("Applications unavailable", [problem(e)])?; 1u8 } }
             continue
         }
         let .Some(selected) = choose_root(roots)? else { continue }
@@ -187,6 +193,6 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
                 _ => (),
             }
             true
-        } catch { e => { read_panel("Could not open $section", [visible(e.path), std.text.show(e.kind)])?; false } }
+        } catch { e => { read_panel("Could not open $section", [problem(e)])?; false } }
     }
 }

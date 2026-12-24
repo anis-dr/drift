@@ -143,10 +143,9 @@ priv fn apps_page(mut out: Page, report: AppsReport, view: AppView, rows: Vec<u6
     if !report.complete { tint(mut out, .Warning, "Partial · s skipped · plans withheld") }
     else { tint(mut out, .Dim, if width >= 75 { "Review only  ·  related data may be shared  ·  recoverable space unknown" } else if width >= 50 { "Review only  ·  recoverable space unknown" } else { "Review only" }) }
     newline(mut out)
-    let hint = if view.typing { "Type to filter  Enter done  Esc clear" }
+    let hint = if view.typing { filter_keys(width) }
                else if !view.detail.is_empty() { "↑↓ scroll  Enter back  q quit" }
-               else if width >= 65 { "↑↓ move  Enter details  Tab switch  / find  l leftovers  q quit" }
-               else { "Enter view  Tab next  / find  q quit" }
+               else { apps_keys(width) }
     tint(mut out, .Dim, hint)
     limit
 }

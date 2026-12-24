@@ -1,0 +1,196 @@
+namespace drift
+
+// Receipts and settings are the only files that Drift keeps. Each of them is
+// written under one lock, so one process at a time has a new version of it.
+
+// The answers of macOS that the standard library shows as a bare number.
+priv fn cause(kind: std.sys.IoKind) -> str {
+    match kind {
+        .Other { code: 69 } => "Disk quota exceeded",
+        .Other { code: 70 } => "Stale file handle",
+        .Other { code: 77 } => "No locks available",
+        _ => std.text.show(kind),
+    }
+}
+
+// One sentence about a failure. An invalid value already carries its own.
+priv fn problem(e: std.sys.IoError) -> str {
+    let text = visible(e.path)
+    if !(e.kind is .Invalid) { text = "${if text.is_empty() { "macOS" } else { text }}: ${cause(e.kind)}" }
+    if text.ends_with(".") { text } else { "$text." }
+}
+
+// A lock that this process has, and the file it is on. Saving needs one, so
+// nothing is saved without it, and what a save records goes to this file even
+// when its name leads somewhere else by now.
+priv struct Held {
+    path: str
+    fd: std.os.Fd
+}
+
+// A lock file is written to. With a second name it is also some other file.
+priv fn sole_file(fd: std.os.Fd, path: str, told: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat_fd(fd)?
+    if !(st.kind is .File) { fail std.sys.io(.Invalid, "$told, because $path is not a file") }
+    if st.nlink != 1 { fail std.sys.io(.Invalid, "$told, because $path has a second name") }
+}
+
+// Wait for the lock at a path. Every failure to get it names the path, so it
+// is never mistaken for a failure of the work under the lock.
+priv fn take_lock(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let told = "Could not lock $path"
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow) catch { e => fail std.sys.io(e.kind, told) }
+    let taken = try {
+        sole_file(fd, path, "Could not lock")?
+        std.sys.Fs.lock(fd, .Exclusive)?
+        true
+    }
+    if taken is .Err(e) {
+        std.sys.Fs.close_quiet(move fd)
+        fail if e.kind is .Invalid && !e.path.is_empty() { e.clone() } else { std.sys.io(e.kind, told) }
+    }
+    fd
+}
+
+priv fn let_go(move held: Held) needs { std.sys.Fs } { std.sys.Fs.close_quiet(move held.fd) }
+
+// Run the work while this process alone has the lock, and give it back on
+// every way out. An error of the work passes unchanged.
+@inline
+priv fn locked<R>(path: str, work: (Held) -> R from { work } fails E) -> R needs { std.sys.Fs } fails { std.sys.IoError, E } {
+    let held = Held { path: path.clone(), fd: take_lock(path)? }
+    defer let_go(move held)
+    defer { let _ = try std.sys.Fs.lock(held.fd, .Unlock) }
+    work(held)?
+}
+
+// A new version of a file on its way: its name beside the old one and which
+// file has it. This is kept in the lock file before anything is written, so
+// after a sudden end the next save knows what it may remove. A name or a
+// content that looks right proves nothing.
+@derive(std.Json)
+priv struct Staged {
+    name: str = ""
+    device: u64 = 0
+    inode: u64 = 0
+}
+
+priv const STAGED_SIZE: u64 = 256
+priv const STAGED_NAMES: u64 = 9
+
+priv fn staged_name(leaf: str, number: u64) -> str { ".$leaf.drift-new-$number" }
+
+// The files that are saved under each lock, and no others.
+priv fn saved_under(lock: str, leaf: str) -> bool {
+    if lock == "activity.lock" { return leaf == "activity.json" }
+    if lock != "operations.lock" { return false }
+    if leaf == "rules.json" { return true }
+    if !leaf.starts_with("detectors-") || !leaf.ends_with(".json") || leaf.len() < 16 { return false }
+    let id = leaf[10..leaf.len() - 5]
+    let number: Option<u64> = try std.num.parse_u64(id)
+    number is .Some(value) && "$value" == id
+}
+
+// Exactly a name that a save under this lock gives to a new version.
+priv fn staged_under(lock: str, name: str) -> bool {
+    if !name.starts_with(".") { return false }
+    for number in 1..=STAGED_NAMES {
+        // The text may be anything. Only around these ASCII parts can it be cut.
+        let tail = ".drift-new-$number"
+        if name.ends_with(tail) && name.len() > tail.len() { return saved_under(lock, name[1..name.len() - tail.len()]) }
+    }
+    false
+}
+
+// Whether something is the file that was recorded, and has no second name.
+priv fn staged_by_drift(made: Staged, file: bool, names: u64, device: u64, inode: u64) -> bool
+    ensures { ours => !ours || (file && names == 1 && inode != 0 && inode == made.inode && device == made.device) } {
+    file && names == 1 && inode != 0 && inode == made.inode && device == made.device
+}
+
+// What the lock file says about the last save. Whatever else it holds is not
+// from Drift, and is not written over.
+priv fn read_staged(held: Held) -> Staged needs { std.sys.Fs } fails { std.sys.IoError } {
+    let odd = "${held.path} holds something that is not from Drift. Move it to another place"
+    let size = std.sys.Fs.size(held.fd)?
+    if size == 0 { return Staged {} }
+    if size != STAGED_SIZE { fail std.sys.io(.Invalid, odd) }
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read_exact_at(held.fd, 0, size)?)
+    let made = std.json.decode<Staged>(text) catch { _ => fail std.sys.io(.Invalid, odd) }
+    if !staged_under(app_leaf(held.path), made.name) { fail std.sys.io(.Invalid, odd) }
+    made
+}
+
+// One write of one size, so it replaces the last record as a whole.
+priv fn write_staged(held: Held, made: Staged) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.json.encode(made)
+    while text.len() < STAGED_SIZE { text.push(" ") }
+    if std.sys.Fs.write_at(held.fd, 0, text)? != STAGED_SIZE { fail std.sys.io(.UnexpectedEof, held.path) }
+}
+
+// Whether the recorded file still has its name. Without anything there this
+// fails with NotFound.
+priv fn still_staged(next: str, made: Staged) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(next)?
+    staged_by_drift(made, st.kind is .File, st.nlink, st.dev, st.inode)
+}
+
+// Remove a recorded file. Something else at its name stays. Returns whether
+// the name is free.
+priv fn clear_staged(next: str, made: Staged) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ours = still_staged(next, made) catch { e => { if e.kind is .NotFound { return true }; fail e } }
+    if ours { std.sys.Fs.remove(next)? }
+    ours
+}
+
+// A new empty file under the first free name beside the old one.
+priv fn create_staged(dir: str, leaf: str, mut made: Staged) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    for number in 1..=STAGED_NAMES {
+        made.name = staged_name(leaf, number)
+        return std.sys.Fs.open("$dir/${made.name}", .CreateNew) catch { e => { if e.kind is .Exists { continue }; fail e } }
+    }
+    fail std.sys.io(.Invalid, "Could not save $dir/$leaf. Move the files from $dir/${staged_name(leaf, 1)} to $dir/${staged_name(leaf, STAGED_NAMES)} to another place")
+}
+
+// Replace a file beside its lock as a whole and wait until the disk has it.
+// When only the last step fails, the new version is in place, but may not
+// survive a power loss. Two gaps stay open. A sudden end between the creation
+// of the new file and its record leaves an empty file that nothing may remove.
+// And another program could put its own file in the way between a check and
+// the call that follows it.
+priv fn save_file(held: Held, leaf: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(held.path) ?? "."
+    let file = "$dir/$leaf"
+    let told = "Could not save $file"
+    if !saved_under(app_leaf(held.path), leaf) { fail std.sys.io(.Invalid, "$told under ${held.path}") }
+    let prior = try { sole_file(held.fd, held.path, told)?; read_staged(held)? } catch { e => fail if e.kind is .Invalid { e } else { std.sys.io(e.kind, told) } }
+    if !prior.name.is_empty() {
+        let _ = clear_staged("$dir/${prior.name}", prior) catch { e => fail std.sys.io(e.kind, "Could not remove $dir/${prior.name}, which an interrupted save left") }
+    }
+    let made = Staged {}
+    let fd = create_staged(dir, leaf, mut made) catch { e => fail if e.kind is .Invalid { e } else { std.sys.io(e.kind, told) } }
+    let next = "$dir/${made.name}"
+    let put = try {
+        let st = std.sys.Fs.stat_fd(fd)?
+        made.device = st.dev
+        made.inode = st.inode
+        write_staged(held, made)?
+        std.sys.Fs.write_all(fd, body)?
+        std.sys.Fs.sync(fd, .Stable)?
+        true
+    }
+    let shut = try { std.sys.Fs.close(move fd)?; true }
+    let swapped = "$told, because another program changed $next"
+    let moved = try {
+        if put is .Err(e) { fail e.clone() }
+        if shut is .Err(e) { fail e.clone() }
+        if !still_staged(next, made)? { fail std.sys.io(.Invalid, swapped) }
+        std.sys.Fs.rename_os(std.path.OsPath.from_str(next), std.path.OsPath.from_str(file))?
+        true
+    }
+    if moved is .Err(e) {
+        let free = (try clear_staged(next, made)) is .Ok(gone) && gone
+        fail std.sys.io(e.kind, if e.kind is .Invalid && e.path == swapped { swapped } else if free { told } else { "$told or remove $next" })
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir)) catch { e => fail std.sys.io(e.kind, told) }
+}

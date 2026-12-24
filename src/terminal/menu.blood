@@ -48,7 +48,7 @@ priv fn choose(title: str, context: str, entries: Vec<Choice>, start: u64, volum
                 out.y = h - 3
                 if cursor < entries.len() && w < 68 { tint(mut out, .Dim, fit(visible(entries[cursor].hint), w)) }
                 newline(mut out)
-                tint(mut out, .Dim, if w >= 51 { " ↑↓ move   Enter open   Esc back   q quit" } else { " ↑↓ move  Enter open  q quit" })
+                tint(mut out, .Dim, menu_keys(w))
                 if entries.len() > room && w > 60 { tint(mut out, .Blue, "   ${cursor + 1}/${entries.len()}") }
             }
             present(mut host, mut out)?

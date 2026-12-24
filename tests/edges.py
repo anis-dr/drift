@@ -1,7 +1,7 @@
 """Stop the release binary at one exact step of its work on the disk.
 
-tests/edges.c is loaded into Drift and names each step: lock, write, sync,
-replace, claim, remove, return, unlink, release and spawn. A rule says what happens at
+tests/edges.c is loaded into Drift and names each step: lock, record, write,
+sync, replace, claim, remove, return, unlink, release and spawn. A rule says what happens at
 one of them. The steps that were reached are read back in their order, so a
 test never has to guess how far a run came."""
 import os

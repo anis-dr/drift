@@ -14,7 +14,7 @@ priv fn overlaps(path: str, other: str) -> bool {
 
 priv fn edit_guard(path: str, remove: bool)
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let _ = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+    let _ = locked(guard_lock()?) { held =>
         let prefs = preferences()?
         let group = prefs.protected.clone()
         let canonical = if remove { removal_path(path, group)? } else { location(path)?.path.clone() }
@@ -26,9 +26,7 @@ priv fn edit_guard(path: str, remove: bool)
             filtered.push(Guard { path: canonical.clone(), device: st.dev, inode: st.inode })
         }
         prefs.protected = filtered
-        let body = std.json.encode(prefs)
-        if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
-        std.sys.Fs.write_durable("${settings_dir()?}/rules.json", body, .Stable)?
+        save_rules(held, prefs)?
         true
     }?
 }

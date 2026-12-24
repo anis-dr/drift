@@ -22,6 +22,11 @@ priv struct BatchPlan {
 priv struct BatchResult {
     reason: str = ""
     accepted: bool = false
+    // Whether the receipts have these results.
+    saved: bool = true
+    // Whether a lock, the settings or the receipts stopped the run. A person
+    // who said no, or an answer that came too late, is not a failure.
+    failed: bool = false
     done: u64 = 0
     outcomes: Vec<ActivityRecord> = []
 }
@@ -92,81 +97,122 @@ priv fn review_batch(move plan: BatchPlan) -> BatchResult
     let answer = std.bytes.Bytes.new()
     let _ = std.sys.Stdio.read_in_max(mut answer, 64)?
     let reply = answer.to_str() ?? ""
-    apply_batch(move plan, stamp, reply)?
+    apply_batch(move plan, stamp, reply)
 }
 
 // Consume the reviewed plan. No user input is read under either lock.
 priv fn apply_batch(move plan: BatchPlan, reviewed: u64, reply: str) -> BatchResult
-    needs { PathNames, ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
-    fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo } {
     let stamp = std.hash.fnv1a(std.json.encode(plan))
     let confirmed = consent(interactive(), reviewed, stamp, challenge(plan, stamp), reply)
     if !confirmed || !ready_for_review(plan) { return BatchResult {} }
-    std.sys.Fs.make_dir_all(plan.state)?
-    commit_batch(plan, confirmed)?
+    commit_batch(plan, confirmed)
 }
 
 priv fn current_review(plan: BatchPlan, root: str, rules: Vec<Detector>) -> bool {
     plan.root == root && std.json.encode(plan.detectors) == std.json.encode(rules)
 }
 
+// Neither this nor run_batch can fail. An error is a reason in the result,
+// next to what is known about every item.
 priv fn commit_batch(plan: BatchPlan, confirmed: bool) -> BatchResult
-    needs { PathNames, ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
-    fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo } {
+    let held = try {
+        std.sys.Fs.make_dir_all(plan.state)?
+        locked(batch_lock(plan.state)) { held => run_batch(held, plan, confirmed) }?
+    }
+    match move held { .Ok(result) => result, .Err(e) => BatchResult { reason: "${problem(e)} $NOTHING_REMOVED", failed: true } }
+}
+
+priv fn run_batch(held: Held, plan: BatchPlan, confirmed: bool) -> BatchResult
+    needs { PathNames, ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo } {
     let state = plan.state
-    std.sys.Fs.with_lock(batch_lock(state), .Exclusive) {
-        let batch = std.sys.Clock.wall().ns
-        // The answer and the lock may both have come long after the review.
-        if !review_current(plan.review, batch) { return BatchResult { reason: EXPIRED } }
-        let result = BatchResult { accepted: true }
-        let rows = activity_records(state)?
-        for prior in rows {
-            if prior.batch == batch { fail std.sys.io(.Invalid, "Batch ID collision") }
+    let batch = std.sys.Clock.wall().ns
+    // The answer and the lock may both have come long after the review.
+    if !review_current(plan.review, batch) { return BatchResult { reason: EXPIRED } }
+    let added = plan.items.map { m => pending_item(batch, m.plan) }
+    let paths = plan.items.map { m => m.plan.target.clone() }
+    let rows = open_records(held, state, batch, added) catch { e => return BatchResult { reason: "${problem(e)} $NOTHING_REMOVED", saved: false, failed: true } }
+    let result = BatchResult { accepted: true }
+    let start = rows.len() - plan.items.len()
+    let waited: i64 = 0
+    for i in 0..plan.items.len() {
+        let m = plan.items[i]
+        let context = BatchPlan { state: state.clone(), review: plan.review, root: plan.root.clone(),
+            detectors: plan.detectors.clone() }
+        if !m.origin.is_empty() {
+            context.root = m.origin.clone()
+            context.detectors = m.detectors.clone()
         }
-        let paths: Vec<str> = []
-        for m in plan.items {
-            if !reserve_batch(mut rows, batch, ACTIVITY_LIMIT) { fail std.sys.io(.Invalid, "Activity journal full") }
-            rows.push(pending_item(batch, m.plan))
-            paths.push(m.plan.target.clone())
-        }
-        persist_activity(state, rows)?
-        let start = rows.len() - plan.items.len()
-        let waited: i64 = 0
         let halted = EXPIRED_LATER.clone()
-        for i in 0..plan.items.len() {
-            let m = plan.items[i]
-            let context = BatchPlan { state: state.clone(), review: plan.review, root: plan.root.clone(),
-                detectors: plan.detectors.clone() }
-            if !m.origin.is_empty() {
-                context.root = m.origin.clone()
-                context.detectors = m.detectors.clone()
-            }
-            let asked = std.sys.Clock.wall().ns
-            let step = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+        let asked = std.sys.Clock.wall().ns
+        // An error in here comes before the item starts.
+        let step = try {
+            let lock = guard_lock()?
+            locked(lock) { _ =>
                 waited = waited_since(waited, asked, std.sys.Clock.wall().ns)
-                if !review_current(plan.review, batch + waited) { Option<ActivityRecord>.None }
-                else if (try preferences()) is .Err(e) { halted = "${settings_refusal(e)} The rest was not started."; Option<ActivityRecord>.None }
+                if !review_current(plan.review, batch + waited) { Option<ItemEnd>.None }
+                else if (try preferences()) is .Err(e) { halted = "${settings_refusal(e)} $REST_WAITS"; result.failed = true; Option<ItemEnd>.None }
                 else {
                     let current = current_review(context, std.sys.Fs.resolve(context.root)?, configured_detectors(context.root)?)
-                    Option<ActivityRecord>.Some(journal_item(context, m, start + i, mut rows, confirmed && current, paths.slice(i, paths.len()))?)
+                    let home = std.sys.Fs.resolve(std.sys.home_dir() ?? "/")?
+                    Option<ItemEnd>.Some(journal_item(held, context, m, start + i, mut rows, confirmed && current, paths.slice(i, paths.len()), home))
                 }
             }?
-            let .Some(record) = step else {
-                result.reason = halted.clone()
-                for j in (start + i)..rows.len() { rows[j].reason = halted.clone(); result.outcomes.push(rows[j].clone()) }
-                persist_activity(state, rows)?
-                break
-            }
-            if record.state == "deleted" || record.state == "download removed" { result.done += 1 }
-            let uncertain = record.state == "unknown"
-            result.outcomes.push(record)
-            if uncertain {
-                for j in (i + 1)..plan.items.len() { result.outcomes.push(rows[start + j].clone()) }
-                break
-            }
         }
-        result
-    }?
+        let turn: Option<ItemEnd> = match move step { .Ok(end) => end, .Err(e) => { halted = "${problem(e)} $REST_WAITS"; result.failed = true; .None } }
+        let .Some(end) = turn else {
+            result.reason = halted.clone()
+            for j in (start + i)..rows.len() { rows[j].reason = halted.clone(); result.outcomes.push(rows[j].clone()) }
+            let fault = record_fault(held, rows)
+            if !fault.is_empty() { result.saved = false; result.failed = true; result.reason = "$halted $fault" }
+            break
+        }
+        let record = end.row
+        if record.state == "deleted" || record.state == "download removed" { result.done += 1 }
+        let uncertain = record.state == "unknown"
+        result.outcomes.push(record.clone())
+        if !end.fault.is_empty() {
+            result.saved = false
+            result.failed = true
+            result.reason = "${end.fault} $STALE_RECEIPT${if i + 1 < plan.items.len() { " $REST_WAITS" } else { "" }}"
+        }
+        if uncertain || !result.saved {
+            for j in (i + 1)..plan.items.len() { result.outcomes.push(rows[start + j].clone()) }
+            break
+        }
+    }
+    result
+}
+
+// The outcomes as lines. What stopped the run comes first, where a long list
+// cannot hide it.
+priv fn batch_lines(result: BatchResult) -> Vec<str> {
+    let lines: Vec<str> = if result.failed { [visible(result.reason)] } else { [] }
+    for line in activity_lines(result.outcomes) { lines.push(line.clone()) }
+    lines
+}
+
+priv fn batch_code(result: BatchResult) -> u8 { if result.accepted { outcome_code(record_states(result.outcomes), !result.failed) } else { 1 } }
+
+// Whether the next group may be offered, and the exit status so far. Nothing
+// yet when no group was confirmed.
+@derive(Copy)
+priv struct GroupTurn {
+    more: bool
+    code: Option<u8>
+}
+
+// A failure or a result nobody knows ends the review with exit 1. Saying no
+// keeps what the groups before it came to.
+priv fn group_turn(before: Option<u8>, result: BatchResult) -> GroupTurn
+    ensures { turn => !result.failed || (!turn.more && (turn.code ?? 0) == 1) } {
+    if result.failed { return GroupTurn { more: false, code: .Some(1) } }
+    if !result.accepted { return GroupTurn { more: false, code: match before { .None => .None, .Some(code) => .Some(if code == 1 { 1 } else { 2 }) } } }
+    let known_ = true
+    for row in result.outcomes { if row.state == "unknown" { known_ = false } }
+    let code = batch_code(result)
+    GroupTurn { more: known_, code: .Some(if before == .Some(1) || code == 0 { before ?? code } else { code }) }
 }
 
 // The only value carried over from the preview is its issue time. Rebuild
@@ -183,13 +229,11 @@ priv fn scoped_approval(plan: BatchPlan, reply: str, now: i64) -> bool {
 }
 
 priv fn apply_scoped(move plan: BatchPlan, reply: str) -> BatchResult
-    needs { PathNames, ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo }
-    fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, CatalogInfo, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo } {
     let words = reply.split(" ")
     let issued: Option<i64> = if words.len() == 3 { try std.num.parse_i64(words[1]) } else { .None }
     plan.review = issued ?? 0
     let approved = scoped_approval(plan, reply, std.sys.Clock.wall().ns)
     if !approved { return BatchResult { reason: "Confirmation expired or review changed. Preview this exact item again." } }
-    std.sys.Fs.make_dir_all(plan.state)?
-    commit_batch(plan, approved)?
+    commit_batch(plan, approved)
 }

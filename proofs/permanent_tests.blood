@@ -28,6 +28,9 @@ priv struct CommitPoint {
     phase: u64 = 0
     completed: u64 = 0
     persisted: u64 = 0
+    // What this run says after a write that failed: 1 never started, 2 partly
+    // gone, 3 all gone. A crash says nothing.
+    told: u64 = 0
 }
 
 @derive(Copy)
@@ -48,6 +51,7 @@ impl verify.Model<CommitPoint, u64> for JournalSpec {
             if a == 7 && s.completed == 2 { next.phase = 5; next.persisted = 2 }
         }
         if s.phase <= 3 && (a == 5 || a == 6) { next.phase = 6 }
+        if s.phase <= 3 && a == 6 { next.told = 1 + s.completed }
         .Some(next)
     }
 }
@@ -60,6 +64,8 @@ impl verify.Named<u64> for JournalSpec {
 priv struct JournalAdapter {
     point: CommitPoint = CommitPoint {}
     resume: bool = false
+    // Report every failed write as a run that changed nothing.
+    forget: bool = false
 }
 
 impl verify.Sut<CommitPoint, u64> for JournalAdapter {
@@ -69,7 +75,14 @@ impl verify.Sut<CommitPoint, u64> for JournalAdapter {
         let phase = sut.point.phase
         let n = sut.point.completed
         if phase >= 4 && !(sut.resume && phase == 6) { return }
-        if a == 5 || a == 6 { sut.point.phase = 6; return }
+        if a == 5 { sut.point.phase = 6; return }
+        if a == 6 {
+            sut.point.phase = 6
+            let state = item_state(true, false, if sut.forget { 0 } else { n }, 2, false)
+            // No exit status may call it done, not even when everything is gone.
+            sut.point.told = if outcome_code([state.clone()], false) != 1 { 9 } else { match state { "not attempted" => 1, "partial" => 2, "deleted" => 3, _ => 9 } }
+            return
+        }
         if a == 0 && phase == 0 { sut.point.phase = 1 }
         if a == 1 && phase == 1 && consent(true, 1, 1, "DELETE 1", "DELETE 1\n") { sut.point.phase = 2 }
         if a == 2 && phase == 2 { sut.point.phase = 3 }
@@ -88,7 +101,10 @@ test "exhaustive cleanup policy agrees across every reachable journal edge" {
     graph.verdict.assert_proved()
     let sut = JournalAdapter {}
     sp.try_conform(graph.space, mut sut, .{ name: "journal" }).assert_proved()
-    assert graph.space.states_len() == 12 && graph.space.generated_edges() == 96
+    assert graph.space.states_len() == 15 && graph.space.generated_edges() == 120
+    let silent = JournalAdapter { forget: true }
+    let denied = sp.try_conform(graph.space, mut silent, .{ name: "hidden removal" })
+    assert match denied { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
     let broken = JournalAdapter { resume: true }
     let rejected = sp.try_conform(graph.space, mut broken, .{ name: "stale consent" })
     assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }

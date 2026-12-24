@@ -165,8 +165,10 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
     newline(mut out)
     if ui.old { tint(mut out, .Blue, "Old Downloads (90d+)  ") }
     if ui.files { tint(mut out, .Blue, "Files only  ") }
-    if ui.typing || !ui.query.is_empty() { tint(mut out, .Blue, "/${visible(ui.query)}  ") }
-    if ui.marked.len() > 0 { tint(mut out, .Mint, chosen_size(ui, logical)) }
+    let chosen = if ui.marked.len() > 0 { chosen_size(ui, logical) } else { "" }
+    let room = width - std.num.min(width, out.x + std.text.str_width(chosen) + 3)
+    if ui.typing || !ui.query.is_empty() { tint(mut out, .Blue, "/${cut(visible(ui.query), std.num.max(room, 6))}  ") }
+    if !chosen.is_empty() { tint(mut out, .Mint, cut(chosen, width - std.num.min(width, out.x))) }
     newline(mut out)
     let cap = height - 9
     let limit = if tree.skipped.len() > cap { tree.skipped.len() - cap } else { 0 }
@@ -201,12 +203,8 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
         }
     }
     divider(mut out, width)
-    if scanning {
-        tint(mut out, .Warning, "Scanning · totals may change")
-        if !tree.skipped.is_empty() { tint(mut out, .Warning, " · Partial · s skipped") }
-    } else if listing.sharing_uncertain {
-        tint(mut out, .Warning, "Sharing uncertain · allocated sizes may overlap")
-        if !tree.skipped.is_empty() { tint(mut out, .Warning, " · Partial · s skipped") }
+    if scanning || listing.sharing_uncertain {
+        tint(mut out, .Warning, coverage_note(width, scanning, listing.sharing_uncertain, !tree.skipped.is_empty()))
     } else if !tree.skipped.is_empty() {
         tint(mut out, .Warning, "Partial · ${tree.skipped.len()} skipped · s toggle")
     } else {
@@ -214,19 +212,12 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
         if width >= 64 { tint(mut out, .Dim, "  ·  Full clones counted once") }
     }
     newline(mut out)
-    let keys = if ui.typing { "Type to filter  Enter done  Esc clear" } else if location.skipped { "↑↓ scroll  s back  q quit" }
-               else if ui.mapping { "↑↓ select  Enter open  t list  a size  q quit" }
-               else if ui.analyzing && width >= 88 { "↑↓ move  → open  Space mark  / find  p preview  l locations  r refresh  Esc back  q quit" }
-               else if ui.analyzing && width >= 58 { "Enter open  Space mark  / find  l locations  Esc back  q quit" }
-               else if width >= 72 { "/ find  Space mark  t map  a size  f Finder  r refresh  q quit" }
-               else if width >= 46 { "/ find  Space mark  t map  a size  q quit" }
-               else { "↑↓ Enter  Backspace  a size  q quit" }
+    let keys = if ui.typing { filter_keys(width) } else if location.skipped { "↑↓ scroll  s back  q quit" }
+               else if ui.mapping { map_keys(width) } else { list_keys(width, ui.analyzing) }
     tint(mut out, .Dim, keys)
     if ui.analyzing && width >= 58 && !ui.typing && !location.skipped && !ui.mapping {
         newline(mut out)
-        let extras = if width >= 88 { "1–9 open  t map  a allocated/logical  f files only  ← back" }
-                     else { "1–9 open  t map  a size  p preview  f files  r refresh" }
-        tint(mut out, .Dim, extras)
+        tint(mut out, .Dim, more_keys(width))
     }
     limit
 }

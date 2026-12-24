@@ -151,7 +151,7 @@ test "an old review never reaches a removal" {
             plan: Preview { target: path.clone(), category: "personal", reason: "", eligible: true, members: [member] } }
         let now = std.sys.Clock.wall().ns
         for review in [0i64, now - REVIEW_LIFETIME - 1, now + 60000000000] {
-            let result = commit_batch(BatchPlan { state: state.clone(), root: tmp.path().clone(), review, items: [item.clone()] }, true)?
+            let result = commit_batch(BatchPlan { state: state.clone(), root: tmp.path().clone(), review, items: [item.clone()] }, true)
             assert !result.accepted && result.reason == EXPIRED && result.outcomes.is_empty()
         }
         assert std.sys.Fs.exists(path)? && !std.sys.Fs.exists("$state/activity.json")?
@@ -172,11 +172,12 @@ test "settings that exist but cannot be read are not empty" {
 }
 
 test "one exit status covers every removal" {
-    assert outcome_code(["deleted"]) == 0 && outcome_code(["download removed", "deleted"]) == 0
-    for state in ["partial", "kept", "skipped", "not attempted"] { assert outcome_code([if state == "partial" { "partial" } else { "deleted" }, state.clone()]) == 2 }
-    for state in ["kept", "skipped", "not attempted"] { assert outcome_code([state.clone()]) == 1 }
-    for state in ["failed", "unknown"] { assert outcome_code([state.clone()]) == 1 && outcome_code(["partial", state.clone()]) == 1 }
-    assert outcome_code(["partial"]) == 2 && outcome_code([]) == 1
+    assert outcome_code(["deleted"], true) == 0 && outcome_code(["download removed", "deleted"], true) == 0
+    for state in ["partial", "kept", "skipped", "not attempted"] { assert outcome_code([if state == "partial" { "partial" } else { "deleted" }, state.clone()], true) == 2 }
+    for state in ["kept", "skipped", "not attempted"] { assert outcome_code([state.clone()], true) == 1 }
+    for state in ["failed", "unknown"] { assert outcome_code([state.clone()], true) == 1 && outcome_code(["partial", state.clone()], true) == 1 }
+    assert outcome_code(["partial"], true) == 2 && outcome_code([], true) == 1
+    for state in ["deleted", "partial", "kept"] { assert outcome_code([state.clone()], false) == 1 }
 }
 
 test "saved rules have one format and name only what exists" {

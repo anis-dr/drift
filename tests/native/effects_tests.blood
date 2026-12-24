@@ -29,6 +29,11 @@ priv struct World {
     home: i32 = 1
     looks: u64 = 0
     refused: Refused = Refused {}
+    also: Refused = Refused {}
+    // Another program that acts on this file while the next version of it is
+    // on its way to the disk: "replace" or "link".
+    meddle: str = ""
+    meddled: str = ""
 }
 
 priv fn world_answer(world: std.sync.Shared<std.sync.Mutex<World>>, name: str) -> i32 {
@@ -50,14 +55,17 @@ priv layer KnownActivity(world: std.sync.Shared<std.sync.Mutex<World>>): Activit
     fn container(_metadata: str, _id: str) -> i32 { world.with_mutex { mut w => w.container } }
 }
 
+priv fn refusal_of(mut r: Refused, step: str, path: str) -> Option<std.sys.IoKind> {
+    if r.step != step || r.path != path { return .None }
+    r.seen += 1
+    if r.seen >= r.from { .Some(r.kind) } else { .None }
+}
+
 priv fn refuse_step(world: std.sync.Shared<std.sync.Mutex<World>>, step: str, path: str) fails { std.sys.IoError } {
     let kind = world.with_mutex { mut w =>
-        let found: Option<std.sys.IoKind> = .None
-        if w.refused.step == step && w.refused.path == path {
-            w.refused.seen += 1
-            if w.refused.seen >= w.refused.from { found = .Some(w.refused.kind) }
-        }
-        found
+        let first = refusal_of(mut w.refused, step, path)
+        let second = refusal_of(mut w.also, step, path)
+        if first is .None { second } else { first }
     }
     if kind is .Some(k) { fail std.sys.io(k, path) }
 }
@@ -71,6 +79,20 @@ priv layer RefusingFs(world: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Fs
         refuse_step(world, "replace", to.to_str() ?? "")?
         std.sys.Fs.rename_os(from, to)?
     }
+    // These two are asked about a file without its name.
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
+        if how is .Exclusive { refuse_step(world, "lock", "")? }
+        std.sys.Fs.lock(fd, how)?
+    }
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } { refuse_step(world, "record", "")?; std.sys.Fs.write_at(fd, at, bytes)? }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        std.sys.Fs.sync(fd, how)?
+        let (act, path) = world.with_mutex { mut w => (w.meddle.clone(), w.meddled.clone()) }
+        if act == "replace" { std.sys.Fs.remove(path)?; std.sys.write_text(path, "notes")? }
+        if act == "link" { std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str("$path.kept"))? }
+    }
+    fn remove(path: str) fails { std.sys.IoError } { refuse_step(world, "drop", path)?; std.sys.Fs.remove(path)? }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } { refuse_step(world, "settle", dir.to_str() ?? "")?; std.sys.Fs.sync_dir_os(dir)? }
     fn allow_native_child_mutations(_dir: std.os.Fd) -> bool { false }
     ..
 }
@@ -110,11 +132,11 @@ priv fn effect_review(ctx: CacheContext, relative: str) -> CacheTarget
 }
 
 priv fn effect_commit(ctx: CacheContext, targets: Vec<CacheTarget>) -> SweepResult
-    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let plan = SweepPlan { state: ctx.state.clone(), home: ctx.home.clone(), root: ctx.root.clone(), review: std.sys.Clock.wall().ns, targets: targets.clone() }
     let feed = std.sync.Mutex.new(SweepFeed {})
     defer { let _ = std.sync.Mutex.into_inner(move feed) }
-    commit_sweep(plan, true, SweepControl {}, feed, "${ctx.settings}/operations.lock", ctx.place)?
+    commit_sweep(plan, true, SweepControl {}, feed, "${ctx.settings}/operations.lock", ctx.place)
 }
 
 // The names that are still there, in the order in which they would go.
@@ -226,7 +248,7 @@ test "a file that opens during a removal stops it at that file" {
                 world.with_mutex { mut w => w = World {} }
                 let row = effect_review(ctx, KILN)
                 world.with_mutex { mut w => w.files = 0; w.from_file = at; w.answer = answer }
-                let result = effect_commit(ctx, [row])?
+                let result = effect_commit(ctx, [row])
                 let gone = if at > 5 { at - 5 } else { 0 }
                 let counts = result.jobs[0].counts
                 assert left_of(ctx)? == ["abc/", "bc/", "c/", "/", ""][gone]
@@ -255,7 +277,7 @@ test "an app that starts during a removal stops it at the next entry" {
                 world.with_mutex { mut w => w = World {} }
                 let row = effect_review(ctx, KILN)
                 world.with_mutex { mut w => w.snapshots = 0; w.from_snapshot = at; w.answer = answer }
-                let result = effect_commit(ctx, [row])?
+                let result = effect_commit(ctx, [row])
                 let gone = if at > 2 { at - 2 } else { 0 }
                 assert left_of(ctx)? == ["abc/", "bc/", "c/", "/", ""][gone]
                 assert result.jobs[0].entries == gone
@@ -300,7 +322,7 @@ test "rules that become unreadable under the lock stop every later job" {
                 let targets: Vec<CacheTarget> = [effect_review(ctx, KILN), effect_review(ctx, LOOM)]
                 let file = "${ctx.settings}/rules.json"
                 world.with_mutex { mut w => w.refused = Refused { step: step.clone(), path: file.clone(), from: at } }
-                let result = effect_commit(ctx, targets)?
+                let result = effect_commit(ctx, targets)
                 world.with_mutex { mut w => w.refused = Refused {} }
                 assert result.jobs.len() == at - 1
                 assert std.sys.Fs.exists("${ctx.home}/$KILN")? == (at == 1) && std.sys.Fs.exists("${ctx.home}/$LOOM")? == (at < 3)
@@ -324,7 +346,7 @@ test "a rule saved after the review counts at the removal" {
             let ctx = effect_home("$base/${rule.replace("/", "-")}")?
             let targets: Vec<CacheTarget> = [effect_review(ctx, KILN), effect_review(ctx, LOOM)]
             std.sys.write_text("${ctx.settings}/rules.json", std.json.encode(Preferences { excluded: [rule.clone()] }))?
-            let result = effect_commit(ctx, targets)?
+            let result = effect_commit(ctx, targets)
             assert left_of(ctx)? == "abc/"
             assert !std.sys.Fs.exists("${ctx.home}/$LOOM")?
             assert result.jobs[0].kept.len() == 1 && result.jobs[0].kept[0].reason == OWN_RULE && result.outcomes[0].state == "kept" && result.outcomes[1].state == "deleted"
@@ -332,28 +354,40 @@ test "a rule saved after the review counts at the removal" {
     }
 }
 
-// The plan, the intent of the job and its result are three writes. Nothing may
-// go before the second is on the disk, and without the third the record keeps
-// saying that the result is not known.
-test "a journal that cannot be written stops the removal before it starts" {
+// The plan, then the intent and the result of each of two jobs, are five
+// writes. Whichever one fails, the result says what is gone, what never
+// started and why, and the receipts keep the state before that write.
+test "a journal that cannot be written stops the run and hides nothing" {
     let world = std.sync.Shared.new_mutex(World {})
     defer std.sync.Shared.release_mutex(move world)
     provide { PathNames, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host, LaterClock(world), KnownActivity(world), RefusingFs(world) } {
         let tmp = std.test.TempDir.with_prefix("drift-journal")?
         defer std.test.TempDir.close_quiet(move tmp)
         let base = std.sys.Fs.resolve(tmp.path())?
-        for at in 1..5 {
-            let ctx = effect_home("$base/$at")?
-            let row = effect_review(ctx, KILN)
-            world.with_mutex { mut w => w.refused = Refused { step: "replace", path: "${ctx.state}/activity.json", from: at } }
-            let failed = (try effect_commit(ctx, [row])) is .Err(_)
+        // What the run says when the nth write fails, and what the receipts say
+        // after n of them.
+        let told = ["", "", "not attempted/not attempted", "deleted/not attempted", "deleted/not attempted", "deleted/deleted", "deleted/deleted"]
+        let records = ["", "not attempted/not attempted", "unknown/not attempted", "deleted/not attempted", "deleted/unknown", "deleted/deleted"]
+        for late in [false, true] { for at in 1..7 {
+            let ctx = effect_home("$base/$late$at")?
+            let targets: Vec<CacheTarget> = [effect_review(ctx, KILN), effect_review(ctx, LOOM)]
+            let file = "${ctx.state}/activity.json"
+            world.with_mutex { mut w => w.refused = Refused { step: if late { "settle" } else { "replace" }, path: if late { "$base/$late$at/home/state" } else { "$base/$late$at/home/state/activity.json" }, from: at } }
+            let result = effect_commit(ctx, targets)
             world.with_mutex { mut w => w.refused = Refused {} }
-            assert failed == (at < 4)
-            assert left_of(ctx)? == (if at < 3 { "abc/" } else { "" })
-            let saved = activity_records(ctx.state)?
-            if at == 1 { assert saved.is_empty() }
-            else { assert saved.len() == 1 && saved[0].state == ["", "", "not attempted", "unknown", "deleted"][at] && (at != 3 || saved[0].reason.contains("Interrupted")) }
-        }
+            // A late failure leaves the new version in place, but in doubt.
+            assert std.text.join(record_states(activity_records(ctx.state)?), "/") == records[if late && at < 6 { at } else { at - 1 }]
+            assert result.saved == (at == 6) && result.failed == (at < 6) && result.accepted == (at > 1)
+            let gone: u64 = if at < 3 { 0 } else if at < 5 { 1 } else { 2 }
+            assert left_of(ctx)? == (if gone == 0 { "abc/" } else { "" }) && std.sys.Fs.exists("${ctx.home}/$LOOM")? == (gone < 2)
+            assert std.text.join(record_states(result.outcomes), "/") == told[at]
+            assert outcome_code(record_states(result.outcomes), !result.failed) == (if at == 6 { 0 } else { 1 })
+            if at < 6 { assert result.reason.contains("Could not save $file: ") }
+            assert result.reason.ends_with(["", "$NOTHING_REMOVED", "$STALE_RECEIPT $REST_WAITS", "$STALE_RECEIPT $REST_WAITS", STALE_RECEIPT, STALE_RECEIPT, ""][at])
+            if at == 2 || at == 4 { assert result.outcomes[at / 2 - 1].reason == NOT_RECORDED }
+            // Nothing is left in the way of the next version.
+            for entry in std.sys.Fs.list(ctx.state)? { assert !entry.name.contains("drift-new") }
+        } }
     }
 }
 

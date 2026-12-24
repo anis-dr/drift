@@ -67,16 +67,14 @@ priv fn rule_name(rule: str) -> str {
 // Only what was toggled here changes. A rule that another run saved while
 // this list was open stays.
 priv fn save_exclusions(before: Vec<str>, marked: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+    locked(guard_lock()?) { held =>
         let prefs = preferences()?
         prefs.excluded.retain { rule => marked.contains(rule) || !before.contains(rule) }
         for rule in marked { if !before.contains(rule) && !prefs.excluded.contains(rule) { prefs.excluded.push(rule.clone()) } }
         let file = "${settings_dir()?}/rules.json"
         let refusal = exclusions_refusal(prefs.excluded, file)
         if !refusal.is_empty() { fail std.sys.io(.Invalid, refusal) }
-        let body = std.json.encode(prefs)
-        if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
-        std.sys.Fs.write_durable(file, body, .Stable)?
+        save_rules(held, prefs)?
         prefs.excluded.clone()
     }?
 }
@@ -125,7 +123,7 @@ priv fn edit_exclusions(ctx: CacheContext, reports: Vec<JobReport>) -> Vec<str>
                 }
                 out.x = 0
                 out.y = h - 1
-                tint(mut out, .Dim, if w >= 60 { "↑↓ move  |  Space keep  |  / Filter  |  Enter save  |  Esc back" } else { "↑↓ Space keep Enter save Esc back" })
+                tint(mut out, .Dim, exclusion_keys(w))
             }
             present(mut host, mut out)?
             let .Some(key) = next_key(mut host, mut out, typing) else { continue }

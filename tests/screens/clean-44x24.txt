@@ -47,7 +47,7 @@ Exclusions   0 kept by Clean
   ○ Dia cache           Browsers
 
 
-↑↓ Space keep Enter save Esc back
+↑↓ Space keep / Filter Enter save Esc back
 === j<Space>
 Exclusions   1 kept by Clean
 
@@ -72,7 +72,7 @@ Exclusions   1 kept by Clean
   ○ Dia cache           Browsers
 
 
-↑↓ Space keep Enter save Esc back
+↑↓ Space keep / Filter Enter save Esc back
 === /vlc
 Exclusions   1 kept by Clean
 /vlc
@@ -97,7 +97,7 @@ Exclusions   1 kept by Clean
 
 
 
-↑↓ Space keep Enter save Esc back
+↑↓ Space keep / Filter Enter save Esc back
 === \r\r
 ➤ Apps & utilities
   ✓ VLC logs · 1 item, 8KB

@@ -28,6 +28,12 @@ priv fn guard_lock() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.Io
     "$dir/operations.lock"
 }
 
+priv fn save_rules(held: Held, prefs: Preferences) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let body = std.json.encode(prefs)
+    if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
+    save_file(held, "rules.json", body)?
+}
+
 priv fn preferences() -> Preferences needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     read_preferences("${settings_dir()?}/rules.json")?
 }

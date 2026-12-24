@@ -56,16 +56,24 @@ priv struct SweepJobResult {
     kept: Vec<SkippedCache> = []
     failed: Vec<SkippedCache> = []
     state: str = "not attempted"
+    // Why its record is behind what is known here.
+    fault: str = ""
 }
 
 priv struct SweepResult {
     accepted: bool = false
     reason: str = ""
+    // Whether the receipts have these results.
+    saved: bool = true
+    // Whether a lock, the settings or the receipts stopped the run.
+    failed: bool = false
     jobs: Vec<SweepJobResult> = []
     outcomes: Vec<ActivityRecord> = []
 }
 
 priv const SWEEP_PHRASE: str = "yes"
+priv const NOTHING_REMOVED: str = "Nothing was removed."
+priv const REST_WAITS: str = "The rest was not started."
 priv const EXPIRED: str = "Review expired after 5 minutes. Nothing was removed."
 priv const EXPIRED_LATER: str = "Review expired while waiting for another Drift. The rest was not started."
 
@@ -217,10 +225,11 @@ priv fn sweep_target(ctx: CacheContext, prior: CacheTarget, confirmed: bool, tem
 
 // The intent for the whole job is durable before its first removal. A crash
 // leaves the record unknown and it is never resumed. Each location uses its
-// own temporary name with the prefix in the record.
-priv fn sweep_job(plan: SweepPlan, first: u64, end: u64, index: u64, mut rows: Vec<ActivityRecord>, confirmed: bool,
+// own temporary name with the prefix in the record. This cannot fail, because
+// no error may hide what is already gone.
+priv fn sweep_job(held: Held, plan: SweepPlan, first: u64, end: u64, index: u64, mut rows: Vec<ActivityRecord>, confirmed: bool,
                   control: SweepControl, feed: std.sync.Mutex<SweepFeed>, settings: str, prefs: Preferences, place: SystemScope) -> SweepJobResult
-    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let result = SweepJobResult { job: plan.targets[first].job.clone(), section: plan.targets[first].section.clone(), count: end - first }
     let ctx = CacheContext { home: plan.home.clone(), root: plan.root.clone(), state: plan.state.clone(), jobs: all_jobs(place),
         prefs: Preferences {}, settings: settings.clone(), place: place.clone() }
@@ -234,7 +243,13 @@ priv fn sweep_job(plan: SweepPlan, first: u64, end: u64, index: u64, mut rows: V
     row.reason = if admin { "Interrupted. Some items may be gone. Never resumed." }
                  else { "Interrupted. Some items may be gone. Look for names that start with $temporary. Never resumed." }
     rows[index] = row.clone()
-    persist_activity(plan.state, rows)?
+    result.fault = record_fault(held, rows)
+    if !result.fault.is_empty() {
+        rows[index].state = "not attempted"
+        rows[index].reason = NOT_RECORDED.clone()
+        result.counts.waiting = result.count
+        return result
+    }
     feed.with { mut f => f.label = result.job.clone(); f.at = 0; f.total = result.count; f.target = "" }
     let halt = std.sync.Atomic.new(false)
     let order: Vec<u64> = []
@@ -273,65 +288,78 @@ priv fn sweep_job(plan: SweepPlan, first: u64, end: u64, index: u64, mut rows: V
     }
     row.after_available_bytes = free_space(plan.home, row.device)
     rows[index] = row.clone()
-    persist_activity(plan.state, rows)?
+    result.fault = record_fault(held, rows)
     result.state = row.state.clone()
     result
 }
 
-// Consume one accepted plan. No input is read while a lock is held.
+// Consume one accepted plan. No input is read while a lock is held. Neither
+// this nor run_sweep can fail: an error is a reason in the result, next to
+// what is known about every job.
 priv fn commit_sweep(plan: SweepPlan, confirmed: bool, control: SweepControl, feed: std.sync.Mutex<SweepFeed>, lock: str, place: SystemScope) -> SweepResult
-    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    if !confirmed || !sweep_ready(plan) { return SweepResult { reason: "Review changed. Nothing was removed." } }
-    std.sys.Fs.make_dir_all(plan.state)?
-    std.sys.Fs.with_lock(batch_lock(plan.state), .Exclusive) {
-        let batch = std.sys.Clock.wall().ns
-        if !review_current(plan.review, batch) { return SweepResult { reason: EXPIRED } }
-        let result = SweepResult { accepted: true }
-        let rows = activity_records(plan.state)?
-        for prior in rows { if prior.batch == batch { fail std.sys.io(.Invalid, "Batch ID collision") } }
-        let edges: Vec<u64> = []
-        for i in 0..plan.targets.len() {
-            if i > 0 && plan.targets[i].job == plan.targets[i - 1].job { continue }
-            edges.push(i)
-        }
-        for i in 0..edges.len() {
-            let end = if i + 1 < edges.len() { edges[i + 1] } else { plan.targets.len() }
-            if !reserve_batch(mut rows, batch, ACTIVITY_LIMIT) { fail std.sys.io(.Invalid, "Activity journal full") }
-            rows.push(sweep_record(batch, plan, edges[i], end))
-        }
-        persist_activity(plan.state, rows)?
-        let start = rows.len() - edges.len()
-        let waited: i64 = 0
-        let settings = std.path.parent(lock) ?? ""
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if !confirmed || !sweep_ready(plan) { return SweepResult { reason: "Review changed. $NOTHING_REMOVED" } }
+    let held = try {
+        std.sys.Fs.make_dir_all(plan.state)?
+        locked(batch_lock(plan.state)) { held => run_sweep(held, plan, confirmed, control, feed, lock, place) }?
+    }
+    match move held { .Ok(result) => result, .Err(e) => SweepResult { reason: "${problem(e)} $NOTHING_REMOVED", failed: true } }
+}
+
+priv fn run_sweep(held: Held, plan: SweepPlan, confirmed: bool, control: SweepControl, feed: std.sync.Mutex<SweepFeed>, lock: str, place: SystemScope) -> SweepResult
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let batch = std.sys.Clock.wall().ns
+    if !review_current(plan.review, batch) { return SweepResult { reason: EXPIRED } }
+    // One job is one record: where each begins, and where the last one ends.
+    let edges: Vec<u64> = []
+    for i in 0..plan.targets.len() {
+        if i > 0 && plan.targets[i].job == plan.targets[i - 1].job { continue }
+        edges.push(i)
+    }
+    edges.push(plan.targets.len())
+    let count = edges.len() - 1
+    let added: Vec<ActivityRecord> = []
+    for i in 0..count { added.push(sweep_record(batch, plan, edges[i], edges[i + 1])) }
+    let rows = open_records(held, plan.state, batch, added) catch { e => return SweepResult { reason: "${problem(e)} $NOTHING_REMOVED", saved: false, failed: true } }
+    let result = SweepResult { accepted: true }
+    let start = rows.len() - count
+    let waited: i64 = 0
+    let settings = std.path.parent(lock) ?? ""
+    for i in 0..count {
+        if control.cancelled.load(.Relaxed) { break }
         let halted = EXPIRED_LATER.clone()
-        for i in 0..edges.len() {
-            let end = if i + 1 < edges.len() { edges[i + 1] } else { plan.targets.len() }
-            if control.cancelled.load(.Relaxed) { break }
-            let asked = std.sys.Clock.wall().ns
-            let swept = std.sys.Fs.with_lock(lock, .Exclusive) {
-                waited = waited_since(waited, asked, std.sys.Clock.wall().ns)
-                if !review_current(plan.review, batch + waited) { Option<SweepJobResult>.None } else {
-                    // The rules as they are now. Without them nothing more may go.
-                    match (try read_preferences("$settings/rules.json")) {
-                        .Ok(prefs) => Option<SweepJobResult>.Some(sweep_job(plan, edges[i], end, start + i, mut rows, confirmed, control, feed, settings, prefs, place)?),
-                        .Err(e) => { halted = "${settings_refusal(e)} The rest was not started."; Option<SweepJobResult>.None },
-                    }
+        let asked = std.sys.Clock.wall().ns
+        // An error in here comes before the job starts.
+        let swept = try locked(lock) { _ =>
+            waited = waited_since(waited, asked, std.sys.Clock.wall().ns)
+            if !review_current(plan.review, batch + waited) { Option<SweepJobResult>.None } else {
+                // The rules as they are now. Without them nothing more may go.
+                match (try read_preferences("$settings/rules.json")) {
+                    .Ok(prefs) => Option<SweepJobResult>.Some(sweep_job(held, plan, edges[i], edges[i + 1], start + i, mut rows, confirmed, control, feed, settings, prefs, place)),
+                    .Err(e) => { halted = "${settings_refusal(e)} $REST_WAITS"; result.failed = true; Option<SweepJobResult>.None },
                 }
-            }?
-            let .Some(done) = swept else {
-                result.reason = halted.clone()
-                for j in (start + i)..rows.len() { rows[j].reason = halted.clone() }
-                persist_activity(plan.state, rows)?
-                break
             }
-            let uncertain = done.state == "unknown"
-            feed.with { mut f => f.removed.push(done.clone()) }
-            result.jobs.push(done)
-            if uncertain { break }
         }
-        result.outcomes = rows.slice(start, rows.len())
-        result
-    }?
+        let turn: Option<SweepJobResult> = match move swept { .Ok(done) => done, .Err(e) => { halted = "${problem(e)} $REST_WAITS"; result.failed = true; .None } }
+        let .Some(done) = turn else {
+            result.reason = halted.clone()
+            for j in (start + i)..rows.len() { rows[j].reason = halted.clone() }
+            let fault = record_fault(held, rows)
+            if !fault.is_empty() { result.saved = false; result.failed = true; result.reason = "$halted $fault" }
+            break
+        }
+        let uncertain = done.state == "unknown"
+        if !done.fault.is_empty() {
+            result.saved = false
+            result.failed = true
+            result.reason = "${done.fault} $STALE_RECEIPT${if i + 1 < count { " $REST_WAITS" } else { "" }}"
+        }
+        if done.fault.is_empty() || counted(done.counts) > done.counts.waiting { feed.with { mut f => f.removed.push(done.clone()) } }
+        result.jobs.push(done)
+        if uncertain || !result.saved { break }
+    }
+    result.outcomes = rows.slice(start, rows.len())
+    result
 }
 
 priv fn sweep_phrase(plan: SweepPlan) -> str {

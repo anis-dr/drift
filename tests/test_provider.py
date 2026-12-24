@@ -211,3 +211,66 @@ class Provider(unittest.TestCase):
             receipts = json.loads(subprocess.check_output([binary, "receipts", "--json"], env=env))
             self.assertEqual([row["state"] for row in receipts], ["deleted", "download removed"])
             self.assertNotEqual(receipts[0]["batch_id"], receipts[1]["batch_id"])
+            self.groups(root, env, binary, local, original)
+
+    def groups(self, root, env, binary, local, original):
+        """Two groups with one confirmation each. A lock or a record that
+        fails ends the review with exit 1. Saying no does not."""
+        import errno
+        import re
+        from edges import Edges, rule
+        from terminal_session import Terminal
+
+        yes, no = True, False
+        lock = lambda name, number: rule("lock", name, number, "refuse", errno.ENOLCK)
+        save = lambda number: rule("replace", "activity.json", number, "refuse", errno.ENOSPC)
+        # The failure, both answers, whether the first group is gone, whether
+        # the second one was asked about, the exit status and what is said.
+        for name, how, first, second, gone, asked, code, said in (
+                ("no to the first", (), no, None, False, False, None, ("Cancelled",)),
+                ("no to the second", (), yes, no, True, True, 2, ("Cancelled",)),
+                ("no lock", (lock("activity.lock", 1),), yes, None, False, False, 1, ("Could not lock", "No locks available", "Nothing was removed")),
+                ("no lock for the item", (lock("operations.lock", 1),), yes, None, False, False, 1, ("Could not lock", "The rest was not started")),
+                ("no plan", (save(1),), yes, None, False, False, 1, ("Could not save", "Nothing was removed")),
+                ("no result", (save(4),), yes, None, True, False, 1, ("Could not save", "Receipts may show an earlier state", "deleted")),
+                ("no lock for the second", (lock("activity.lock", 2),), yes, yes, True, True, 1, ("Could not lock", "Nothing was removed")),
+                ("no plan for the second", (save(5),), yes, yes, True, True, 1, ("Could not save", "Nothing was removed"))):
+            with self.subTest(name):
+                shutil.rmtree(root / "state", ignore_errors=True)
+                local.write_text("local")
+                edges = Edges(self, env, *how)
+                # The shell would lose the library if it came as its own
+                # environment.
+                view = Terminal(self, {key: value for key, value in edges.env.items() if key != "DYLD_INSERT_LIBRARIES"}, "/bin/sh", "-c",
+                                f'DYLD_INSERT_LIBRARIES={edges.env["DYLD_INSERT_LIBRARIES"]} "$@"; echo "[exit $?]"; exec /bin/cat >/dev/null', "sh", binary, "review", rows=42)
+                view(until="0 selected")
+                view(b"\r", until="Space mark")
+                view(b" ", until="1 selected")
+                view(b"m", until="Remove Local Download")
+                view(b"j\r", until="v review")
+                view(b" ", until="2 selected")
+                view(b"v", until="Final review")
+                page = view(b"j\r", until="Type DELETE")
+                shown = [page]
+                for answer, kind, following in ((first, "DELETE", "REMOVE DOWNLOAD"), (second, "REMOVE DOWNLOAD", None)):
+                    if answer is None:
+                        break
+                    phrase = re.search(rf"Type ({kind} \d+)", page)[1]
+                    page = view((phrase.encode() if answer else b"") + b"\r", until="Enter back")
+                    shown.append(page)
+                    if following and asked:
+                        page = view(b"q", until=f"Type {following}")
+                if len(shown) > 1 and "Stopped" not in page and code == 1 and name in ("no result", "no lock for the item"):
+                    page = view(b"q", until="Stopped")
+                    self.assertIn("Remaining groups were not attempted", page)
+                for part in said:
+                    self.assertIn(part, " ".join(shown[-1].split()))
+                if "Receipts may" in " ".join(said):
+                    text = " ".join(shown[-1].split())
+                    self.assertLess(text.index("Receipts may"), text.index("deleted"))
+                end = view(b"q", until="v review" if code is None else "[exit ")
+                if code is not None:
+                    self.assertIn(f"[exit {code}]", end)
+                self.assertNotIn("Type REMOVE", end if not asked else "")
+                self.assertEqual(edges.applied(), ["refuse"] * len(how))
+                self.assertEqual((local.exists(), original.read_text()), (not gone, "synced"))

@@ -143,15 +143,15 @@ test "a review that ends while waiting for the rules starts nothing" {
                 // Half a second is left when late, and a minute otherwise.
                 let left: i64 = if late { 500000000 } else { 60000000000 }
                 let plan = SweepPlan { state: "$home/state-$late", home: home.clone(), root: home.clone(), review: std.sys.Clock.wall().ns - REVIEW_LIFETIME + left, targets: targets.clone() }
-                let done = try commit_sweep(plan, true, SweepControl {}, feed, lock, SystemScope {})
+                let done = commit_sweep(plan, true, SweepControl {}, feed, lock, SystemScope {})
                 let held = std.tasks.Task.join(move holder)
                 assert match held { .Ok(_) => true, .Err(_) => false }
-                match move done { .Ok(value) => value, .Err(e) => fail e }
+                done
             }
             assert result.accepted && result.outcomes.len() == 2
             for row in result.outcomes { assert row.state == (if late { "not attempted" } else { "kept" }) && (row.reason == EXPIRED_LATER) == late }
             assert (result.reason == EXPIRED_LATER) == late && result.jobs.is_empty() == late
-            assert activity_records("$home/state-$late")?.len() == 2 && outcome_code(record_states(result.outcomes)) == 1
+            assert activity_records("$home/state-$late")?.len() == 2 && outcome_code(record_states(result.outcomes), result.saved) == 1
         }
         assert std.sys.Fs.exists(file)?
     }
@@ -192,14 +192,14 @@ test "a review of single items also ends while waiting for the rules" {
                     let holder = fork { hold(lock, ready, 1500)? }
                     while !ready.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(2)) }
                     let left: i64 = if late { 500000000 } else { 60000000000 }
-                    let done = try commit_batch(BatchPlan { state: "$home/state-$late", root: home.clone(), review: std.sys.Clock.wall().ns - REVIEW_LIFETIME + left, items: items.clone() }, true)
+                    let done = commit_batch(BatchPlan { state: "$home/state-$late", root: home.clone(), review: std.sys.Clock.wall().ns - REVIEW_LIFETIME + left, items: items.clone() }, true)
                     let held = std.tasks.Task.join(move holder)
                     assert match held { .Ok(_) => true, .Err(_) => false }
-                    match move done { .Ok(value) => value, .Err(e) => fail e }
+                    done
                 }
                 assert result.accepted && result.done == 0 && result.outcomes.len() == 2 && (result.reason == EXPIRED_LATER) == late
                 for row in result.outcomes { assert row.state == (if late { "not attempted" } else { "skipped" }) && (row.reason == EXPIRED_LATER) == late }
-                assert outcome_code(record_states(result.outcomes)) == 1
+                assert outcome_code(record_states(result.outcomes), result.saved) == 1
             }
             assert std.sys.Fs.exists("$home/Downloads/one.mov")? && std.sys.Fs.exists("$home/Downloads/two.mov")?
         }
@@ -226,10 +226,10 @@ test "rules that cannot be used stop reviewed items before the first removal" {
             let _ = guard_lock()?
             let file = "$home/.config/drift/rules.json"
             std.sys.write_text(file, "{\"excluded\":[\"user-app-cache\"]}")?
-            let result = commit_batch(BatchPlan { state: "$home/state", root: home.clone(), review: std.sys.Clock.wall().ns, items: items.clone() }, true)?
+            let result = commit_batch(BatchPlan { state: "$home/state", root: home.clone(), review: std.sys.Clock.wall().ns, items: items.clone() }, true)
             assert result.accepted && result.done == 0 && result.outcomes.len() == 2 && result.reason.contains("\"user-app-cache\"") && result.reason.ends_with("The rest was not started.")
             for row in result.outcomes { assert row.state == "not attempted" && row.reason == result.reason }
-            assert outcome_code(record_states(result.outcomes)) == 1 && (std.sys.Fs.read_regular_bounded_nofollow(file, 4096)?.to_str() ?? "?") == "{\"excluded\":[\"user-app-cache\"]}"
+            assert outcome_code(record_states(result.outcomes), result.saved) == 1 && (std.sys.Fs.read_regular_bounded_nofollow(file, 4096)?.to_str() ?? "?") == "{\"excluded\":[\"user-app-cache\"]}"
             assert std.sys.Fs.exists("$home/Downloads/one.mov")? && std.sys.Fs.exists("$home/Downloads/two.mov")?
         }
     }

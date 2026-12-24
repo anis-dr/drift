@@ -132,6 +132,20 @@ static ssize_t edge_write(int fd, const void *data, size_t size) {
     return n;
 }
 
+// Drift writes at a place in a file only to say in its lock file which new
+// file it has made.
+static ssize_t edge_pwrite(int fd, const void *data, size_t size, off_t at) {
+    char path[MAXPATHLEN];
+    int prior = errno;
+    if (!regular(fd, path)) { errno = prior; return pwrite(fd, data, size, at); }
+    errno = prior;
+    int rule = reach("record", path);
+    if (refused(rule)) return -1;
+    ssize_t n = pwrite(fd, data, size, at);
+    made(rule);
+    return n;
+}
+
 static int edge_fsync(int fd) {
     char path[MAXPATHLEN];
     int rule = journal >= 0 && !fcntl(fd, F_GETPATH, path) ? reach("sync", path) : -1;
@@ -211,7 +225,7 @@ static int edge_spawn(pid_t *pid, const char *file, const posix_spawn_file_actio
 #define HOOK(ours, theirs) { (void *)ours, (void *)theirs }
 __attribute__((used, section("__DATA,__interpose")))
 static const struct { void *replacement, *original; } hooks[] = {
-    HOOK(edge_write, write), HOOK(edge_fsync, fsync), HOOK(edge_fcntl, fcntl), HOOK(edge_flock, flock),
+    HOOK(edge_write, write), HOOK(edge_pwrite, pwrite), HOOK(edge_fsync, fsync), HOOK(edge_fcntl, fcntl), HOOK(edge_flock, flock),
     HOOK(edge_renameat, renameat), HOOK(edge_renameatx, renameatx_np), HOOK(edge_unlinkat, unlinkat),
     HOOK(edge_spawn, posix_spawnp)
 };

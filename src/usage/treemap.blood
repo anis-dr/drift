@@ -53,7 +53,7 @@ priv fn map_page(mut out: Page, listing: Listing, matches: Vec<u64>, loc: Locati
     let current = listing.entries[matches[loc.cursor]]
     tint(mut out, .Mint, fit("Treemap  ${loc.cursor + 1}/${matches.len()} · ${usage_name(current)} · ${readable(amount_for(current, loc.logical), false)}", width))
     newline(mut out)
-    if total == 0 { put(mut out, "No bytes in this group · a changes metric"); return }
+    if total == 0 { put(mut out, fitting(width, ["No bytes in this group · a changes metric", "No bytes here · a changes metric"])); return }
     let box = MapBox { x: 0, y: out.y, width, height: height - 10 }
     draw_tiles(mut out, box, listing, matches, loc, first, end, total)
     out.y = height - 4

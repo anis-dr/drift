@@ -1,6 +1,8 @@
 """Optimize against stand-in system programs. Nothing here can reach the host's settings."""
+import errno
 import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
@@ -274,6 +276,39 @@ class Optimize(unittest.TestCase):
         self.assertEqual(view.finish(), 2, view.text)
         self.assertIn("Nothing was changed", view.text)
         self.assertEqual([call for call in self.writes()[calls:] if not call.startswith("sudo")], [])
+
+    def test_a_lock_or_a_record_that_fails_stops_the_rest(self):
+        """Four tasks with an intent and a result each. What ran is reported,
+        also when its receipt stays behind."""
+        from edges import Edges, rule
+        names = ("Finder Cache Refresh", "Network Cache Refresh", "Prevent Finder .DS_Store", "Legacy Overrides")
+        ends = ("requested", "requested", "applied", "applied")
+        cases = [("Could not save", rule("replace", "activity.json", number, "refuse", errno.ENOSPC), number // 2, number % 2 == 0) for number in range(1, 9)]
+        cases += [("Could not lock", rule("lock", name, number, "refuse", errno.ENOLCK), number - 1, False) for name in ("activity.lock", "operations.lock") for number in (1, 4)]
+        for said, how, ran, behind in cases:
+            with self.subTest(how=how):
+                self.setUp()
+                self.seed()
+                (self.home / "defaults/-g.NSAppSleepDisabled").write_text("1\n")
+                edges = Edges(self, self.env, how)
+                view = Session(self, edges.env, BINARY, "optimize")
+                view.expect(ASK, b"yes\r").expect("skip: ", b"\r").expect("Password:", b"ok\r")
+                self.assertEqual((view.finish(), edges.applied()), (1, ["refuse"]), view.text)
+                end = " ".join(view.text.split("=" * 70)[1].split())
+                self.assertIn("Optimization stopped", end)
+                self.assertRegex(end, rf"{said} {re.escape(str(self.home))}/\S+: (No space left on device|No locks available)\.")
+                self.assertEqual("Receipts may show an earlier state." in end, behind, end)
+                self.assertIn(f"Applied {max(0, ran - 2)} ", end)
+                self.assertEqual(f"Requested {min(ran, 2)}," in end, ran > 0, end)
+                # What the receipts say is one step behind, and never ahead.
+                states = list(ends[:ran])
+                if behind:
+                    states[-1] = "unknown"
+                journal = self.journal() if (self.home / "state/activity.json").exists() else {}
+                self.assertEqual([journal[f"Optimize \u00b7 {name}"]["state"] for name in names[:len(journal)]], states)
+                ran_tools = " ".join(self.writes())
+                self.assertEqual(["qlmanage" in ran_tools, "dscacheutil -flush" in ran_tools, "defaults write" in ran_tools, "defaults delete" in ran_tools],
+                                 [number < ran for number in range(4)], ran_tools)
 
     def test_uncertain_or_unsafe_state_is_never_ready(self):
         self.seed()

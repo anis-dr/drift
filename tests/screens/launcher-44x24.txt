@@ -6,11 +6,11 @@
 | |_| | |  | |  _| |_
 |____/|_|  |_|_|  \__|
 
-➤ 1. Clean        Free up disk space
-  2. Uninstall    Review apps for removal
-  3. Optimize     Check and maintain your Ma
-  4. Analyze      Explore disk usage
-  5. Status       Check system health
+➤ 1. Clean      Free up disk space
+  2. Uninstall  Review apps for removal
+  3. Optimize   Check and maintain your Mac
+  4. Analyze    Explore disk usage
+  5. Status     Check system health
 
 ↑↓ Enter   M More  V Version  Q Quit
 === \x1b[B
@@ -21,11 +21,11 @@
 | |_| | |  | |  _| |_
 |____/|_|  |_|_|  \__|
 
-  1. Clean        Free up disk space
-➤ 2. Uninstall    Review apps for removal
-  3. Optimize     Check and maintain your Ma
-  4. Analyze      Explore disk usage
-  5. Status       Check system health
+  1. Clean      Free up disk space
+➤ 2. Uninstall  Review apps for removal
+  3. Optimize   Check and maintain your Mac
+  4. Analyze    Explore disk usage
+  5. Status     Check system health
 
 ↑↓ Enter   M More  V Version  Q Quit
 === m
@@ -84,11 +84,11 @@ drift settings
 | |_| | |  | |  _| |_
 |____/|_|  |_|_|  \__|
 
-➤ 1. Clean        Free up disk space
-  2. Uninstall    Review apps for removal
-  3. Optimize     Check and maintain your Ma
-  4. Analyze      Explore disk usage
-  5. Status       Check system health
+➤ 1. Clean      Free up disk space
+  2. Uninstall  Review apps for removal
+  3. Optimize   Check and maintain your Mac
+  4. Analyze    Explore disk usage
+  5. Status     Check system health
 
 ↑↓ Enter   M More  V Version  Q Quit
 === v

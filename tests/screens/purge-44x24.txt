@@ -1,5 +1,5 @@
 === start
-≋ drift  ·  Project artifacts  ·  Artifacts
+≋ drift  ·  Artifacts
 ────────────────────────────────────────────
 All  /   ·   0 selected   0 B allocated
 › –  site/node_modules
@@ -10,9 +10,10 @@ All  /   ·   0 selected   0 B allocated
      Git ignored · no tracked…e open handles
 
 ────────────────────────────────────────────
-Tab group  Backspace up  Space select  / sea
+Tab group  Backspace up  Space select
+/ search  e eligible  Enter review  q quit
 === e
-≋ drift  ·  Project artifacts  ·  Artifacts
+≋ drift  ·  Artifacts
 ────────────────────────────────────────────
 Eligible  /   ·   0 selected   0 B allocated
 › ○  tool/.pytest_cache
@@ -20,17 +21,19 @@ Eligible  /   ·   0 selected   0 B allocated
      Git ignored · no tracked…e open handles
 
 ────────────────────────────────────────────
-Tab group  Backspace up  Space select  / sea
+Tab group  Backspace up  Space select
+/ search  e eligible  Enter review  q quit
 === <Space>
-≋ drift  ·  Project artifacts  ·  Artifacts
+≋ drift  ·  Artifacts
 ────────────────────────────────────────────
-Eligible  /   ·   1 selected   8 KiB allocat
+Eligible / · 1 selected · 8 KiB allocated
 › ●  tool/.pytest_cache
      8 KiB allocated · 5.9 Ki…lly   ·   tool
      Git ignored · no tracked…e open handles
 
 ────────────────────────────────────────────
-Tab group  Backspace up  Space select  / sea
+Tab group  Backspace up  Space select
+/ search  e eligible  Enter review  q quit
 === \r
 /private/tmp/drift-screen-xxxxxxxx/files/tool/.pytest_cache · 8 KiB allocated · 5.9 KiB logical
 Git ignored · no tracked files or visible open handles

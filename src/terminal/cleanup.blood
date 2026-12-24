@@ -109,8 +109,7 @@ priv fn review_selection_list(mut basket: Vec<ReviewedItem>, state: str) -> Opti
             let group = action_group(m.plan)
             if seen.insert(group.clone()) { groups.push(group) }
         }
-        let status: u8 = 0
-        let attempted = false
+        let status: Option<u8> = .None
         for group in groups {
             let batch = BatchPlan { state: state.clone(), review: std.sys.Clock.wall().ns }
             // Process cache data while its verified app is still installed.
@@ -120,25 +119,22 @@ priv fn review_selection_list(mut basket: Vec<ReviewedItem>, state: str) -> Opti
                 }
             }
             let result = review_batch(move batch) catch { e => {
-                read_panel("Stopped · check Receipts", [visible(e.path), "Interrupted actions are never resumed."])?
-                return .Some(2)
+                read_panel("Review stopped", [problem(e), "Nothing in this group was removed. Remaining groups were skipped."])?
+                return .Some(1)
             } }
+            let turn = group_turn(status, result)
             if !result.accepted {
                 let why = if result.reason.is_empty() { "This group and any remaining groups were skipped." } else { "${result.reason} Remaining groups were skipped." }
                 read_panel(if result.reason.is_empty() { "Cancelled" } else { "Not started" }, [why])?
-                return if attempted { .Some(2) } else { .None }
+                return turn.code
             }
-            attempted = true
-            let code = outcome_code(record_states(result.outcomes))
-            if status != 1 && code != 0 { status = code }
-            read_panel(group, activity_lines(result.outcomes))?
-            for row in result.outcomes {
-                if row.state == "unknown" {
-                    read_panel("Stopped", ["Check Receipts. Remaining groups were not attempted."])?
-                    return .Some(1)
-                }
+            read_panel(group, batch_lines(result))?
+            if !turn.more {
+                read_panel("Stopped", [if result.saved { "Check Receipts. Remaining groups were not attempted." } else { "Remaining groups were not attempted." }])?
+                return turn.code
             }
+            status = turn.code
         }
-        return .Some(status)
+        return status
     }
 }

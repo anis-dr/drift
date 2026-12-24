@@ -162,7 +162,7 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, panel: Panel
         let note = if partial && panel.live.is_empty() { "Incomplete · read only" } else { panel.live.clone() }
         tint(mut out, .Warning, fit(note, width))
         newline(mut out)
-        tint(mut out, .Dim, fit(if partial { "↑↓  Enter inspect  Tab skipped  a size  q quit" } else { "↑↓  Enter inspect  a size  q quit" }, width))
+        tint(mut out, .Dim, storage_keys(width, partial))
         return maximum
     }
     let footer = "Recoverable space unknown"
@@ -173,16 +173,10 @@ priv fn storage_page(mut out: Page, inv: Inventory, tabs: Vec<str>, panel: Panel
     tint(mut out, .Dim, fit(footer, width - position.len()))
     put(mut out, position)
     newline(mut out)
-    let more = if tabs.len() > 1 { "Tab view   " } else { "" }
     let keys = if panel.tab > 0 { "↑↓ scroll   Tab switch   q quit" }
                else if showing { "↑↓ scroll  Enter back  q quit" }
-               else if width < 56 { "↑↓ Enter  p plan  ${more}q quit" }
-               else if panel.detail { "↑↓ scroll   Enter back   p preview   ${more}q quit" }
-               else { "↑↓ move   Enter inspect   p preview   ${more}q quit" }
-    let switch = if inv.metric == "logical" { "allocated" } else { "logical" }
-    if panel.tab == 0 && !showing {
-        tint(mut out, .Dim, if width >= 70 { "$keys   a $switch" } else { "a $switch  Enter  p  ${more}q quit" })
-    } else { tint(mut out, .Dim, keys) }
+               else { metric_keys(width, if inv.metric == "logical" { "allocated" } else { "logical" }, panel.detail, tabs.len() > 1) }
+    tint(mut out, .Dim, keys)
     maximum
 }
 

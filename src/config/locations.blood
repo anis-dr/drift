@@ -39,7 +39,7 @@ priv fn active_roots(fallback: str, use_settings: bool) -> Vec<str>
 
 priv fn edit_locations(change: LocationOptions) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     if change.add.is_none() && change.remove.is_none() { return }
-    let _ = std.sys.Fs.with_lock(guard_lock()?, .Exclusive) {
+    let _ = locked(guard_lock()?) { held =>
         let prefs = preferences()?
         if change.add is .Some(path) {
             let candidate = location(path)?
@@ -64,9 +64,7 @@ priv fn edit_locations(change: LocationOptions) needs { std.sys.Env, std.sys.Fs 
             prefs.locations = keep
         }
         if prefs.locations.len() > 32 { fail std.sys.io(.Invalid, "Maximum 32 locations") }
-        let body = std.json.encode(prefs)
-        if body.len() > 2097152 { fail std.sys.io(.Invalid, "Rule limit reached") }
-        std.sys.Fs.write_durable("${settings_dir()?}/rules.json", body, .Stable)?
+        save_rules(held, prefs)?
         true
     }?
 }

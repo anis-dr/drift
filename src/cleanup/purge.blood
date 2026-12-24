@@ -64,11 +64,20 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
         for i in selected.items_view() { total = add_measurement(total, rows[i].plan.allocated_bytes) }
         let width = out.screen.cols.to_u64()
         let height = out.screen.rows.to_u64()
+        let small = width < 40 || height < 10
         begin_page(mut out)
-        tint(mut out, .Mint, "≋ drift  ·  Project artifacts  ·  ${group_title(level)}  ${visible(inside)}")
+        let place = "${group_title(level)}  ${visible(inside)}"
+        tint(mut out, .Mint, cut(fitting(width, ["≋ drift  ·  Project artifacts  ·  $place", "≋ drift  ·  $place"]), width))
         divider(mut out, width)
         let mode = if selected.len() > ACTIVITY_LIMIT { "Limit $ACTIVITY_LIMIT" } else if only { "Eligible" } else { "All" }
-        put(mut out, "$mode  /${visible(query)}   ·   ${selected.len()} selected   ${allocation_label(total)}")
+        let count = "${selected.len()} selected"
+        let line = "$mode  /${visible(query)}   ·   $count   ${allocation_label(total)}"
+        // The count and the size stay whole. The search gives way.
+        if std.text.str_width(line) > width {
+            let tail = " · $count · ${allocation_label(total)}"
+            line = "${cut("$mode /${visible(query)}", width - std.num.min(width, std.text.str_width(tail)))}$tail"
+        }
+        put(mut out, line)
         newline(mut out)
         let cap = if height > 10 { (height - 7) / 3 } else { 1 }
         let first = if cursor >= cap { cursor + 1 - cap } else { 0 }
@@ -99,9 +108,8 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
         }
         if visible_rows.is_empty() { put(mut out, "No matching artifacts") }
         divider(mut out, width)
-        tint(mut out, .Dim, if search { "Type to filter   Enter done   Esc clear" }
-             else if grouping { "Tab group  Enter open  Space mark quiet  e eligible  / search  v review  q quit" }
-             else { "Tab group  Backspace up  Space select  / search  e eligible  Enter review  q quit" })
+        for keys in purge_keys(width, search, grouping) { tint(mut out, .Dim, keys); newline(mut out) }
+        if small { begin_page(mut out); put(mut out, "Enlarge terminal · q quit") }
         present(mut host, mut out)?
         let .Some(key) = next_key(mut host, mut out, search) else { continue }
         if key == CANCEL_KEY { return [] }
@@ -112,6 +120,7 @@ priv fn select_artifacts(rows: Vec<Artifact>, mut host: terminal.Host, mut out: 
             continue
         }
         if key == 'q' || key == 27 { return [] }
+        if small { continue }
         if key == '\t' { level = (level + 1) % 4; inside = ""; cursor = 0; continue }
         if key == 127 { inside = ""; cursor = 0; continue }
         if key == '\r' && grouping && cursor < visible_rows.len() {
@@ -181,8 +190,8 @@ priv fn purge(inv: Inventory, state: str, json: bool) -> u8
         if !result.reason.is_empty() { std.sys.Stdio.eprintln(result.reason) }
         return 1
     }
-    let outcomes = activity_lines(result.outcomes)
+    let outcomes = batch_lines(result)
     let summary = "Deleted ${result.done} of ${selected.len()} directories"
     std.sys.Stdio.write_out("${std.text.join(outcomes, "\n")}\n$summary\n")?
-    outcome_code(record_states(result.outcomes))
+    batch_code(result)
 }

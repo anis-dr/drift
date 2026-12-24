@@ -55,9 +55,29 @@ priv fn activity_records(state: str) -> Vec<ActivityRecord> needs { std.sys.Fs }
     rows
 }
 
-priv fn persist_activity(state: str, rows: Vec<ActivityRecord>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_durable("$state/activity.json", std.json.encode(rows), .Stable)?
+priv fn persist_activity(held: Held, rows: Vec<ActivityRecord>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    save_file(held, "activity.json", std.json.encode(rows))?
 }
+
+// Empty once the record is on the disk, otherwise why it may not be.
+priv fn record_fault(held: Held, rows: Vec<ActivityRecord>) -> str needs { std.sys.Fs } {
+    match (try persist_activity(held, rows)) { .Ok(_) => "", .Err(e) => problem(e) }
+}
+
+// Add the plan of one run to the journal. Until this is done nothing starts.
+priv fn open_records(held: Held, state: str, batch: i64, added: Vec<ActivityRecord>) -> Vec<ActivityRecord> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rows = activity_records(state)?
+    for prior in rows { if prior.batch == batch { fail std.sys.io(.Invalid, "Batch ID collision") } }
+    for row in added {
+        if !reserve_batch(mut rows, batch, ACTIVITY_LIMIT) { fail std.sys.io(.Invalid, "Activity journal full") }
+        rows.push(row.clone())
+    }
+    persist_activity(held, rows)?
+    rows
+}
+
+priv const NOT_RECORDED: str = "Not started, because its record could not be saved."
+priv const STALE_RECEIPT: str = "Receipts may show an earlier state."
 
 priv fn outcome(authorized: bool, durable: bool, cloud: bool, done: u64, count: u64) -> str
     ensures { value => value != "deleted" || (authorized && durable && !cloud && done == count && count > 0) } {
@@ -68,11 +88,19 @@ priv fn outcome(authorized: bool, durable: bool, cloud: bool, done: u64, count: 
     if cloud { "download removed" } else { "deleted" }
 }
 
+// An item whose record could not be saved never started, or stopped where it
+// was. What is already gone counts, whatever the journal says.
+priv fn item_state(authorized: bool, cloud: bool, done: u64, count: u64, recorded: bool) -> str
+    ensures { value => (value != "deleted" || (authorized && done == count && count > 0)) && (value != "not attempted" || done == 0) } {
+    if !recorded && done == 0 { "not attempted" } else { outcome(authorized, true, cloud, done, count) }
+}
+
 // The exit status of every command that removes chosen items. 0 all of them
-// are gone, 2 only some are, 1 nothing was removed, macOS refused or a result
-// is not known.
-priv fn outcome_code(states: Vec<str>) -> u8
-    ensures { code => code != 0 || !states.is_empty() } {
+// are gone, 2 only some are, 1 nothing was removed, macOS refused, a result is
+// not known or the receipts could not be saved.
+priv fn outcome_code(states: Vec<str>, saved: bool) -> u8
+    ensures { code => code != 0 || (saved && !states.is_empty()) } {
+    if !saved { return 1 }
     let short = false
     let any = false
     for state in states {
@@ -134,23 +162,37 @@ priv fn plan_owner(plan: Preview, home: str) -> str {
     if covering_job(jobs, inside) is .Some(index) { jobs[index].owner.clone() } else { "" }
 }
 
-priv fn journal_item(batch: BatchPlan, request: ReviewedItem, index: u64, mut rows: Vec<ActivityRecord>, confirmed: bool, selected: Vec<str>) -> ActivityRecord
-    needs { PathNames, ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+// What is known about an item after its turn, and why its record is behind.
+priv struct ItemEnd {
+    row: ActivityRecord
+    fault: str = ""
+}
+
+// This cannot fail. Once an entry is gone, no error may hide it, so whatever
+// goes wrong ends the item and is told together with what is known.
+priv fn journal_item(held: Held, batch: BatchPlan, request: ReviewedItem, index: u64, mut rows: Vec<ActivityRecord>, confirmed: bool, selected: Vec<str>, home: str) -> ItemEnd
+    needs { PathNames, ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
     let plan = request.plan
     let last = plan.members[plan.members.len() - 1]
     let cloud = plan.category == "cloud"
     let row = rows[index].clone()
+    let fault = ""
     row.before_available_bytes = free_space(batch.root, last.device)
     row.state = "unknown"
     row.reason = "Interrupted or incomplete. Inspect this path manually. Never resumed."
     rows[index] = row.clone()
-    persist_activity(batch.state, rows)?
+    fault = record_fault(held, rows)
+    if !fault.is_empty() {
+        rows[index].state = "not attempted"
+        rows[index].reason = NOT_RECORDED.clone()
+        return ItemEnd { row: rows[index].clone(), fault }
+    }
     let fresh = review_selection(batch.root, batch.state, batch.detectors, request.item, plan.category, plan.keeper, selected)
     let authorized = action_allowed(confirmed, fresh.eligible, same_preview(plan, fresh))
     row.reason = "Target or eligibility changed. Review again."
     if authorized {
         row.reason = ""
-        let place = OwnerCheck { path: last.path.clone(), who: Writers { programs: plan_owner(plan, std.sys.Fs.resolve(std.sys.home_dir() ?? "/")?) } }
+        let place = OwnerCheck { path: last.path.clone(), who: Writers { programs: plan_owner(plan, home) } }
         if cloud {
             row.reason = provider_review(last.path, last.device, last.inode, last.changed, true)
             if row.reason.is_empty() { row.completed_entries = 1 }
@@ -161,7 +203,8 @@ priv fn journal_item(batch: BatchPlan, request: ReviewedItem, index: u64, mut ro
                 row.reason = "Interrupted · check ${member.path} and $parent/$temporary. Completed count is a lower bound. Never resumed."
                 row.completed_entries = recorded_prefix(row.completed_entries, row.reviewed_entries)
                 rows[index] = row.clone()
-                persist_activity(batch.state, rows)?
+                fault = record_fault(held, rows)
+                if !fault.is_empty() { row.reason = "Stopped before ${member.path}, because the record could not be saved."; break }
                 if member.path != last.path {
                     let .Some(top) = local_member(last.path) else { row.reason = "Selected directory disappeared"; break }
                     if top.inode != last.inode || top.parent != last.parent || top.device != last.device {
@@ -171,7 +214,7 @@ priv fn journal_item(batch: BatchPlan, request: ReviewedItem, index: u64, mut ro
                 }
                 let idle = still_idle(mut place, member.device, member.inode)
                 let end = attempt(idle, if idle is .Yes { remove_member(member, temporary, plan) } else { 0 })
-                if end is .InDoubt { return row }
+                if end is .InDoubt { return ItemEnd { row } }
                 if !(end is .Removed) {
                     row.reason = "Stopped at ${member.path}${match end { .InUse => " · in use", .Unchecked => " · $UNKNOWN_FILES", _ => "" }}"
                     break
@@ -181,9 +224,9 @@ priv fn journal_item(batch: BatchPlan, request: ReviewedItem, index: u64, mut ro
             }
         }
     }
-    row.state = outcome(authorized, true, cloud, row.completed_entries, row.reviewed_entries)
+    row.state = item_state(authorized, cloud, row.completed_entries, row.reviewed_entries, fault.is_empty())
     row.after_available_bytes = free_space(batch.root, last.device)
     rows[index] = row.clone()
-    persist_activity(batch.state, rows)?
-    row
+    if fault.is_empty() { fault = record_fault(held, rows) }
+    ItemEnd { row, fault }
 }
