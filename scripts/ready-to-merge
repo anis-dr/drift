@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Say whether a pull request may be merged now. It changes nothing.
 
-No rule on GitHub requires a check here, so whoever merges runs this first. The
-full gate is optional and not asked for. It exits 0 only when the pull request is open, contains its whole base
+No rule on GitHub requires a check here, so whoever merges runs this first. It
+says what scripts/verify-integration showed for the commit. A failure there
+stops it, a missing run does not. The full gate is not asked for. It exits 0 only when the pull request is open, contains its whole base
 branch, and the newest verification of its current commit passed."""
 
 import json
@@ -12,6 +13,7 @@ import sys
 
 
 REQUIRED = "Required checks"
+INTEGRATION = "Integration tests (Mac)"
 
 
 class NotReady(Exception):
@@ -45,16 +47,21 @@ def check(number):
     jobs = ask("api", f"repos/{{owner}}/{{repo}}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
     if [job["conclusion"] for job in jobs if job["name"] == REQUIRED] != ["success"]:
         raise NotReady(f"its verification has no passed job called {REQUIRED}")
-    return head
+    shown = ask("api", f"repos/{{owner}}/{{repo}}/commits/{head}/status?per_page=100")["statuses"]
+    state = {status["context"]: status["state"] for status in shown}.get(INTEGRATION, "not run")
+    if state == "failure":
+        raise NotReady(f"the integration tests of {head[:7]} failed")
+    return head, state
 
 
 def main():
     if len(sys.argv) != 2 or not re.fullmatch(r"[1-9]\d*", sys.argv[1]):
         sys.exit("Usage: scripts/ready-to-merge NUMBER")
     try:
-        head = check(sys.argv[1])
+        head, state = check(sys.argv[1])
     except (NotReady, KeyError, TypeError, ValueError) as reason:
         sys.exit(f"Do not merge #{sys.argv[1]}: {reason}")
+    print(f"{INTEGRATION}: {state}")
     # The option refuses a commit that was pushed after this check.
     print(f"Ready. Merge with --squash or --merge:\ngh pr merge {sys.argv[1]} --match-head-commit {head} --squash")
 
