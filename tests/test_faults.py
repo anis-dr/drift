@@ -64,7 +64,7 @@ class CleanFaults(unittest.TestCase):
     def run_clean(self, *rules):
         edges = Edges(self, self.mac.environment(), *rules)
         view = Session(self, edges.env, BINARY, "clean")
-        view.expect("to cancel: ", b"yes\r")
+        view.choose()
         return view, view.finish(), edges
 
     def journal(self):
@@ -135,7 +135,7 @@ class CleanFaults(unittest.TestCase):
             self.assertFalse("Drift-review-" in name and name.startswith(tuple(offered) or "/"), name)
         view = Session(self, env, BINARY, "clean")
         if offered:
-            view.expect("to cancel: ", b"yes\r")
+            view.choose()
         self.assertEqual(view.finish(), 0, view.text)
         if offered:
             self.assertEqual(unfinished(self.home / "state"), leftover)

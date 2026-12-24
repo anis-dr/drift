@@ -1,0 +1,46 @@
+namespace drift
+
+test "the question of Clean fits every width and names what it takes" {
+    for user in [0u64, 1, 120000] { for system in [0u64, 1, 3400] {
+        if user + system == 0 { continue }
+        let offer = CleanOffer { user, user_bytes: user.to_i64() * 987654321, system, system_bytes: system.to_i64() * 87654321 }
+        let rows = clean_choices(offer)
+        for cursor in 0..rows.len() { for width in 24..140 { for rested in [false, true] {
+            let lines = choice_lines(Inline { tty: true, color: false }, offer, cursor, rested, width)
+            for line in lines { assert std.text.str_width(line) <= width && !line.contains("\n") }
+            // One mark, on the row that Return would take, and its size there.
+            assert lines[1 + cursor].starts_with(if width < 34 { "➤ " } else { "➤ ${choice_label(rows[cursor], offer)}" }) && (lines.filter { line => line.contains("➤") }).len() == 1
+            let all = std.text.join(lines, " ")
+            let removes = choice_items(rows[cursor], offer) > 0
+            assert all.contains("Permanently removes ") == removes
+            if removes {
+                assert lines[1 + cursor].contains(compact(choice_bytes(rows[cursor], offer))) || width < 34
+                assert all.contains(" No undo.") && all.contains("administrator") == (rows[cursor] is .System)
+            }
+        } } }
+    } }
+}
+
+test "an answer of Docker is used whole or not at all" {
+    let good = "Images\t12\t18.4GB\t10.2GB (55%)\nContainers\t3\t120MB\t0B (0%)\nLocal Volumes\t5\t2.1GB\t512.3MB (24%)\nBuild Cache\t40\t3GB\t3GB\n"
+    let rows = docker_rows(good)
+    assert rows.len() == 4 && rows[2].kind == "Volumes" && rows[2].count == 5 && rows[2].size == "2.1GB" && rows[2].free == "512.3MB"
+    for (from, to) in [("Images", "Pictures"), ("12", "-1"), ("12", ""), ("18.4GB", "18.4"), ("18.4GB", "18.4.1GB"), ("18.4GB", "GB"), ("18.4GB", ".4GB"), ("18.4GB", "18.GB"), ("18.4GB", "18.4 GB"), ("18.4GB", "18.4gb"),
+        ("10.2GB (55%)", ""), ("10.2GB (55%)", "all"), ("\t3\t", "\t"), ("\t3\t", "\t3\t3\t"), ("Containers", "Images"), ("3GB\n", "3GB\nmore\n"), ("120MB", "\x1b[2J120MB")] {
+        let changed = good.replace(from, to)
+        assert changed != good && docker_rows(changed).is_empty()
+    }
+    for text in ["", "\n", "error", "{}"] { assert docker_rows(text).is_empty() }
+}
+
+test "Docker without an answer is a size on disk or unknown and never empty" {
+    let none: Vec<DockerRow> = []
+    let on = DockerProbe { installed: true, asked: true }
+    let off = DockerProbe { installed: true }
+    assert docker_notes(on, none, .Some(3000000), true)[0].1.ends_with(" · no answer from Docker") && docker_notes(on, none, .Some(3000000), true)[0].0 == "Disk image"
+    assert docker_notes(off, none, .Some(3000000), true)[0].1.ends_with(" · Docker is not running")
+    assert docker_notes(on, none, .None, true)[0].0 == "Size unknown" && docker_notes(off, none, .None, true)[0].0 == "Size unknown"
+    assert docker_notes(DockerProbe {}, none, .None, true).is_empty()
+    let rows: Vec<DockerRow> = [DockerRow { kind: "Images", count: 12, size: "18.4GB", free: "10.2GB" }]
+    assert docker_notes(on, rows, .Some(1), true)[0].1 == "12 · 18.4GB · 10.2GB reclaimable" && docker_notes(on, rows, .Some(1), false)[0].1 == "18.4GB · 10.2GB reclaimable"
+}

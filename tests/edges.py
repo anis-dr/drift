@@ -2,7 +2,7 @@
 
 tests/edges.c is loaded into Drift and names each step: lock, record, write,
 sync, replace, claim, remove, return, unlink, release and spawn. A rule says what happens at
-one of them. The steps that were reached are read back in their order, so a
+one of them. inspect is a question about one process. The steps that were reached are read back in their order, so a
 test never has to guess how far a run came."""
 import os
 from pathlib import Path

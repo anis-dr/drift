@@ -55,6 +55,59 @@ priv fn print_apps(mut ui: Inline, item: CleanJob, rows: Vec<CacheTarget>) needs
     say(mut ui, "      ${hue(ui, .Gray, text)}")?
 }
 
+// Only what can go, without its paths. An app without a rule of its own is
+// still named, because its folder was found by location.
+priv fn print_ready(mut ui: Inline, item: CleanJob, report: JobReport) needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
+    if report.ready.is_empty() { return }
+    begin_section(mut ui, if item.admin { "${item.section} · needs administrator access" } else { item.section.clone() })
+    row_line(mut ui, .Green, "✓", item.label, "${plural(report.ready.len(), "item", "items")}, ${size_text(ui, total_allocated(report.ready))}")?
+    if !item.other { return }
+    let names = app_rows(report.ready).map { app => visible(app_leaf(app.place)) }
+    let lines: Vec<str> = []
+    wrapped(mut lines, "${if item.scope.is_empty() { "" } else { "${item.scope} only: " }}${std.text.join(names, ", ")}", text_room(4))
+    for line in lines { say(mut ui, "    ${hue(ui, .Gray, line)}")? }
+}
+
+// Columns for a paragraph behind an indentation.
+priv fn text_room(indent: u64) -> u64 needs { TtySession } {
+    let columns = TtySession.columns()
+    if columns >= 24 { std.num.min(100, columns.to_u64()) - indent } else { 80 - indent }
+}
+
+// One remark, with its further lines below its first word.
+priv fn remark(mut ui: Inline, tone: Hue, text: str) needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
+    let lines: Vec<str> = []
+    wrapped(mut lines, text, text_room(2))
+    for i in 0..lines.len() { say(mut ui, "${if i == 0 { hue(ui, tone, "◎") } else { " " }} ${if tone is .Gray { hue(ui, tone, lines[i]) } else { lines[i].clone() }}")? }
+}
+
+priv struct ScanTally {
+    items: u64 = 0
+    kept: Vec<SkippedCache> = []
+    unsure: Vec<SkippedCache> = []
+}
+
+priv fn tally_scan(reports: Vec<JobReport>) -> ScanTally {
+    let n = ScanTally {}
+    for report in reports {
+        n.items += report.ready.len()
+        for row in report.skipped { if row.unknown { n.unsure.push(row.clone()) } else { n.kept.push(row.clone()) } }
+    }
+    n
+}
+
+// What the short list leaves out. A gap keeps its reason here, and so does
+// everything else when no question follows that could show it.
+priv fn print_tally(mut ui: Inline, n: ScanTally, others: u64) needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
+    if n.unsure.is_empty() && n.kept.is_empty() && others == 0 { return }
+    say(mut ui, "")?
+    if !n.unsure.is_empty() { remark(mut ui, .Yellow, "${plural(n.unsure.len(), "item", "items")} not checked: ${reason_counts(n.unsure)}")? }
+    if !n.kept.is_empty() {
+        remark(mut ui, .Gray, "${plural(n.kept.len(), "item stays", "items stay")}${if n.items > 0 { " · D shows why" } else { ": ${reason_counts(n.kept)}" }}")?
+    }
+    if others > 0 { remark(mut ui, .Yellow, "${plural(others, "location", "locations")} of apps without a rule. Customize keeps any.")? }
+}
+
 priv fn print_job(mut ui: Inline, item: CleanJob, report: JobReport) needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
     begin_section(mut ui, item.section)
     if !report.ready.is_empty() {
@@ -109,7 +162,6 @@ priv fn clean_header(mut ui: Inline, ctx: CacheContext, dry_run: bool) needs { V
     say(mut ui, hue(ui, .Purple, "Clean Your Mac"))?
     say(mut ui, "")?
     if dry_run { say(mut ui, "${hue(ui, .Yellow, "◎")} Dry run, nothing will be removed")? }
-    else { say(mut ui, hue(ui, .Gray, "◎ Use --dry-run to preview, --exclusions to manage what stays"))? }
     let free = free_bytes(ctx.home)
     say(mut ui, "${hue(ui, .Blue, "⚙")} ${if ctx.root == ctx.home { "Home" } else { visible(ctx.root) }} | Free space: ${if free is .Some(n) { hue(ui, .Green, compact(n)) } else { "unknown" }}")?
     let own = ctx.prefs.excluded.len() + ctx.prefs.protected.len()
@@ -119,10 +171,6 @@ priv fn clean_header(mut ui: Inline, ctx: CacheContext, dry_run: bool) needs { V
 // Large items that Clean never removes. Each points at the tool that owns it.
 priv fn review_hints(mut ui: Inline, home: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     begin_section(mut ui, "Review yourself")
-    let disk = "$home/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
-    if (try std.sys.Fs.exists(disk)) == Result.Ok(true) {
-        row_line(mut ui, .Blue, "⊙", "Docker storage", hue(ui, .Gray, "docker system df"))?
-    }
     let backups = "$home/Library/Application Support/MobileSync/Backup"
     if (try std.sys.Fs.list(backups)) is .Ok(names) {
         if !names.is_empty() { row_line(mut ui, .Blue, "⊙", "Device backups", hue(ui, .Gray, "${plural(names.len(), "backup", "backups")} · manage in Finder"))? }
@@ -130,6 +178,14 @@ priv fn review_hints(mut ui: Inline, home: str) needs { std.sys.Fs, std.sys.Stdi
     if (try std.sys.Fs.list("$home/Library/Developer/Xcode/Archives")) is .Ok(names) {
         if !names.is_empty() { row_line(mut ui, .Blue, "⊙", "Xcode archives", hue(ui, .Gray, "manage in Xcode Organizer"))? }
     }
-    row_line(mut ui, .Blue, "⊙", "Caches that Clean left alone", hue(ui, .Gray, "drift analyze"))?
-    row_line(mut ui, .Blue, "⊙", "Projects, installers and personal files", hue(ui, .Gray, "drift review"))?
+    row_line(mut ui, .Blue, "⊙", "Projects and large files", hue(ui, .Gray, "drift review"))?
+}
+
+// Docker counts in its own way and nothing of it is part of this cleanup.
+priv fn print_docker(mut ui: Inline, ctx: CacheContext, probe: DockerProbe, rows: Vec<DockerRow>) needs { TtySession, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+    let columns = TtySession.columns()
+    let notes = docker_notes(probe, rows, docker_disk_size(ctx.home), !ui.tty || columns >= 60)
+    if notes.is_empty() { return }
+    begin_section(mut ui, "Docker · separate from this cleanup")
+    for (label, note) in notes { row_line(mut ui, .Blue, "⊙", label, hue(ui, .Gray, note))? }
 }

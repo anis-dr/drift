@@ -7,6 +7,7 @@
 //   step or * <tab> end of the path or * <tab> which time, 0 for every time <tab> action <tab> value
 #include <errno.h>
 #include <fcntl.h>
+#include <libproc.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
@@ -222,10 +223,23 @@ static int edge_spawn(pid_t *pid, const char *file, const posix_spawn_file_actio
     return result;
 }
 
+// inspect names a process by its number. starting refuses to describe it for
+// so many milliseconds after the first question, and 0 never answers.
+static int edge_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int size) {
+    static atomic_ullong first;
+    for (int i = 0; i < count && flavor == PROC_PIDVNODEPATHINFO; i++) {
+        if (strcmp(rules[i].step, "inspect") || strtol(rules[i].end, NULL, 10) != pid) continue;
+        unsigned long long now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), none = 0;
+        atomic_compare_exchange_strong(&first, &none, now);
+        if (!rules[i].value || now - atomic_load(&first) < (unsigned long long)rules[i].value * 1000000) { errno = EPERM; return 0; }
+    }
+    return proc_pidinfo(pid, flavor, arg, buffer, size);
+}
+
 #define HOOK(ours, theirs) { (void *)ours, (void *)theirs }
 __attribute__((used, section("__DATA,__interpose")))
 static const struct { void *replacement, *original; } hooks[] = {
     HOOK(edge_write, write), HOOK(edge_pwrite, pwrite), HOOK(edge_fsync, fsync), HOOK(edge_fcntl, fcntl), HOOK(edge_flock, flock),
     HOOK(edge_renameat, renameat), HOOK(edge_renameatx, renameatx_np), HOOK(edge_unlinkat, unlinkat),
-    HOOK(edge_spawn, posix_spawnp)
+    HOOK(edge_spawn, posix_spawnp), HOOK(edge_pidinfo, proc_pidinfo)
 };

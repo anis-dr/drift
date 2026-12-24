@@ -70,9 +70,9 @@ priv fn usage(dir: str, logical: bool, json: bool, old: bool) -> u8
     needs { BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     let root = usage_directory(dir)?
-    if !old && !json && interactive() { return browse_usage(root, logical, false)? }
+    if !old && !json && interactive() { return browse_usage(root, logical, GravityView {})? }
     if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Measuring ${visible(root)} · Ctrl-C cancels") }
-    let tree = measure_usage(root, usage_workers(), WalkProgress {})?
+    let tree = measure_usage(root, usage_workers(), WalkProgress {}, Weighing {})?
     tree.measured = std.time.format_rfc3339(std.sys.Clock.wall())
     let last = tree.folders.len() - 1
     if old { old_downloads(mut tree.folders[last], std.sys.Clock.wall().ns) }

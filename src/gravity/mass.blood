@@ -1,0 +1,143 @@
+namespace drift
+
+// One scan answers every question about size, depth and time. Each folder
+// keeps what is below it, its large files and its shared data, so ranking,
+// drilling and time filters never read the disk again.
+@derive(std.Default)
+priv struct Mass {
+    name: str = ""
+    inode: u64 = 0
+    // This folder and everything below it, with every name counted in full.
+    whole: Tally = Tally {}
+    // The same for each time window. Empty where no file falls in one.
+    recent: Vec<Tally> = []
+    // What the ranked scope already charged to an earlier path.
+    cut: Tally = Tally {}
+    undated: u64 = 0
+    heavy: Vec<Heavy> = []
+    shared: Vec<SharedFile> = []
+    parts: Vec<Mass> = []
+    sharing: bool = false
+    uncertain: bool = false
+    complete: bool = true
+}
+
+@derive(Copy, Eq, std.Json, std.Show)
+priv struct Tally {
+    files: u64 = 0
+    allocated: i64 = 0
+    logical: i64 = 0
+}
+
+// Smaller files are ranked only together with their folder.
+priv const HEAVY: i64 = 1048576
+
+priv struct Heavy {
+    name: str
+    inode: u64
+    size: Tally
+    cut: Tally = Tally {}
+    created: i64
+    modified: i64
+    uncertain: bool
+}
+
+priv struct SharedFile {
+    name: str
+    stream: Stream
+    created: i64
+    modified: i64
+}
+
+// Both ends are included. A file without a creation time is in no window of
+// creation times. It is counted instead.
+@derive(Copy)
+priv struct Window {
+    created: bool
+    from: i64
+    to: i64
+}
+
+priv fn in_window(window: Window, created: i64, modified: i64) -> bool {
+    let at = if window.created { created } else { modified }
+    at > 0 && at >= window.from && at <= window.to
+}
+
+// macOS leaves the birth time empty where a file system has none. The change
+// time is never used in its place.
+priv fn birth_time(raw: std.sys.CStat) -> i64 {
+    let seconds = raw.words[10]
+    if seconds <= 0 || seconds > 9000000000 { return 0 }
+    seconds * 1000000000 + raw.words[11]
+}
+
+priv fn add_tally(mut sum: Tally, part: Tally) {
+    sum.files += part.files
+    sum.allocated += part.allocated
+    sum.logical += part.logical
+}
+
+priv fn take_tally(mut sum: Tally, part: Tally)
+    requires part.files <= sum.files {
+    sum.files -= part.files
+    sum.allocated -= part.allocated
+    sum.logical -= part.logical
+}
+
+priv fn add_recent(mut recent: Vec<Tally>, at: u64, part: Tally) {
+    if recent.len() <= at { recent.reserve(at + 1 - recent.len()); while recent.len() <= at { recent.push(Tally {}) } }
+    add_tally(mut recent[at], part)
+}
+
+priv fn weigh_file(mut mass: Mass, name: str, size: Charge, created: i64, modified: i64, info: Sharing, inode: u64, windows: Vec<Window>) {
+    let tally = Tally { files: 1, allocated: size.allocated, logical: size.logical }
+    add_tally(mut mass.whole, tally)
+    if created == 0 { mass.undated += 1 }
+    for i in 0..windows.len() {
+        if in_window(windows[i], created, modified) { add_recent(mut mass.recent, i, tally) }
+    }
+    mass.uncertain = mass.uncertain || info.uncertain
+    if size.allocated >= HEAVY || size.logical >= HEAVY {
+        mass.heavy.push(Heavy { name: name.clone(), inode, size: tally, created, modified, uncertain: info.uncertain })
+    }
+    let residual = size.allocated
+    if info.stream is .Some(stream) {
+        residual -= stream.allocated
+        mass.shared.push(SharedFile { name: name.clone(), stream, created, modified })
+        mass.sharing = true
+    }
+    if size.linked {
+        let stream = Stream { hard_link: true, id: inode, logical: size.logical, length: size.logical, allocated: residual }
+        mass.shared.push(SharedFile { name: name.clone(), stream, created, modified })
+        mass.sharing = true
+    }
+}
+
+// Neighbours and finished subfolders join in any order.
+priv fn merge_mass(mut sum: Mass, move part: Mass) {
+    add_tally(mut sum.whole, part.whole)
+    for i in 0..part.recent.len() { add_recent(mut sum.recent, i, part.recent[i]) }
+    sum.undated += part.undated
+    sum.sharing = sum.sharing || part.sharing
+    sum.uncertain = sum.uncertain || part.uncertain
+    sum.complete = sum.complete && part.complete
+    sum.heavy.append_move(std.mem.take(mut part.heavy))
+    sum.shared.append_move(std.mem.take(mut part.shared))
+    sum.parts.append_move(std.mem.take(mut part.parts))
+}
+
+priv fn sort_mass(mut mass: Mass) {
+    mass.heavy.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    mass.shared.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    mass.parts.sort_by { a, b => std.text.cmp(a.name, b.name) }
+}
+
+// The finished folder is the one part of what its parent receives.
+priv fn close_mass(move mass: Mass, name: str, inode: u64, complete: bool) -> Mass {
+    mass.name = name.clone()
+    mass.inode = inode
+    mass.complete = complete
+    let up = Mass { whole: mass.whole, recent: mass.recent.clone(), undated: mass.undated, sharing: mass.sharing, uncertain: mass.uncertain, complete }
+    up.parts.push(move mass)
+    up
+}

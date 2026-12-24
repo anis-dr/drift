@@ -149,7 +149,7 @@ class Overlap(unittest.TestCase):
         (self.home / LOG).unlink()
         edges = Edges(self, self.env, rule("claim", "/one/a", 1, "pause", 1), rule("lock", "operations.lock", 2, "pause", 2))
         view = Session(self, edges.env, BINARY, "clean")
-        view.expect("to cancel: ", b"yes\r")
+        view.choose()
         edges.arrived(1)
         self.assertFalse(self.shared("operations.lock"))
         guard, asking = self.start("protect", str(self.home / REEF), rules=[rule("lock", "operations.lock", 1, "pause", 1)])

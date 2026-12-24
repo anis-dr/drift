@@ -45,12 +45,15 @@ class Run(NamedTuple):
     report: object
 
 
+CHOICES = "drift.exhaustive clean choices take only what they name after a deliberate return"
 CONSENT = "drift.exhaustive cleanup consent and live eligibility"
 REPLIES = "drift.generated replies approve only the exact phrase of the live plan in time"
 ANSWERS = "drift.an answer about running programs is idle, running or unknown and nothing else"
 PROVIDER = "drift.exhaustive provider review requires all evidence before eviction"
 OPENED = "drift.a file that opens during a removal stops it at that file"
 JOURNAL = "drift.a journal that cannot be written stops the run and hides nothing"
+RANKED = "drift.exhaustive rankings give each file to one location at every depth and time"
+PERIODS = "drift.exhaustive periods include both ends and never a missing creation time"
 # A decision with a contract is changed together with it. The contract would
 # stop the program first, and then nobody learns whether the test notices.
 MUTANTS = (
@@ -187,10 +190,42 @@ MUTANTS = (
            '"preferences", "secure preferences", ', "",
            "test_other.Other.test_private_or_installed_content_keeps_the_whole_app",
            ('if rows[f"{CACHES}/app{number}"]["eligible"]], [])', "Lists differ: ['Preferences', 'Profile 1/Secure Preferences'] != []")),
-    Mutant("a reply in capitals starts a removal", "src/clean/clean.blood",
-           'SWEEP_PHRASE, "${reply ?? ""}\\n")', 'SWEEP_PHRASE, "${std.text.ascii_lower_str(reply ?? "")}\\n")',
-           "test_sweep.Sweep.test_every_refusal_changes_nothing",
-           ('self.assertIn("Nothing was removed", view.text)', "cancel: YES", "Cleanup complete")),
+    Mutant("Clean now takes system files along", "src/clean/choice.blood",
+           "(choice is .User && !admin) } {\n    match choice { .User => !admin,", "choice is .User } {\n    match choice { .User => true,",
+           CHOICES,
+           ("cases and its code disagree on input 4:",)),
+    Mutant("any Return on a choice is consent", "src/clean/choice.blood",
+           "(tty && deliberate && shown == current && (choice is .User || choice is .System)) } {\n    tty && deliberate && shown", "(tty && shown == current && (choice is .User || choice is .System)) } {\n    tty && shown",
+           CHOICES,
+           ("cases and its code disagree on input 73:",)),
+    Mutant("a choice counts for a review that has changed", "src/clean/choice.blood",
+           "deliberate && shown == current && (choice is .User || choice is .System)) } {\n    tty && deliberate && shown == current", "deliberate && (choice is .User || choice is .System)) } {\n    tty && deliberate",
+           CHOICES,
+           ("cases and its code disagree on input 145:",)),
+    Mutant("a slowly repeated Return is a new one", "src/clean/choice.blood",
+           "const REST: i32 = 2000", "const REST: i32 = 1500",
+           "drift.exhaustive returns count only alone and after a rest longer than a held key",
+           ("cases and its code disagree on input 11:",)),
+    Mutant("a paste counts as a key after a delay", "src/platform/tty.c",
+           "last.alone = !behind && enter", "last.alone = enter",
+           "test_choice.Consent.test_a_program_that_was_held_up_does_not_take_a_paste_for_a_key",
+           ("the Return was taken for a new one",)),
+    Mutant("a Return in the shell does not start the wait", "src/platform/tty.c",
+           "    entered = now();\n    resumed = 1;", "    resumed = 1;",
+           "test_choice.Consent.test_a_shell_in_between_starts_the_wait_again",
+           ('view.send(b"fg\\n").expect(WAIT)', "no output for 15s")),
+    Mutant("Docker takes as long as it likes", "src/detectors/docker.blood",
+           "waited < DOCKER_GRACE && ", "",
+           "test_choice.Docker.test_a_slow_docker_does_not_hold_up_the_question",
+           ("self.assertLess(time.monotonic() - at, 6)", "not less than 6")),
+    Mutant("another engine than the one on this Mac is asked", "src/detectors/docker.blood",
+           '"DOCKER_HOST=unix://${docker_socket(home)}"', '"DOCKER_HOST=unix:///var/run/docker.sock"',
+           "test_choice.Docker.test_its_storage_is_shown_apart_and_only_read",
+           ('self.assertEqual(seen["DOCKER_HOST"]', "unix:///var/run/docker.sock")),
+    Mutant("a reply in capitals starts a change", "src/optimize/optimize.blood",
+           '"yes", "${reply ?? ""}\\n")', '"yes", "${std.text.ascii_lower_str(reply ?? "")}\\n")',
+           "test_optimize.Optimize.test_refusals_and_signals_change_nothing",
+           ("self.assertEqual(view.finish(), 130 if 3 in reply else 0)", "Type yes to apply, Enter to cancel: YES")),
     Mutant("the program ignores rules that broke late", "src/clean/sweep.blood",
            '.Err(e) => { halted = "${settings_refusal(e)} $REST_WAITS"; result.failed = true; Option<SweepJobResult>.None },',
            ".Err(_) => Option<SweepJobResult>.Some(sweep_job(held, plan, edges[i], edges[i + 1], start + i, mut rows, confirmed, control, feed, settings, Preferences {}, place)),",
@@ -210,12 +245,41 @@ MUTANTS = (
            ('self.assertFalse(self.shared("operations.lock"), "the first rule has the lock alone")', "True is not false : the first rule has the lock alone")),
     Mutant("the end of input is an answer", "src/terminal/inline.blood",
            "key == 27 || key == 3 || key == 4 { break }\n        if key == 13 || key == 10 {", "key == 27 || key == 3 { break }\n        if key == 13 || key == 10 || key == 4 {",
-           "test_fuzz.Fuzz.test_answers_from_the_corpus",
-           ('self.assertEqual(self.clean_answers(machine, [keys]), row["says"])', "Cleanup complete", "b'yes\\x04\\r'")),
+           "test_optimize.Optimize.test_refusals_and_signals_change_nothing",
+           ("self.assertEqual(view.finish(), 130 if 3 in reply else 0)", "Type yes to apply, Enter to cancel: yes")),
     Mutant("a file name can steer the terminal", "src/terminal/format.blood",
            "(c >= 127 && c <= 159)", "c == 127",
            "test_fuzz.Fuzz.test_file_names_from_the_corpus",
            ('self.quiet(self.drift(machine, "clean", "--dry-run").stdout)', "Items in the first set but not the second:\n'\\x9b'")),
+    Mutant("a process that is starting hides all others", "src/platform/activity.c",
+           "if (ok || !next.blocked || next.blocked == silent ||", "if (ok || next.blocked ||",
+           "test_guards.Guards.test_a_process_that_macos_describes_late_is_waited_for",
+           ('self.assertEqual(self.eligible(), {f"{LIMA}/one"})', "2 != 0 : ")),
+    Mutant("one folder of many alike is broken into all of them", "src/gravity/rank.blood",
+           "size >= least && (depth == 0 || size >=", "size >= least && (depth >= 0 || size >=",
+           RANKED, ("cases and its code disagree on input 1:",)),
+    Mutant("a file outside the period takes the charge of a shared one", "src/gravity/rank.blood",
+           """            if !seen_in(windows, lens, file.created, file.modified) { continue }
+            let .Some(amount)""", "            let .Some(amount)",
+           RANKED, ("cases and its code disagree on input 1701:",)),
+    Mutant("the automatic depth ends before most bytes have a place", "src/gravity/rank.blood",
+           "sum - sum / 10", "sum - sum / 5",
+           RANKED, ("cases and its code disagree on input 11673:",)),
+    Mutant("a remainder below the least size gets a row", "src/gravity/rank.blood",
+           "if depth == 0 || amount(own, sieve.lens) < sieve.least { return own }", "if depth == 0 { return own }",
+           RANKED, ("cases and its code disagree on input 0:",)),
+    Mutant("a file keeps its charge from the question before", "src/gravity/rank.blood",
+           "for file in mut mass.heavy { file.cut = Tally {} }", "",
+           RANKED, ("cases and its code disagree on input 1701:",)),
+    Mutant("a period leaves out its first moment", "src/gravity/mass.blood",
+           "at >= window.from", "at > window.from",
+           PERIODS, ("cases and its code disagree on input 12:",)),
+    Mutant("a creation time is taken from the last change", "src/gravity/mass.blood",
+           "if window.created { created } else { modified }", "modified",
+           PERIODS, ("cases and its code disagree on input 38:",)),
+    Mutant("a folder that was not read counts as complete", "src/gravity/mass.blood",
+           "mass.complete = complete\n", "mass.complete = true\n",
+           "test_gravity.Gravity.test_what_cannot_be_read_is_named_and_never_complete", ("(False, True)",)),
 )
 # One case of the built program, reported as data. The place of a failure is
 # the last line that the test itself was at.

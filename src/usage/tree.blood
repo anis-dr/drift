@@ -25,7 +25,6 @@ priv struct Listing {
     entries: Vec<UsageEntry>
 }
 
-@derive(std.Json)
 priv struct UsageTree {
     device: u64 = 0
     inode: u64 = 0
@@ -33,6 +32,8 @@ priv struct UsageTree {
     root: str
     folders: Vec<Listing>
     skipped: Vec<str>
+    core: Mass = Mass {}
+    windows: Vec<Window> = []
 }
 
 priv fn usage_folder(mut output: Collector, path: str, name: str, meta: std.sys.Stat, move sum: Aggregate, complete: bool) -> Aggregate {
@@ -41,7 +42,9 @@ priv fn usage_folder(mut output: Collector, path: str, name: str, meta: std.sys.
         entries: sum.entries, members: sum.members, sharing_uncertain: sum.sharing_uncertain
     }
     let members = account_streams(mut listing, name)
+    if output.weigh { sort_mass(mut sum.mass) }
     let up = Aggregate { bytes: listing.logical_bytes, allocated: listing.allocated_bytes, members, sharing_uncertain: sum.sharing_uncertain }
+    if output.weigh { up.mass = close_mass(std.mem.take(mut sum.mass), name, meta.inode, complete) }
     if output.lazy {
         output.stamps.push(FolderStamp { key: observed_key(meta), changed: meta.changed.ns, files: sum.direct_files, fingerprint: sum.fingerprint })
     }

@@ -168,30 +168,40 @@ def draw_name(pick):
 # A key that the terminal itself takes away, stops or holds never reaches
 # Drift: ^O ^Q ^S ^T ^V ^Y ^Z and ^\.
 TAKEN = {0x0f, 0x11, 0x13, 0x14, 0x16, 0x19, 0x1a, 0x1c}
-ANSWERS = (b"yes", b"yes", b"yes", b"YES", b"Yes", b"y", b"ye", b"yess", b" yes", b"yes ", b"ye s", b"yes;", b"no", b"e", b"E", b"ee", b"y\x7fyes", b"yes\x7f", b"yex\x08s", b"x\x7f\x7f\x7fyes",
-           b"yes\x7f\x7f\x7fno", b"\xffyes", b"y\xc3\xa9s", b"\x00yes", b"yes\x1b[A", b"\x1b[Ayes", b"\x1bOByes", b"\x1b[200~yes", b"yes\x1b", b"x" * 40 + b"\x7f" * 32 + b"yes", b"DELETE")
+# Keys at the choices of Clean, sent at once. Only a Return by itself chooses,
+# so none of these with more than one key does.
+STROKES = (b"j", b"j", b"k", b"\x1b[A", b"\x1b[B", b"\x1bOB", b"\r", b"\r", b"\r\r\r\r", b"\n", b"yes\r", b"YES", b"y", b"Y\r", b" ", b"\t", b"\x7f", b"\x08", b"1", b"e", b"\xff", b"\xc3\xa9", b"\x00", b"DELETE 1\r",
+           b"\x1b[200~\r", b"\x1b[200~yes\x1b[201~\r", b"\x1b[C", b"\x1b[13~", b"\x1b[13u", b"\x1bOM", b"\x1b]0;x\x07", b"jjjjj", b"kkkkk")
+LEAVES = (b"q", b"Q", b"\x03", b"\x04", b"\x1b")
+ROWS = ("Clean now", "Customize cleanup", "Cancel")
 
 
-def draw_answer(seed, number):
-    """Keys for one question, always ending in Return."""
+def draw_strokes(seed, number):
+    """Keys sent at once, and the last of them may leave."""
     pick = random.Random(f"answer {seed} {number}")
-    keys = pick.choice(ANSWERS)
-    for _ in range(pick.choice((0, 0, 1, 1, 2, 4))):
-        at = pick.randrange(len(keys) + 1)
-        keys = pick.choice((lambda: keys[:at] + bytes([pick.randrange(256)]) + keys[at:], lambda: keys[:at] + keys[at + 1:], lambda: keys[:at] + pick.choice((b"\x7f", b"\r", b"\x03", b"\x04", b"\x1b", b"yes")) + keys[at:]))()
-    keys = bytes(c for c in keys[:90] if c not in TAKEN) + b"\r"
-    while answer(keys) is None:
-        keys += b"-" * 32 + b"\r"
-    # ^C also throws away what was typed before it, so nothing may be complete.
-    return keys if keys.find(3) < 0 or answer(keys[:keys.find(3)]) is None else keys.replace(b"\x03", b"")
+    turns = []
+    for _ in range(8):
+        keys = b"".join(pick.choices(STROKES, k=pick.choice((1, 2, 2, 3, 5))))
+        for _ in range(pick.choice((0, 0, 1, 2))):
+            at = pick.randrange(len(keys) + 1)
+            keys = keys[:at] + bytes([pick.randrange(256)]) + keys[at:]
+        # What follows a key that opens a list belongs to that list, and the
+        # ones that leave are drawn on their own.
+        keys = bytes(c for c in keys[:90] if c not in TAKEN and c not in b"qQdD\x03\x04")
+        # By itself a Return is an answer and an Escape leaves.
+        turns.append(b"-" + keys + b"-" if keys in (b"", b"\r", b"\n") or stroke(0, keys)[1] else keys)
+    if pick.random() < .4:
+        turns.append(b"".join(pick.choices(STROKES, k=2)) + pick.choice(LEAVES))
+    return turns + [b"\r"]
 
 
-def answer(keys):
-    """What a line of keys says when all of them arrive at once: the text at
-    Return, "" for a cancelled question and None while it still waits."""
+def stroke(row, keys):
+    """The choice that is marked after these keys, and what else they did. An Escape takes up to 32 more bytes with it that came at once."""
     if 3 in keys:
-        return ""
-    line, at = "", 0
+        return row, "interrupted"
+    if keys in (b"\r", b"\n"):
+        return row, "chosen"
+    at = 0
     while at < len(keys):
         key = keys[at]
         at += 1
@@ -199,17 +209,14 @@ def answer(keys):
             rest = keys[at:at + 32]
             at += 32
             if not rest:
-                return ""
+                return row, "cancelled"
             key = {b"[A": ord("k"), b"OA": ord("k"), b"[B": ord("j"), b"OB": ord("j")}.get(rest[:2], 0)
-        if key == 4:
-            return ""
-        if key in (10, 13):
-            return line
-        if key in (8, 127):
-            line = line[:-1]
-        elif 32 <= key < 127 and len(line) < 32:
-            line += chr(key)
-    return None
+        if key in b"qQ\x04":
+            return row, "cancelled"
+        if key in b"dD":
+            return row, "details"
+        row = max(0, row - 1) if key == ord("k") else min(len(ROWS) - 1, row + 1) if key == ord("j") else row
+    return row, None
 
 
 def draw_phrase(seed, number, phrase):
@@ -225,9 +232,10 @@ def draw_phrase(seed, number, phrase):
 
 
 # What each screen shows once it takes keys.
-SCREENS = (((), "Quit"), (("usage",), "refresh"), (("storage",), "inspect"), (("review",), "review"), (("purge",), "0 selected"), (("clean",), "Enter to cancel"),
+SCREENS = (((), "Quit"), (("usage",), "refresh"), (("storage",), "inspect"), (("review",), "review"), (("purge",), "0 selected"), (("clean",), "Cancel"),
            (("clean", "--exclusions"), "Enter save"), (("uninstall",), "Cancel"), (("optimize",), "Enter to cancel"), (("status",), "Refresh"))
-# No y. Without it nothing can be confirmed, so any removal is an accident.
+# No y. Without it nothing can be confirmed, so any removal is an accident. A
+# Return by itself chooses in Clean, so there it comes with one behind it.
 KEYS = [bytes([c]) for c in b"   \r\r\r\rjjjjkkhlaaeeffggmmnnoopprrssttuuvvwwxxzzEAMRSTUVY0123456789/?+-[]\x7f\t\tq\x1b"] + [
     b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[D", b"\x1b[5~", b"\x1b[6~", b"\x1b[H", b"\x1b[3~", b"\x1b[200~/tmp\x1b[201~", b"\x1b[200~\x1b[201~", b"\x1b[", b"\x1b]0;x\x07", b"\x1b[999;999R",
     b"\xc3\xa9", b"\xff", b"\x00", b"\xf0\x9f", b"\x1b[<0;5;5M", b"DELETE \r", b"DELETE 1\r"]
@@ -237,7 +245,10 @@ def draw_keys(seed, number):
     pick = random.Random(f"keys {seed} {number}")
     screen, shown = SCREENS[number % len(SCREENS)]
     # Every second round starts to type before the screen is there.
-    return screen, "" if number // len(SCREENS) % 2 else shown, [b"".join(pick.choices(KEYS, k=pick.choice((1, 1, 2, 5)))) for _ in range(pick.randrange(8, 24))]
+    chunks = [b"".join(pick.choices(KEYS, k=pick.choice((1, 1, 2, 5)))) for _ in range(pick.randrange(8, 24))]
+    if screen == ("clean",):
+        chunks = [keys * 2 if keys == b"\r" else keys for keys in chunks]
+    return screen, "" if number // len(SCREENS) % 2 else shown, chunks
 
 
 def type_until_it_ends(run, shown, chunks):
@@ -397,40 +408,59 @@ class Fuzz(unittest.TestCase):
     # Answers
 
     def check_answers(self, seed, number):
-        """The question of Clean, until the keys say yes or anything else."""
+        """The choices of Clean, until a key leaves or a Return chooses."""
         if not hasattr(self, "shared"):
             self.shared = self.machine()
-        self.clean_answers(self.shared, [draw_answer(seed, f"{number}.{turn}") for turn in range(4)])
-        return [draw_answer(seed, f"{number}.0")], answer(draw_answer(seed, f"{number}.0")) == "yes"
+        turns = draw_strokes(seed, number)
+        return turns, self.clean_answers(self.shared, turns) == "removed"
 
     def clean_answers(self, machine, turns):
+        """What these keys did, each turn sent at once and read before the
+        next. Without an end it is the choice that is marked."""
         log = machine.home / LOG
         record = machine.home / "state/activity.json"
         record.unlink(missing_ok=True)
         if not log.exists():
             machine.file(LOG)
         before = machine.everything()
+        row, left = 0, None
         with scope() as case:
-            run = Session(case, machine.environment(), BINARY, "clean", limit=LIMIT_RUN)
-            for keys in itertools.chain(turns, itertools.repeat(b"\r")):
-                run.expect("Enter to cancel: ")
-                said = answer(keys)
-                if said not in ("e", "E"):
-                    run.send(keys)
+            run = Session(case, machine.environment(), BINARY, "clean", limit=LIMIT_RUN).ask()
+            for keys in turns:
+                if keys in (b"\r", b"\n"):
+                    # A Return before this one delays it. After that long the
+                    # question says again that it takes one.
+                    time.sleep(2.2)
+                    run.ask()
+                    self.assertEqual(run.choice, ROWS[row], turns)
+                run.send(keys).taken()
+                row, left = stroke(row, keys)
+                if left in ("details", "chosen"):
+                    run.answered = len(run.raw)
+                if left == "details":
+                    run.expect("Enter back", b"\x1b").ask()
+                elif left == "chosen" and ROWS[row] == "Customize cleanup":
+                    run.expect("Exclusions").expect("Esc back", b"\x1b").ask()
+                elif left:
                     break
-                # What follows an e belongs to the list that it opens.
-                run.send(said.encode() + b"\r").expect("Exclusions").expect("Esc back", b"\x1b")
+                left = None
+            else:
+                self.assertEqual(run.choice, ROWS[row], turns)
+                run.send(b"\x03")
             code = run.finish()
-        if said == "yes":
+        said = ROWS[row] if left is None else left
+        if left == "chosen":
+            said = "removed" if row == 0 else "cancelled"
+        if said == "removed":
             self.assertIn("Cleanup complete", run.text)
             self.assertFalse(log.exists())
-            row, = json.loads(record.read_text())
-            self.assertEqual((row["state"], row["items"]), ("deleted", [LOG]))
+            entry, = json.loads(record.read_text())
+            self.assertEqual((entry["state"], entry["items"]), ("deleted", [LOG]))
             del before[LOG]
             self.assertEqual({k: v for k, v in machine.everything().items() if k != LOG}, before)
         else:
-            self.assertIn("Cleanup cancelled", run.text, keys)
-            self.assertEqual(code, 130 if 3 in keys else 0)
+            self.assertIn("Cleanup cancelled", run.text, turns)
+            self.assertEqual(code, 130 if left in (None, "interrupted") else 0)
             self.untouched(machine, before)
         self.assertNotEqual(run.states[-1], "working")
         self.assertGreater(run.raw.rfind(b"\x1b[?25h"), run.raw.rfind(b"\x1b[?25l"))
@@ -533,15 +563,14 @@ class Fuzz(unittest.TestCase):
     def test_only_the_exact_path_is_accepted(self):
         self.assertEqual(self.several("paths", 400), {True, False})
 
-    def test_only_yes_answers_the_question(self):
-        self.assertEqual(self.several("answers", 90), {True, False})
+    def test_only_a_return_by_itself_answers_the_question(self):
+        self.assertEqual(self.several("answers", 30), {True, False})
 
     def test_answers_from_the_corpus(self):
         machine = self.machine()
         for row in CORPUS["answers"]:
             with self.subTest(row["why"]):
                 keys = row["keys"].encode("latin-1")
-                self.assertEqual(answer(keys), row["says"])
                 self.assertEqual(self.clean_answers(machine, [keys]), row["says"])
 
     def test_words_close_to_the_confirmation_are_refused(self):

@@ -1,0 +1,216 @@
+namespace drift
+
+// A file as a path and nothing else. Equal numbers in same are names of one
+// inode, which count once at the first path in the order of the scan.
+@derive(std.Show)
+priv struct RankFile {
+    path: str
+    size: i64
+    same: u64 = 0
+    recent: bool = true
+}
+
+priv struct ChargedFile {
+    path: str
+    size: i64
+    large: bool
+}
+
+priv struct ExpectedRow {
+    path: str
+    size: i64
+    count: u64
+    rest: bool = false
+}
+
+priv fn scan_order(path: str) -> str { path.replace("/", "\u{1}") }
+
+priv fn levels(path: str) -> u64 { path.split("/").len() }
+
+priv fn folder_of(path: str) -> str {
+    let names = path.split("/")
+    std.text.join(names.slice(0, names.len() - 1), "/")
+}
+
+priv fn weight(files: Vec<ChargedFile>, node: str) -> i64 {
+    let sum: i64 = 0
+    for file in files { if file.path == node || node.is_empty() || file.path.starts_with("$node/") { sum += file.size } }
+    sum
+}
+
+priv fn charged_files(files: Vec<RankFile>, timed: bool) -> Vec<ChargedFile> {
+    let ordered = files.clone()
+    ordered.sort_by { a, b => std.text.cmp(scan_order(a.path), scan_order(b.path)) }
+    let seen: Set<u64> = Set.new()
+    let charged: Vec<ChargedFile> = []
+    for file in ordered {
+        if timed && !file.recent { continue }
+        let again = file.same > 0 && !seen.insert(file.same)
+        charged.push(ChargedFile { path: file.path.clone(), size: if again { 0 } else { file.size }, large: file.size >= 1048576 })
+    }
+    charged
+}
+
+// The rows by definition, without a tree. A location stands alone when it and
+// every folder around it is large enough. Each file belongs to the innermost
+// one, and a folder whose own files are too few gives them to the next.
+priv fn expected_rows(files: Vec<RankFile>, limit: u64, timed: bool) -> Vec<ExpectedRow> {
+    let charged = charged_files(files, timed)
+    let total = weight(charged, "")
+    let nodes: Set<str> = Set.new()
+    for file in charged {
+        let at = if file.large { file.path.clone() } else { folder_of(file.path) }
+        while !at.is_empty() { let _ = nodes.insert(at.clone()); at = folder_of(at) }
+    }
+    let ordered = nodes.items_view().to_vec()
+    ordered.sort_by { a, b => if levels(a) == levels(b) { std.text.cmp(a, b) } else if levels(a) < levels(b) { .Less } else { .Greater } }
+    let own: Map<str, (i64, u64)> = Map.new()
+    for node in ordered {
+        let size = weight(charged, node)
+        let around = folder_of(node)
+        if size > 0 && size * 100 >= total && (limit == 0 || levels(node) <= limit) &&
+           (around.is_empty() || (own.contains(around) && size * 10 >= weight(charged, around))) { own.insert(node.clone(), (0, 0)) }
+    }
+    own.insert("", (0, 0))
+    for file in charged {
+        let at = file.path.clone()
+        while !own.contains(at) { at = folder_of(at) }
+        let (size, count) = own.lookup(at) ?? (0, 0)
+        own.insert(at, (size + file.size, count + 1))
+    }
+    // From the deepest folder up, so what a folder gives away can still count
+    // for the ones above it.
+    ordered.reverse()
+    let rows: Vec<ExpectedRow> = []
+    for node in ordered {
+        let .Some((size, count)) = own.lookup(node) else { continue }
+        if size * 100 >= total {
+            let rest = rows.any { row => row.path.starts_with("$node/") }
+            rows.push(ExpectedRow { path: node.clone(), size, count, rest })
+            continue
+        }
+        let at = folder_of(node)
+        while !own.contains(at) { at = folder_of(at) }
+        let (more, others) = own.lookup(at) ?? (0, 0)
+        own.insert(at, (more + size, others + count))
+    }
+    rows.sort_by { a, b => if a.size > b.size { .Less } else if a.size < b.size { .Greater } else { std.text.cmp(a.path, b.path) } }
+    let (size, count) = own.lookup("") ?? (0, 0)
+    rows.push(ExpectedRow { path: "", size, count })
+    rows
+}
+
+priv fn row_lines(rows: Vec<ExpectedRow>) -> Vec<str> {
+    let lines: Vec<str> = []
+    for row in rows { lines.push("${row.path} ${row.size} ${row.count}${if row.rest { " rest" } else { "" }}") }
+    lines
+}
+
+// The first level that already holds nine tenths of the ranked bytes.
+priv fn expected_depth(rows: Vec<ExpectedRow>) -> u64 {
+    let all: i64 = 0
+    let deepest: u64 = 0
+    for row in rows { if !row.path.is_empty() { all += row.size; deepest = std.num.max(deepest, levels(row.path)) } }
+    for depth in 1..deepest {
+        let held: i64 = 0
+        for row in rows { if !row.path.is_empty() && levels(row.path) <= depth { held += row.size } }
+        if held * 10 >= all * 9 { return depth }
+    }
+    deepest
+}
+
+// The same files through the scan's own steps. Backward joins each folder's
+// files and subfolders in the opposite order.
+priv fn weighed(files: Vec<RankFile>, folder: str, name: str, windows: Vec<Window>, backward: bool) -> Mass {
+    let mass = Mass {}
+    let below: Set<str> = Set.new()
+    let pieces: Vec<Mass> = []
+    for file in files {
+        if folder_of(file.path) == folder {
+            let part = Mass {}
+            let inode: u64 = if file.same > 0 { file.same } else { std.hash.xxh64(file.path, 1) }
+            weigh_file(mut part, std.path.file_name(file.path) ?? "", Charge { linked: file.same > 0, logical: file.size, allocated: file.size },
+                       if file.recent { 50 } else { 5 }, 1, Sharing { uncertain: false }, inode, windows)
+            pieces.push(move part)
+        } else if folder.is_empty() || file.path.starts_with("$folder/") {
+            let next = file.path.split("/")[if folder.is_empty() { 0 } else { levels(folder) }].clone()
+            if below.insert(next.clone()) { pieces.push(weighed(files, std.path.join(folder, next), next, windows, backward)) }
+        }
+    }
+    if backward { pieces.reverse() }
+    for piece in move pieces { merge_mass(mut mass, move piece) }
+    sort_mass(mut mass)
+    if folder.is_empty() { return mass }
+    close_mass(move mass, name, 1, true)
+}
+
+priv fn observed_rows(ranking: Ranking) -> Vec<str> {
+    let rows: Vec<ExpectedRow> = []
+    for spot in ranking.spots {
+        if spot.depth != levels(spot.path) || spot.size.logical != spot.size.allocated { return ["${spot.path} is wrong"] }
+        rows.push(ExpectedRow { path: spot.path.clone(), size: spot.size.allocated, count: spot.size.files, rest: spot.rest })
+    }
+    rows.push(ExpectedRow { path: "", size: ranking.other.allocated, count: ranking.other.files })
+    row_lines(rows)
+}
+
+priv fn text_value(lines: Vec<str>) -> i64 { (std.hash.xxh64(std.text.join(lines, "\n"), 7) >> 1).to_i64() }
+
+// Five files in three folders with three sizes each, two of them possibly one
+// inode, whose first name is possibly old. Each at every depth, for all files and for recent
+// ones, and joined in both orders.
+priv fn gravity_files(i: u64) -> Vec<RankFile> {
+    let sizes: Vec<i64> = [1048576, 9437184, 314572800]
+    let linked = bit(i, 243)
+    [RankFile { path: "a/b/one", size: sizes[i % 3], same: if linked { 9 } else { 0 }, recent: !bit(i, 486) },
+     RankFile { path: "a/b/two", size: sizes[i / 3 % 3] },
+     RankFile { path: "a/c", size: sizes[i / 9 % 3] },
+     RankFile { path: "a.d/e", size: sizes[i / 27 % 3] },
+     RankFile { path: "a/z", size: if linked { sizes[i % 3] } else { sizes[i / 81 % 3] }, same: if linked { 9 } else { 0 } }]
+}
+
+priv fn gravity_level(i: u64) -> Option<u64> { if i % 4 == 3 { .None } else { .Some(i % 4) } }
+
+priv fn expect_gravity(i: u64) -> i64 {
+    let files = gravity_files(i)
+    let timed = bit(i, 972)
+    let depth = gravity_level(i / 3888) ?? expected_depth(expected_rows(files, 0, timed))
+    text_value(row_lines(expected_rows(files, depth, timed)))
+}
+
+priv fn observe_gravity(i: u64) -> i64 {
+    let windows: Vec<Window> = [Window { created: true, from: 10, to: 90 }]
+    let mass = weighed(gravity_files(i), "", "", windows, bit(i, 1944))
+    let lens = Lens { window: if bit(i, 972) { 1 } else { 0 } }
+    // An earlier question may not change the answer to this one.
+    let _ = rank_spots(mut mass, Lens { window: 1 - lens.window, logical: true }, windows, .Some(1))
+    text_value(observed_rows(rank_spots(mut mass, lens, windows, gravity_level(i / 3888))))
+}
+
+test "exhaustive rankings give each file to one location at every depth and time" {
+    assert prove_cases(.Gravity, 15552) == 15553
+}
+
+// Six moments around both ends of the period, for each of the two times.
+priv fn window_moment(i: u64) -> i64 {
+    let moments: Vec<i64> = [0, 99, 100, 150, 200, 201]
+    moments[i % 6]
+}
+
+priv fn expect_window(i: u64) -> i64 {
+    let at = i / (if bit(i, 36) { 1 } else { 6 }) % 6
+    flag(at >= 2 && at <= 4) + 2 * flag(i % 6 == 0)
+}
+
+priv fn observe_window(i: u64) -> i64 {
+    let windows: Vec<Window> = [Window { created: bit(i, 36), from: 100, to: 200 }]
+    let mass = Mass {}
+    weigh_file(mut mass, "file", Charge { logical: 1, allocated: 1 }, window_moment(i), window_moment(i / 6), Sharing { uncertain: false }, 1, windows)
+    let found = gross(mass, Lens { window: 1 })
+    if gross(mass, Lens {}).files != 1 || found.files.to_i64() != found.allocated { return -1 }
+    found.allocated + 2 * mass.undated.to_i64()
+}
+
+test "exhaustive periods include both ends and never a missing creation time" {
+    assert prove_cases(.TimeWindow, 72) == 73
+}

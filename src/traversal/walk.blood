@@ -103,7 +103,7 @@ priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Fol
     }
     if st.kind is .File {
         let size = charge(mut walk.account, raw, st, path)?
-        FileVisitor.visit(mut walk.output, folder, mut result, path, entry.name, st, size, observed.info, dir.raw_fd())?
+        FileVisitor.visit(mut walk.output, folder, mut result, path, entry.name, st, size, birth_time(raw), observed.info, dir.raw_fd())?
         result.newest = std.num.max(result.newest, st.modified.ns)
     } else if st.kind is .Dir {
         if walk.exclude.is_some() && st.file_id() == walk.exclude { return }
@@ -135,6 +135,6 @@ priv fn walk_entry(dir: std.os.DirFd, path: str, meta: std.sys.Stat, folder: Fol
             return
         }
         let part = descend(child, next, st, mut walk)?
-        combine(mut result, part)
+        combine(mut result, move part)
     }
 }

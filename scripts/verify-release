@@ -24,6 +24,14 @@ REQUIRED = {
     "test_analyze.Analyze.test_scoped_locations_and_old_downloads",
     "test_analyze.Analyze.test_drill_mark_preview_filter_and_refresh",
     "test_analyze.Analyze.test_shortcuts_never_reopen_external_paths",
+    "test_gravity.Gravity.test_many_small_files_and_single_large_ones_are_named_where_they_are",
+    "test_gravity.Gravity.test_every_scan_gives_the_same_answer",
+    "test_gravity.Gravity.test_periods_count_current_files_by_their_real_times",
+    "test_gravity.Gravity.test_what_cannot_be_read_is_named_and_never_complete",
+    "test_gravity.Gravity.test_a_question_it_cannot_answer_is_refused",
+    "test_gravity.Gravity.test_one_scan_answers_every_view",
+    "test_gravity.Gravity.test_browse_and_the_views_lead_to_each_other",
+    "test_gravity.Gravity.test_a_narrow_terminal_shows_the_same_ranking",
     "test_uninstall.Uninstall.test_search_mark_review_and_cancel",
     "test_launch.Launch.test_bare_launch_shortcuts_and_foreground_status",
     "test_launch.Launch.test_summary_drill_and_enter_review",
@@ -92,6 +100,25 @@ REQUIRED = {
     "test_permanent.Permanent.test_duplicate_requires_unchanged_survivor",
     "test_permanent.Permanent.test_interruption_never_resumes",
     "test_sweep.Sweep.test_review_consent_and_honest_summary",
+    "test_choice.Consent.test_a_return_held_from_the_launcher_never_chooses",
+    "test_choice.Consent.test_keys_from_before_the_question_do_not_answer_it",
+    "test_choice.Consent.test_a_return_from_the_details_or_the_exclusions_does_not_choose",
+    "test_choice.Consent.test_a_pasted_return_does_not_choose",
+    "test_choice.Consent.test_a_program_that_was_held_up_does_not_take_a_paste_for_a_key",
+    "test_choice.Consent.test_a_shell_in_between_starts_the_wait_again",
+    "test_choice.Consent.test_no_terminal_no_question",
+    "test_choice.Choices.test_clean_now_leaves_system_files_and_never_asks_macos",
+    "test_choice.Choices.test_system_files_are_named_counted_and_asked_for_once",
+    "test_choice.Choices.test_leaving_the_password_prompt_starts_nothing",
+    "test_choice.Choices.test_an_exclusion_that_is_taken_back_brings_the_items_back",
+    "test_choice.Choices.test_unchanged_exclusions_return_to_the_same_review",
+    "test_choice.Choices.test_the_details_name_every_place_and_reason",
+    "test_choice.Choices.test_a_smaller_window_leaves_no_second_question",
+    "test_choice.Docker.test_its_storage_is_shown_apart_and_only_read",
+    "test_choice.Docker.test_a_slow_docker_does_not_hold_up_the_question",
+    "test_choice.Docker.test_leaving_while_docker_is_asked_ends_it_too",
+    "test_choice.Docker.test_without_an_answer_only_the_disk_is_named",
+    "test_choice.Docker.test_docker_is_never_started_and_programs_get_no_docker",
     "test_sweep.Sweep.test_every_refusal_changes_nothing",
     "test_sweep.Sweep.test_plain_output_and_json_never_change_or_escape",
     "test_sweep.Sweep.test_links_and_clones_never_reach_other_data",
@@ -157,6 +184,7 @@ REQUIRED = {
     "test_guards.Guards.test_a_tool_inside_an_interpreter_counts_as_running",
     "test_guards.Guards.test_a_program_that_was_replaced_while_running_is_still_known",
     "test_guards.Guards.test_processes_that_come_and_go_do_not_hide_the_others",
+    "test_guards.Guards.test_a_process_that_macos_describes_late_is_waited_for",
     "test_places.Places.test_a_picked_file_stays_under_every_spelling",
     "test_places.Places.test_rules_reach_ancestors_descendants_and_aliases",
     "test_places.Places.test_an_exact_path_needs_the_stored_name",
@@ -190,7 +218,7 @@ REQUIRED = {
     "test_fuzz.Fuzz.test_any_file_name_is_shown_safely_and_kept_apart",
     "test_fuzz.Fuzz.test_file_names_from_the_corpus",
     "test_fuzz.Fuzz.test_only_the_exact_path_is_accepted",
-    "test_fuzz.Fuzz.test_only_yes_answers_the_question",
+    "test_fuzz.Fuzz.test_only_a_return_by_itself_answers_the_question",
     "test_fuzz.Fuzz.test_random_keys_on_every_screen_change_nothing",
     "test_fuzz.Fuzz.test_settings_from_the_corpus_and_at_the_limits",
     "test_fuzz.Fuzz.test_settings_that_were_damaged_are_read_exactly_or_refused",
@@ -208,12 +236,12 @@ REQUIRED = {
 
 def check_matrix(report):
     required = dict(ok=True, seed=3300, trees=2048, workers=[1, 2, 4, 8], metadata=["bulk", "stat"],
-                    commands=["scan", "usage"], runs=32, partial_runs=16, skipped=4,
+                    commands=["scan", "usage", "analyze"], runs=96, partial_runs=48, ranked_trees=2048, skipped=4,
                     previews=6, unreadable=3, clones=True)
     for key, value in required.items():
         if type(report[key]) is not type(value) or report[key] != value:
             raise ValueError(f"required {key}={value}, got {report[key]}")
-    for key in ("findings", "fingerprints", "symlinks", "hard_link_paths", "sparse"):
+    for key in ("ranked_rows", "findings", "fingerprints", "symlinks", "hard_link_paths", "sparse"):
         if type(report[key]) is not int or report[key] < 1:
             raise ValueError(f"no coverage for {key}")
 

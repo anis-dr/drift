@@ -1,7 +1,7 @@
 namespace drift
 
 priv fn run(options: Invocation) -> u8
-    needs { PathNames, BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, ActivityInfo, CacheRemoval, TtySession }
+    needs { PathNames, BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, ActivityInfo, CacheRemoval, TtySession, ProbeIO }
     fails { std.sys.IoError } {
     let command = options.action
     match command {
@@ -40,7 +40,7 @@ priv fn run(options: Invocation) -> u8
     if command is .Analyze | .Uninstall {
         let locations = home_locations(root_arg, default_root)?
         let json = match command {
-            .Analyze { output } => output.json,
+            .Analyze { output, .. } => output.json,
             .Uninstall { output } => output.json,
             _ => false,
         }
@@ -50,7 +50,7 @@ priv fn run(options: Invocation) -> u8
             fail std.sys.io(.Invalid, "Choose one available location with --root DIR")
         }
         let .Some(root) = choose_root(roots)? else { return 0 }
-        if command is .Analyze { return analyze(root, state, json)? }
+        if command is .Analyze { gravity, .. } { return analyze(root, state, gravity, json)? }
         return uninstall(root, state, json, default_root && preferences()?.locations.is_empty())?
     }
     if command is .Usage { logical, output, .. } { return usage(root_arg, logical, output.json, false)? }
@@ -127,7 +127,7 @@ priv fn run(options: Invocation) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { BulkInfo, PathNames, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, LiveActivity, ActivityCalls, CacheRemoval, TtySession } {
+    provide { BulkInfo, PathNames, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, LiveActivity, ActivityCalls, CacheRemoval, TtySession, ProbeIO } {
         let invocation = read_command() catch { usage => {
             // Exit 2 is reserved for a partial scan.
             return if cli.report(move usage) == 0 { 0 } else { 1 }

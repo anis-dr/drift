@@ -1,0 +1,162 @@
+namespace drift
+
+// What a ranking measures. Window zero is everything.
+@derive(Copy, Eq)
+priv struct Lens {
+    window: u64 = 0
+    logical: bool = false
+}
+
+priv struct Spot {
+    path: str
+    depth: u64
+    folder: bool
+    size: Tally
+    // Parts of this folder have rows of their own, so this is only the rest.
+    rest: bool = false
+    complete: bool = true
+    uncertain: bool = false
+    created: i64 = 0
+    modified: i64 = 0
+}
+
+priv struct Ranking {
+    total: Tally = Tally {}
+    spots: Vec<Spot> = []
+    // What no row is large enough to hold.
+    other: Tally = Tally {}
+    limit: u64 = 0
+    automatic: bool = false
+    deepest: u64 = 0
+}
+
+priv fn amount(size: Tally, lens: Lens) -> i64 {
+    if lens.logical { size.logical } else { size.allocated }
+}
+
+priv fn gross(mass: Mass, lens: Lens) -> Tally {
+    if lens.window == 0 { return mass.whole }
+    if lens.window <= mass.recent.len() { mass.recent[lens.window - 1] } else { Tally {} }
+}
+
+priv fn seen_in(windows: Vec<Window>, lens: Lens, created: i64, modified: i64) -> bool
+    requires lens.window <= windows.len() {
+    lens.window == 0 || in_window(windows[lens.window - 1], created, modified)
+}
+
+// Charge each shared stream to the first path of this scope that has it.
+// Paths are compared name by name, the order in which the scan sees them.
+priv fn settle(mut mass: Mass, lens: Lens, windows: Vec<Window>, mut seen: Set<Stream>)
+    requires lens.window <= windows.len() {
+    if !mass.sharing { return }
+    let cut = Tally {}
+    for file in mut mass.heavy { file.cut = Tally {} }
+    let next: u64 = 0
+    let large: u64 = 0
+    for i in 0..(mass.parts.len() + 1) {
+        while next < mass.shared.len() && (i == mass.parts.len() || std.text.cmp(mass.shared[next].name, mass.parts[i].name) is .Less) {
+            let file = mass.shared[next]
+            next += 1
+            if !seen_in(windows, lens, file.created, file.modified) { continue }
+            let .Some(amount) = discount(mut seen, file.stream) else { continue }
+            let part = Tally { allocated: amount.allocated, logical: amount.logical }
+            add_tally(mut cut, part)
+            while large < mass.heavy.len() && std.text.cmp(mass.heavy[large].name, file.name) is .Less { large += 1 }
+            if large < mass.heavy.len() && mass.heavy[large].name == file.name { add_tally(mut mass.heavy[large].cut, part) }
+        }
+        if i < mass.parts.len() {
+            settle(mut mass.parts[i], lens, windows, mut seen)
+            add_tally(mut cut, mass.parts[i].cut)
+        }
+    }
+    mass.cut = cut
+}
+
+priv fn net(size: Tally, cut: Tally) -> Tally {
+    Tally { files: size.files, allocated: size.allocated - cut.allocated, logical: size.logical - cut.logical }
+}
+
+@derive(Copy)
+priv struct Sieve {
+    lens: Lens
+    // Zero follows every chain to its end.
+    limit: u64
+    least: i64
+}
+
+// A part gets its own row when it holds a hundredth of everything and a tenth
+// of its folder. So one large file or one deep folder is named where it is,
+// and many alike stay together. The rest returns to the folder above.
+priv fn stands_alone(size: i64, folder: i64, depth: u64, least: i64) -> bool {
+    size >= least && (depth == 0 || size >= folder / 10 + (if folder % 10 > 0 { 1 } else { 0 }))
+}
+
+priv fn gather(mass: Mass, path: str, depth: u64, sieve: Sieve, windows: Vec<Window>, mut spots: Vec<Spot>) -> Tally {
+    let own = net(gross(mass, sieve.lens), mass.cut)
+    let folder = amount(own, sieve.lens)
+    let rest = false
+    if sieve.limit == 0 || depth < sieve.limit {
+        for file in mass.heavy {
+            if !seen_in(windows, sieve.lens, file.created, file.modified) { continue }
+            let size = net(file.size, file.cut)
+            if !stands_alone(amount(size, sieve.lens), folder, depth, sieve.least) { continue }
+            take_tally(mut own, size)
+            rest = true
+            spots.push(Spot { path: std.path.join(path, file.name), depth: depth + 1, folder: false, size, uncertain: file.uncertain, created: file.created, modified: file.modified })
+        }
+        for part in mass.parts {
+            let size = net(gross(part, sieve.lens), part.cut)
+            if !stands_alone(amount(size, sieve.lens), folder, depth, sieve.least) { continue }
+            take_tally(mut own, size)
+            let before = spots.len()
+            add_tally(mut own, gather(part, std.path.join(path, part.name), depth + 1, sieve, windows, mut spots))
+            rest = rest || spots.len() > before
+        }
+    }
+    if depth == 0 || amount(own, sieve.lens) < sieve.least { return own }
+    spots.push(Spot { path: path.clone(), depth, folder: true, size: own, rest, complete: mass.complete, uncertain: mass.uncertain })
+    Tally {}
+}
+
+// The first level at which nine tenths of the ranked bytes are already in
+// their final place. Deeper chains would only lengthen the names.
+priv fn natural_depth(spots: Vec<Spot>, lens: Lens) -> u64 {
+    let deepest: u64 = 0
+    let sum: i64 = 0
+    for spot in spots {
+        deepest = std.num.max(deepest, spot.depth)
+        sum += amount(spot.size, lens)
+    }
+    for depth in 1..(deepest + 1) {
+        let held: i64 = 0
+        for spot in spots { if spot.depth <= depth { held += amount(spot.size, lens) } }
+        if held >= sum - sum / 10 { return depth }
+    }
+    deepest
+}
+
+// None chooses the depth. Zero shows every level.
+priv fn rank_spots(mut scope: Mass, lens: Lens, windows: Vec<Window>, depth: Option<u64>) -> Ranking
+    requires lens.window <= windows.len() {
+    let seen: Set<Stream> = Set.new()
+    settle(mut scope, lens, windows, mut seen)
+    let total = net(gross(scope, lens), scope.cut)
+    let all = amount(total, lens)
+    let ranking = Ranking { total, limit: depth ?? 0, automatic: depth.is_none() }
+    if all <= 0 { ranking.other = total; return ranking }
+    let sieve = Sieve { lens, limit: depth ?? 0, least: all / 100 + (if all % 100 > 0 { 1 } else { 0 }) }
+    ranking.other = gather(scope, "", 0, sieve, windows, mut ranking.spots)
+    if depth.is_none() {
+        sieve.limit = natural_depth(ranking.spots, lens)
+        ranking.spots = []
+        ranking.other = gather(scope, "", 0, sieve, windows, mut ranking.spots)
+    }
+    ranking.limit = sieve.limit
+    for spot in ranking.spots { ranking.deepest = std.num.max(ranking.deepest, spot.depth) }
+    ranking.spots.sort_by { a, b =>
+        let left = amount(a.size, lens)
+        let right = amount(b.size, lens)
+        if left > right { .Less } else if left < right { .Greater } else { std.text.cmp(a.path, b.path) }
+    }
+    ranking
+}

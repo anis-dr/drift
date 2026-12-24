@@ -12,7 +12,6 @@ import test_guards
 from machine import Session
 from test_cli import BINARY
 
-ASK = test_guards.ASK
 LIMA = test_guards.LIMA
 VLC = "Library/Caches/org.videolan.vlc"
 SAVED = f"{VLC}/test-\u00c9t\u00e9.cache"
@@ -30,14 +29,14 @@ class Places(unittest.TestCase):
     journal = test_guards.Guards.journal
 
     def pick(self, search):
-        """Save one exclusion with the list that Clean opens for e."""
+        """Save one exclusion with the list that Clean opens."""
         view = Session(self, self.env, BINARY, "clean")
-        view.expect(ASK, b"e\r").expect("Enter save", b"/" + search.encode() + b"\r")
+        view.choose("Customize cleanup").expect("Enter save", b"/" + search.encode() + b"\r")
         time.sleep(.4)
         os.write(view.fd, b" ")
         view.expect("\u25cf")
         os.write(view.fd, b"\r")
-        view.expect(ASK, b"\r")
+        view.expect("New review").choose("Cancel")
         self.assertEqual(view.finish(), 0)
 
     def refused(self, name, reason=None):
@@ -134,9 +133,9 @@ class Places(unittest.TestCase):
         picked = self.mac.file(SAVED, days=160)
         control = self.mac.file(f"{LIMA}/one/data")
         view = Session(self, self.env, BINARY, "clean")
-        view.expect(ASK)
+        view.ask()
         self.rules(excluded=[f"path:{SPELLINGS[4]}"])
-        os.write(view.fd, b"yes\r")
+        view.choose()
         self.assertEqual(view.finish(), 2)
         self.assertIn("excluded by you", view.text)
         self.assertEqual((picked.exists(), control.exists()), (True, False))

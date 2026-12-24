@@ -8,10 +8,9 @@ import tempfile
 import time
 import unittest
 
-from machine import Machine, Session
+from machine import READY, Machine, Session
 from test_cli import BINARY
 
-ASK = "to cancel: "
 # One listed job whose program is not running on a test machine.
 CACHE = "Library/Caches/lima/download/by-url-sha256"
 JOB = "Lima download cache"
@@ -53,7 +52,7 @@ class Sweep(unittest.TestCase):
         caches = self.caches()
         view = self.open()
         view.expect("Clean Your Mac").expect("Free space:").expect("Protections:")
-        view.expect("Virtualization").expect(JOB).expect(ASK, b"yes\r")
+        view.expect("Virtualization").expect(JOB).choose()
         self.assertEqual(view.finish(), 0)
         for path in caches:
             self.assertFalse(path.exists() or path.parent.exists())
@@ -70,22 +69,30 @@ class Sweep(unittest.TestCase):
 
     def test_every_refusal_changes_nothing(self):
         paths = self.caches()
-        for reply in (b"\r", b"y\r", b"YES\r", b"\x1b", b"yes \r"):
+        for reply in (b"\x1b", b"q", b"\x04", b"yes\rq", b"yes\x1b", b"\r\r\x04"):
             view = self.open()
-            view.expect(ASK, reply)
+            view.ask().send(reply)
             self.assertEqual(view.finish(), 0)
             self.assertIn("Nothing was removed", view.text)
             self.assertEqual(view.states[-1], "idle")
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             view = self.open()
-            view.expect(ASK).signal(number)
+            view.ask().signal(number)
             self.assertEqual(view.finish(), 128 + number)
             self.assertEqual(view.states[-1], "idle")
-        # A reply that was typed before the question was drawn is dropped.
         view = self.open()
-        view.expect("Clean Your Mac", b"yes\r")
-        view.expect(ASK, b"\r")
+        view.choose("Cancel")
         self.assertEqual(view.finish(), 0)
+        # The terminal goes away while the question is open.
+        view = self.open()
+        view.ask()
+        os.close(view.fd)
+        view.fd = None
+        end = time.monotonic() + 10
+        while not (ended := os.waitpid(view.pid, os.WNOHANG))[0] and time.monotonic() < end:
+            time.sleep(.02)
+        self.assertEqual(ended[0], view.pid)
+        view.code = 0
         for path in paths:
             self.assertTrue(path.exists())
         self.assertFalse(self.state.exists())
@@ -127,7 +134,7 @@ class Sweep(unittest.TestCase):
         self.mac.age(precious, 40)
         before = {path.name: path.read_bytes() for path in (self.home / "Documents").iterdir()}
         view = self.open()
-        view.expect(ASK, b"yes\r")
+        view.choose()
         view.finish()
         self.assertFalse(folder.exists())
         self.assertEqual({path.name: path.read_bytes() for path in (self.home / "Documents").iterdir()}, before)
@@ -135,11 +142,11 @@ class Sweep(unittest.TestCase):
     def test_change_after_review_and_open_files_are_kept(self):
         changed, held = self.caches()
         view = self.open()
-        view.expect(ASK)
+        view.ask()
         late = changed.with_name("late")
         late.write_text("arrived after the review")
         with held.open("rb"):
-            os.write(view.fd, b"yes\r")
+            view.choose()
             self.assertEqual(view.finish(), 2)
         self.assertTrue(changed.exists() and late.exists() and held.exists())
         self.assertIn("Kept: 2 items", view.text)
@@ -149,9 +156,9 @@ class Sweep(unittest.TestCase):
     def test_protection_added_while_the_question_is_open(self):
         first, second = self.caches()
         view = self.open()
-        view.expect(ASK)
+        view.ask()
         self.cli("protect", first.parent)
-        os.write(view.fd, b"yes\r")
+        view.choose()
         self.assertEqual(view.finish(), 2)
         self.assertTrue(first.exists())
         self.assertFalse(second.exists())
@@ -165,7 +172,7 @@ class Sweep(unittest.TestCase):
                 path.write_bytes(b"cache")
                 self.mac.age(path, 40)
         view = self.open()
-        view.expect(ASK, b"yes\r")
+        view.choose()
         deadline = time.monotonic() + 10
         root = self.home / CACHE
         while sum(len(files) for _, _, files in os.walk(root)) == 4800 and time.monotonic() < deadline:
@@ -184,12 +191,11 @@ class Sweep(unittest.TestCase):
         fresh = self.mac.file("machine/Library/Logs/DiagnosticReports/new.ips", 4000, days=0)
         live = self.mac.file("machine/private/var/log/system.log", 4000)
         view = self.open()
-        view.expect(ASK)
-        self.assertEqual(self.mac.calls("sudo"), [])
-        os.write(view.fd, b"yes\r")
-        view.expect("skip: ", b" ")
+        view.ask()
+        self.assertEqual((view.choice, self.mac.calls("sudo")), ("Cancel", []))
+        view.choose("Clean system files").expect("Password:", b"wrong\r")
         self.assertEqual(view.finish(), 2)
-        self.assertIn("no administrator access", view.text)
+        self.assertIn("System files skipped: 1 item, no administrator access", view.text)
         self.assertIn("Nothing was removed", view.text)
         row, = self.journal()
         self.assertEqual((row["category"], row["state"], row["completed_entries"]), ("system", "skipped", 0))
@@ -198,15 +204,18 @@ class Sweep(unittest.TestCase):
         # A wrong password leaves the user's own files as the only scope.
         cache = self.caches()[0]
         view = self.open()
-        view.expect(ASK, b"yes\r").expect("skip: ", b"\r").expect("Password:", b"wrong\r")
+        view.choose("Include system files").expect("Password:", b"wrong\r")
         self.assertEqual(view.finish(), 2)
+        self.assertRegex(view.text, r"Removed: .* \u00b7 2 items\nSystem files skipped: 1 item, no administrator access")
+        self.assertNotIn("Kept:", view.text)
         self.assertTrue(report.exists())
         self.assertFalse(cache.exists())
         view = self.open()
-        view.expect(ASK, b"yes\r").expect("skip: ", b"\r").expect("Password:", b"ok\r")
+        view.choose("Clean system files").expect("Password:", b"ok\r")
         self.assertEqual(view.finish(), 0)
-        self.assertEqual(view.states, ["working", "blocked:kind=permission", "working", "blocked:kind=permission",
-                                       "blocked:kind=auth", "working", "done"])
+        # No second question stands before macOS asks.
+        self.assertEqual(view.states, ["working", "blocked:kind=permission", "working", "blocked:kind=auth", "working", "done"])
+        self.assertNotIn("skip", view.text)
         self.assertFalse(report.exists())
         self.assertEqual((self.journal()[-1]["state"], self.journal()[-1]["items"]), ("deleted", [str(report)]))
         self.assertTrue(fresh.exists() and live.exists())
@@ -216,12 +225,12 @@ class Sweep(unittest.TestCase):
     def test_exclusions_persist_and_apply_everywhere(self):
         first, second = self.caches()
         view = self.open()
-        view.expect(ASK, b"e\r").expect("Enter save", b"/sha256/one\r")
+        view.choose("Customize cleanup").expect("Enter save", b"/sha256/one\r")
         time.sleep(.3)
         os.write(view.fd, b" ")
         time.sleep(.3)
         os.write(view.fd, b"\r")
-        view.expect("remove 1 item", b"").expect(ASK, b"yes\r")
+        view.expect("New review").expect("removes 1 item").choose()
         self.assertEqual(view.finish(), 0)
         self.assertTrue(first.exists())
         self.assertFalse(second.exists())
@@ -249,10 +258,10 @@ class Sweep(unittest.TestCase):
     def test_launcher_runs_clean_and_narrow_terminals_stay_readable(self):
         self.caches()
         view = Session(self, self.env, BINARY, rows=24, cols=80)
-        view.expect("Q Quit", b"\r").expect("Clean Your Mac").expect(ASK, b"\r")
+        view.expect("Q Quit", b"\r").expect("Clean Your Mac").choose("Cancel")
         self.assertEqual(view.finish(), 0)
         narrow = self.open(rows=16, cols=44)
-        narrow.expect(ASK, b"\r")
+        narrow.choose("Cancel")
         self.assertEqual(narrow.finish(), 0)
         self.assertIn("=" * 44 + "\n", narrow.text)
         self.assertNotIn("=" * 45, narrow.text)
@@ -264,7 +273,7 @@ class Sweep(unittest.TestCase):
         return self.mac.file(f"machine/Library/Logs/DiagnosticReports/{name}", 4000, days)
 
     def exclude(self, view, name):
-        view.expect(ASK, b"e\r").expect("Enter save", b"/" + name.encode() + b"\r")
+        view.choose("Customize cleanup").expect("Enter save", b"/" + name.encode() + b"\r")
         time.sleep(.4)
         os.write(view.fd, b" ")
         view.expect("●")
@@ -277,18 +286,18 @@ class Sweep(unittest.TestCase):
         path.write_text(json.dumps({**saved, **change}))
 
     def granted(self, view):
-        view.expect("skip: ", b"\r").expect("Password:", b"ok\r")
-        return view
+        label = "Clean system files" if "Clean system files" in view.ask().text else "Include system files"
+        return view.choose(label).expect("Password:", b"ok\r")
 
     def test_excluding_the_only_system_job_ends_the_run(self):
         report = self.crash()
         view = Session(self, self.env, BINARY)
-        view.expect("Q Quit", b"\r").expect("System crash reports").expect("needs administrator access")
+        view.expect("Q Quit", b"\r").expect("needs administrator access").expect("System crash reports")
         self.exclude(view, "System crash reports")
         self.assertEqual(view.finish(), 0)
-        self.assertIn("Everything is excluded", view.text)
+        self.assertIn("Nothing left to remove", view.text)
         self.assertEqual(json.loads(self.cli("clean", "--exclusions", "--json")), ["job:system-crash-reports"])
-        self.assertEqual(view.text.count("Permanently remove"), 1)
+        self.assertNotIn("Permanently removes", view.text)
         self.assertTrue(report.exists())
         self.assertEqual(self.mac.calls("sudo"), [])
         self.assertFalse(self.state.exists())
@@ -298,7 +307,7 @@ class Sweep(unittest.TestCase):
         caches = self.caches()
         view = self.open()
         self.exclude(view, "System crash reports")
-        view.expect("Permanently remove 3 items").expect(ASK, b"yes\r")
+        view.expect("New review").expect("3 items")
         self.assertEqual(self.granted(view).finish(), 0)
         self.assertTrue(report.exists())
         self.assertFalse(other.exists() or any(path.exists() for path in caches))
@@ -308,10 +317,9 @@ class Sweep(unittest.TestCase):
     def test_rules_changed_while_waiting_reach_system_files(self):
         report, log = self.crash(), self.mac.file("machine/private/var/log/old.gz", 4000)
         view = self.open()
-        view.expect(ASK)
+        view.ask()
         self.cli("protect", self.reports)
-        os.write(view.fd, b"yes\r")
-        view.expect("skip: ", b"\r").expect("Password:")
+        view.choose("Clean system files").expect("Password:")
         self.rules(excluded=["job:rotated-system-logs"])
         os.write(view.fd, b"ok\r")
         self.assertEqual(view.finish(), 2)
@@ -328,19 +336,19 @@ class Sweep(unittest.TestCase):
         caches = self.caches()
         path = self.home / ".config/drift/rules.json"
         view = self.open()
-        view.expect(ASK)
+        view.ask()
         self.rules(excluded=["lima-download-cache"])
         saved = path.read_bytes()
-        os.write(view.fd, b"yes\r")
+        view.choose()
         self.assertEqual(view.finish(), 1, view.text)
         for text in ("Cleanup interrupted", "Removed: 0B", "Not started: 2 items", '1 saved exclusion is not valid: "lima-download-cache"', "The rest was not started."):
             self.assertIn(text, view.text)
         self.assertEqual({row["state"] for row in self.journal()}, {"not attempted"})
         path.unlink()
         view = self.open()
-        view.expect(ASK)
+        view.ask()
         path.write_bytes(saved)
-        os.write(view.fd, b"e\r")
+        view.choose("Customize cleanup")
         self.assertEqual(view.finish(), 1, view.text)
         self.assertIn('"lima-download-cache"', view.text)
         self.assertEqual(path.read_bytes(), saved)
@@ -353,7 +361,6 @@ class Sweep(unittest.TestCase):
         self.mac.tool("usr/sbin/lsof", f'cp "{self.home}/broken" "{path}"\nprintf "p1\\nf3\\nn%s\\n" "{report}"')
         (self.home / "broken").write_bytes(saved)
         view = self.open()
-        view.expect(ASK, b"yes\r")
         code = self.granted(view).finish()
         seen = self.evidence(view)
         self.assertEqual(path.read_bytes() if path.exists() else None, saved, f"the rules never broke\n{seen}")
@@ -377,7 +384,6 @@ class Sweep(unittest.TestCase):
         path.rename(self.home / "broken")
         self.mac.tool("usr/bin/find", f'cp "{self.home}/broken" "{path}"\nexec /usr/bin/find "$@"')
         view = self.open()
-        view.expect(ASK, b"yes\r")
         code = self.granted(view).finish()
         seen = self.evidence(view)
         self.assertEqual(path.read_bytes() if path.exists() else None, saved, f"the rules never broke\n{seen}")
@@ -393,7 +399,7 @@ class Sweep(unittest.TestCase):
         path = {name: self.crash(name) for name in names}
         bystander = self.crash("odd1xy.txt")
         view = self.open()
-        view.expect(ASK)
+        view.ask()
         path["renamed.ips"].rename(self.reports / "other.ips")
         self.mac.age(path["touched.ips"], 50)
         path["replaced.ips"].unlink()
@@ -401,7 +407,6 @@ class Sweep(unittest.TestCase):
         os.link(path["linked.ips"], self.home / "second-name")
         path["missing.ips"].unlink()
         with path["held.ips"].open("rb"):
-            os.write(view.fd, b"yes\r")
             self.assertEqual(self.granted(view).finish(), 2)
         self.assertEqual({item.name for item in self.reports.iterdir()},
                          {"other.ips", "touched.ips", "replaced.ips", "linked.ips", "held.ips", bystander.name})
@@ -416,7 +421,6 @@ class Sweep(unittest.TestCase):
         # Prints the name like the real tool after a failed unlink.
         self.mac.tool("usr/bin/find", f'echo "find: -delete: unlink({report}): Operation not permitted" >&2; echo "{report}"')
         view = self.open()
-        view.expect(ASK, b"yes\r")
         self.assertEqual(self.granted(view).finish(), 1)
         self.assertEqual(view.states[-1], "error")
         self.assertIn("Refused: 1 item", view.text)
@@ -427,7 +431,6 @@ class Sweep(unittest.TestCase):
         self.mac.tool("usr/bin/find", f'rm "{report}"; kill -9 $$')
         caches = self.caches()
         view = self.open()
-        view.expect(ASK, b"yes\r")
         self.assertEqual(self.granted(view).finish(), 1)
         self.assertEqual(view.states[-1], "error")
         self.assertIn("could not be confirmed", view.text)
@@ -468,7 +471,7 @@ class Sweep(unittest.TestCase):
     def test_a_file_opened_after_removal_began_is_kept(self):
         paths = [self.mac.file(f"{CACHE}/app{number:02}/{item}", 100) for number in range(60) for item in range(40)]
         view = self.open()
-        view.expect(ASK, b"yes\r")
+        view.choose()
         deadline = time.monotonic() + 10
         while all(path.exists() for path in paths[::40]) and time.monotonic() < deadline:
             pass
@@ -492,7 +495,7 @@ class Sweep(unittest.TestCase):
         subprocess.run(["/bin/chmod", "+a", "everyone deny delete", last], check=True)
         self.addCleanup(subprocess.run, ["/bin/chmod", "-N", last])
         view = self.open()
-        view.expect(ASK, b"yes\r")
+        view.choose()
         self.assertEqual(view.finish(), 2)
         self.assertTrue(last.exists())
         self.assertFalse(first.exists())

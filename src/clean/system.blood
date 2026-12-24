@@ -289,12 +289,29 @@ priv fn sudo_status(scope: SystemScope, args: Vec<str>, shown: bool) -> bool nee
     done.spawn.is_none() && !done.timed_out && done.status == .Code(0)
 }
 
-// Ask only when something needs it. True means sudo can run without another
-// prompt. opened tells the caller to withdraw a permission it caused.
+// Ask only when something needs it. what names it, and is empty when the user
+// has just chosen it, so nothing stands before macOS asks. True means sudo can
+// run without another prompt. opened tells the caller to withdraw a permission it caused.
 priv fn authorize_system(mut ui: Inline, scope: SystemScope, what: str, mut opened: bool) -> bool
     needs { TtySession, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if !ui.tty { return false }
     if sudo_status(scope, ["-n", "-v"], false) { return true }
+    if !what.is_empty() && !agree_to_access(mut ui, what)? { report_state(ui, .Working); return false }
+    say(mut ui, "")?
+    if what.is_empty() { say(mut ui, "${hue(ui, .Purple, "➤")} macOS asks for administrator access to the system files.")? }
+    // sudo and the login service own this step, with Touch ID where macOS is
+    // set up for it and the password otherwise. Nothing typed is read here.
+    report_state(ui, .Auth)
+    let _ = TtySession.flush()
+    let _ = TtySession.quiet(0)
+    let granted = sudo_status(scope, ["-v"], true)
+    let _ = TtySession.quiet(1)
+    report_state(ui, .Working)
+    opened = granted
+    granted
+}
+
+priv fn agree_to_access(mut ui: Inline, what: str) -> bool needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
     report_state(ui, .Permission)
     say(mut ui, "")?
     // Drop earlier typing first. A key pressed after the question counts.
@@ -307,12 +324,5 @@ priv fn authorize_system(mut ui: Inline, scope: SystemScope, what: str, mut open
         if key == 13 || key == 10 { agreed = true; break }
     }
     std.sys.Stdio.write_out("\n")?
-    if !agreed { report_state(ui, .Working); return false }
-    report_state(ui, .Auth)
-    let _ = TtySession.quiet(0)
-    let granted = sudo_status(scope, ["-v"], true)
-    let _ = TtySession.quiet(1)
-    report_state(ui, .Working)
-    opened = granted
-    granted
+    agreed
 }

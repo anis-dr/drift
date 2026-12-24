@@ -1,17 +1,124 @@
 namespace drift
 
 // Docker's logical categories can overlap the VM disk. Show them separately.
+// Only the engine of Docker Desktop on this Mac is asked, through its own
+// socket, so a context for another machine is never used. Nothing here starts
+// Docker or changes what it holds.
+priv const DOCKER: str = "/Applications/Docker.app/Contents/Resources/bin/docker"
+priv const DOCKER_DISK: str = "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+
+priv struct DockerRow {
+    kind: str
+    count: u64
+    // As Docker words them.
+    size: str
+    free: str
+}
+
+priv fn docker_socket(home: str) -> str { "$home/.docker/run/docker.sock" }
+
+priv fn docker_env(home: str) -> Vec<str> { ["HOME=$home", "PATH=/usr/bin:/bin", "DOCKER_HOST=unix://${docker_socket(home)}"] }
+
+priv fn docker_question() -> Vec<str> { ["system", "df", "--format", "{{.Type}}\t{{.TotalCount}}\t{{.Size}}\t{{.Reclaimable}}"] }
+
+// A number and a unit, such as 18.4GB or 0B.
+priv fn docker_size(text: str) -> bool {
+    let digits: u64 = 0
+    let dots: u64 = 0
+    while digits + dots < text.len() {
+        let c = text.byte(digits + dots)
+        if c >= '0' && c <= '9' { digits += 1 } else if c == '.' && digits > 0 && dots == 0 { dots += 1 } else { break }
+    }
+    let units: Vec<str> = ["B", "kB", "MB", "GB", "TB", "PB"]
+    digits > 0 && text.byte(digits + dots - 1) != '.' && units.contains(text[digits + dots..text.len()])
+}
+
+// All of the answer or none of it. An answer in another form is no answer.
+priv fn docker_rows(text: str) -> Vec<DockerRow> {
+    let rows: Vec<DockerRow> = []
+    for line in text.trim().lines() {
+        let part = line.split("\t")
+        if part.len() != 4 { return [] }
+        let kind = match part[0] { "Images" => "Images", "Containers" => "Containers", "Local Volumes" => "Volumes", "Build Cache" => "Build cache", _ => "" }
+        let count: Option<u64> = try std.num.parse_u64(part[1])
+        // What can be freed carries its share of the total: 10.2GB (55%).
+        let free = part[3].split(" ")[0].clone()
+        if kind.is_empty() || (rows.any { row => row.kind == kind }) || count.is_none() || !docker_size(part[2]) || !docker_size(free) { return [] }
+        rows.push(DockerRow { kind, count: count ?? 0u64, size: part[2].clone(), free })
+    }
+    rows
+}
+
 priv fn docker_lines(home: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
-    let cli = "/Applications/Docker.app/Contents/Resources/bin/docker"
-    let env: Vec<str> = ["HOME=$home", "PATH=/usr/bin:/bin", "DOCKER_HOST=unix://$home/.docker/run/docker.sock"]
-    let usage = tool_output(cli, ["system", "df", "--format", "{{.Type}} · {{.TotalCount}} · {{.Size}}"], env, "/")?
-    let stopped = tool_output(cli, ["container", "ls", "-aq", "--filter", "status=exited"], env, "/")?
-    if usage.status != .Code(0) || stopped.status != .Code(0) { fail std.sys.io(.Invalid, cli) }
-    let raw = std.text.from_utf8(usage.stdout) catch { _ => fail std.sys.io(.Invalid, cli) }
-    let ids = std.text.from_utf8(stopped.stdout) catch { _ => fail std.sys.io(.Invalid, cli) }
-    let lines = raw.trim().lines()
+    let usage = tool_output(DOCKER, docker_question(), docker_env(home), "/")?
+    let stopped = tool_output(DOCKER, ["container", "ls", "-aq", "--filter", "status=exited"], docker_env(home), "/")?
+    if usage.status != .Code(0) || stopped.status != .Code(0) { fail std.sys.io(.Invalid, DOCKER) }
+    let raw = std.text.from_utf8(usage.stdout) catch { _ => fail std.sys.io(.Invalid, DOCKER) }
+    let ids = std.text.from_utf8(stopped.stdout) catch { _ => fail std.sys.io(.Invalid, DOCKER) }
+    let rows = docker_rows(raw)
+    if rows.is_empty() { fail std.sys.io(.Invalid, DOCKER) }
+    let lines: Vec<str> = []
+    for row in rows { lines.push("${row.kind} · ${row.count} · ${row.size} · ${row.free} reclaimable") }
     let count = if ids.trim().is_empty() { 0 } else { ids.trim().lines().len() }
     lines.push("Exited containers · $count")
     lines.push("Volumes may contain unique data. Review in Docker Desktop.")
     lines
+}
+
+priv extern service ProbeIO {
+    fn start(args: [u8], env: [u8]) -> i32 = "drift_probe_start"
+    fn answer(mut out: [u8]) -> i32 = "drift_probe_answer"
+    fn stop() = "drift_probe_stop"
+}
+
+// Asked while Clean looks at caches, so most of its time costs nothing.
+@derive(Copy)
+priv struct DockerProbe {
+    installed: bool = false
+    asked: bool = false
+    started: u64 = 0
+}
+
+// Docker measures every volume and can take long. It has this much time from
+// its start, and this much of it after everything else is ready.
+priv const DOCKER_LIMIT: u64 = 15000000000
+priv const DOCKER_GRACE: u64 = 2000000000
+
+priv fn ask_docker(home: str, prefix: str) -> DockerProbe needs { ProbeIO, std.sys.Clock, std.sys.Fs } {
+    let program = "$prefix$DOCKER"
+    if (try std.sys.Fs.exists(program)) != Result.Ok(true) { return DockerProbe {} }
+    let probe = DockerProbe { installed: true, started: std.sys.Clock.now() }
+    if (try std.sys.Fs.exists(docker_socket(home))) != Result.Ok(true) { return probe }
+    let args: Vec<str> = [program]
+    for word in docker_question() { args.push(word.clone()) }
+    probe.asked = ProbeIO.start(std.text.join(args, "\0"), std.text.join(docker_env(home), "\0")) == 1
+    probe
+}
+
+// Nothing while there is still time to wait.
+priv fn docker_answer(probe: DockerProbe, waited: u64) -> Option<Vec<DockerRow>> needs { ProbeIO, std.sys.Clock } {
+    if !probe.asked { return .Some([]) }
+    let out: [u8; 4096] = [0; 4096]
+    let n = ProbeIO.answer(mut out)
+    if n >= 0 { return .Some(docker_rows(std.text.from_utf8_slice(out[0..n.to_u64()]) ?? "")) }
+    if n == -1 && waited < DOCKER_GRACE && std.sys.Clock.now() - probe.started < DOCKER_LIMIT { return .None }
+    ProbeIO.stop()
+    .Some([])
+}
+
+// What the disk of Docker's virtual machine takes on this Mac.
+priv fn docker_disk_size(home: str) -> Option<i64> needs { std.os.Libc } {
+    let raw = std.os.lstat(std.path.join(home, DOCKER_DISK)) catch { std.os.Errno { .. } => return .None }
+    if !(std.sys.stat_meta(raw).kind is .File) { return .None }
+    .Some(std.sys.stat_blocks(raw) * 512)
+}
+
+// Label and note of each line. Empty when this Mac has no Docker.
+priv fn docker_notes(probe: DockerProbe, rows: Vec<DockerRow>, disk: Option<i64>, wide: bool) -> Vec<(str, str)> {
+    if !rows.is_empty() {
+        return rows.map { row => (row.kind.clone(), "${if wide { "${row.count} · " } else { "" }}${row.size} · ${row.free} reclaimable") }
+    }
+    let why = if probe.asked { "no answer from Docker" } else { "Docker is not running" }
+    if disk is .Some(bytes) { return [("Disk image", "${compact(bytes)} · $why")] }
+    if probe.installed { [("Size unknown", why)] } else { [] }
 }

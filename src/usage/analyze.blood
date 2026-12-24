@@ -1,12 +1,12 @@
 namespace drift
 
-priv fn analyze(root: str, state: str, json: bool) -> u8
+priv fn analyze(root: str, state: str, options: GravityOptions, json: bool) -> u8
     needs { BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     // Like usage, measurement never creates state or offers cleanup.
     let _ = state
-    if json || !interactive() { return usage(root, false, json, false)? }
-    browse_usage(usage_directory(root)?, false, true)?
+    if json || !interactive() { return gravity(usage_directory(root)?, options, json)? }
+    browse_usage(usage_directory(root)?, options.logical, gravity_view(options))?
 }
 
 priv struct AnalyzePlace {
