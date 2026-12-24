@@ -1,7 +1,8 @@
 # How Drift names what it found
 
 These rules say what a large folder is: a Rust project, a Logic session, a
-Photos library, a virtual machine. No command shows the names yet. A name
+Photos library, a virtual machine. `drift analyze`
+[shows the names](docs/reference/analyze.md#names-of-projects-and-apps). A name
 describes the folder. It does not change sizes, ranking or what any cleanup may
 remove, and it never says who caused growth or that space can be freed. A
 folder that Drift does not know has no name.

@@ -83,9 +83,9 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Registered | Count | Defined in |
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
-| Native tests | 103 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 237 | [verify-release](scripts/verify-release) |
-| Mutants | 84: 65 for proofs and native tests, 19 for the program | [verify-mutations](scripts/verify-mutations) |
+| Native tests | 107 | [verify-proofs](scripts/verify-proofs) |
+| Critical cases | 241 | [verify-release](scripts/verify-release) |
+| Mutants | 86: 67 for proofs and native tests, 19 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### Push and pull request checks
 
@@ -257,7 +257,7 @@ The final answer includes the completeness status and ownership of bytes.
 | 6. Only an approved, unchanged, eligible target can be acted on | `ready_for_review`, `scoped_approval`, `commit_batch`, `commit_sweep`, `sweep_system`, `apply_task`, `journal_item`, native claim or provider call | [Scoped approval](proofs/approval_tests.blood), [locked review](proofs/authority_tests.blood), [interleavings](proofs/interleavings_tests.blood), [journal](proofs/permanent_tests.blood), [cache removal and maintenance](proofs/sweep_tests.blood), [real cleanup commits](proofs/commit_tests.blood), [saved exclusions and exit statuses](proofs/outcome_tests.blood), [the choices of Clean](proofs/choice_tests.blood) and evidence models below | [CLI](tests/test_on_demand.py), [durability](tests/test_permanent.py), [claim race and open files](tests/test_entry.py), [files that open last](tests/test_busy.py), [provider doubles](tests/test_provider.py). The caller obtains human authorization. A phrase alone cannot establish intent. |
 | 7. Text, JSON and TUI use the same policy | `cache_refusal`, `governing_job`, `job_excluded`, `check_candidate`, `mark_candidate`, `clean`, `purge`, `review_selection`, terminal review and locked recheck | [Clean marks](proofs/clean_mark_tests.blood), [Consent](proofs/cleanup_tests.blood), [groups](proofs/group_consent_tests.blood), [quiet selection](proofs/review_tests.blood), [other apps](proofs/sweep_tests.blood), [protection](proofs/protection_tests.blood) | Compare project reason and eligibility in text, JSON, purge and PTY, then exercise stale scope and refusals. Terminal rendering and every possible combination of UI events remain outside the model. |
 | 8. A ranking gives every byte to one location | `weigh_file`, `merge_mass`, `settle`, `gather`, `natural_depth`, `rank_spots`, `in_window` | [Rankings and periods](proofs/gravity_tests.blood) | [Generated trees](tests/native/gravity_tests.blood), every tree of the differential matrix as a root of its own, and [whole situations](tests/test_gravity.py) in JSON, text and a terminal. |
-| 9. A folder gets a name only from evidence in it, and a row the nearest project | `sign_of`, `recognize`, `context_of`, `part_of` | [Nesting and rank](proofs/context_tests.blood) | [Listings with lookalikes](tests/native/context_tests.blood), every rotation, and real Git layouts. No command shows these names yet. [Folder recognition](RECOGNITION.md#what-the-rules-were-compared-with) lists what was compared with real folders. |
+| 9. A folder gets a name only from evidence in it, and a row the nearest project | `sign_of`, `recognize`, `context_of`, `part_of`, `row_name` | [Nesting and rank](proofs/context_tests.blood) | [Listings with lookalikes](tests/native/context_tests.blood), every rotation, real Git layouts, and [the same names](tests/test_gravity.py) in text, JSON and a terminal. [Folder recognition](RECOGNITION.md#what-the-rules-were-compared-with) lists what was compared with real folders. |
 | 10. A comparison reports only what two finished scans show | `snapshot_of`, `join_scans`, `growth_in`, `default_reference`, `worth_keeping`, `save_scan`, `clear_scans` | [Comparisons, retention and references](proofs/history_tests.blood) | [Generated histories](tests/native/history_tests.blood) and [whole situations](tests/test_history.py): failed saves, overlapping and cancelled scans, unreadable folders, and all views in a terminal. |
 
 ### Rankings of Analyze

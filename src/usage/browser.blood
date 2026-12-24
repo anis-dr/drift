@@ -299,10 +299,10 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
                 .Unreadable => ui.detail = ["This saved scan is gone or damaged", "Press r to scan again and list the ones that are left"],
                 .Info => if gravity.tab == GROWTH_TAB {
                     let change = gravity.history.growth.changes[gravity.cursor]
-                    ui.detail = change_info(change, std.path.join(root, std.path.join(gravity.scope, change.path)), gravity.logical)
+                    ui.detail = change_info(change, std.path.join(root, std.path.join(gravity.scope, change.path)), gravity.logical, chosen_name(gravity, tree, root))
                 } else {
                     let spot = gravity.ranking.spots[gravity.cursor]
-                    ui.detail = spot_info(spot, std.path.join(root, std.path.join(gravity.scope, spot.path)))
+                    ui.detail = spot_info(spot, std.path.join(root, std.path.join(gravity.scope, spot.path)), chosen_name(gravity, tree, root))
                 },
                 .Browse => {
                     let folder = indices.lookup(gravity.scope) ?? 0

@@ -33,6 +33,30 @@ That is not growth: Drift cannot see what was deleted or replaced. For that,
 file system keeps no creation time, those files are counted as undated and are
 never guessed from another time.
 
+### Names of projects and apps
+
+Analyze says what a location belongs to when its files show it:
+
+```text
+5.7 MiB      47.8%            1  Work/engine/target/debug/engine  [Build output in Rust project]
+2.9 MiB      23.9%            1  Work/site/media/intro.mov  [Video]
+```
+
+In a terminal the name follows the path when there is room. The line at the
+bottom names the project of the chosen row, and **Enter** on a file also shows
+what was seen, such as `Cargo.toml`. On a page inside a project, rows do not
+repeat that they belong to it.
+
+In JSON, `context` has the `path`, `name` and `kind` of the nearest recognized
+folder, the `basis` and `evidence` for it, the `part` of it that holds the row,
+and the recognized folder `around` it. `format` says what a file is by its
+extension. A field without an answer is `null`. The `context` of the report
+describes the scanned folder itself.
+
+A name comes only from a folder that this scan listed. It never changes a size or
+the order, and does not mean that something can be deleted.
+[Folder recognition](../../RECOGNITION.md) has the rules.
+
 ### Views and keys
 
 In a terminal, **Tab** switches between **Growth**, **Size**, **Created**,

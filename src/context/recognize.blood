@@ -1,6 +1,6 @@
 namespace drift
 
-@derive(Copy, Eq, std.Json)
+@derive(Copy, Eq)
 priv enum ContextKind { Code, Repository, Environment, Packages, Build, Cache, Music, Video, Photography, Design, Game, Models, Machine, App, Library, Personal }
 
 @derive(Copy, Eq)

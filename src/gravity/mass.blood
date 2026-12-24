@@ -20,6 +20,8 @@ priv struct Mass {
     sharing: bool = false
     uncertain: bool = false
     complete: bool = true
+    // What this folder is, by its own listing. Never part of a size.
+    found: Option<Recognition> = .None
 }
 
 @derive(Copy, Eq, std.Json, std.Show)
