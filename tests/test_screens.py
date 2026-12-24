@@ -124,7 +124,7 @@ def record(case, name, command, steps, cols, rows):
             screen = screen.replace(PREFIX + ending[:n], PREFIX + "x" * n)
         for pattern, name in VOLATILE:
             screen = re.sub(pattern, name, screen)
-        out += [f"=== {ascii(keys.decode())[1:-1] or 'start'}", *(line.rstrip() for line in screen.rstrip("\n").split("\n"))]
+        out += [f"=== {ascii(keys.decode())[1:-1].replace(' ', '<Space>') or 'start'}", *(line.rstrip() for line in screen.rstrip("\n").split("\n"))]
     return "\n".join(out) + "\n"
 
 

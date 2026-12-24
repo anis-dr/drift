@@ -29,7 +29,7 @@ Logical sizes · mark caches separately · no undo after confirmation
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 Space Select  Enter Save  v Review  Q Cancel  Esc back
 ↑↓ Move  S Date  O ↑  / Search  h/l Page  i Info
-===  
+=== <Space>
 Select Apps to Remove                                                                   1/1 selected
 Uninstall · ~
 ────────────────────────────────────────────────────────────────────────────────────────────────────

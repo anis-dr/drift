@@ -182,7 +182,7 @@ MUTANTS = (
     Mutant("two rules are saved at the same time", "src/safety/rules.blood",
            "guard_lock()?, .Exclusive", "guard_lock()?, .Shared",
            "test_overlap.Overlap.test_two_rules_saved_at_once_are_both_kept",
-           ('self.alone(held, waiting, "operations.lock")', " not greater than ")),
+           ('self.assertFalse(self.shared("operations.lock"), "the first rule has the lock alone")', "True is not false : the first rule has the lock alone")),
     Mutant("the end of input is an answer", "src/terminal/inline.blood",
            "key == 27 || key == 3 || key == 4 { break }\n        if key == 13 || key == 10 {", "key == 27 || key == 3 { break }\n        if key == 13 || key == 10 || key == 4 {",
            "test_fuzz.Fuzz.test_answers_from_the_corpus",

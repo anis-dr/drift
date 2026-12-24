@@ -599,7 +599,9 @@ any of this.
 | Rules | Two saved at once, and one saved between two jobs | Both are kept, and the next job obeys the new one |
 | Another program | Seven changes at three moments before the removal, six at three moments during it | Before it, the whole item stays. During it, whatever changed stays |
 
-Processes wait on named pipes and never on a delay, so each order is chosen. A
+Processes wait on named pipes and never on a delay, so each order is chosen.
+While the holder of a lock is paused, the test itself asks for a shared lock on
+the same file and must be refused, whichever process would be faster later. A
 process that does not arrive within 20 seconds fails the test, and the library
 ends itself 30 seconds after its test is gone.
 

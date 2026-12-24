@@ -110,7 +110,7 @@ Shared blocks possible · savings unknown
 0 selected · 0 B allocated
 v review   m more   q back
 Space mark  Enter info  p info  Esc
-===  
+=== <Space>
 ≋ drift   Review   ~/files
 Caches & logs 1  Installers 1  Projects 2  [
 ────────────────────────────────────────────

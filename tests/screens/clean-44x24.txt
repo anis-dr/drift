@@ -48,7 +48,7 @@ Exclusions   0 kept by Clean
 
 
 ↑↓ Space keep Enter save Esc back
-=== j 
+=== j<Space>
 Exclusions   1 kept by Clean
 
   ○ VLC logs            8KB

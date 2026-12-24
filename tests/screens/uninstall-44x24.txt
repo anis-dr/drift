@@ -23,7 +23,7 @@ Logical sizes · mark caches separately
 ────────────────────────────────────────────
 Space Select  Enter Save  v Review
 / Search S Date O ↑ h/l Page Q Cancel
-===  
+=== <Space>
 Select Apps to Remove           1/1 selected
 Uninstall · ~
 ────────────────────────────────────────────

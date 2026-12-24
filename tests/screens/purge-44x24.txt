@@ -21,7 +21,7 @@ Eligible  /   ·   0 selected   0 B allocated
 
 ────────────────────────────────────────────
 Tab group  Backspace up  Space select  / sea
-===  
+=== <Space>
 ≋ drift  ·  Project artifacts  ·  Artifacts
 ────────────────────────────────────────────
 Eligible  /   ·   1 selected   8 KiB allocat

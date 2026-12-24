@@ -13,7 +13,7 @@
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 Recoverable space unknown  ·  Full clones counted once
 / find  Space mark  t map  a size  f Finder  r refresh  q quit
-===  
+=== <Space>
 ≋ drift  Usage  ~/files
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 3.1 MiB allocated · 3.1 MiB logical  ·  5 entries

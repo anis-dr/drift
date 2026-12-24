@@ -21,7 +21,7 @@ Eligible  /   ·   0 selected   0 B allocated
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 Tab group  Backspace up  Space select  / search  e eligible  Enter review  q quit
-===  
+=== <Space>
 ≋ drift  ·  Project artifacts  ·  Artifacts
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 Eligible  /   ·   1 selected   8 KiB allocated

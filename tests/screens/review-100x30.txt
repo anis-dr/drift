@@ -131,7 +131,7 @@ Blocks may be shared · Recoverable space unknown
 0 selected · 0 B allocated
 v review   0 B logical   m more   q back
 ↑↓  Tab group  Space mark  Enter info  p info  Esc back
-===  
+=== <Space>
 ≋ drift   Review   ~/files
 Caches & logs 1  Installers 1  Projects 2  [Personal 1]
 ────────────────────────────────────────────────────────────────────────────────────────────────────

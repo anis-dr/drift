@@ -13,7 +13,7 @@
 ────────────────────────────────────────────
 Recoverable space unknown
 ↑↓ Enter  Backspace  a size  q quit
-===  
+=== <Space>
 ≋ drift  Usage  ~/files
 ────────────────────────────────────────────
 3.1 MiB allocated

@@ -1,6 +1,7 @@
 """Two runs of Drift at once, and a disk that changes under one of them. Each
 process waits at an exact step (tests/edges.py) until the test lets it go on,
 so every order here is chosen and none depends on speed."""
+import fcntl
 import json
 import os
 import signal
@@ -16,6 +17,7 @@ LIMA, REEF = "Library/Caches/lima/download/by-url-sha256/one", "Library/Caches/c
 DOCUMENT = "Documents/only-copy.txt"
 # Clean and the review of single items both take this one, each its own way.
 LOG = "Library/Logs/VLC/run.log"
+LOCKS = {"activity.lock": "state/activity.lock", "operations.lock": ".config/drift/operations.lock"}
 
 
 class Overlap(unittest.TestCase):
@@ -66,6 +68,16 @@ class Overlap(unittest.TestCase):
         later = min(int(at) for step, at, path in second.rows() if step in ("write", "replace", "claim"))
         self.assertGreater(later, first.times("release", name)[0])
 
+    def shared(self, name):
+        """Whether anybody else can share this lock at this moment. Ask while
+        its holder is paused, so the answer does not depend on who is faster."""
+        with (self.home / LOCKS[name]).open() as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
     def once(self, *edges):
         """No name is taken twice, by one run or by two."""
         taken = [path for one in edges for _, path in one.steps("remove")]
@@ -84,6 +96,7 @@ class Overlap(unittest.TestCase):
                         waiting.arrived()
                         first, held = self.start(*self.confirmed(LOG, one), rules=[rule(step, path, 1, "pauseafter" if step == "lock" else "pause", 1)])
                         held.arrived()
+                        self.assertFalse(self.shared("activity.lock"))
                         waiting.go()
                         held.go()
                         code, text = self.finish(first)
@@ -138,6 +151,7 @@ class Overlap(unittest.TestCase):
         view = Session(self, edges.env, BINARY, "clean")
         view.expect("to cancel: ", b"yes\r")
         edges.arrived(1)
+        self.assertFalse(self.shared("operations.lock"))
         guard, asking = self.start("protect", str(self.home / REEF), rules=[rule("lock", "operations.lock", 1, "pause", 1)])
         asking.arrived()
         asking.go()
@@ -159,6 +173,7 @@ class Overlap(unittest.TestCase):
                 step = rule(name, "operations.lock" if name == "lock" else "*", 1, "pauseafter" if name == "lock" else "pause", 1)
                 first, held = self.start("protect", str(self.home / LIMA), rules=[step])
                 held.arrived()
+                self.assertFalse(self.shared("operations.lock"), "the first rule has the lock alone")
                 second, waiting = self.start("protect", str(self.home / REEF), rules=[rule("lock", "operations.lock", 1, "pause", 1)])
                 waiting.arrived()
                 waiting.go()
