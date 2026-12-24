@@ -184,6 +184,7 @@ REQUIRED = {
     "test_fuzz.Limit.test_a_program_that_never_reads_or_answers",
     "test_fuzz.Limit.test_a_program_that_never_stops_drawing",
     "test_screens.Screens.test_every_screen_is_the_reviewed_one",
+    "test_screens.Screens.test_only_the_line_about_this_mac_is_replaced",
     "test_performance.Performance.test_a_scan_stays_within_its_work_and_memory",
     "test_performance.Performance.test_a_scan_that_leaves_something_out_does_not_count",
     "test_performance.Performance.test_the_budgets_notice_each_kind_of_mistake",

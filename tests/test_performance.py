@@ -2,9 +2,12 @@
 
 Wall time says little on a busy Mac, so it is only reported. The CPU time of
 Drift is divided by that of a plain walk over the same files, which runs in
-turn with it on the same machine. Peak memory is compared as it is. The lowest
-of several runs counts, since other programs can only add to it. Every run also
-has to report the right sizes, or it does not count at all.
+turn with it on the same machine. It is compared for one worker and for two.
+Without a fixed number Drift takes more workers on an idle Mac, which ends
+sooner and costs more CPU time, so that figure is only reported too. Peak
+memory is compared as it is. The lowest of several runs counts, since other
+programs can only add to it. Every run also has to report the right sizes, or
+it does not count at all.
 
   python3 tests/test_performance.py            measure, print and compare"""
 import os
@@ -20,11 +23,8 @@ from test_cli import BINARY
 MIB = 2**20
 SMALL, LARGE = 30000, 90000
 TRIALS = 5
-# Measured on 24 December 2026 on an M1 Max with a load of 12: work 0.70 to
-# 0.80 with one worker and 0.95 to 1.10 with the usual ones, memory 9.0 to 9.5
-# and 11.1 to 13.1 MiB, three times the entries cost 2.6 to 3.0 times the work
-# and at most 1.5 MiB more. VERIFICATION.md explains the margins.
-BUDGETS = {"1": dict(work=1.5, memory=16 * MIB), "usual": dict(work=2.2, memory=24 * MIB)}
+# VERIFICATION.md has the figures behind these and explains the margins.
+BUDGETS = {"1": dict(work=1.5, memory=16 * MIB), "2": dict(work=1.5, memory=16 * MIB), "usual": dict(memory=24 * MIB)}
 GROWTH = dict(work=5.0, memory=6 * MIB)
 
 
@@ -84,7 +84,7 @@ def complaints(found, workers):
     broken = {name for row in found.values() for name, most in BUDGETS[workers].items() if row[name] > most}
     if len(found) > 1:
         small, large = found[min(found)], found[max(found)]
-        if large["cpu"] > small["cpu"] * GROWTH["work"]:
+        if "work" in BUDGETS[workers] and large["cpu"] > small["cpu"] * GROWTH["work"]:
             broken.add("growth of work")
         if large["memory"] > small["memory"] + GROWTH["memory"]:
             broken.add("growth of memory")
@@ -123,14 +123,19 @@ class Performance(unittest.TestCase):
 
     def test_the_budgets_notice_each_kind_of_mistake(self):
         for mistake, broken in (("work", {"work"}), ("growth", {"work", "growth of work"}), ("memory", {"memory", "growth of memory"}), ("", set())):
-            with self.subTest(mistake or "none, with the same library"):
-                found = self.figures(mistake or "no mistake", "usage-json", "1", trials=3, extra=self.slower(mistake))
-                self.assertEqual(complaints(found, "1"), broken, "\n" + table(mistake, "1", found))
+            for workers, budget in BUDGETS.items():
+                # The usual workers have no budget for work, so none can break.
+                if "work" in broken and "work" not in budget:
+                    continue
+                with self.subTest(mistake or "none, with the same library", workers=workers):
+                    found = self.figures(mistake or "no mistake", "usage-json", workers, trials=3, extra=self.slower(mistake))
+                    self.assertEqual(complaints(found, workers), broken, "\n" + table(mistake, workers, found))
 
     def test_a_scan_that_leaves_something_out_does_not_count(self):
         for mode in ("usage-json", "scan-json"):
-            with self.subTest(mode), self.assertRaisesRegex(ValueError, "incorrect|wrong"):
-                self.trees.drift(SMALL, mode, "1", self.slower("missing"))
+            for workers in BUDGETS:
+                with self.subTest(mode, workers=workers), self.assertRaisesRegex(ValueError, "incorrect|wrong"):
+                    self.trees.drift(SMALL, mode, workers, self.slower("missing"))
 
 
 if __name__ == "__main__":

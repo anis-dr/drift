@@ -33,7 +33,7 @@ Run suites that share a login serially: one fixture is a program nobody can iden
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 175 individually registered critical cases against the exported
+3. Run the 176 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests, [stopped and overlapping runs](#stopped-and-overlapping-runs),
@@ -675,8 +675,11 @@ for a terminal that is too small.
 
 Only values of this Mac or this moment are replaced: free and total space, the
 measured change, the stamp of a confirmation, the device number, the line about
-the system, dates and the random part of the temporary path. Everything else is
-compared as it is, including spaces inside lines. Colors are not compared.
+the system, dates and the random part of the temporary path. The line about the
+system goes on in a second row on a narrow terminal. tmux says which rows belong
+to it, and a test with real rows checks that the line after it stays, also when
+the first ends exactly at the last column. Everything else is compared as it is,
+including spaces inside lines. Colors are not compared.
 Status is left out because its values belong to the Mac, and Duplicates, Apps
 and Receipts are left out too. Their own tests check them in part.
 
@@ -693,29 +696,40 @@ launcher, the footers of Purge and the treemap, and the tabs of Review are cut.
 ## Work and memory of a scan
 
 [Performance tests](tests/test_performance.py) scan generated trees of 30,000
-and 90,000 entries with `usage` and `scan`, with one worker and with the usual
-ones. Each result must have the right sizes, or the run does not count.
+and 90,000 entries with `usage` and `scan`, with one worker, with two and with
+the usual ones. Each result must have the right sizes, or the run does not count.
 
 Wall time is printed and never compared. The CPU time of Drift is divided by
 that of a plain walk over the same files, which takes turns with it. Peak memory
 is what macOS reports for the process. The lowest of five runs counts, because
 other programs can only add to it.
 
+Without a fixed number, Drift takes two, four or eight workers by the load of the
+Mac and adapts during the scan. On an idle Mac it ends sooner and costs more CPU
+time, so that figure says more about the Mac than about Drift. It is printed and
+has no budget. A fixed number switches both off.
+
 | Measure | Seen | Budget | With a mistake |
 | --- | ---: | ---: | ---: |
-| CPU, one worker | 0.70 to 0.92 walks | 1.5 | 2.4 to 6.1 |
-| CPU, usual workers | 0.92 to 1.13 walks | 2.2 | |
-| CPU for three times the entries | 2.6 to 3.0 times | 5 | over 5 |
-| Memory, one worker | 9.0 to 9.5 MiB | 16 MiB | 29 to 68 MiB |
-| Memory, usual workers | 11.1 to 13.1 MiB | 24 MiB | |
+| CPU, one worker | 0.67 to 0.92 walks | 1.5 | 2.4 to 7.6 |
+| CPU, two workers | 0.80 to 1.04 walks | 1.5 | 3.2 to 10.7 |
+| CPU, usual workers | 0.92 to 1.94 walks | none | |
+| CPU for three times the entries, one or two workers | 2.0 to 3.0 times | 5 | over 5 |
+| Memory, one worker | 8.4 to 9.5 MiB | 16 MiB | 29 to 68 MiB |
+| Memory, two workers | 9.8 to 10.8 MiB | 16 MiB | 29 to 70 MiB |
+| Memory, usual workers | 10.9 to 14.6 MiB | 24 MiB | 31 to 72 MiB |
 | Memory for three times the entries | up to 1.5 MiB more | 6 MiB more | over 6 MiB |
 
-The figures are from an M1 Max on 24 December 2026, with a system load between
-12 and 40. [slower.c](tests/slower.c) makes the mistakes in the release binary:
-it asks about every entry again, costs more with every entry, keeps memory for
+The figures are from 24 December 2026: an M1 Max with a system load between 3 and
+40, and one CI run without the two workers, which were added after it. Two workers
+were measured on the M1 Max only, idle and beside eight busy processes. The number
+of workers is also limited by the Mac, so two need at least two cores.
+
+[slower.c](tests/slower.c) makes the mistakes in the release binary: it asks about every entry again, costs more with every entry, keeps memory for
 every entry or leaves out a folder. Each must break exactly its own budgets, the
 same library without a mistake must break none, and the scan that leaves out a
-folder must be rejected for its sizes.
+folder must be rejected for its sizes. Mistakes that only cost CPU time are not
+tried with the usual workers, which have no budget for it.
 
 The budgets notice about one and a half to two times the usual work, not a loss
 of a few percent. They cover scans, not Clean or Duplicates. The files are in the

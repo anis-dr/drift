@@ -10,6 +10,7 @@ change of a screen fails here until somebody has read the difference:
 Read the change of tests/screens like code before it is committed. The release
 gate only compares and never writes."""
 import difflib
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -29,6 +30,7 @@ SIZES = ((100, 30), (44, 24))
 LOG = "Library/Logs/VLC/run.log"
 CANCEL = "Enter to cancel"
 PREFIX = "drift-screen-"
+SYSTEM = "\u2699 System  "
 # The few things that belong to this Mac or to this moment. Everything else on
 # a screen is compared as it is.
 VOLATILE = (
@@ -38,7 +40,6 @@ VOLATILE = (
     (r"\([+-][\d.]+[KMGT]?B measured\)", "(<change> measured)"),
     (r"DELETE \d{10,}", "DELETE <stamp>"),
     (r"(?m)^Volume \d+", "Volume <device>"),
-    (r"(?m)^\u2699 System  .*", "\u2699 System  <this Mac>"),
     (r"\b20\d\d-\d\d-\d\d\b", "<date>"),
 )
 
@@ -111,9 +112,12 @@ def record(case, name, command, steps, cols, rows):
     for keys, until in steps:
         view(keys, until=until)
         screen = settled(view)
-        if "[exit " in until:
-            # What the program leaves behind, also above the visible part.
-            screen = capture(view, "-S", "-")
+        # What the program leaves behind, also above the visible part.
+        part = ("-S", "-") if "[exit " in until else ()
+        if part:
+            screen = capture(view, *part)
+        if SYSTEM in screen:
+            screen = without_system(screen, capture(view, *part, "-J"), cols)
         if "to confirm" in screen:
             # The stamp is not always as long, so lines are joined before it
             # is replaced.
@@ -128,6 +132,25 @@ def record(case, name, command, steps, cols, rows):
     return "\n".join(out) + "\n"
 
 
+def without_system(screen, joined, cols):
+    """The line about this Mac is replaced with all of its rows and no other.
+    Only tmux knows whether a full row goes on in the next one, and its joined
+    text says so."""
+    lines = iter([line.rstrip() for line in joined.split("\n") if line.startswith(SYSTEM)])
+    rows, out = screen.split("\n"), []
+    while rows:
+        if not rows[0].startswith(SYSTEM):
+            out.append(rows.pop(0))
+            continue
+        line = next(lines)
+        own = [line[at:at + cols].rstrip() for at in range(0, len(line), cols)]
+        if [row.rstrip() for row in rows[:len(own)]] != own:
+            raise AssertionError(f"not on the screen as it was joined: {line!r}\n{screen}")
+        del rows[:len(own)]
+        out.append(f"{SYSTEM}<this Mac>")
+    return "\n".join(out)
+
+
 def files():
     every = [(name, command, steps, *size) for name, command, steps in SESSIONS for size in SIZES]
     every.append(("too-small", (), ((b"", "Enlarge"),), 30, 8))
@@ -135,6 +158,25 @@ def files():
 
 
 class Screens(unittest.TestCase):
+    def test_only_the_line_about_this_mac_is_replaced(self):
+        """Real rows of tmux. What follows each line directly is not part of
+        it, also when it looks like one or the line ends at the last column."""
+        mac = f"{SYSTEM}23/32 GB RAM | 850/995 GB Disk | Uptime 29d"
+        other = f"{SYSTEM}6/14 GB RAM | 283/494 GB Disk | Uptime 0d"
+        for cols, _ in SIZES:
+            lines = [mac, other, f"{SYSTEM}1/8 GB RAM | Uptime 3d", *(SYSTEM.ljust(cols * rows + more, "x") for rows in (1, 2) for more in (-1, 0, 1))]
+            text = [part for number, line in enumerate(lines) for part in (f"before {number}", line, "time 0d", "", "ptime 29d")]
+            with self.subTest(cols=cols):
+                view = Terminal(self, dict(os.environ), "/bin/sh", "-c", 'printf "%s\\n" "$@" end; exec /bin/cat >/dev/null', "sh", *text, cols=cols, rows=24)
+                view(until="end")
+                screen = capture(view, "-S", "-")
+                if cols == 44:
+                    # The two that were seen on this Mac and on CI.
+                    self.assertIn("| U\nptime 29d\ntime 0d\n", screen)
+                    self.assertIn("| Up\ntime 0d\ntime 0d\n", screen)
+                seen = without_system(screen, capture(view, "-S", "-", "-J"), cols)
+                self.assertEqual(seen.rstrip("\n").split("\n"), [f"{SYSTEM}<this Mac>" if line.startswith(SYSTEM) else line for line in text] + ["end"])
+
     def test_every_screen_is_the_reviewed_one(self):
         self.assertEqual({path.name for path in SCREENS.iterdir()}, set(files()))
         for name, session in files().items():

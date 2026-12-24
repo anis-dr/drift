@@ -27,7 +27,6 @@ o apply, Enter to cancel:
 
 Optimize
 ⚙ System  <this Mac>
-ptime 29d
 
 Performance diagnosis
   ✓ No sustained high-CPU bottleneck detecte
