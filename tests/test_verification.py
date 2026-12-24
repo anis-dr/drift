@@ -156,14 +156,14 @@ class Verification(unittest.TestCase):
         run = dict(id=7, run_number=3, head_sha=head, status="completed", conclusion="success")
         job = dict(name="Required checks", conclusion="success")
 
-        def ask(pull=pull, behind=0, runs=(run,), jobs=(dict(name="proofs", conclusion="success"), job), refuse=""):
+        def ask(pull=pull, behind=0, runs=(run,), jobs=(dict(name="proofs", conclusion="success"), job), statuses=(), refuse=""):
             """What the program says when GitHub gives these answers."""
             def gh(command, **_):
                 asked = " ".join(command)
                 if refuse and refuse in asked:
                     return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 502")
                 answers = {"gh pr view 12": pull, f"compare/docs/base...{head}": dict(behind_by=behind),
-                           f"proofs.yml/runs?event=pull_request&head_sha={head}": dict(workflow_runs=runs), "actions/runs/7/jobs": dict(jobs=jobs)}
+                           f"proofs.yml/runs?event=pull_request&head_sha={head}": dict(workflow_runs=runs), "actions/runs/7/jobs": dict(jobs=jobs), f"commits/{head}/status": dict(statuses=statuses)}
                 [answer] = [answer for part, answer in answers.items() if part in asked]
                 return SimpleNamespace(returncode=0, stdout=json.dumps(answer), stderr="")
             with mock.patch.object(subprocess, "run", gh), mock.patch.object(sys, "argv", ["ready-to-merge", "12"]), contextlib.redirect_stdout(io.StringIO()) as said:
@@ -174,6 +174,10 @@ class Verification(unittest.TestCase):
                     return end.code
             return said.getvalue()
         self.assertIn(f"gh pr merge 12 --match-head-commit {head}", ask())
+        # The separate run is named. Only one that failed is a reason to wait.
+        shown = lambda state: dict(statuses=(dict(context="other", state="failure"), dict(context="Integration tests (Mac)", state=state)))
+        for given, state in (({}, "not run"), (shown("success"), "success"), (shown("pending"), "pending"), (shown("error"), "error")):
+            self.assertRegex(ask(**given), rf"Integration tests \(Mac\): {state}\n(.*\n)*gh pr merge 12")
         self.assertIn("gh pr merge", ask(runs=(run, dict(run, run_number=2, id=6, conclusion="failure"))))
         for fault, given, why in (
                 ("merged", dict(pull=dict(pull, state="MERGED")), "not open"), ("draft", dict(pull=dict(pull, isDraft=True)), "not open"),
@@ -183,7 +187,8 @@ class Verification(unittest.TestCase):
                 ("a newer run", dict(runs=(run, dict(run, run_number=4, status="queued", conclusion=None))), "is queued"),
                 ("another commit", dict(runs=(dict(run, head_sha="b" * 40),)), "newest verification"),
                 ("no result", dict(jobs=(dict(name="proofs", conclusion="success"),)), "no passed job"), ("skipped", dict(jobs=(dict(job, conclusion="skipped"),)), "no passed job"),
-                *((f"no answer to {part}", dict(refuse=part), "GitHub did not answer: HTTP 502") for part in ("pr view", "compare", "proofs.yml", "/jobs")),
+                ("integration", shown("failure"), "integration tests of aaaaaaa failed"),
+                *((f"no answer to {part}", dict(refuse=part), "GitHub did not answer: HTTP 502") for part in ("pr view", "compare", "proofs.yml", "/jobs", "/status")),
                 ("another shape", dict(pull={}), "headRefOid")):
             with self.subTest(fault=fault):
                 self.assertRegex(ask(**given), f"^Do not merge #12: .*{why}")
@@ -252,22 +257,82 @@ class Verification(unittest.TestCase):
         with mock.patch.dict(RELEASE["main"].__globals__, fakes), mock.patch.object(sys, "argv", ["verify-release"]):
             RELEASE["main"]()
         self.assertEqual(done, [(name, RELEASE["REQUIRED"]) if name == "run_cases" else (name,) for name in order])
+        # One lock for the whole gate, so that program tests never overlap.
+        fakes["alone"] = lambda: contextlib.nullcontext(done.append(("alone",)))
         done.clear()
-        push = runpy.run_path(str(ROOT / "scripts/verify-push"))
-        with mock.patch.object(runpy, "run_path", lambda path: {**RELEASE, **fakes}), mock.patch.object(sys, "argv", ["verify-push"]), \
-                contextlib.redirect_stdout(io.StringIO()) as said:
-            push["main"]()
-        cases = push["CASES"]
-        self.assertEqual(done, [("prepare", True), ("run_proofs", "--push"), ("build",), ("run_matrix",), ("run_cases", cases)])
-        self.assertIn(f"{len(PROOFS['SLOW'])} slow proof, {len(RELEASE['REQUIRED'] - cases)} cases and the mutants", said.getvalue())
-        self.assertLess(cases, RELEASE["REQUIRED"])
-        # Every area is checked before a push, but for scan budgets and providers.
-        areas = lambda names: {name.split(".")[0] for name in names}
-        self.assertEqual(areas(RELEASE["REQUIRED"]) - areas(cases), {"test_performance", "test_provider"})
-        with mock.patch.dict(push["main"].__globals__, CASES={"test_x.X.test_gone"}), mock.patch.object(sys, "argv", ["verify-push"]),                 self.assertRaisesRegex(SystemExit, "Not registered .*test_gone"):
-            push["main"]()
-        with mock.patch.object(sys, "argv", ["verify-push", "x"]), self.assertRaisesRegex(SystemExit, "Usage"):
-            push["main"]()
+        with mock.patch.dict(RELEASE["main"].__globals__, fakes), mock.patch.object(sys, "argv", ["verify-release"]):
+            RELEASE["main"]()
+        self.assertEqual([name for name, *_ in done], ["prepare", "alone", *order[1:]])
+        run_path = runpy.run_path
+
+        def start(script, *given):
+            done.clear()
+            program = run_path(str(ROOT / "scripts" / script))
+            with mock.patch.object(runpy, "run_path", lambda path: {**RELEASE, **fakes} if path.endswith("verify-release") else run_path(path)), \
+                    mock.patch.object(sys, "argv", [script, *given]), contextlib.redirect_stdout(io.StringIO()):
+                return program["main"]()
+        # A push never starts the program. The separate run leaves out no case
+        # and reuses nothing.
+        start("verify-push")
+        linux = run_path(str(ROOT / "scripts/verify-linux"))
+        self.assertEqual(done, [("prepare", True), ("run_cases", linux["GATE"]), ("build",), ("run_proofs", "--push")])
+        self.assertEqual({name.split(".")[0] for name in linux["GATE"]}, {"test_verification"})
+        start("verify-integration", "--here")
+        self.assertEqual(done, [("prepare",), ("alone",), ("build",), ("run_matrix",), ("run_cases", RELEASE["REQUIRED"])])
+        for step in ("run_cases", "build", "run_proofs", "run_matrix"):
+            def fail(*_):
+                raise ValueError(step)
+            for script, given in (("verify-push", ()), ("verify-integration", ("--here",))):
+                if (script, step) not in (("verify-push", "run_matrix"), ("verify-integration", "run_proofs")):
+                    with self.subTest(script=script, step=step), mock.patch.dict(fakes, {step: fail}), self.assertRaisesRegex(ValueError, step):
+                        start(script, *given)
+        for script, given in (("verify-push", ("x",)), ("verify-integration", ("--all",)), ("verify-integration", ("HEAD", "x"))):
+            with self.assertRaisesRegex(SystemExit, "Usage"):
+                start(script, *given)
+        self.check_integration_of_a_commit()
+
+    def check_integration_of_a_commit(self):
+        """The commit is tested, not the files beside it, and its result is
+        shown for exactly that commit."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, seen = Path(tmp) / "repo", Path(tmp) / "seen"
+            (repo / "scripts").mkdir(parents=True)
+            (Path(tmp) / "bin").mkdir()
+            env = dict(PATH=f"{tmp}/bin:/usr/bin:/bin", HOME=tmp, TMPDIR=tmp, GIT_CONFIG_NOSYSTEM="1")
+            hub = Path(tmp) / "bin/gh"
+            hub.write_text(f'#!/bin/sh\necho "$@" >> "{seen}"\n[ ! -e "{tmp}/offline" ] || {{ echo "HTTP 422" >&2; exit 1; }}\n')
+            hub.chmod(0o755)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=t@example.org", *args], env=env, cwd=repo, text=True).strip()
+            git("init", "-q")
+            git("commit", "-q", "--allow-empty", "-m", "before")
+            script = repo / "scripts/verify-integration"
+            # The copy in the commit only says what it was given.
+            script.write_text('#!/bin/sh\ncd "$(dirname "$0")/.."\n[ "$1" = --here ] && [ ! -e .git ] || exit 9\nexit "$(cat code)"\n')
+            script.chmod(0o755)
+            commits = {}
+            for code in "03":
+                (repo / "code").write_text(code)
+                git("add", ".")
+                git("commit", "-qm", code)
+                commits[code] = git("rev-parse", "HEAD")
+            (repo / "code").write_text("5")
+            script.write_text((ROOT / "scripts/verify-integration").read_text())
+
+            def run(*given):
+                seen.write_text("")
+                run = subprocess.run([sys.executable, "-B", script, *given], env=env, cwd=repo, text=True, capture_output=True)
+                return run, re.findall(r"statuses/(\w+) -f state=(\w+) -f context=Integration tests \(Mac\)", seen.read_text())
+            for given, code, state in ((("HEAD~1",), "0", "success"), ((), "3", "failure")):
+                result, shown = run(*given)
+                self.assertEqual((result.returncode, shown), (int(code), [(commits[code], "pending"), (commits[code], state)]), result)
+            (Path(tmp) / "offline").touch()
+            result, _ = run()
+            self.assertEqual((result.returncode, result.stderr.count("Not shown on GitHub: HTTP 422")), (3, 2), result)
+            result, shown = run("HEAD~2")
+            self.assertIn("has no scripts/verify-integration", result.stderr)
+            self.assertEqual((result.returncode, shown), (1, []))
 
     def test_only_a_fresh_failure_at_the_named_place_counts(self):
         mutant = MUTATIONS["Mutant"]("m", "src/a.blood", "a", "b", "drift.t", ("assert kept", '"2" != "1"'))
