@@ -132,7 +132,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         let .Some(section) = launch_menu(sections, cursor, locations.unavailable.len())? else { return 0 }
         for i in 0..sections.len() { if sections[i].label == section { cursor = i } }
         if section == "Version" {
-            read_panel("Drift 3.3.0", ["Native macOS storage browser", "drift --help   Command reference", "drift --version"] )?
+            read_panel("Drift 3.4.0", ["Native macOS storage browser", "drift --help   Command reference", "drift --version"] )?
             continue
         }
         if section == "More" {
@@ -177,7 +177,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
                         browse_storage(inv, focus.logical, state, focus)?
                     }
                 },
-                "Analyze" => { let _ = analyze(root, state, false)? },
+                "Analyze" => { let _ = analyze(root, state, GravityOptions { top: .None, depth: .None, created: .None, modified: .None, logical: false }, false)? },
                 "Uninstall" => { let _ = uninstall(root, state, false, defaults && preferences()?.locations.is_empty())? },
                 "Status" => { let _ = capacity_status(root, false)? },
                 "Review" | "Projects" => { let _ = clean_browser(root, state, locations, if section == "Projects" { .Projects } else { .Review })? },

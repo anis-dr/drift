@@ -53,6 +53,7 @@ SESSIONS = (
     ("clean-system-only", ("clean",), ((b"", READY), (b"\r", "[exit 0]"))),
     ("clean-dry-run", ("clean", "--dry-run"), ((b"", "[exit 0]"),)),
     ("optimize", ("optimize",), ((b"", CANCEL), (b"\r", "[exit 0]"))),
+    ("analyze", ("analyze",), ((b"", ("[Size]", "Read only")), (b"d", "Depth 1"), (b"\r", "film.mp4"), (b"\x1b", ("Depth 1", "Downloads/ ")), (b"\t", "[Created]"), (b"pp", "30d"), (b"\t", "[Modified]"), (b"\t", "Tab views"), (b"\t", "[Size]"), (b"q", "[exit 0]"))),
     ("usage", ("usage",), ((b"", ("Downloads/", "q quit")), (b" ", "\u25cf"), (b"t", "Treemap"), (b"t/do\r", "/do"), (b"a", "q quit"), (b"q", "[exit 0]"))),
     ("storage", ("storage",), ((b"", ("old.dmg", "q quit")), (b"j", "\u203a Installer"), (b"\r", "Prevention"), (b"q", "[exit 0]"))),
     ("review", ("review",), ((b"", "v review"), (b"\r", "pytest_cache"), (b"p", "Enter back"), (b"\r", "0 selected"), (b"\t", "film.mp4"), (b" ", "1 selected"), (b"v", "Final review"), (b"j\r", "to confirm"), (b"no\r", "Enter back"))),
@@ -191,7 +192,7 @@ class Screens(unittest.TestCase):
         """The keys of a page end with the way out of it. A line that is too
         long loses exactly that. The native cases cover every width, these are
         the ones around which a page changes its wording."""
-        pages = (("analyze", b"", "q quit"), ("usage", b"", "q quit"), ("usage", b"t", "q quit"), ("storage", b"", "q quit"),
+        pages = (("analyze", b"", "q quit"), ("analyze", b"\t", "q quit"), ("analyze", b"b", "q quit"), ("usage", b"", "q quit"), ("usage", b"t", "q quit"), ("storage", b"", "q quit"),
                  ("review", b"\r", "Esc"), ("review", b"\r ", "Esc"), ("purge", b"", "q quit"), ("purge", b"\t", "q quit"), ("purge", b"/", "Esc clear"))
         machine = home(self)
         env = machine.environment(NO_COLOR="1", DRIFT_ROOT=str(machine.home / "files"))
@@ -208,8 +209,8 @@ class Screens(unittest.TestCase):
                         lines = capture(view).rstrip().split("\n")
                         # The line across the page says that it was drawn anew.
                         if "\u2500" * (cols - 1) in map(str.strip, lines) or "\u2500" * cols in lines:
-                            # Analyze has a second row where there is room.
-                            if re.search(way_out + "( back|   a logical)?$", lines[-2 if command == "analyze" and cols >= 58 else -1]):
+                            # Browse has a second row where there is room.
+                            if re.search(way_out + "( back|   a logical)?$", lines[-2 if keys == b"b" and cols >= 58 else -1]):
                                 break
                         self.assertLess(time.monotonic(), end, "\n".join(lines))
                         time.sleep(.02)

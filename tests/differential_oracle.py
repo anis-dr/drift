@@ -104,6 +104,90 @@ def usage(root, tree, clones):
                 recoverable_bytes=None, complete=not skipped, skipped=sorted(skipped), entries=entries)
 
 
+def gravity(root, tree, clones, metric, depth, window=None):
+    """Rank by definition from a flat list of files. Each inode and each shared
+    fork is charged to its first path in scan order. A location stands alone
+    when it holds a hundredth of all and a tenth of its folder, and so does
+    every folder around it. Each file belongs to the innermost of them, unless
+    what is left there is below a hundredth. Then it moves up."""
+    at = 0 if metric == "logical" else 1
+    files, folders, seen = [], {}, set()
+
+    def walk(node, names):
+        errors, uncertain = bool(node.error), False
+        for child in node.children:
+            here = names + (child.name,)
+            if child.directory:
+                broken, doubtful = walk(child, here)
+                errors, uncertain = errors or broken, uncertain or doubtful
+            elif stat.S_ISREG(child.meta.st_mode):
+                inode, shared = child.meta.st_ino, clones.get(child.meta.st_ino, 0)
+                doubt = bool(child.allocated and (not clones or child.allocated != clones.get(inode, child.allocated)))
+                uncertain = uncertain or doubt
+                if window and not window[1] <= getattr(child.meta, window[0]) * 10**9 <= window[2]:
+                    continue
+                size = [0, 0]
+                if inode not in seen:
+                    seen.add(inode)
+                    size = [child.meta.st_size, child.allocated - (shared if "shared fork" in seen else 0)]
+                    if shared:
+                        seen.add("shared fork")
+                files.append((here, size, max(child.meta.st_size, child.allocated) >= MIB, doubt))
+        folders[names] = (not errors, uncertain)
+        return errors, uncertain
+
+    complete, doubtful = walk(tree, ())
+    totals, large, own = Counter(), {}, {}
+    for names, size, heavy, doubt in files:
+        for n in range(len(names) + (1 if heavy else 0)):
+            totals[names[:n]] += size[at]
+        if heavy:
+            large[names] = doubt
+    total = totals[()]
+
+    def ranked(limit):
+        chosen = {()}
+        for names in sorted(totals, key=len):
+            if names and totals[names] * 100 >= total and total and (not limit or len(names) <= limit) \
+                    and names[:-1] in chosen and (len(names) == 1 or totals[names] * 10 >= totals[names[:-1]]):
+                chosen.add(names)
+        own = {names: [0, 0, 0] for names in chosen}
+        for names, size, _, _ in files:
+            while names not in own:
+                names = names[:-1]
+            own[names] = [a + b for a, b in zip(own[names], (*size, 1))]
+        rows = {}
+        for names in sorted(own, key=len, reverse=True):
+            if names and own[names][at] * 100 >= total:
+                rows[names] = own[names]
+            elif names:
+                up = names[:-1]
+                own[up] = [a + b for a, b in zip(own[up], own[names])]
+        return rows, own[()]
+
+    rows, other = ranked(0 if depth == "all" else depth or 0)
+    limit = None if depth == "all" else depth
+    if depth is None:
+        held = sum(row[at] for row in rows.values())
+        limit = next((n for n in range(1, 98) if sum(r[at] for k, r in rows.items() if len(k) <= n) * 10 >= held * 9), 0) if rows else 0
+        rows, other = ranked(limit)
+        limit = limit or None
+
+    def item(names, row):
+        folder = names not in large
+        whole, uncertain = folders[names] if folder else (True, large[names])
+        return dict(path="/".join(names), kind="folder" if folder else "file", depth=len(names), allocated_bytes=row[1],
+                    logical_bytes=row[0], files=row[2], share_percent=int(row[at] / total * 1000 + 0.5) / 10,
+                    remainder=any(k[:len(names)] == names and k != names for k in rows), complete=whole, sharing_uncertain=uncertain)
+
+    ordered = sorted(rows, key=lambda names: (-rows[names][at], "/".join(names).encode()))
+    return dict(root=str(root), metric=metric, allocated_bytes=sum(f[1][1] for f in files), logical_bytes=sum(f[1][0] for f in files),
+                files=len(files), complete=not complete, sharing_uncertain=doubtful,
+                depth=dict(limit=limit, automatic=depth is None, deepest=max(map(len, rows), default=0)),
+                locations=[item(names, rows[names]) for names in ordered],
+                other=dict(files=other[2], allocated=other[1], logical=other[0]))
+
+
 def rule(owner, kind, risk, evidence, impact, grouping="Store"):
     return dict(owner=owner, kind=kind, risk=risk, evidence=evidence, impact=impact,
                 grouping=grouping, extension=False)

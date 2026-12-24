@@ -20,6 +20,14 @@ REQUIRED = {
     "test_analyze.Analyze.test_scoped_locations_and_old_downloads",
     "test_analyze.Analyze.test_drill_mark_preview_filter_and_refresh",
     "test_analyze.Analyze.test_shortcuts_never_reopen_external_paths",
+    "test_gravity.Gravity.test_many_small_files_and_single_large_ones_are_named_where_they_are",
+    "test_gravity.Gravity.test_every_scan_gives_the_same_answer",
+    "test_gravity.Gravity.test_periods_count_current_files_by_their_real_times",
+    "test_gravity.Gravity.test_what_cannot_be_read_is_named_and_never_complete",
+    "test_gravity.Gravity.test_a_question_it_cannot_answer_is_refused",
+    "test_gravity.Gravity.test_one_scan_answers_every_view",
+    "test_gravity.Gravity.test_browse_and_the_views_lead_to_each_other",
+    "test_gravity.Gravity.test_a_narrow_terminal_shows_the_same_ranking",
     "test_uninstall.Uninstall.test_search_mark_review_and_cancel",
     "test_launch.Launch.test_bare_launch_shortcuts_and_foreground_status",
     "test_launch.Launch.test_summary_drill_and_enter_review",
@@ -220,12 +228,12 @@ REQUIRED = {
 
 def check_matrix(report):
     required = dict(ok=True, seed=3300, trees=2048, workers=[1, 2, 4, 8], metadata=["bulk", "stat"],
-                    commands=["scan", "usage"], runs=32, partial_runs=16, skipped=4,
+                    commands=["scan", "usage", "analyze"], runs=96, partial_runs=48, ranked_trees=2048, skipped=4,
                     previews=6, unreadable=3, clones=True)
     for key, value in required.items():
         if type(report[key]) is not type(value) or report[key] != value:
             raise ValueError(f"required {key}={value}, got {report[key]}")
-    for key in ("findings", "fingerprints", "symlinks", "hard_link_paths", "sparse"):
+    for key in ("ranked_rows", "findings", "fingerprints", "symlinks", "hard_link_paths", "sparse"):
         if type(report[key]) is not int or report[key] < 1:
             raise ValueError(f"no coverage for {key}")
 

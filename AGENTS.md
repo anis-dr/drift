@@ -22,6 +22,7 @@ production adapter and regression cases together when a decision changes.
 | Order-independent final results | Worker joins, optimized delivery, terminal focus, 1/2/4/8 workers |
 | Equivalent traversal | Serial, parallel, bulk, per-entry, actual ordered replay and combined roots |
 | Logical and allocated accounting | Sparse files, aliases, links, clones, selected subsets and cross-root ownership |
+| One location per byte | Rankings at every depth, metric and period, links and clones, residuals, 1/2/4/8 workers |
 | Honest coverage | Depth 96/97, permissions, placeholders, mounts, churn and cancellation |
 | Stable classification | Detection, Git evidence and canonical package fingerprints |
 | Explicit scoped cleanup | Eligibility, exact consent, expiry, locked live checks, intent, identity and keeper |
@@ -93,9 +94,9 @@ with new figures and a reason.
 Run `scripts/verify-release` before every branch push. The hook checks each
 distinct outgoing branch tip, skipping deletions. macOS CI runs the same
 gate on pushes and pull requests. It
-includes `scripts/verify-proofs` (51 uncached named proofs and 82 native
+includes `scripts/verify-proofs` (53 uncached named proofs and 86 native
 tests), a new release build, the seeded 2,048-tree differential matrix,
-mandatory end-to-end cases and `scripts/verify-mutations` (49 broken
+mandatory end-to-end cases and `scripts/verify-mutations` (57 broken
 decisions). Require exact exploration and conformance with `.Proved` for every
 positive graph. Preserve counterexamples for broken consent, stale rules,
 lost keepers, provider and app evidence, depth gaps, misplaced charges and

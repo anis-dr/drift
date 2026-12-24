@@ -53,7 +53,7 @@ sys.exit(dict({"caught quietly": 0, "crashes": 139, "caught twice": 3}).get(valu
 
 class Verification(unittest.TestCase):
     def test_proof_completion(self):
-        self.assertEqual({folder: len(names) for folder, names in PROOFS["SUITES"].items()}, {"proofs/": 51, "tests/native/": 82})
+        self.assertEqual({folder: len(names) for folder, names in PROOFS["SUITES"].items()}, {"proofs/": 53, "tests/native/": 86})
         for names in PROOFS["SUITES"].values():
             self.check_completion(names)
 
@@ -80,8 +80,8 @@ class Verification(unittest.TestCase):
                 check(dict(report, choices=[dict(choices[0], **fault), *choices[1:]]))
 
     def test_matrix_completion(self):
-        report = dict(ok=True, seed=3300, trees=2048, commands=["scan", "usage"],
-                      metadata=["bulk", "stat"], workers=[1, 2, 4, 8], runs=32, partial_runs=16,
+        report = dict(ok=True, seed=3300, trees=2048, ranked_trees=2048, ranked_rows=1706, commands=["scan", "usage", "analyze"],
+                      metadata=["bulk", "stat"], workers=[1, 2, 4, 8], runs=96, partial_runs=48,
                       previews=6, skipped=4, unreadable=3, clones=True, findings=2263,
                       fingerprints=111, symlinks=720, hard_link_paths=208, sparse=467)
         check = RELEASE["check_matrix"]
@@ -90,13 +90,13 @@ class Verification(unittest.TestCase):
             with self.subTest(field=key), self.assertRaises(ValueError):
                 check({**report, key: 0})
         for change in (dict(seed=3301), dict(workers=[1, 2, 4]), dict(metadata=["bulk"]),
-                       dict(runs=31), dict(clones=False), dict(commands=["usage"])):
+                       dict(runs=95), dict(ranked_trees=2047), dict(clones=False), dict(commands=["scan", "usage"])):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check(dict(report, **change))
 
     def test_case_completion(self):
         names = sorted(RELEASE["REQUIRED"])
-        self.assertEqual(len(names), 203)
+        self.assertEqual(len(names), 211)
         result = dict(wasSuccessful=lambda: True, skipped=[], expectedFailures=[],
                       passed=names, testsRun=len(names))
         check = RELEASE["check_cases"]
@@ -176,7 +176,7 @@ class Verification(unittest.TestCase):
 
     def test_every_mutant_is_one_change_of_the_current_source(self):
         mutants = MUTATIONS["MUTANTS"]
-        self.assertEqual(len(mutants), 49)
+        self.assertEqual(len(mutants), 57)
         check = MUTATIONS["check_mutants"]
         check(mutants)
         first = mutants[0]

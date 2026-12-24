@@ -45,7 +45,8 @@ priv fn map_keys(width: u64) -> str {
 
 priv fn list_keys(width: u64, analyzing: bool) -> str {
     let own: Vec<(u64, str)> = if analyzing { [(88, "↑↓ move  → open  Space mark  / find  p preview  l locations  r refresh  Esc back  q quit"),
-        (58, "Enter open  Space mark  / find  l locations  Esc back  q quit")] } else { [(72, "/ find  Space mark  t map  a size  f Finder  r refresh  q quit")] }
+        (58, "Enter open  Space mark  / find  l locations  Esc back  q quit"),
+        (41, "Tab views  / find  t map  a size  q quit"), (0, "↑↓ Enter  Tab views  a size  q quit")] } else { [(72, "/ find  Space mark  t map  a size  f Finder  r refresh  q quit")] }
     own.push((46, "/ find  Space mark  t map  a size  q quit"))
     own.push((0, "↑↓ Enter  Backspace  a size  q quit"))
     tiered(width, own)
@@ -54,7 +55,17 @@ priv fn list_keys(width: u64, analyzing: bool) -> str {
 // The second row, for what the first one leaves out at the same width.
 priv fn more_keys(width: u64) -> str
     requires width >= 58 {
-    tiered(width, [(88, "1–9 open  t map  a allocated/logical  f files only  ← back"), (0, "1–9 open  t map  a size  p preview  f files  r refresh")])
+    tiered(width, [(88, "Tab views  1–9 open  t map  a allocated/logical  f files only  ← back"), (66, "Tab views  1–9 open  t map  a size  p preview  f files  r refresh"),
+        (0, "Tab views  t map  a size  p preview  f files  r refresh")])
+}
+
+// The two rows of a ranked view would crowd the list, so one has to do.
+priv fn gravity_keys(width: u64, timed: bool) -> str {
+    let period = if timed { "  p period" } else { "" }
+    fitting(width, ["↑↓ move  Enter open  Tab view  d depth$period  b browse  l locations  a size  r refresh  Esc back  q quit",
+        "↑↓ move  Enter open  Tab view  d depth$period  b browse  r refresh  Esc back  q quit",
+        "↑↓ Enter open  Tab view  d depth$period  b browse  Esc back  q quit",
+        "↑↓ Enter  Tab view  d depth$period  q quit", "Enter  Tab  d depth${if timed { "  p time" } else { "" }}  q quit"])
 }
 
 priv fn review_keys(width: u64, tabs: bool, marked: bool) -> str {

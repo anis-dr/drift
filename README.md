@@ -1,6 +1,6 @@
 # Drift
 
-Drift 3.3.0 is a native macOS CLI and terminal browser for finding what takes
+Drift 3.4.0 is a native macOS CLI and terminal browser for finding what takes
 space and reviewing what you can remove. Run `drift` for current free space,
 locations and a menu. Opening the menu leaves your files alone. Each scan
 measures the chosen location on demand.
@@ -10,6 +10,8 @@ measures the chosen location on demand.
 ```bash
 drift
 drift status --json
+drift analyze --top 5
+drift analyze --created 24h
 drift usage .
 drift scan --root "$HOME/Projects" --json
 drift files --kind video --min-mib 100 --older 90
@@ -25,8 +27,8 @@ a number to open an action immediately.
    Mark each item explicitly. You can still cancel at final review.
 3. **Optimize** checks 18 maintenance tasks, then applies the ones that are
    needed after one confirmation. It explains every task it skips.
-4. **Analyze** opens the whole file and folder tree with live sizes. Drill
-   into folders, press **l** for shortcuts or mark a subset to measure it.
+4. **Analyze** names the places that hold the most, at whatever depth they
+   are. Change the depth, look at recent files only or browse the whole tree.
 5. **Status** shows current volume use, available space, CPU load, memory
    and uptime. **R** refreshes the readings. No background process runs.
 
@@ -102,14 +104,50 @@ malware or tune the system.
 
 ## See what takes space now
 
-`drift analyze` opens on the children of the chosen root, largest first.
+`drift analyze` ranks where the space is, not only the folders at the top.
+A single large file is named by its own path. Thousands of small files are
+named by the deepest folder that holds them together.
+
+```bash
+drift analyze                          # ranked views in a terminal
+drift analyze --root ~/Movies --top 5
+drift analyze --depth 2                # or --depth all
+drift analyze --created 24h --json
+drift analyze --modified 7d
+```
+
+A location gets its own row when it holds at least 1% of everything and 10%
+of its folder, and so does each folder around it. Files below 1 MiB are only
+ranked with their folder. Every file belongs to exactly one row, so the rows and
+**Everything else** add up to the total. A folder marked **other files** has
+rows of its own for some of its content and shows only the rest.
+
+Without `--depth`, Drift picks the first level at which 90% of the ranked bytes
+are in their final place. Sizes are allocated disk blocks. `--logical` ranks by
+file length. A hard link or a verified full clone is charged once, to its first
+path in name order. A folder that could not be read is marked **?**, listed
+under `skipped`, and the command ends with exit code 2.
+
+`--created` and `--modified` take a period such as `30m`, `24h`, `7d` or `2w`.
+They show how much space the files with a timestamp in that period use now.
+That is not growth: Drift cannot see what was deleted or replaced. Where a
+file system keeps no creation time, those files are counted as undated and are
+never guessed from another time.
+
+In a terminal, **Tab** switches between **Size**, **Created**, **Modified** and
+**Browse**. **d** changes the depth, **p** the period and **a** the size metric.
+**Enter** opens a location with its own ranking and **Esc** goes back. All of
+this comes from one scan, so no view reads the disk again. **r** does. Analyze
+never deletes anything.
+
+**b** opens the file tree with the children of the current folder, largest first.
 **l** lists locations discovered within it. These can include the user
-Library, Applications, old Downloads and logs. **Esc** returns to the tree.
+Library, Applications, old Downloads and logs. **Esc** returns.
 A shortcut never expands the scan beyond the selected root. Locations can
 overlap. Old Downloads includes direct files last modified at least 90 days
-ago. Redirected and JSON output use the same report as `drift usage`.
+ago. Redirected and JSON output is the ranking.
 
-**Enter**, **→**, **O** or a row number opens a folder. **P** previews
+In the tree, **Enter**, **→**, **O** or a row number opens a folder. **P** previews
 metadata. **F** filters to files, **/** searches, **Space** marks items to
 measure together and **a** changes size metrics. **Esc** backs out one
 level, **R** starts a new scan and clears marks, and **Q** leaves Analyze.

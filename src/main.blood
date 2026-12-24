@@ -40,7 +40,7 @@ priv fn run(options: Invocation) -> u8
     if command is .Analyze | .Uninstall {
         let locations = home_locations(root_arg, default_root)?
         let json = match command {
-            .Analyze { output } => output.json,
+            .Analyze { output, .. } => output.json,
             .Uninstall { output } => output.json,
             _ => false,
         }
@@ -50,7 +50,7 @@ priv fn run(options: Invocation) -> u8
             fail std.sys.io(.Invalid, "Choose one available location with --root DIR")
         }
         let .Some(root) = choose_root(roots)? else { return 0 }
-        if command is .Analyze { return analyze(root, state, json)? }
+        if command is .Analyze { gravity, .. } { return analyze(root, state, gravity, json)? }
         return uninstall(root, state, json, default_root && preferences()?.locations.is_empty())?
     }
     if command is .Usage { logical, output, .. } { return usage(root_arg, logical, output.json, false)? }

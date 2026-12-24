@@ -1,0 +1,74 @@
+namespace drift
+
+// The same reference as in proofs/gravity_tests.blood, on drawn trees with
+// more files, more levels and any depth.
+@derive(std.Show)
+priv struct GravityCase {
+    files: Vec<RankFile> = []
+    depth: u64 = 0
+    timed: bool = false
+    backward: bool = false
+}
+
+priv fn draw_gravity(mut t: std.Tape) -> GravityCase {
+    let sizes: Vec<i64> = [1, 4096, 1048575, 1048576, 5000000, 90000000]
+    // A dot sorts before a slash, and a folder is still read as one name.
+    let folders: Vec<str> = ["a", "a.b", "c"]
+    let c = GravityCase { depth: t.pick(8), timed: t.pick(2) == 1, backward: t.pick(2) == 1 }
+    let streams: Vec<i64> = []
+    for _ in 0..3 { streams.push(sizes[t.pick(sizes.len())]) }
+    for i in 0..t.uint_span(1, 14) {
+        let names: Vec<str> = []
+        for at in (t.vec(5) { mut t => t.pick(3) }) { names.push(folders[at].clone()) }
+        names.push("f$i")
+        let same = t.pick(8)
+        c.files.push(RankFile { path: std.text.join(names, "/"), size: if same > 0 && same < 4 { streams[same - 1] } else { sizes[t.pick(sizes.len())] }
+            same: if same < 4 { same } else { 0 }, recent: t.pick(3) > 0 })
+    }
+    c
+}
+
+test "generated folders give each file to one location at any depth" {
+    verify.compare(.{ name: "gravity", seed: 2583, trials: 1500 }, draw_gravity, { c =>
+        let windows: Vec<Window> = [Window { created: false, from: 1, to: 1 }, Window { created: true, from: 10, to: 90 }]
+        let mass = weighed(c.files, "", "", windows, c.backward)
+        let lens = Lens { window: if c.timed { 2 } else { 0 } }
+        // Seven asks for the automatic depth and zero for every level.
+        observed_rows(rank_spots(mut mass, lens, windows, if c.depth == 7 { .None } else { .Some(c.depth) }))
+    }) { c =>
+        row_lines(expected_rows(c.files, if c.depth == 7 { expected_depth(expected_rows(c.files, 0, c.timed)) } else { c.depth }, c.timed))
+    }
+}
+
+test "a file without a creation time is counted and in no period of creation" {
+    let windows: Vec<Window> = [Window { created: true, from: 1, to: 1000 }, Window { created: false, from: 1, to: 1000 }]
+    let mass = Mass {}
+    weigh_file(mut mass, "old", Charge { logical: 5, allocated: 4096 }, 0, 900, Sharing { uncertain: false }, 1, windows)
+    weigh_file(mut mass, "new", Charge { logical: 7, allocated: 8192 }, 800, 900, Sharing { uncertain: false }, 2, windows)
+    assert mass.undated == 1 && mass.whole == Tally { files: 2, allocated: 12288, logical: 12 }
+    assert mass.recent[0] == Tally { files: 1, allocated: 8192, logical: 7 } && mass.recent[1] == mass.whole
+    let up = close_mass(move mass, "folder", 3, true)
+    assert up.undated == 1 && up.whole.files == 2 && up.parts.len() == 1
+}
+
+test "periods are whole numbers of a known unit within what a clock can hold" {
+    let good: Vec<(str, i64)> = [("30m", 1800), ("24h", 86400), ("7d", 604800), ("2w", 1209600), ("1m", 60)]
+    for (text, seconds) in good { assert period_length(text) == .Some(seconds * 1000000000) }
+    for text in ["", "d", "7", "0d", "-1d", "+1d", " 7d", "7 d", "7D", "1.5d", "7y", "9999999999999d", "99999999999999999999m"] { assert period_length(text) == .None }
+    for text in ["", "0", "97", "01", "+1", "x", "All", "-1"] { assert depth_limit(text) == .None }
+    assert depth_limit("all") == .Some(0) && depth_limit("1") == .Some(1) && depth_limit("96") == .Some(96)
+}
+
+// D goes from automatic through every step and back, whatever it starts from.
+test "the depth key reaches every level and returns to automatic" {
+    for start in 0..97 {
+        let depth: Option<u64> = .Some(start)
+        let steps: u64 = 0
+        while depth.is_some() && steps < 10 { depth = next_depth(depth); steps += 1 }
+        assert depth.is_none()
+    }
+    let seen: Vec<u64> = []
+    let depth = next_depth(.None)
+    while depth is .Some(n) { seen.push(n); depth = next_depth(depth) }
+    assert seen == [1, 2, 3, 4, 6, 8, 12, 0]
+}

@@ -15,7 +15,9 @@ refusals only; live Git, processes, deletion and races have dedicated suites.
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
+from datetime import datetime, timezone
 import errno
 import json
 import os
@@ -28,12 +30,14 @@ import subprocess
 import sys
 import tempfile
 
-from differential_oracle import MIB, contents, inventory, snapshot, usage
+from differential_oracle import MIB, contents, gravity, inventory, snapshot, usage
 
 HERE = Path(__file__).resolve().parent
 WORKERS = (1, 2, 4, 8)
 METADATA = ("bulk", "stat")
-COMMANDS = ("scan", "usage")
+COMMANDS = ("scan", "usage", "analyze")
+# What Analyze is asked about the whole root: metric, depth and period.
+RANKINGS = (("allocated", None, None), ("logical", "all", None), ("logical", 2, "created"), ("allocated", 4, "modified"))
 BATCH = 1024
 
 
@@ -234,6 +238,43 @@ def preview(binary, root, env, scan):
     return len(selected)
 
 
+def nanoseconds(text, where):
+    match = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z", text)
+    require(match, f"{where}: invalid timestamp {text!r}")
+    seconds = datetime.fromisoformat(match[1]).replace(tzinfo=timezone.utc).timestamp()
+    return int(seconds) * 10**9 + int((match[2] or "").ljust(9, "0"))
+
+
+def ranking(binary, root, env, tree, clones, question, status, where):
+    """One real ranking against the reference, with the times that it names."""
+    metric, depth, period = question
+    args = ["analyze", "--root", str(root), "--top", "1000", *(["--logical"] if metric == "logical" else []),
+            *(["--depth", str(depth)] if depth else []), *([f"--{period}", "7d"] if period else [])]
+    result = run_cli(binary, root, env, *args)
+    require(result.returncode == status, f"{where}: exit {result.returncode}, {result.stderr[:256]}")
+    actual = json.loads(result.stdout)
+    nanoseconds(actual.pop("measured"), where)
+    window, chosen = None, actual.pop("filter")
+    require((chosen is not None) == (period is not None), f"{where}: wrong filter")
+    if chosen:
+        window = ("st_birthtime" if period == "created" else "st_mtime",
+                  nanoseconds(chosen["from"], where), nanoseconds(chosen["to"], where))
+        require(window[2] - window[1] == 7 * 86400 * 10**9 and chosen["undated_files"] == 0
+                and (chosen["field"], chosen["period"]) == (period, "7d"), f"{where}: {chosen}")
+    actual["skipped"].sort()
+    for row in actual["locations"]:
+        meta, times = (root / row["path"]).lstat(), (row.pop("created"), row.pop("modified"))
+        require((times[0] is None) == (times[1] is None) == (row["kind"] == "folder"), f"{where}: times of {row['path']}")
+        if row["kind"] == "file":
+            # Python reads the creation time as a float of a quarter microsecond.
+            require(nanoseconds(times[1], where) == meta.st_mtime_ns
+                    and abs(nanoseconds(times[0], where) - meta.st_birthtime * 10**9) < 1000, f"{where}: times of {row['path']}")
+    expected = gravity(root, tree, clones, metric, depth, window)
+    expected["skipped"] = sorted(f"{n.path} ({n.error})" for n in contents(tree) if n.error)
+    compare(expected, actual, where)
+    return result.stderr.strip(), len(actual["locations"])
+
+
 def verify(binary, root, probe, clones, partial, counts):
     home = root.parent
     tree = snapshot(root)
@@ -265,6 +306,31 @@ def verify(binary, root, probe, clones, partial, counts):
                 compare(report, actual, label)
                 counts["runs"] += 1
                 counts["partial_runs"] += int(partial)
+    for mode in METADATA:
+        witness = "bulk=1 scalar=0" if mode == "bulk" else "bulk=0 scalar=1"
+        for workers in WORKERS:
+            for question in RANKINGS:
+                label = f"{root.name}/analyze/{mode}/{workers}/{question}"
+                run_env = dict(env, DRIFT_USAGE_WORKERS=str(workers), DYLD_INSERT_LIBRARIES=str(probe))
+                if mode == "stat":
+                    run_env["DRIFT_METADATA"] = mode
+                seen, _ = ranking(binary, root, run_env, tree, clones, question, 2 if partial else 0, label)
+                require(seen == witness, f"{label}: expected {witness}, got {seen[:256]}")
+                counts["runs"] += 1
+                counts["partial_runs"] += int(partial)
+
+    # Every tree is also a root of its own. Links into its neighbours then
+    # count in full, and its own few files make the rows.
+    def alone(child):
+        index = int(child.name.removeprefix("case-"))
+        question = (("allocated", "logical")[index % 2], (None, "all", 1, 3)[index // 2 % 4], (None, None, "created", "modified")[index // 8 % 4])
+        run_env = dict(env, DRIFT_USAGE_WORKERS=str(WORKERS[index // 32 % 4]), DRIFT_METADATA=METADATA[index // 128 % 2])
+        return ranking(binary, root / child.name, run_env, snapshot(root / child.name), clones, question, 0, f"{root.name}/{child.name}/{question}")[1]
+
+    with ThreadPoolExecutor(4) as pool:
+        rows = list(pool.map(alone, [child for child in tree.children if child.name.startswith("case-")]))
+    counts["ranked_trees"] += len(rows)
+    counts["ranked_rows"] += sum(rows)
     counts["previews"] += preview(binary, root, env, expected["scan"])
     counts["trees"] += sum(e["name"].startswith("case-") for e in expected["usage"]["entries"])
     counts["findings"] += len(expected["scan"]["findings"])
@@ -317,9 +383,9 @@ def main():
                 path.chmod(0o700)
     require(len(support) == 1, "inconsistent clone support")
     require(sorted(lengths) == list(range(1, 2 * BATCH + 1)), "missing or repeated tree payload")
-    for key, value in dict(trees=2 * BATCH, runs=32, partial_runs=16, previews=6, skipped=4, unreadable=3).items():
+    for key, value in dict(trees=2 * BATCH, ranked_trees=2 * BATCH, runs=96, partial_runs=48, previews=6, skipped=4, unreadable=3).items():
         require(counts[key] == value, f"expected {value} {key}, got {counts[key]}")
-    for key in ("findings", "fingerprints", "symlinks", "hard_link_paths", "sparse"):
+    for key in ("ranked_rows", "findings", "fingerprints", "symlinks", "hard_link_paths", "sparse"):
         require(counts[key] > 0, f"missing {key} coverage")
     print(json.dumps(dict(ok=True, seed=args.seed, clones=support.pop(), commands=COMMANDS, workers=WORKERS,
                           metadata=METADATA, **counts), sort_keys=True))

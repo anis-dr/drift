@@ -52,6 +52,8 @@ ANSWERS = "drift.an answer about running programs is idle, running or unknown an
 PROVIDER = "drift.exhaustive provider review requires all evidence before eviction"
 OPENED = "drift.a file that opens during a removal stops it at that file"
 JOURNAL = "drift.a journal that cannot be written stops the run and hides nothing"
+RANKED = "drift.exhaustive rankings give each file to one location at every depth and time"
+PERIODS = "drift.exhaustive periods include both ends and never a missing creation time"
 # A decision with a contract is changed together with it. The contract would
 # stop the program first, and then nobody learns whether the test notices.
 MUTANTS = (
@@ -253,6 +255,31 @@ MUTANTS = (
            "if (ok || !next.blocked || next.blocked == silent ||", "if (ok || next.blocked ||",
            "test_guards.Guards.test_a_process_that_macos_describes_late_is_waited_for",
            ('self.assertEqual(self.eligible(), {f"{LIMA}/one"})', "2 != 0 : ")),
+    Mutant("one folder of many alike is broken into all of them", "src/gravity/rank.blood",
+           "size >= least && (depth == 0 || size >=", "size >= least && (depth >= 0 || size >=",
+           RANKED, ("cases and its code disagree on input 1:",)),
+    Mutant("a file outside the period takes the charge of a shared one", "src/gravity/rank.blood",
+           """            if !seen_in(windows, lens, file.created, file.modified) { continue }
+            let .Some(amount)""", "            let .Some(amount)",
+           RANKED, ("cases and its code disagree on input 1701:",)),
+    Mutant("the automatic depth ends before most bytes have a place", "src/gravity/rank.blood",
+           "sum - sum / 10", "sum - sum / 5",
+           RANKED, ("cases and its code disagree on input 11673:",)),
+    Mutant("a remainder below the least size gets a row", "src/gravity/rank.blood",
+           "if depth == 0 || amount(own, sieve.lens) < sieve.least { return own }", "if depth == 0 { return own }",
+           RANKED, ("cases and its code disagree on input 0:",)),
+    Mutant("a file keeps its charge from the question before", "src/gravity/rank.blood",
+           "for file in mut mass.heavy { file.cut = Tally {} }", "",
+           RANKED, ("cases and its code disagree on input 1701:",)),
+    Mutant("a period leaves out its first moment", "src/gravity/mass.blood",
+           "at >= window.from", "at > window.from",
+           PERIODS, ("cases and its code disagree on input 12:",)),
+    Mutant("a creation time is taken from the last change", "src/gravity/mass.blood",
+           "if window.created { created } else { modified }", "modified",
+           PERIODS, ("cases and its code disagree on input 38:",)),
+    Mutant("a folder that was not read counts as complete", "src/gravity/mass.blood",
+           "mass.complete = complete\n", "mass.complete = true\n",
+           "test_gravity.Gravity.test_what_cannot_be_read_is_named_and_never_complete", ("(False, True)",)),
 )
 # One case of the built program, reported as data. The place of a failure is
 # the last line that the test itself was at.

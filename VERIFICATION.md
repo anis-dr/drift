@@ -23,7 +23,7 @@ Run suites that share a login serially: one fixture is a program nobody can iden
 [The release gate](scripts/verify-release) runs four mandatory stages.
 
 1. [verify-proofs](scripts/verify-proofs) checks the compiler version, fetches
-   locked dependencies and runs all 51 proofs and 82 native tests with the
+   locked dependencies and runs all 53 proofs and 86 native tests with the
    native engine and `BLOOD_NO_VERDICT_CACHE=1`. It checks exact names, counts and individual
    completion records. Filtering, cached results, skips, exclusions, refusals,
    incomplete exploration and extra or missing names fail. Each test has 180
@@ -33,14 +33,14 @@ Run suites that share a login serially: one fixture is a program nobody can iden
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 203 individually registered critical cases against the exported
+3. Run the 211 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests, [stopped and overlapping runs](#stopped-and-overlapping-runs),
    [hostile input](#hostile-input), [whole screens](#whole-screens), [work and
    memory budgets](#work-and-memory-of-a-scan) and [gate regressions](tests/test_verification.py).
    Run the broader suites above for the additional OS and category fixtures.
-4. [verify-mutations](scripts/verify-mutations) breaks 49 decisions, one at a
+4. [verify-mutations](scripts/verify-mutations) breaks 57 decisions, one at a
    time, and requires that the named test fails at the named place. See
    [Broken decisions](#broken-decisions).
 
@@ -91,6 +91,34 @@ The final answer includes the completeness status and ownership of bytes.
 | 5. Classification and signatures are independent of order | `enter`, `leave`, `emit_item`, `review_evidence` | [Classification](proofs/inventory_tests.blood), [attribution](proofs/attribution_tests.blood), [detectors](proofs/isolation_tests.blood), [app hints](proofs/leftovers_tests.blood) | Reversed package names, real [Git worktrees](tests/test_worktrees.py) and misleading markers. The Python oracle implements a documented subset of detector inputs. A matching fingerprint is only a hint. |
 | 6. Only an approved, unchanged, eligible target can be acted on | `ready_for_review`, `scoped_approval`, `commit_batch`, `commit_sweep`, `sweep_system`, `apply_task`, `journal_item`, native claim or provider call | [Scoped approval](proofs/approval_tests.blood), [locked review](proofs/authority_tests.blood), [interleavings](proofs/interleavings_tests.blood), [journal](proofs/permanent_tests.blood), [cache removal and maintenance](proofs/sweep_tests.blood), [real cleanup commits](proofs/commit_tests.blood), [saved exclusions and exit statuses](proofs/outcome_tests.blood), [the choices of Clean](proofs/choice_tests.blood) and evidence models below | [CLI](tests/test_on_demand.py), [durability](tests/test_permanent.py), [claim race and open files](tests/test_entry.py), [files that open last](tests/test_busy.py), [provider doubles](tests/test_provider.py). The caller obtains human authorization. A phrase alone cannot establish intent. |
 | 7. Text, JSON and TUI use the same policy | `cache_refusal`, `governing_job`, `job_excluded`, `check_candidate`, `mark_candidate`, `clean`, `purge`, `review_selection`, terminal review and locked recheck | [Clean marks](proofs/clean_mark_tests.blood), [Consent](proofs/cleanup_tests.blood), [groups](proofs/group_consent_tests.blood), [quiet selection](proofs/review_tests.blood), [other apps](proofs/sweep_tests.blood), [protection](proofs/protection_tests.blood) | Compare project reason and eligibility in text, JSON, purge and PTY, then exercise stale scope and refusals. Terminal rendering and every possible combination of UI events remain outside the model. |
+
+| 8. A ranking gives every byte to one location | `weigh_file`, `merge_mass`, `settle`, `gather`, `natural_depth`, `rank_spots`, `in_window` | [Rankings and periods](proofs/gravity_tests.blood) | [Generated trees](tests/native/gravity_tests.blood), every tree of the differential matrix as a root of its own, and [whole situations](tests/test_gravity.py) in JSON, text and a terminal. |
+
+### Rankings of Analyze
+
+One scan keeps a tree of folder totals, large files and shared data. Every
+view, depth and period is ranked from that tree. The reference works on a flat
+list of paths instead. It charges each inode to its first path in scan order,
+lets a location stand alone when it and every folder around it holds 1% of
+everything and 10% of its folder, and gives each file to the innermost one.
+What is left below 1% moves up.
+
+The model has five files in three folders with three sizes each. Two of them
+may be one inode, and its first name may be older than the period. It asks for
+all files and for recent ones, at the automatic depth, at every level and at
+levels 1 and 2, with the folders joined in both orders. A different question
+is always asked first, so nothing may remain from it. The second model puts
+both times of a file before, at and after both ends of a period, and at zero.
+Drawn trees add up to 14 files, six levels and all depths up to 6.
+
+The [differential matrix](#differential-tests) compares real files with a
+second reference in Python. It also covers clones, sparse files, unreadable
+folders and depth 96. Each of its 2,048 trees is ranked once more as a root of
+its own, where links to its neighbours count in full. Metric, depth, period,
+worker count and metadata path take turns there. Creation times come from
+APFS. A file system without them is only covered by a native case.
+The periods compare timestamps with the clock of this Mac. A wrong clock, or a
+program that sets its own timestamps, changes what they show.
 
 ### Clean discovery and selection
 
@@ -356,10 +384,10 @@ hard links, Unicode, sparse files, APFS clones and a separate resource fork.
 
 [The oracle](tests/differential_oracle.py) uses Python directory enumeration
 and lstat, component ordering, separate classification logic and known
-sharing relationships. It compares the full parsed scan and usage objects
+sharing relationships. It compares the full parsed scan, usage and Analyze objects
 including skips, complete flags, order, fingerprints and byte counts. Only
-the validated observation timestamp is removed. Each of the 32 CLI launches
-must also return the expected exit code. A [native probe](tests/differential_probe.c)
+the validated observation timestamp is removed. Each of the 96 CLI launches
+on the two roots must also return the expected exit code. A [native probe](tests/differential_probe.c)
 checks which metadata path actually ran. Six project previews test
 refusals. The oracle does not simulate a race, classify every application
 or execute deletions. Separate tests cover those decisions.
@@ -375,7 +403,7 @@ must also trip the negative controls below.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 51 named proofs. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 53 named proofs. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
@@ -427,9 +455,11 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Leftovers of a save](proofs/outcome_tests.blood) | 73 | 72 | Proved | Proved |
 | [Choices of Clean](proofs/choice_tests.blood) | 577 | 576 | Proved | Proved |
 | [Returns that choose](proofs/choice_tests.blood) | 161 | 160 | Proved | Proved |
+| [Rankings by size, depth and period](proofs/gravity_tests.blood) | 15,553 | 15,552 | Proved | Proved |
+| [Ends of a period](proofs/gravity_tests.blood) | 73 | 72 | Proved | Proved |
 | [Sweep journal and crashes](proofs/sweep_tests.blood) | 23 | 184 | Proved | Proved |
 
-The 45 positive graphs include [one-step tables](proofs/cases_tests.blood)
+The 47 positive graphs include [one-step tables](proofs/cases_tests.blood)
 with a distinct terminal point for each finite input. Five additional
 named tests and controls within positive tests require counterexamples
 for unsorted signatures, lost gaps, wrong ownership, changed approval,
@@ -818,13 +848,13 @@ figures and the reason for it. For larger trees use
 
 [verify-mutations](scripts/verify-mutations) copies the sources to a temporary
 folder for every mutant and replaces one piece of production code there. The
-32 mutants for proofs and native tests run up to four at a time. The eight
+43 mutants for proofs and native tests run up to four at a time. The other 14
 for the program are built and then run alone, one by one. No mutant touches
 the checkout or an installed Drift, and all targets are disposable. They cover
 consent, changed and expired reviews, overlapping items, running programs and
 open files, saved rules under the lock, the journal, unfinished saves, linked
 lock files, reviews of several groups, lines of keys, protection, accounting,
-unknown sizes, provider evidence, browser settings, exit statuses, the answer
+rankings and periods, unknown sizes, provider evidence, browser settings, exit statuses, the answer
 at the end of input and control characters in file names.
 
 First every named test must pass on an unchanged copy. A mutant then counts as
@@ -846,7 +876,7 @@ stand-in for Blood through each of these paths.
 When you change a decision, change its mutant with it. When you add a cleanup
 rule, add a mutant and pin its evidence from a run that you have read. If a
 contract stops the program first, change the contract in the same replacement.
-Forty chosen changes show that these tests notice these mistakes. They are
+The chosen changes show that these tests notice these mistakes. They are
 not a mutation score for the rest of the source.
 
 ## Runtime contracts

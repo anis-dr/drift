@@ -49,7 +49,7 @@ class DriftCLI(unittest.TestCase):
             self.assertNotIn("--samples", page)
         self.assertIn("home directory", help_text)
         self.assertIn("drift usage .", help_text)
-        self.assertEqual(self.cli("--version").strip(), "drift 3.3.0")
+        self.assertEqual(self.cli("--version").strip(), "drift 3.4.0")
         for shell in ("bash", "zsh", "fish"):
             script = self.cli("--completions", shell)
             for word in ("drift", "discover", "detectors", "clean", "apply", "confirm", "usage", "logical", "receipts"):

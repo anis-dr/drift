@@ -17,7 +17,7 @@ struct common_attrs {
     attrreference_t name;
     dev_t device;
     fsobj_type_t type;
-    struct timespec modified, changed;
+    struct timespec created, modified, changed;
     uint32_t mode, flags;
     uint64_t inode;
 };
@@ -46,7 +46,7 @@ _Static_assert(sizeof(struct bulk_row) == 208, "BulkRow layout");
 static const struct attrlist attributes = {
     .bitmapcount = ATTR_BIT_MAP_COUNT,
     .commonattr = ATTR_BULK_REQUIRED | ATTR_CMN_ERROR | ATTR_CMN_DEVID |
-                  ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME |
+                  ATTR_CMN_OBJTYPE | ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME |
                   ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS | ATTR_CMN_FILEID,
     .fileattr = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE |
                 ATTR_FILE_DATALENGTH | ATTR_FILE_DATAALLOCSIZE,
@@ -59,7 +59,8 @@ static const struct attrlist attributes = {
 static void regular_file(struct bulk_row *row, const struct common_attrs *c,
                          const struct file_attrs *f) {
     const attrgroup_t required = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH;
-    if (c->fields.commonattr != attributes.commonattr || c->error ||
+    // A file system without creation times still gets everything else.
+    if ((c->fields.commonattr | ATTR_CMN_CRTIME) != attributes.commonattr || c->error ||
         (c->fields.fileattr & required) != required ||
         !S_ISREG(c->mode) || c->mode > UINT16_MAX || !f->links || f->links > UINT16_MAX ||
         (c->flags & (SF_FIRMLINK | UF_COMPRESSED)) || f->length < 0 ||
@@ -71,6 +72,7 @@ static void regular_file(struct bulk_row *row, const struct common_attrs *c,
         .st_mtimespec = c->modified, .st_ctimespec = c->changed,
         .st_size = f->length, .st_blocks = f->allocated / 512
     };
+    if (c->fields.commonattr & ATTR_CMN_CRTIME) row->raw.st_birthtimespec = c->created;
     row->available = 1;
     // stat charges all forks, but only the data fork can earn a clone discount.
     if (c->fields.fileattr != attributes.fileattr ||

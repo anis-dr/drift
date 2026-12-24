@@ -111,7 +111,7 @@ priv fn inventory_join(i: u64, arrival_order: bool) -> InventoryPoint
         let sum = Aggregate {}
         let file = if first { files[profile] } else { "other.bin" }
         let size = Charge { logical: if first { inventory_file_length(profile) } else { 5 }, allocated: if first { 512 } else { 1024 } }
-        FileVisitor.visit(mut branch.output, site, mut sum, path, file, meta, size, .None, -1)?
+        FileVisitor.visit(mut branch.output, site, mut sum, path, file, meta, size, 0, .None, -1)?
         let nested = leave(mut branch.output, site, path, "site-packages", meta, move sum, true)
         let part = leave(mut branch.output, middle, "$name/$child", child, meta, move nested, true)
         publish(mut box, mut branch, mut part)
