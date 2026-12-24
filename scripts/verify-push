@@ -96,6 +96,7 @@ CASES = {
     "test_verification.Verification.test_only_a_push_may_reuse_a_verdict",
     "test_verification.Verification.test_only_a_verified_current_pull_request_may_be_merged",
     "test_verification.Verification.test_proof_completion",
+    "test_verification.Verification.test_the_documented_counts_are_the_registered_ones",
     "test_verification.Verification.test_the_release_and_push_checks_run_their_whole_work",
     "test_verification.Verification.test_the_routine_check_runs_all_that_linux_can",
     "test_worktrees.Worktrees.test_git_evidence_and_misleading_paths",
