@@ -1,0 +1,53 @@
+=== start
+≋ drift  ·  Project artifacts  ·  Artifacts
+────────────────────────────────────────────
+All  /   ·   0 selected   0 B allocated
+› –  site/node_modules
+     allocation unknown · 5.9…can   ·   site
+     Missing or conflicting n…local changes.
+  ○  tool/.pytest_cache
+     8 KiB allocated · 5.9 Ki…lly   ·   tool
+     Git ignored · no tracked…e open handles
+
+────────────────────────────────────────────
+Tab group  Backspace up  Space select  / sea
+=== e
+≋ drift  ·  Project artifacts  ·  Artifacts
+────────────────────────────────────────────
+Eligible  /   ·   0 selected   0 B allocated
+› ○  tool/.pytest_cache
+     8 KiB allocated · 5.9 Ki…lly   ·   tool
+     Git ignored · no tracked…e open handles
+
+────────────────────────────────────────────
+Tab group  Backspace up  Space select  / sea
+===  
+≋ drift  ·  Project artifacts  ·  Artifacts
+────────────────────────────────────────────
+Eligible  /   ·   1 selected   8 KiB allocat
+› ●  tool/.pytest_cache
+     8 KiB allocated · 5.9 Ki…lly   ·   tool
+     Git ignored · no tracked…e open handles
+
+────────────────────────────────────────────
+Tab group  Backspace up  Space select  / sea
+=== \r
+/private/tmp/drift-screen-xxxxxxxx/files/tool/.pytest_cache · 8 KiB allocated · 5.9 KiB logical
+Git ignored · no tracked files or visible open handles
+pytest will lose its last-failed and test selection history.
+Permanent deletion · no undo. Recovered space unknown.
+  /private/tmp/drift-screen-xxxxxxxx/files/tool/.pytest_cache/CACHEDIR.TAG · 6000 B
+Volume <device> · 1 selected · 8 KiB allocated · 5.9 KiB logical. Blocks may be shared. All unlisted paths excluded. Free space change unknown.
+PERMANENT DELETE · irreversible. No Trash or undo.
+Type DELETE <stamp> to confirm, or press Return to cancel
+=== yes\r
+/private/tmp/drift-screen-xxxxxxxx/files/tool/.pytest_cache · 8 KiB allocated · 5.9 KiB logical
+Git ignored · no tracked files or visible open handles
+pytest will lose its last-failed and test selection history.
+Permanent deletion · no undo. Recovered space unknown.
+  /private/tmp/drift-screen-xxxxxxxx/files/tool/.pytest_cache/CACHEDIR.TAG · 6000 B
+Volume <device> · 1 selected · 8 KiB allocated · 5.9 KiB logical. Blocks may be shared. All unlisted paths excluded. Free space change unknown.
+PERMANENT DELETE · irreversible. No Trash or undo.
+Type DELETE <stamp> to confirm, or press Return to cancel
+yes
+[exit 1]

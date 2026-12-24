@@ -1,0 +1,100 @@
+=== start
+
+ ____       _  __ _
+|  _ \ _ __(_)/ _| |_
+| | | | '__| | |_| __|
+| |_| | |  | |  _| |_
+|____/|_|  |_|_|  \__|
+
+➤ 1. Clean        Free up disk space
+  2. Uninstall    Review apps for removal
+  3. Optimize     Check and maintain your Ma
+  4. Analyze      Explore disk usage
+  5. Status       Check system health
+
+↑↓ Enter   M More  V Version  Q Quit
+=== \x1b[B
+
+ ____       _  __ _
+|  _ \ _ __(_)/ _| |_
+| | | | '__| | |_| __|
+| |_| | |  | |  _| |_
+|____/|_|  |_|_|  \__|
+
+  1. Clean        Free up disk space
+➤ 2. Uninstall    Review apps for removal
+  3. Optimize     Check and maintain your Ma
+  4. Analyze      Explore disk usage
+  5. Status       Check system health
+
+↑↓ Enter   M More  V Version  Q Quit
+=== m
+ ≋ drift   More · Command reference
+ drift --help
+────────────────────────────────────────────
+ › Storage
+   Review
+   Projects
+   Apps
+   Duplicates
+   Large & Old Files
+   Downloads
+   Installers
+   Caches & Logs
+   Media & Backups
+   Receipts
+   Settings
+
+
+
+
+
+
+drift scan · storage by source
+ ↑↓ move  Enter open  q quit
+=== G
+ ≋ drift   More · Command reference
+ drift --help
+────────────────────────────────────────────
+   Storage
+   Review
+   Projects
+   Apps
+   Duplicates
+   Large & Old Files
+   Downloads
+   Installers
+   Caches & Logs
+   Media & Backups
+   Receipts
+ › Settings
+
+
+
+
+
+
+drift settings
+ ↑↓ move  Enter open  q quit
+=== \x1b
+
+ ____       _  __ _
+|  _ \ _ __(_)/ _| |_
+| | | | '__| | |_| __|
+| |_| | |  | |  _| |_
+|____/|_|  |_|_|  \__|
+
+➤ 1. Clean        Free up disk space
+  2. Uninstall    Review apps for removal
+  3. Optimize     Check and maintain your Ma
+  4. Analyze      Explore disk usage
+  5. Status       Check system health
+
+↑↓ Enter   M More  V Version  Q Quit
+=== v
+Drift 3.3.0
+────────────────────────────────────────────
+Native macOS storage browser
+drift --help   Command reference
+drift --version
+↑↓ scroll   Enter back   q quit

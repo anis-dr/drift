@@ -120,19 +120,25 @@ esac''')
 
 
 class Session:
-    """One program on a real terminal, with every byte it wrote kept."""
+    """One program on a real terminal, with every byte it wrote kept.
+
+    The whole run has one limit in seconds. A program that hangs while it keeps
+    drawing, or never reads its keys, runs into it like one that is silent."""
 
     STATUS = re.compile(rb"\x1b\]7501;state=([a-z]+(?::kind=[a-z]+)?):app=drift\x1b\\")
     CONTROL = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x1b]*\x1b\\")
 
-    def __init__(self, case, env, *argv, rows=40, cols=100):
+    def __init__(self, case, env, *argv, rows=40, cols=100, limit=120):
         self.raw = b""
         self.at = 0
         self.code = None
+        self.limit = limit
+        self.end = time.monotonic() + limit
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.execve(argv[0], [str(a) for a in argv], env)
         case.addCleanup(self.stop)
+        os.set_blocking(self.fd, False)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
     def stop(self):
@@ -140,11 +146,21 @@ class Session:
             os.close(self.fd)
             self.fd = None
         if self.code is None:
-            os.kill(self.pid, signal.SIGKILL)
+            # With the programs that it started and is still waiting for.
+            os.killpg(self.pid, signal.SIGKILL)
             self.code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
 
+    def left(self):
+        """Seconds until the limit. Past it the program is ended and reaped."""
+        rest = self.end - time.monotonic()
+        if rest <= 0:
+            self.stop()
+            raise AssertionError(f"still running after {self.limit}s\n{self.text[-2000:]}")
+        return rest
+
     def read(self, limit):
-        if not select.select([self.fd], [], [], limit)[0]:
+        if not select.select([self.fd], [], [], min(limit, self.left()))[0]:
+            self.left()
             raise AssertionError(f"no output for {limit}s\n{self.text}")
         try:
             data = os.read(self.fd, 65536)
@@ -153,6 +169,13 @@ class Session:
         self.raw += data
         return bool(data)
 
+    def send(self, keys):
+        """All of these keys, as fast as the program takes them."""
+        while keys:
+            if select.select([], [self.fd], [], self.left())[1]:
+                keys = keys[os.write(self.fd, keys):]
+        return self
+
     def expect(self, text, keys=b""):
         """Wait for text written after the last match, then send keys."""
         wanted = text.encode()
@@ -160,9 +183,7 @@ class Session:
             if not self.read(15):
                 raise AssertionError(f"ended before {text!r}\n{self.text}")
         self.at += self.raw[self.at:].index(wanted) + len(wanted)
-        if keys:
-            os.write(self.fd, keys)
-        return self
+        return self.send(keys)
 
     def signal(self, number):
         os.kill(self.pid, number)
@@ -171,7 +192,11 @@ class Session:
     def finish(self):
         while self.read(15):
             pass
-        self.code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
+        # A program can close its terminal and stay.
+        while not (ended := os.waitpid(self.pid, os.WNOHANG))[0]:
+            self.left()
+            time.sleep(.005)
+        self.code = os.waitstatus_to_exitcode(ended[1])
         return self.code
 
     @property

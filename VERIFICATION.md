@@ -33,12 +33,14 @@ Run suites that share a login serially: one fixture is a program nobody can iden
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 142 individually registered critical cases against the exported
+3. Run the 175 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
-   native probes, action and refusal tests and [gate regressions](tests/test_verification.py).
+   native probes, action and refusal tests, [stopped and overlapping runs](#stopped-and-overlapping-runs),
+   [hostile input](#hostile-input), [whole screens](#whole-screens), [work and
+   memory budgets](#work-and-memory-of-a-scan) and [gate regressions](tests/test_verification.py).
    Run the broader suites above for the additional OS and category fixtures.
-4. [verify-mutations](scripts/verify-mutations) breaks 30 decisions, one at a
+4. [verify-mutations](scripts/verify-mutations) breaks 34 decisions, one at a
    time, and requires that the named test fails at the named place. See
    [Broken decisions](#broken-decisions).
 
@@ -574,16 +576,163 @@ through a link must be the same rule. Every preview compares the whole home
 and the settings before and after. One confirmed run must take exactly what
 its preview offered.
 
+## Stopped and overlapping runs
+
+[Fault tests](tests/test_faults.py) and [overlap tests](tests/test_overlap.py)
+run the release binary on a disposable home. [edges.c](tests/edges.c) is loaded
+into it with `DYLD_INSERT_LIBRARIES` and stands between Drift and the calls that
+lock, write, sync, replace, claim, remove, return, unlink and release. A rule
+names one call by its kind, its path and its number and makes it fail, write
+only a part, end the process with SIGKILL or wait. The steps that were reached
+are read back in order. No disk is filled, and the program has no switch for
+any of this.
+
+| Case | What is tried | What must hold |
+| --- | --- | --- |
+| Sudden end | Every step of a Clean run with two jobs, of one reviewed item with three entries and of saving a rule | Something that moved or went has its intent on the disk. The record has exactly the state of its last finished write. A name in doubt is in the record. Looking resumes nothing. The next run gets the locks, asks again and keeps the old record |
+| Record not saved | No space, quota or I/O error at each journal write, sync and replace, also after half of a write | Exit 1, no "Cleanup complete", nothing removed after the failure |
+| Short writes | Seven bytes at a time | The same result as whole writes |
+| Refused removal | Six answers of macOS while a file is claimed or removed | The file has its own name again, the result is partial and the other job goes on. If the name cannot be given back, the run ends in doubt |
+| No lock | `ENOLCK` for each lock, and an interrupted wait | Nothing starts. An interrupted wait asks again |
+| Two runs, one file | Both confirmed before either starts, two kinds each, with the first run held at five steps | One removal, two records, and the second run changes nothing |
+| A run that ends | While it removes, and while it waits | Locks pass on and no record is lost |
+| Rules | Two saved at once, and one saved between two jobs | Both are kept, and the next job obeys the new one |
+| Another program | Seven changes at three moments before the removal, six at three moments during it | Before it, the whole item stays. During it, whatever changed stays |
+
+Processes wait on named pipes and never on a delay, so each order is chosen. A
+process that does not arrive within 20 seconds fails the test, and the library
+ends itself 30 seconds after its test is gone.
+
+SIGKILL loses no data that the kernel already has, so these tests say nothing
+about power loss. They choose certain orders and do not explore all of them.
+The model of [interleavings](proofs/interleavings_tests.blood) does that for
+small plans. The remaining race after the last lookup is described
+[above](#permanent-actions-and-interrupted-work).
+
+These runs also showed the following. No protection depends on it, and it is
+recorded here so that nobody takes it for tested behavior:
+
+- When the journal cannot be written after a removal, Drift stops with exit 1
+  and names the journal and the error. It does not say on the screen that items
+  were already removed or that others did not start. The record keeps the last
+  intent, which `drift receipts` shows as unknown.
+- A refused lock is reported without its path, as `drift ·  · Unknown error: 77`.
+- A process that is killed while it saves can leave a
+  `.activity.json.blood-tmp-*` file in the state folder. Nothing reads it.
+
+## Hostile input
+
+[Fuzz tests](tests/test_fuzz.py) give the release binary generated input. Each
+case follows from a seed and a number. The expected answer is worked out in the
+test a second time, from the documentation and without code from Drift.
+
+| Kind | Cases in the gate | Input | What must hold |
+| --- | ---: | --- | --- |
+| `settings` | 1,500 | Settings with damaged bytes, tokens, fields, types and names | Exactly the settings that the bytes say, or exit 1 with the path. The file never changes |
+| `names` | 16 homes of 24 | Folder names with control, bidirectional and invisible characters, accents in both forms, quotes and long names | No name can steer the terminal. Clean offers the plain ones, keeps the excluded ones and removes only the one that was confirmed |
+| `paths` | 400 | Paths with parts inserted, removed or repeated | Only the exact spelling of an offered place is eligible |
+| `answers` | 90 runs of up to 4 answers | Keys at the question of Clean | Only `yes` and Return removes anything |
+| `phrases` | 40 | Words close to the exact confirmation, typed and as an option | Refused, and nothing changes |
+| `keys` | 40 | Random keys on ten screens, half of them before the screen is there | Nothing changes, the screen can be left and no program starts that does more than answer a question |
+
+[The corpus](tests/fuzz_corpus.json) holds 70 single inputs with the answer
+written beside each. Settings are also tried at their limits of 2 MiB and 64
+levels. The keys leave out `y`, so any removal is an accident. `open` is
+refused, so no test starts Finder.
+
+A failure prints the command that repeats it. The same command searches further
+with a last number and another seed:
+
+```bash
+python3 tests/test_fuzz.py settings 2583 417
+python3 tests/test_fuzz.py keys 71 0 300
+```
+
+Add every input that ever failed to the corpus, with the right answer. If Drift
+is right and the test is wrong, correct the oracle and add the input too. Do
+not remove a kind of input to make a seed pass.
+
+Each terminal session may last 30 seconds altogether, whatever it draws. At the
+limit its processes are ended and the case fails with its seed and number.
+`Limit` tests this with programs that draw forever, never read or close their
+terminal. Each case closes its files before the next one, and the test compares
+the number of open files.
+
+These are samples and no proof. The input is not guided by coverage. JSON output
+escapes what JSON must escape and prints other control characters as they are,
+because it is for programs. An unknown field at the top of the settings stops
+Drift, but one inside a saved location is ignored.
+
+## Whole screens
+
+[Screen tests](tests/test_screens.py) type fixed keys in tmux and compare each
+whole screen with the reviewed one in [tests/screens](tests/screens): the
+launcher, Clean with its exclusions, Optimize, Usage, Storage, Review, Purge,
+Uninstall and Settings, each with 100 by 30 and 44 by 24 cells, and the message
+for a terminal that is too small.
+
+Only values of this Mac or this moment are replaced: free and total space, the
+measured change, the stamp of a confirmation, the device number, the line about
+the system, dates and the random part of the temporary path. Everything else is
+compared as it is, including spaces inside lines. Colors are not compared.
+Status is left out because its values belong to the Mac, and Duplicates, Apps
+and Receipts are left out too. Their own tests check them in part.
+
+```bash
+python3 tests/test_screens.py            # shows what differs
+python3 tests/test_screens.py --write    # takes the new screens over
+```
+
+Use `--write` only for a change that you intended, and read the change of
+`tests/screens` like code. The gate never writes. The saved screens show what
+Drift does today and are not all good: with 44 columns, the hint of the
+launcher, the footers of Purge and the treemap, and the tabs of Review are cut.
+
+## Work and memory of a scan
+
+[Performance tests](tests/test_performance.py) scan generated trees of 30,000
+and 90,000 entries with `usage` and `scan`, with one worker and with the usual
+ones. Each result must have the right sizes, or the run does not count.
+
+Wall time is printed and never compared. The CPU time of Drift is divided by
+that of a plain walk over the same files, which takes turns with it. Peak memory
+is what macOS reports for the process. The lowest of five runs counts, because
+other programs can only add to it.
+
+| Measure | Seen | Budget | With a mistake |
+| --- | ---: | ---: | ---: |
+| CPU, one worker | 0.70 to 0.92 walks | 1.5 | 2.4 to 6.1 |
+| CPU, usual workers | 0.92 to 1.13 walks | 2.2 | |
+| CPU for three times the entries | 2.6 to 3.0 times | 5 | over 5 |
+| Memory, one worker | 9.0 to 9.5 MiB | 16 MiB | 29 to 68 MiB |
+| Memory, usual workers | 11.1 to 13.1 MiB | 24 MiB | |
+| Memory for three times the entries | up to 1.5 MiB more | 6 MiB more | over 6 MiB |
+
+The figures are from an M1 Max on 24 December 2026, with a system load between
+12 and 40. [slower.c](tests/slower.c) makes the mistakes in the release binary:
+it asks about every entry again, costs more with every entry, keeps memory for
+every entry or leaves out a folder. Each must break exactly its own budgets, the
+same library without a mistake must break none, and the scan that leaves out a
+folder must be rejected for its sizes.
+
+The budgets notice about one and a half to two times the usual work, not a loss
+of a few percent. They cover scans, not Clean or Duplicates. The files are in the
+cache of macOS. If a budget fails, run `python3 tests/test_performance.py` alone
+and compare the table with this one. Change a budget only together with new
+figures and the reason for it. For larger trees use
+[benchmark_scale.py](tests/benchmark_scale.py).
+
 ## Broken decisions
 
 [verify-mutations](scripts/verify-mutations) copies the sources to a temporary
 folder for every mutant and replaces one piece of production code there. The
-27 mutants for proofs and native tests run up to four at a time. The three
+27 mutants for proofs and native tests run up to four at a time. The seven
 for the program are built and then run alone, one by one. No mutant touches
 the checkout or an installed Drift, and all targets are disposable. They cover
 consent, changed and expired reviews, overlapping items, running programs and
 open files, saved rules under the lock, the journal, protection, accounting,
-unknown sizes, provider evidence, browser settings and exit statuses.
+unknown sizes, provider evidence, browser settings, exit statuses, the answer
+at the end of input and control characters in file names.
 
 First every named test must pass on an unchanged copy. A mutant then counts as
 caught only with all of this evidence:
@@ -604,7 +753,7 @@ stand-in for Blood through each of these paths.
 When you change a decision, change its mutant with it. When you add a cleanup
 rule, add a mutant and pin its evidence from a run that you have read. If a
 contract stops the program first, change the contract in the same replacement.
-Thirty chosen changes show that these tests notice these mistakes. They are
+Thirty-four chosen changes show that these tests notice these mistakes. They are
 not a mutation score for the rest of the source.
 
 ## Runtime contracts

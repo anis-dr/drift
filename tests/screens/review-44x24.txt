@@ -1,0 +1,174 @@
+=== start
+Review   ~/files
+Scan complete · read only
+────────────────────────────────────────────
+  GROUP                    ITEMS   ALLOCATED
+  Caches & logs            1           8 KiB
+  Installers               1         196 KiB
+➤ Projects                 2          16 KiB
+  Personal                 1         2.9 MiB
+1 ready · 1 blocked · 0 unchecked
+Check rebuild costs and Git evidence before
+removing generated files.
+
+
+
+
+
+
+
+5 candidates · <free> available
+Groups overlap · savings unknown
+────────────────────────────────────────────
+0 selected · 0 B allocated
+Enter open  v review  m more  q back
+=== \r
+≋ drift   Review   ~/files
+Caches & logs 1  Installers 1  [Projects 2]
+────────────────────────────────────────────
+Projects                           ALLOCATED
+  – Blocked  site/node_modules         8 KiB
+› ○ Ready    tool/.pytest_cache        8 KiB
+
+
+
+
+
+
+
+
+
+
+tool/.pytest_cache
+Git ignored · no tracked files or visible
+open handles
+Shared blocks possible · savings unknown
+────────────────────────────────────────────
+0 selected · 0 B allocated
+v review   m more   q back
+Space mark  Enter info  p info  Esc
+=== p
+Review · Projects
+────────────────────────────────────────────
+/private/tmp/drift-screen-xxxxxxxx/files/too
+l/.pytest_cache
+8 KiB allocated
+5.9 KiB logical
+Git ignored · no tracked files or visible
+open handles
+pytest will lose its last-failed and test
+selection history.
+Space marks this item from the list.
+↑↓ scroll   Enter back   q quit
+=== \r
+≋ drift   Review   ~/files
+Caches & logs 1  Installers 1  [Projects 2]
+────────────────────────────────────────────
+Projects                           ALLOCATED
+  – Blocked  site/node_modules         8 KiB
+› ○ Ready    tool/.pytest_cache        8 KiB
+
+
+
+
+
+
+
+
+
+
+tool/.pytest_cache
+Git ignored · no tracked files or visible
+open handles
+Shared blocks possible · savings unknown
+────────────────────────────────────────────
+0 selected · 0 B allocated
+v review   m more   q back
+Space mark  Enter info  p info  Esc
+=== \t
+≋ drift   Review   ~/files
+Caches & logs 1  Installers 1  Projects 2  [
+────────────────────────────────────────────
+Personal · verify your backup      ALLOCATED
+› ○ Ready    Downloads/film.mp4      2.9 MiB
+
+
+
+
+
+
+
+
+
+
+
+Downloads/film.mp4
+Individual local file. This may be your only
+copy. Check your backup before deleting.
+Shared blocks possible · savings unknown
+────────────────────────────────────────────
+0 selected · 0 B allocated
+v review   m more   q back
+Space mark  Enter info  p info  Esc
+===  
+≋ drift   Review   ~/files
+Caches & logs 1  Installers 1  Projects 2  [
+────────────────────────────────────────────
+Personal · verify your backup      ALLOCATED
+› ● Marked   Downloads/film.mp4      2.9 MiB
+
+
+
+
+
+
+
+
+
+
+
+Downloads/film.mp4
+Individual local file. This may be your only
+copy. Check your backup before deleting.
+Shared blocks possible · savings unknown
+────────────────────────────────────────────
+1 selected · 2.9 MiB allocated
+v review   m more   q back
+Space mark  Enter review  p info  Esc
+=== v
+ ≋ drift   1 selected · 2.9 MiB allocated
+ 2.9 MiB logical · blocks may… space unknown
+────────────────────────────────────────────
+ › Back
+   Final review
+   Clear selection
+   Deselect · ~/files/Downloads/film.mp4
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Keep choosing
+ ↑↓ move  Enter open  q quit
+=== j\r
+/private/tmp/drift-screen-xxxxxxxx/files/Downloads/film.mp4 · 2.9 MiB allocated · 2.9 MiB logical
+Individual local file. This may be your only copy. Check your backup before deleting.
+Permanent deletion · no undo. Recovered space unknown.
+Volume <device> · 1 selected · 2.9 MiB allocated · 2.9 MiB logical. Blocks may be shared. All unlisted paths excluded. Free space change unknown.
+PERMANENT DELETE · irreversible. No Trash or undo.
+Type DELETE <stamp> to confirm, or press Return to cancel
+=== no\r
+Cancelled
+────────────────────────────────────────────
+This group and any remaining groups were
+skipped.
+↑↓ scroll   Enter back   q quit

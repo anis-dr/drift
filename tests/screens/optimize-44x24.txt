@@ -1,0 +1,103 @@
+=== start
+  ✓ No shared file lists
+
+➤ Disk Health
+  ✓ Drive reports no hardware fault
+
+➤ Login Items
+  ◎ Skipped, review in System Settings > Gen
+eral > Login Items
+
+➤ Quarantine Database Cleanup
+  ✓ No download history
+
+➤ Launch Agents
+  ✓ No launch agents
+
+➤ Notifications
+  ◎ Unavailable, Notification database not f
+ound
+
+➤ Usage Data
+  ◎ Unavailable, Usage database not found
+
+➤ Apply 3 optimizations marked →? Type yes t
+o apply, Enter to cancel:
+=== \r
+
+Optimize
+⚙ System  <this Mac>
+ptime 29d
+
+Performance diagnosis
+  ✓ No sustained high-CPU bottleneck detecte
+d
+
+➤ Finder Cache Refresh
+  → Refresh Quick Look thumbnails and previe
+ws
+
+➤ App State Cleanup
+  ✓ No saved window states
+
+➤ Preference Files
+  ✓ Nothing to check
+
+➤ Network Cache Refresh
+  → Refresh the DNS cache · needs administra
+tor access
+
+➤ Database Optimization
+  ✓ No databases found
+
+➤ Prevent Finder .DS_Store
+  → Stop writing .DS_Store on network and US
+B volumes
+
+➤ Legacy Overrides
+  ✓ No App Nap or disk image overrides
+
+➤ Network Stack Refresh
+  ✓ Network already works
+
+➤ Permission Repair
+  ✓ Home folder permissions are correct
+
+➤ Spotlight Optimization
+  ✓ Search is fast, index kept
+
+➤ Periodic Maintenance
+  ◎ Unavailable, not available on this versi
+on of macOS
+
+➤ Shared File Lists
+  ✓ No shared file lists
+
+➤ Disk Health
+  ✓ Drive reports no hardware fault
+
+➤ Login Items
+  ◎ Skipped, review in System Settings > Gen
+eral > Login Items
+
+➤ Quarantine Database Cleanup
+  ✓ No download history
+
+➤ Launch Agents
+  ✓ No launch agents
+
+➤ Notifications
+  ◎ Unavailable, Notification database not f
+ound
+
+➤ Usage Data
+  ◎ Unavailable, Usage database not found
+
+➤ Apply 3 optimizations marked →? Type yes t
+o apply, Enter to cancel:
+
+============================================
+Optimization cancelled
+Nothing was changed.
+============================================
+[exit 0]

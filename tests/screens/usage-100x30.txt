@@ -1,0 +1,87 @@
+=== start
+≋ drift  Usage  ~/files
+────────────────────────────────────────────────────────────────────────────────────────────────────
+3.1 MiB allocated · 3.1 MiB logical  ·  5 entries
+
+  NAME                                                                 SHARE     LOGICAL   ALLOCATED
+› Downloads/                                          █████████████▋   97.8%     3.1 MiB     3.1 MiB
+  Documents/                                          ▏                 0.6%    19.5 KiB      20 KiB
+  Library/                                            ▏                 0.6%    13.7 KiB      20 KiB
+  tool/                                               ▏                 0.6%       6 KiB      20 KiB
+  site/                                                                 0.4%     5.9 KiB      12 KiB
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Recoverable space unknown  ·  Full clones counted once
+/ find  Space mark  t map  a size  f Finder  r refresh  q quit
+===  
+≋ drift  Usage  ~/files
+────────────────────────────────────────────────────────────────────────────────────────────────────
+3.1 MiB allocated · 3.1 MiB logical  ·  5 entries
+1 selected · 3.1 MiB allocated
+  NAME                                                                 SHARE     LOGICAL   ALLOCATED
+›●Downloads/                                          █████████████▋   97.8%     3.1 MiB     3.1 MiB
+  Documents/                                          ▏                 0.6%    19.5 KiB      20 KiB
+  Library/                                            ▏                 0.6%    13.7 KiB      20 KiB
+  tool/                                               ▏                 0.6%       6 KiB      20 KiB
+  site/                                                                 0.4%     5.9 KiB      12 KiB
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Recoverable space unknown  ·  Full clones counted once
+/ find  Space mark  t map  a size  f Finder  r refresh  q quit
+=== t
+≋ drift  Usage  ~/files
+────────────────────────────────────────────────────────────────────────────────────────────────────
+3.1 MiB allocated · 3.1 MiB logical  ·  5 entries
+1 selected · 3.1 MiB allocated
+Treemap  1/5 · Downloads/ · 3.1 MiB
+› Downloads/                                                                                      │…
+│ 3.1 MiB                                                                                         │…
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 ──
+│                                                                                                 │…
+│                                                                                                 │…
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 ──
+│                                                                                                 │…
+│                                                                                                 │…
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 ──
+│                                                                                                 │…
+│                                                                                                 │…
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Recoverable space unknown  ·  Full clones counted once
+↑↓ select  Enter open  t list  a size  q quit
+=== t/do\r
+≋ drift  Usage  ~/files
+────────────────────────────────────────────────────────────────────────────────────────────────────
+3.1 MiB allocated · 3.1 MiB logical  ·  2 entries
+/do  1 selected · 3.1 MiB allocated
+  NAME                                                                 SHARE     LOGICAL   ALLOCATED
+›●Downloads/                                          █████████████▋   97.8%     3.1 MiB     3.1 MiB
+  Documents/                                          ▏                 0.6%    19.5 KiB      20 KiB
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Recoverable space unknown  ·  Full clones counted once
+/ find  Space mark  t map  a size  f Finder  r refresh  q quit
+=== a
+≋ drift  Usage  ~/files
+────────────────────────────────────────────────────────────────────────────────────────────────────
+3.1 MiB allocated · 3.1 MiB logical  ·  2 entries
+/do  1 selected · 3.1 MiB logical
+  NAME                                                                 SHARE   ALLOCATED     LOGICAL
+›●Downloads/                                          █████████████▊   98.6%     3.1 MiB     3.1 MiB
+  Documents/                                          ▏                 0.6%      20 KiB    19.5 KiB
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Recoverable space unknown  ·  Full clones counted once
+/ find  Space mark  t map  a size  f Finder  r refresh  q quit
+=== q
+[exit 0]

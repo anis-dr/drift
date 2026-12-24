@@ -1,0 +1,176 @@
+=== start
+
+Clean Your Mac
+
+◎ Use --dry-run to preview, --exclusions to manage what stays
+⚙ Home | Free space: <free>
+⚙ Protections: 30 built in
+
+➤ Apps & utilities
+  ✓ VLC logs · 1 item, 8KB
+
+➤ Other apps
+  ✓ Other app caches · 1 item, 12KB
+      ~/Library/Caches/com.example.editor · 12KB
+  ◎ Other app caches · skipped 1 item: protected
+
+➤ Review yourself
+  ⊙ Caches that Clean left alone · drift analyze
+  ⊙ Projects, installers and personal files · drift review
+
+◎ Other apps: 1 location without a rule for the app. Type e to keep any of them.
+
+➤ Permanently remove 2 items, 20KB? Type yes to remove, e to exclude, Enter to cancel:
+=== e\r
+Exclusions   0 kept by Clean
+
+➤ ○ VLC logs                                                                    8KB
+  ○   ~/Library/Logs/VLC/run.log                                                8KB
+  ○ Other app caches                                                            12KB
+  ○   ~/Library/Caches/com.example.editor                                       12KB
+  ○ System crash reports                                                        System
+  ○ Rotated system logs                                                         System
+  ○ Crash reports                                                               User essentials
+  ○ Apple services cache                                                        App caches
+  ○ Media analysis cache                                                        App caches
+  ○ App Store cache                                                             App caches
+  ○ Apple Music cache                                                           App caches
+  ○ Apple TV cache                                                              App caches
+  ○ Podcasts cache                                                              App caches
+  ○ Safari cache                                                                Browsers
+  ○ Chrome cache                                                                Browsers
+  ○ Chromium cache                                                              Browsers
+  ○ Edge cache                                                                  Browsers
+  ○ Arc cache                                                                   Browsers
+  ○ Dia cache                                                                   Browsers
+  ○ Brave cache                                                                 Browsers
+  ○ Vivaldi cache                                                               Browsers
+  ○ Helium cache                                                                Browsers
+  ○ Comet cache                                                                 Browsers
+  ○ Yandex cache                                                                Browsers
+  ○ BrowserOS cache                                                             Browsers
+
+
+↑↓ move  |  Space keep  |  / Filter  |  Enter save  |  Esc back
+=== j 
+Exclusions   1 kept by Clean
+
+  ○ VLC logs                                                                    8KB
+➤ ●   ~/Library/Logs/VLC/run.log                                                8KB
+  ○ Other app caches                                                            12KB
+  ○   ~/Library/Caches/com.example.editor                                       12KB
+  ○ System crash reports                                                        System
+  ○ Rotated system logs                                                         System
+  ○ Crash reports                                                               User essentials
+  ○ Apple services cache                                                        App caches
+  ○ Media analysis cache                                                        App caches
+  ○ App Store cache                                                             App caches
+  ○ Apple Music cache                                                           App caches
+  ○ Apple TV cache                                                              App caches
+  ○ Podcasts cache                                                              App caches
+  ○ Safari cache                                                                Browsers
+  ○ Chrome cache                                                                Browsers
+  ○ Chromium cache                                                              Browsers
+  ○ Edge cache                                                                  Browsers
+  ○ Arc cache                                                                   Browsers
+  ○ Dia cache                                                                   Browsers
+  ○ Brave cache                                                                 Browsers
+  ○ Vivaldi cache                                                               Browsers
+  ○ Helium cache                                                                Browsers
+  ○ Comet cache                                                                 Browsers
+  ○ Yandex cache                                                                Browsers
+  ○ BrowserOS cache                                                             Browsers
+
+
+↑↓ move  |  Space keep  |  / Filter  |  Enter save  |  Esc back
+=== /vlc
+Exclusions   1 kept by Clean
+/vlc
+  ○ VLC logs                                                                    8KB
+➤ ●   ~/Library/Logs/VLC/run.log                                                8KB
+  ○ VLC cache                                                                   Apps & utilities
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+↑↓ move  |  Space keep  |  / Filter  |  Enter save  |  Esc back
+=== \r\r
+
+Clean Your Mac
+
+◎ Use --dry-run to preview, --exclusions to manage what stays
+⚙ Home | Free space: <free>
+⚙ Protections: 30 built in
+
+➤ Apps & utilities
+  ✓ VLC logs · 1 item, 8KB
+
+➤ Other apps
+  ✓ Other app caches · 1 item, 12KB
+      ~/Library/Caches/com.example.editor · 12KB
+  ◎ Other app caches · skipped 1 item: protected
+
+➤ Review yourself
+  ⊙ Caches that Clean left alone · drift analyze
+  ⊙ Projects, installers and personal files · drift review
+
+◎ Other apps: 1 location without a rule for the app. Type e to keep any of them.
+
+➤ Permanently remove 2 items, 20KB? Type yes to remove, e to exclude, Enter to cancel: e
+
+➤ Permanently remove 1 item, 12KB? Type yes to remove, e to exclude, Enter to cancel:
+=== yes\r
+
+Clean Your Mac
+
+◎ Use --dry-run to preview, --exclusions to manage what stays
+⚙ Home | Free space: <free>
+⚙ Protections: 30 built in
+
+➤ Apps & utilities
+  ✓ VLC logs · 1 item, 8KB
+
+➤ Other apps
+  ✓ Other app caches · 1 item, 12KB
+      ~/Library/Caches/com.example.editor · 12KB
+  ◎ Other app caches · skipped 1 item: protected
+
+➤ Review yourself
+  ⊙ Caches that Clean left alone · drift analyze
+  ⊙ Projects, installers and personal files · drift review
+
+◎ Other apps: 1 location without a rule for the app. Type e to keep any of them.
+
+➤ Permanently remove 2 items, 20KB? Type yes to remove, e to exclude, Enter to cancel: e
+
+➤ Permanently remove 1 item, 12KB? Type yes to remove, e to exclude, Enter to cancel: yes
+
+➤ Cleaning
+  ✓ Other app caches · 1 item, 12KB
+
+======================================================================
+Cleanup complete
+Removed: 12KB · 1 item
+Free space: <free> (<change> measured)
+======================================================================
+[exit 0]

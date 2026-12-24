@@ -1,0 +1,91 @@
+=== start
+Select Apps to Remove           0/1 selected
+Uninstall · ~
+────────────────────────────────────────────
+  Application or cache                Size ↓
+› ○ Ready    Test  1.2               5.3 KiB
+
+
+
+
+
+
+
+
+
+
+
+
+/private/tmp/drift-screen-xxx…tions/Test.app
+Self-contained application. Reinstall to use
+it again.
+Logical sizes · mark caches separately
+────────────────────────────────────────────
+Space Select  Enter Save  v Review
+/ Search S Date O ↑ h/l Page Q Cancel
+===  
+Select Apps to Remove           1/1 selected
+Uninstall · ~
+────────────────────────────────────────────
+  Application or cache                Size ↓
+› ● Marked   Test  1.2               5.3 KiB
+
+
+
+
+
+
+
+
+
+
+
+
+/private/tmp/drift-screen-xxx…tions/Test.app
+Self-contained application. Reinstall to use
+it again.
+Logical sizes · mark caches separately
+────────────────────────────────────────────
+Space Select  Enter Save  v Review
+/ Search S Date O ↑ h/l Page Q Cancel
+=== v
+ ≋ drift   1 selected · 12 KiB allocated
+ 5.3 KiB logical · blocks may… space unknown
+────────────────────────────────────────────
+ › Back
+   Final review
+   Clear selection
+   Deselect · ~/Applications/Test.app
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Keep choosing
+ ↑↓ move  Enter open  q quit
+=== j\r
+/private/tmp/drift-screen-xxxxxxxx/Applications/Test.app · 12 KiB allocated · 5.3 KiB logical
+Self-contained application. Reinstall to use it again.
+Permanent deletion · no undo. Recovered space unknown.
+  /private/tmp/drift-screen-xxxxxxxx/Applications/Test.app/Contents/Info.plist · 473 B
+  /private/tmp/drift-screen-xxxxxxxx/Applications/Test.app/Contents/MacOS/Test · 5000 B
+  /private/tmp/drift-screen-xxxxxxxx/Applications/Test.app/Contents/MacOS · 0 B
+  /private/tmp/drift-screen-xxxxxxxx/Applications/Test.app/Contents · 0 B
+Volume <device> · 1 selected · 12 KiB allocated · 5.3 KiB logical. Blocks may be shared. All unlisted paths excluded. Free space change unknown.
+PERMANENT DELETE · irreversible. No Trash or undo.
+Type DELETE <stamp> to confirm, or press Return to cancel
+=== \r
+Cancelled
+────────────────────────────────────────────
+This group and any remaining groups were
+skipped.
+↑↓ scroll   Enter back   q quit

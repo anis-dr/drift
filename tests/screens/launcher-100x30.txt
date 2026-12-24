@@ -1,0 +1,112 @@
+=== start
+
+ ____       _  __ _
+|  _ \ _ __(_)/ _| |_
+| | | | '__| | |_| __|
+| |_| | |  | |  _| |_    Drift 3.3.0
+|____/|_|  |_|_|  \__|   Explore and clean your Mac.
+
+➤ 1. Clean        Free up disk space
+  2. Uninstall    Review apps for removal
+  3. Optimize     Check and maintain your Mac
+  4. Analyze      Explore disk usage
+  5. Status       Check system health
+
+↑↓  |  Enter  |  M More  |  V Version  |  Q Quit
+=== \x1b[B
+
+ ____       _  __ _
+|  _ \ _ __(_)/ _| |_
+| | | | '__| | |_| __|
+| |_| | |  | |  _| |_    Drift 3.3.0
+|____/|_|  |_|_|  \__|   Explore and clean your Mac.
+
+  1. Clean        Free up disk space
+➤ 2. Uninstall    Review apps for removal
+  3. Optimize     Check and maintain your Mac
+  4. Analyze      Explore disk usage
+  5. Status       Check system health
+
+↑↓  |  Enter  |  M More  |  V Version  |  Q Quit
+=== m
+ ≋ drift   More · Command reference
+ drift clean   drift uninstall   drift optimize   drift analyze   drift status
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ › Storage                                drift scan · storage by source
+   Review                                 drift review · projects, installers, personal
+   Projects                               drift purge · development artifacts
+   Apps                                   drift apps · inspect app storage
+   Duplicates                             drift duplicates · read file contents
+   Large & Old Files                      drift files · 100 MiB or 90 days
+   Downloads                              drift downloads --all
+   Installers                             drift installers
+   Caches & Logs                          drift junk
+   Media & Backups                        drift media
+   Receipts                               drift receipts
+   Settings                               drift settings
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ↑↓ move   Enter open   Esc back   q quit
+=== G
+ ≋ drift   More · Command reference
+ drift clean   drift uninstall   drift optimize   drift analyze   drift status
+────────────────────────────────────────────────────────────────────────────────────────────────────
+   Storage                                drift scan · storage by source
+   Review                                 drift review · projects, installers, personal
+   Projects                               drift purge · development artifacts
+   Apps                                   drift apps · inspect app storage
+   Duplicates                             drift duplicates · read file contents
+   Large & Old Files                      drift files · 100 MiB or 90 days
+   Downloads                              drift downloads --all
+   Installers                             drift installers
+   Caches & Logs                          drift junk
+   Media & Backups                        drift media
+   Receipts                               drift receipts
+ › Settings                               drift settings
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ↑↓ move   Enter open   Esc back   q quit
+=== \x1b
+
+ ____       _  __ _
+|  _ \ _ __(_)/ _| |_
+| | | | '__| | |_| __|
+| |_| | |  | |  _| |_    Drift 3.3.0
+|____/|_|  |_|_|  \__|   Explore and clean your Mac.
+
+➤ 1. Clean        Free up disk space
+  2. Uninstall    Review apps for removal
+  3. Optimize     Check and maintain your Mac
+  4. Analyze      Explore disk usage
+  5. Status       Check system health
+
+↑↓  |  Enter  |  M More  |  V Version  |  Q Quit
+=== v
+Drift 3.3.0
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Native macOS storage browser
+drift --help   Command reference
+drift --version
+↑↓ scroll   Enter back   q quit

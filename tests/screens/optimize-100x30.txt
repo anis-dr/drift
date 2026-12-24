@@ -1,0 +1,100 @@
+=== start
+  ✓ Home folder permissions are correct
+
+➤ Spotlight Optimization
+  ✓ Search is fast, index kept
+
+➤ Periodic Maintenance
+  ◎ Unavailable, not available on this version of macOS
+
+➤ Shared File Lists
+  ✓ No shared file lists
+
+➤ Disk Health
+  ✓ Drive reports no hardware fault
+
+➤ Login Items
+  ◎ Skipped, review in System Settings > General > Login Items
+
+➤ Quarantine Database Cleanup
+  ✓ No download history
+
+➤ Launch Agents
+  ✓ No launch agents
+
+➤ Notifications
+  ◎ Unavailable, Notification database not found
+
+➤ Usage Data
+  ◎ Unavailable, Usage database not found
+
+➤ Apply 3 optimizations marked →? Type yes to apply, Enter to cancel:
+=== \r
+
+Optimize
+⚙ System  <this Mac>
+
+Performance diagnosis
+  ✓ No sustained high-CPU bottleneck detected
+
+➤ Finder Cache Refresh
+  → Refresh Quick Look thumbnails and previews
+
+➤ App State Cleanup
+  ✓ No saved window states
+
+➤ Preference Files
+  ✓ Nothing to check
+
+➤ Network Cache Refresh
+  → Refresh the DNS cache · needs administrator access
+
+➤ Database Optimization
+  ✓ No databases found
+
+➤ Prevent Finder .DS_Store
+  → Stop writing .DS_Store on network and USB volumes
+
+➤ Legacy Overrides
+  ✓ No App Nap or disk image overrides
+
+➤ Network Stack Refresh
+  ✓ Network already works
+
+➤ Permission Repair
+  ✓ Home folder permissions are correct
+
+➤ Spotlight Optimization
+  ✓ Search is fast, index kept
+
+➤ Periodic Maintenance
+  ◎ Unavailable, not available on this version of macOS
+
+➤ Shared File Lists
+  ✓ No shared file lists
+
+➤ Disk Health
+  ✓ Drive reports no hardware fault
+
+➤ Login Items
+  ◎ Skipped, review in System Settings > General > Login Items
+
+➤ Quarantine Database Cleanup
+  ✓ No download history
+
+➤ Launch Agents
+  ✓ No launch agents
+
+➤ Notifications
+  ◎ Unavailable, Notification database not found
+
+➤ Usage Data
+  ◎ Unavailable, Usage database not found
+
+➤ Apply 3 optimizations marked →? Type yes to apply, Enter to cancel:
+
+======================================================================
+Optimization cancelled
+Nothing was changed.
+======================================================================
+[exit 0]

@@ -175,6 +175,22 @@ MUTANTS = (
            ".Err(_) => Option<SweepJobResult>.Some(sweep_job(plan, edges[i], end, start + i, mut rows, confirmed, control, feed, settings, Preferences {}, place)?),",
            "test_sweep.Sweep.test_rules_that_break_late_stop_the_rest",
            ("self.assertEqual(view.finish(), 1, view.text)", "0 != 1 : ", "Cleanup complete")),
+    Mutant("a removal starts although its record was refused", "src/clean/sweep.blood",
+           "    persist_activity(plan.state, rows)?\n    feed.with", "    let _ = try persist_activity(plan.state, rows)\n    feed.with",
+           "test_faults.CleanFaults.test_a_record_that_cannot_be_saved_stops_what_follows",
+           ("self.assertEqual(code, 1, view.text)", "0 != 1 : ", "Cleanup complete")),
+    Mutant("two rules are saved at the same time", "src/safety/rules.blood",
+           "guard_lock()?, .Exclusive", "guard_lock()?, .Shared",
+           "test_overlap.Overlap.test_two_rules_saved_at_once_are_both_kept",
+           ('self.alone(held, waiting, "operations.lock")', " not greater than ")),
+    Mutant("the end of input is an answer", "src/terminal/inline.blood",
+           "key == 27 || key == 3 || key == 4 { break }\n        if key == 13 || key == 10 {", "key == 27 || key == 3 { break }\n        if key == 13 || key == 10 || key == 4 {",
+           "test_fuzz.Fuzz.test_answers_from_the_corpus",
+           ('self.assertEqual(self.clean_answers(machine, [keys]), row["says"])', "Cleanup complete", "b'yes\\x04\\r'")),
+    Mutant("a file name can steer the terminal", "src/terminal/format.blood",
+           "(c >= 127 && c <= 159)", "c == 127",
+           "test_fuzz.Fuzz.test_file_names_from_the_corpus",
+           ('self.quiet(self.drift(machine, "clean", "--dry-run").stdout)', "Items in the first set but not the second:\n'\\x9b'")),
 )
 # One case of the built program, reported as data. The place of a failure is
 # the last line that the test itself was at.

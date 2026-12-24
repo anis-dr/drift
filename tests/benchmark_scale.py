@@ -76,6 +76,17 @@ def check_dirs(root, expected):
         raise ValueError("wrong fixture directories")
 
 
+def generator(work):
+    binary = Path(work) / "generate"
+    subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "clang", "-O2", "-Wall", "-Wextra",
+                    Path(__file__).with_name("scale_fixture.c"), "-o", binary], check=True, timeout=60)
+    return binary
+
+
+def requests(layout):
+    return "".join(f"{p} {n} {size}\n" for p, n, size in layout)
+
+
 def bulk(root, kind, entries, create):
     layout = list(batches(kind, entries))
     if kind == "skew":
@@ -86,12 +97,8 @@ def bulk(root, kind, entries, create):
             check_dirs(root, {path.parts[0] for path, _, _ in layout})
             check_dirs(root / "dominant", {p.name for p, _, _ in layout if p.parent == Path("dominant")})
     with tempfile.TemporaryDirectory(dir=TMP) as work:
-        binary = Path(work) / "generate"
-        subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "clang", "-O2", "-Wall", "-Wextra",
-                        Path(__file__).with_name("scale_fixture.c"), "-o", binary], check=True, timeout=60)
-        lines = "".join(f"{p} {n} {size}\n" for p, n, size in layout)
-        proc = subprocess.run([binary, "create" if create else "verify"], cwd=root, check=True,
-                              input=lines, text=True, stdout=subprocess.PIPE, timeout=7200)
+        proc = subprocess.run([generator(work), "create" if create else "verify"], cwd=root, check=True,
+                              input=requests(layout), text=True, stdout=subprocess.PIPE, timeout=7200)
         if proc.stdout != "ok\n" * len(layout):
             raise ValueError("incomplete fixture")
     groups = {}

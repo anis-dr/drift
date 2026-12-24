@@ -81,14 +81,21 @@ When a cleanup decision changes, change its mutant in
 with its values, or the exact counterexample, from a run that you have read.
 Never accept a compile error, time limit, trap or another failure as caught.
 Give generated tests a fixed seed and an oracle that shares no code with
-production.
+production. Add every input that ever failed to `tests/fuzz_corpus.json`.
+
+To fail, stop or hold the release binary at one step, use the rules of
+`tests/edges.py`. Order processes with its pauses, never with a delay, and give
+every terminal session a limit. When a screen changes on purpose, run
+`python3 tests/test_screens.py --write` and read the difference in
+`tests/screens` like code. Change a budget in `tests/test_performance.py` only
+with new figures and a reason.
 
 Run `scripts/verify-release` before every branch push. The hook checks each
 distinct outgoing branch tip, skipping deletions. macOS CI runs the same
 gate on pushes and pull requests. It
 includes `scripts/verify-proofs` (47 uncached named proofs and 72 native
 tests), a new release build, the seeded 2,048-tree differential matrix,
-mandatory end-to-end cases and `scripts/verify-mutations` (30 broken
+mandatory end-to-end cases and `scripts/verify-mutations` (34 broken
 decisions). Require exact exploration and conformance with `.Proved` for every
 positive graph. Preserve counterexamples for broken consent, stale rules,
 lost keepers, provider and app evidence, depth gaps, misplaced charges and

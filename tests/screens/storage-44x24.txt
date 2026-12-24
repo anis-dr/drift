@@ -1,0 +1,77 @@
+=== start
+≋ drift  ~/files           3.1 MiB allocated
+────────────────────────────────────────────
+[Storage]  1/1
+
+› Downloads                          2.9 MiB
+    Downloads
+  Installer or disk image            196 KiB
+    Downloads/old.dmg
+  Application cache                   12 KiB
+    Library/Caches/com.example.editor
+  Node.js dependencies                 8 KiB
+    site/node_modules
+  pytest cache                         8 KiB
+    tool/.pytest_cache
+  Application logs                     8 KiB
+    Library/Logs/VLC
+  Git history                          8 KiB
+    tool/.git
+  Git worktree                         4 KiB
+    tool
+
+────────────────────────────────────────────
+Recoverable space unknown                1/8
+a logical  Enter  p  q quit
+=== j
+≋ drift  ~/files           3.1 MiB allocated
+────────────────────────────────────────────
+[Storage]  1/1
+
+  Downloads                          2.9 MiB
+    Downloads
+› Installer or disk image            196 KiB
+    Downloads/old.dmg
+  Application cache                   12 KiB
+    Library/Caches/com.example.editor
+  Node.js dependencies                 8 KiB
+    site/node_modules
+  pytest cache                         8 KiB
+    tool/.pytest_cache
+  Application logs                     8 KiB
+    Library/Logs/VLC
+  Git history                          8 KiB
+    tool/.git
+  Git worktree                         4 KiB
+    tool
+
+────────────────────────────────────────────
+Recoverable space unknown                2/8
+a logical  Enter  p  q quit
+=== \r
+≋ drift  ~/files           3.1 MiB allocated
+────────────────────────────────────────────
+[Storage]  1/1
+
+Installer or disk image · Review
+196 KiB allocated · 195.3 KiB logical
+Downloads/old.dmg
+
+Old installer or disk image · no recorded
+modification for 90 days. Installation
+status unknown.
+Check where to obtain another copy.
+Possible cause · This location may contain
+personal files.
+Alternative · An archive may contain the
+only copy.
+Prevention · Check ownership, backups and
+the source application's retention settings.
+Tradeoff · Removing an unverified item may
+lose the only copy.
+
+────────────────────────────────────────────
+Recoverable space unknown               1/17
+a logical  Enter  p  q quit
+=== q
+[exit 0]

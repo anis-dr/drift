@@ -1,0 +1,58 @@
+=== start
+≋ drift  ~/files                                                                   3.1 MiB allocated
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[Storage]
+
+  SOURCE                    PATH                                                                SIZE
+› Downloads                 Downloads                                            ▮▮▮▮▮▮▮▮    2.9 MiB
+  Installer or disk image   Downloads/old.dmg                                    ▮·······    196 KiB
+  Application cache         Library/Caches/com.example.editor                    ▮·······     12 KiB
+  Node.js dependencies      site/node_modules                                    ▮·······      8 KiB
+  pytest cache              tool/.pytest_cache                                   ▮·······      8 KiB
+  Application logs          Library/Logs/VLC                                     ▮·······      8 KiB
+  Git history               tool/.git                                            ▮·······      8 KiB
+  Git worktree              tool                                                 ▮·······      4 KiB
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Recoverable space unknown  ·  Protected · May contain unique use…n data. Keep and verify backups.1/8
+↑↓ move   Enter inspect   p preview   q quit   a logical
+=== j
+≋ drift  ~/files                                                                   3.1 MiB allocated
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[Storage]
+
+  SOURCE                    PATH                                                                SIZE
+  Downloads                 Downloads                                            ▮▮▮▮▮▮▮▮    2.9 MiB
+› Installer or disk image   Downloads/old.dmg                                    ▮·······    196 KiB
+  Application cache         Library/Caches/com.example.editor                    ▮·······     12 KiB
+  Node.js dependencies      site/node_modules                                    ▮·······      8 KiB
+  pytest cache              tool/.pytest_cache                                   ▮·······      8 KiB
+  Application logs          Library/Logs/VLC                                     ▮·······      8 KiB
+  Git history               tool/.git                                            ▮·······      8 KiB
+  Git worktree              tool                                                 ▮·······      4 KiB
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Recoverable space unknown  ·  Review · Check where to obtain another copy.                       2/8
+↑↓ move   Enter inspect   p preview   q quit   a logical
+=== \r
+≋ drift  ~/files                                                                   3.1 MiB allocated
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[Storage]
+
+Installer or disk image · Review
+196 KiB allocated · 195.3 KiB logical
+Downloads/old.dmg
+
+Old installer or disk image · no recorded modification for 90 days. Installation status unknown.
+Check where to obtain another copy.
+Possible cause · This location may contain personal files.
+Alternative · An archive may contain the only copy.
+Prevention · Check ownership, backups and the source application's retention settings.
+Tradeoff · Removing an unverified item may lose the only copy.
+No automated action
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Recoverable space unknown
+↑↓ scroll   Enter back   p preview   q quit   a logical
+=== q
+[exit 0]

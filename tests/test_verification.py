@@ -96,7 +96,7 @@ class Verification(unittest.TestCase):
 
     def test_case_completion(self):
         names = sorted(RELEASE["REQUIRED"])
-        self.assertEqual(len(names), 142)
+        self.assertEqual(len(names), 175)
         result = dict(wasSuccessful=lambda: True, skipped=[], expectedFailures=[],
                       passed=names, testsRun=len(names))
         check = RELEASE["check_cases"]
@@ -176,7 +176,7 @@ class Verification(unittest.TestCase):
 
     def test_every_mutant_is_one_change_of_the_current_source(self):
         mutants = MUTATIONS["MUTANTS"]
-        self.assertEqual(len(mutants), 30)
+        self.assertEqual(len(mutants), 34)
         check = MUTATIONS["check_mutants"]
         check(mutants)
         first = mutants[0]

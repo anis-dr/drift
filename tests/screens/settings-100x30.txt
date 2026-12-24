@@ -1,0 +1,60 @@
+=== m
+ ≋ drift   More · Command reference
+ drift clean   drift uninstall   drift optimize   drift analyze   drift status
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ › Storage                                drift scan · storage by source
+   Review                                 drift review · projects, installers, personal
+   Projects                               drift purge · development artifacts
+   Apps                                   drift apps · inspect app storage
+   Duplicates                             drift duplicates · read file contents
+   Large & Old Files                      drift files · 100 MiB or 90 days
+   Downloads                              drift downloads --all
+   Installers                             drift installers
+   Caches & Logs                          drift junk
+   Media & Backups                        drift media
+   Receipts                               drift receipts
+   Settings                               drift settings
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ↑↓ move   Enter open   Esc back   q quit
+=== G\r
+ ≋ drift   Settings
+ Select a saved rule to remove it · no locations means Home
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ › Add location                           First saved location replaces Home
+   Protect directory                      Block cleanup for overlapping paths
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ↑↓ move   Enter open   Esc back   q quit

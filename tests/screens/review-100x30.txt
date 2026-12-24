@@ -1,0 +1,206 @@
+=== start
+Review   ~/files
+Scan complete · read only
+────────────────────────────────────────────────────────────────────────────────────────────────
+  GROUP                                           READY   BLOCKED   UNCHECKED  ITEMS   ALLOCATED
+  Caches & logs                                   0       1         0          1           8 KiB
+  Installers                                      0       1         0          1         196 KiB
+➤ Projects                                        1       1         0          2          16 KiB
+  Personal                                        1       0         0          1         2.9 MiB
+Check rebuild costs and Git evidence before removing generated files.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+5 candidates · <free> available
+Groups can overlap · Recoverable space unknown
+────────────────────────────────────────────────────────────────────────────────────────────────
+0 selected · 0 B allocated
+↑↓  Enter open group  v review  m more  q back
+=== \r
+≋ drift   Review   ~/files
+Caches & logs 1  Installers 1  [Projects 2]  Personal 1
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Projects                                                                                   ALLOCATED
+  – Blocked  site/node_modules                                                                 8 KiB
+› ○ Ready    tool/.pytest_cache                                                                8 KiB
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+tool/.pytest_cache
+Git ignored · no tracked files or visible open handles
+
+Blocks may be shared · Recoverable space unknown
+────────────────────────────────────────────────────────────────────────────────────────────────────
+0 selected · 0 B allocated
+v review   0 B logical   m more   q back
+↑↓  Tab group  Space mark  Enter info  p info  Esc back
+=== p
+Review · Projects
+────────────────────────────────────────────────────────────────────────────────────────────────────
+/private/tmp/drift-screen-xxxxxxxx/files/tool/.pytest_cache
+8 KiB allocated
+5.9 KiB logical
+Git ignored · no tracked files or visible open handles
+pytest will lose its last-failed and test selection history.
+Space marks this item from the list.
+↑↓ scroll   Enter back   q quit
+=== \r
+≋ drift   Review   ~/files
+Caches & logs 1  Installers 1  [Projects 2]  Personal 1
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Projects                                                                                   ALLOCATED
+  – Blocked  site/node_modules                                                                 8 KiB
+› ○ Ready    tool/.pytest_cache                                                                8 KiB
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+tool/.pytest_cache
+Git ignored · no tracked files or visible open handles
+
+Blocks may be shared · Recoverable space unknown
+────────────────────────────────────────────────────────────────────────────────────────────────────
+0 selected · 0 B allocated
+v review   0 B logical   m more   q back
+↑↓  Tab group  Space mark  Enter info  p info  Esc back
+=== \t
+≋ drift   Review   ~/files
+Caches & logs 1  Installers 1  Projects 2  [Personal 1]
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Personal · verify your backup                                                              ALLOCATED
+› ○ Ready    Downloads/film.mp4                                                              2.9 MiB
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Downloads/film.mp4
+Individual local file. This may be your only copy. Check your backup before deleting.
+
+Blocks may be shared · Recoverable space unknown
+────────────────────────────────────────────────────────────────────────────────────────────────────
+0 selected · 0 B allocated
+v review   0 B logical   m more   q back
+↑↓  Tab group  Space mark  Enter info  p info  Esc back
+===  
+≋ drift   Review   ~/files
+Caches & logs 1  Installers 1  Projects 2  [Personal 1]
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Personal · verify your backup                                                              ALLOCATED
+› ● Marked   Downloads/film.mp4                                                              2.9 MiB
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Downloads/film.mp4
+Individual local file. This may be your only copy. Check your backup before deleting.
+
+Blocks may be shared · Recoverable space unknown
+────────────────────────────────────────────────────────────────────────────────────────────────────
+1 selected · 2.9 MiB allocated
+v review   2.9 MiB logical   m more   q back
+↑↓  Tab group  Space mark  Enter review  p info  Esc back
+=== v
+ ≋ drift   1 selected · 2.9 MiB allocated
+ 2.9 MiB logical · blocks may be shared · recoverable space unknown
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ › Back                                   Keep choosing
+   Final review                           Separate confirmation per action and volume
+   Clear selection                        Discard all marks
+   Deselect · ~/files/Downloads/film.mp4  Permanent deletion · 2.9 MiB allocated
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ↑↓ move   Enter open   Esc back   q quit
+=== j\r
+/private/tmp/drift-screen-xxxxxxxx/files/Downloads/film.mp4 · 2.9 MiB allocated · 2.9 MiB logical
+Individual local file. This may be your only copy. Check your backup before deleting.
+Permanent deletion · no undo. Recovered space unknown.
+Volume <device> · 1 selected · 2.9 MiB allocated · 2.9 MiB logical. Blocks may be shared. All unlisted paths excluded. Free space change unknown.
+PERMANENT DELETE · irreversible. No Trash or undo.
+Type DELETE <stamp> to confirm, or press Return to cancel
+=== no\r
+Cancelled
+────────────────────────────────────────────────────────────────────────────────────────────────────
+This group and any remaining groups were skipped.
+↑↓ scroll   Enter back   q quit

@@ -1,0 +1,48 @@
+=== m
+ ≋ drift   More · Command reference
+ drift --help
+────────────────────────────────────────────
+ › Storage
+   Review
+   Projects
+   Apps
+   Duplicates
+   Large & Old Files
+   Downloads
+   Installers
+   Caches & Logs
+   Media & Backups
+   Receipts
+   Settings
+
+
+
+
+
+
+drift scan · storage by source
+ ↑↓ move  Enter open  q quit
+=== G\r
+ ≋ drift   Settings
+ Select a saved rule to remov…ons means Home
+────────────────────────────────────────────
+ › Add location
+   Protect directory
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+First saved location replaces Home
+ ↑↓ move  Enter open  q quit

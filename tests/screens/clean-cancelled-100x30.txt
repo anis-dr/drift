@@ -1,0 +1,52 @@
+=== start
+
+Clean Your Mac
+
+◎ Use --dry-run to preview, --exclusions to manage what stays
+⚙ Home | Free space: <free>
+⚙ Protections: 30 built in
+
+➤ Apps & utilities
+  ✓ VLC logs · 1 item, 8KB
+
+➤ Other apps
+  ✓ Other app caches · 1 item, 12KB
+      ~/Library/Caches/com.example.editor · 12KB
+  ◎ Other app caches · skipped 1 item: protected
+
+➤ Review yourself
+  ⊙ Caches that Clean left alone · drift analyze
+  ⊙ Projects, installers and personal files · drift review
+
+◎ Other apps: 1 location without a rule for the app. Type e to keep any of them.
+
+➤ Permanently remove 2 items, 20KB? Type yes to remove, e to exclude, Enter to cancel:
+=== YES\r
+
+Clean Your Mac
+
+◎ Use --dry-run to preview, --exclusions to manage what stays
+⚙ Home | Free space: <free>
+⚙ Protections: 30 built in
+
+➤ Apps & utilities
+  ✓ VLC logs · 1 item, 8KB
+
+➤ Other apps
+  ✓ Other app caches · 1 item, 12KB
+      ~/Library/Caches/com.example.editor · 12KB
+  ◎ Other app caches · skipped 1 item: protected
+
+➤ Review yourself
+  ⊙ Caches that Clean left alone · drift analyze
+  ⊙ Projects, installers and personal files · drift review
+
+◎ Other apps: 1 location without a rule for the app. Type e to keep any of them.
+
+➤ Permanently remove 2 items, 20KB? Type yes to remove, e to exclude, Enter to cancel: YES
+
+======================================================================
+Cleanup cancelled
+Nothing was removed.
+======================================================================
+[exit 0]

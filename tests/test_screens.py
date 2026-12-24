@@ -1,0 +1,157 @@
+"""Whole screens, compared with the reviewed ones in tests/screens.
+
+Each file there is one session: the keys that were sent and every screen that
+followed, as tmux shows it after all updates. Colors are not part of it. A
+change of a screen fails here until somebody has read the difference:
+
+  python3 tests/test_screens.py            shows what differs
+  python3 tests/test_screens.py --write    then takes the new screens over
+
+Read the change of tests/screens like code before it is committed. The release
+gate only compares and never writes."""
+import difflib
+from pathlib import Path
+import plistlib
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+from machine import Machine
+from terminal_session import Terminal
+from test_cli import BINARY
+
+SCREENS = Path(__file__).with_name("screens")
+SIZES = ((100, 30), (44, 24))
+LOG = "Library/Logs/VLC/run.log"
+CANCEL = "Enter to cancel"
+PREFIX = "drift-screen-"
+# The few things that belong to this Mac or to this moment. Everything else on
+# a screen is compared as it is.
+VOLATILE = (
+    (r"\d+(\.\d+)? [KMGT]iB available", "<free> available"),
+    (r"\d+(\.\d+)? [KMGT]iB total", "<size> total"),
+    (r"Free space: [\d.]+[KMGT]?B", "Free space: <free>"),
+    (r"\([+-][\d.]+[KMGT]?B measured\)", "(<change> measured)"),
+    (r"DELETE \d{10,}", "DELETE <stamp>"),
+    (r"(?m)^Volume \d+", "Volume <device>"),
+    (r"(?m)^\u2699 System  .*", "\u2699 System  <this Mac>"),
+    (r"\b20\d\d-\d\d-\d\d\b", "<date>"),
+)
+
+# Name, command, and then the keys and what has to be on the screen after them.
+SESSIONS = (
+    ("launcher", (), ((b"", "Q Quit"), (b"\x1b[B", "\u27a4 2."), (b"m", "\u203a Storage"), (b"G", "\u203a Settings"), (b"\x1b", "Q Quit"), (b"v", "Native macOS"))),
+    ("clean", ("clean",), ((b"", CANCEL), (b"e\r", "Exclusions"), (b"j ", "\u25cf"), (b"/vlc", "/vlc"), (b"\r\r", CANCEL), (b"yes\r", "[exit 0]"))),
+    ("clean-cancelled", ("clean",), ((b"", CANCEL), (b"YES\r", "[exit 0]"))),
+    ("optimize", ("optimize",), ((b"", CANCEL), (b"\r", "[exit 0]"))),
+    ("usage", ("usage",), ((b"", ("Downloads/", "q quit")), (b" ", "\u25cf"), (b"t", "Treemap"), (b"t/do\r", "/do"), (b"a", "q quit"), (b"q", "[exit 0]"))),
+    ("storage", ("storage",), ((b"", ("old.dmg", "q quit")), (b"j", "\u203a Installer"), (b"\r", "Prevention"), (b"q", "[exit 0]"))),
+    ("review", ("review",), ((b"", "v review"), (b"\r", "pytest_cache"), (b"p", "Enter back"), (b"\r", "0 selected"), (b"\t", "film.mp4"), (b" ", "1 selected"), (b"v", "Final review"), (b"j\r", "to confirm"), (b"no\r", "Enter back"))),
+    ("purge", ("purge",), ((b"", "node_modules"), (b"e", "Eligible"), (b" ", "1 selected"), (b"\r", "to confirm"), (b"yes\r", "[exit 1]"))),
+    ("uninstall", ("uninstall",), ((b"", "0/1 selected"), (b" ", "1/1 selected"), (b"v", "Final review"), (b"j\r", "to confirm"), (b"\r", "Cancelled"))),
+    ("settings", (), ((b"m", "\u203a Storage"), (b"G\r", "Home"))),
+)
+# These work on the whole account. The others get a folder of their own.
+ACCOUNT = ("launcher", "clean", "clean-cancelled", "optimize", "settings")
+APPS = ("uninstall",)
+
+
+def home(case):
+    # The length of this path is always the same, so lines wrap alike.
+    temporary = tempfile.TemporaryDirectory(prefix=PREFIX, dir="/private/tmp")
+    case.addCleanup(temporary.cleanup)
+    machine = Machine(temporary.name)
+    machine.maintenance()
+    for path, size, days in ((LOG, 5000, 40), ("Library/Caches/com.example.editor/data", 9000, 40), ("Library/Caches/Drift/data", 9000, 40),
+                             ("files/" + LOG, 5000, 40), ("files/Library/Caches/com.example.editor/data", 9000, 40), ("files/Downloads/film.mp4", 3000000, 200),
+                             ("files/Downloads/old.dmg", 200000, 200), ("files/Documents/notes.pdf", 20000, 10), ("files/site/node_modules/a/index.js", 6000, 100)):
+        machine.file(path, size, days)
+    (machine.home / "files/site/package.json").write_text("{}")
+    machine.file("files/tool/.pytest_cache/CACHEDIR.TAG", 6000, 100)
+    (machine.home / "files/tool/.gitignore").write_text(".pytest_cache/\n")
+    subprocess.run(["/usr/bin/git", "init", "-q", "--template=", machine.home / "files/tool"], check=True, env=machine.environment(), timeout=20)
+    # Only the header of a program. A real one has another size on every
+    # version of macOS.
+    program = machine.file("Applications/Test.app/Contents/MacOS/Test")
+    program.write_bytes(struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 2, 1, 72, 0, 0).ljust(5000, b"\0"))
+    program.chmod(0o755)
+    machine.file("Applications/Test.app/Contents/Info.plist").write_bytes(plistlib.dumps(dict(
+        CFBundlePackageType="APPL", CFBundleIdentifier="com.example.test", CFBundleExecutable="Test", CFBundleVersion="12", CFBundleShortVersionString="1.2")))
+    return machine
+
+
+def settled(view):
+    """The screen once nothing on it has changed for a while."""
+    last, same, end = None, 0, time.monotonic() + 10
+    while time.monotonic() < end:
+        now = capture(view)
+        same = same + 1 if now == last else 0
+        if same == 5:
+            view.last = now
+            return now
+        last = now
+        time.sleep(.03)
+    raise AssertionError(f"the screen never came to rest\n{last}")
+
+
+def capture(view, *more):
+    return subprocess.run([*view.tmux, "capture-pane", "-p", *more], text=True, capture_output=True, check=True, timeout=5).stdout
+
+
+def record(case, name, command, steps, cols, rows):
+    machine = home(case)
+    env = machine.environment(NO_COLOR="1", **({} if name in ACCOUNT else {"DRIFT_ROOT": str(machine.home if name in APPS else machine.home / "files")}))
+    # The shell keeps the last screen of a program that has ended.
+    view = Terminal(case, env, "/bin/sh", "-c", '"$@"; echo "[exit $?]"; exec /bin/cat >/dev/null', "sh", BINARY, *command, cols=cols, rows=rows)
+    out = []
+    for keys, until in steps:
+        view(keys, until=until)
+        screen = settled(view)
+        if "[exit " in until:
+            # What the program leaves behind, also above the visible part.
+            screen = capture(view, "-S", "-")
+        if "to confirm" in screen:
+            # The stamp is not always as long, so lines are joined before it
+            # is replaced.
+            screen = capture(view, "-J")
+        # The path may be cut anywhere, so its random end keeps its length.
+        ending = machine.home.name.removeprefix(PREFIX)
+        for n in range(len(ending), 0, -1):
+            screen = screen.replace(PREFIX + ending[:n], PREFIX + "x" * n)
+        for pattern, name in VOLATILE:
+            screen = re.sub(pattern, name, screen)
+        out += [f"=== {ascii(keys.decode())[1:-1] or 'start'}", *(line.rstrip() for line in screen.rstrip("\n").split("\n"))]
+    return "\n".join(out) + "\n"
+
+
+def files():
+    every = [(name, command, steps, *size) for name, command, steps in SESSIONS for size in SIZES]
+    every.append(("too-small", (), ((b"", "Enlarge"),), 30, 8))
+    return {f"{name}-{cols}x{rows}.txt": (name, command, steps, cols, rows) for name, command, steps, cols, rows in every}
+
+
+class Screens(unittest.TestCase):
+    def test_every_screen_is_the_reviewed_one(self):
+        self.assertEqual({path.name for path in SCREENS.iterdir()}, set(files()))
+        for name, session in files().items():
+            with self.subTest(name):
+                seen, reviewed = record(self, *session), (SCREENS / name).read_text()
+                self.assertTrue(seen == reviewed, "\n" + "\n".join(difflib.unified_diff(reviewed.splitlines(), seen.splitlines(), "reviewed", "seen", lineterm="")))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--write"]:
+        case = unittest.TestCase()
+        try:
+            SCREENS.mkdir(exist_ok=True)
+            for name, session in files().items():
+                (SCREENS / name).write_text(record(case, *session))
+                print(name)
+        finally:
+            case.doCleanups()
+    else:
+        unittest.main()
