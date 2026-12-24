@@ -228,7 +228,7 @@ priv fn commit_runs(mut runs: CommitRuns)
 
 test "exhaustive commits on real files obey consent access expiry rules and identity" {
     let runs = CommitRuns {}
-    provide { ActivityInfo, PathNames, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } { commit_runs(mut runs)? }
+    provide { LiveActivity, ActivityCalls, PathNames, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } { commit_runs(mut runs)? }
     let sp = verify.spec<CommitModel, RealCommit, u64>(CommitModel {})
     let graph = sp.try_explore(.{ name: "commits" })
     graph.verdict.assert_proved()

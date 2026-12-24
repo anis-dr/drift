@@ -1,0 +1,382 @@
+namespace drift
+
+// Removal decisions run here as they are in production. Only what macOS would
+// answer is replaced: which programs run, which files are open, what time it
+// is and whether the disk refuses. No program has to start or stop for it.
+
+// One operation of the disk that is refused, on one path, from the nth time.
+priv struct Refused {
+    step: str = ""
+    path: str = ""
+    from: u64 = 1
+    seen: u64 = 0
+    kind: std.sys.IoKind = .Denied
+}
+
+// What the stand-ins answer. Everything that is not named is idle.
+priv struct World {
+    snapshots: u64 = 0
+    // Programs, apps and folders that are in use, and those without an answer.
+    busy: Vec<str> = []
+    lost: Vec<str> = []
+    // Counted from 1, the first question about a single file, and the first
+    // snapshot, from which everything is answered with this value.
+    files: u64 = 0
+    from_file: u64 = 0
+    from_snapshot: u64 = 0
+    answer: i32 = 0
+    container: i32 = 1
+    home: i32 = 1
+    looks: u64 = 0
+    refused: Refused = Refused {}
+}
+
+priv fn world_answer(world: std.sync.Shared<std.sync.Mutex<World>>, name: str) -> i32 {
+    world.with_mutex { mut w =>
+        if w.from_snapshot > 0 && w.snapshots >= w.from_snapshot { w.answer }
+        else if w.busy.contains(name) { 1 } else if w.lost.contains(name) { -1 } else { 0 }
+    }
+}
+
+priv layer KnownActivity(world: std.sync.Shared<std.sync.Mutex<World>>): ActivityInfo {
+    fn refresh() -> i32 { world.with_mutex { mut w => w.snapshots += 1; 0i32 } }
+    fn path(path: str) -> i32 { world_answer(world, path) }
+    fn file(_device: u64, _inode: u64) -> i32 {
+        world.with_mutex { mut w => w.files += 1; if w.from_file > 0 && w.files >= w.from_file { w.answer } else { 0i32 } }
+    }
+    fn program(name: str) -> i32 { world_answer(world, name) }
+    fn related(app: str) -> i32 { world_answer(world, "app $app") }
+    fn own_home(_home: str) -> i32 { world.with_mutex { mut w => w.home } }
+    fn container(_metadata: str, _id: str) -> i32 { world.with_mutex { mut w => w.container } }
+}
+
+priv fn refuse_step(world: std.sync.Shared<std.sync.Mutex<World>>, step: str, path: str) fails { std.sys.IoError } {
+    let kind = world.with_mutex { mut w =>
+        let found: Option<std.sys.IoKind> = .None
+        if w.refused.step == step && w.refused.path == path {
+            w.refused.seen += 1
+            if w.refused.seen >= w.refused.from { found = .Some(w.refused.kind) }
+        }
+        found
+    }
+    if kind is .Some(k) { fail std.sys.io(k, path) }
+}
+
+// Everything else goes to the file system below it, real or in memory.
+priv layer RefusingFs(world: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { refuse_step(world, "look", path)?; std.sys.Fs.stat(path)? }
+    fn resolve(path: str) -> str fails { std.sys.IoError } { refuse_step(world, "resolve", path)?; std.sys.Fs.resolve(path)? }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { refuse_step(world, "open", path)?; std.sys.Fs.open(path, how)? }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        refuse_step(world, "replace", to.to_str() ?? "")?
+        std.sys.Fs.rename_os(from, to)?
+    }
+    fn allow_native_child_mutations(_dir: std.os.Fd) -> bool { false }
+    ..
+}
+
+// Far enough ahead that every file made by a test is old, and each look at the
+// running clock is later than the last snapshot may be.
+priv layer LaterClock(world: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() + (world.with_mutex { mut w => w.looks += 1; w.looks }) * (ACTIVITY_AGE + 1) }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sys.Clock.wall().ns + 60 * DAY } }
+    ..
+}
+
+priv const KILN: str = "Library/Caches/com.example.Kiln"
+priv const LOOM: str = "Library/Logs/Loom"
+
+// A home with one cache of three files and one log of an app nobody knows.
+priv fn effect_home(base: str) -> CacheContext needs { PathNames, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let home = "$base/home"
+    for name in ["a", "b", "c"] {
+        std.sys.Fs.make_dir_all("$home/$KILN")?
+        std.sys.write_text("$home/$KILN/$name", "0123456789")?
+    }
+    std.sys.Fs.make_dir_all("$home/$LOOM")?
+    std.sys.write_text("$home/$LOOM/today.log", "log")?
+    std.sys.Fs.make_dir_all("$home/state")?
+    std.sys.Fs.make_dir_all("$home/settings")?
+    std.sys.write_text("$home/settings/rules.json", "{}")?
+    let ctx = commit_context(home)
+    use_rules(mut ctx, Preferences {})
+    ctx
+}
+
+priv fn effect_review(ctx: CacheContext, relative: str) -> CacheTarget
+    needs { PathNames, ActivityInfo, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    let members: Vec<CacheMember> = []
+    review_cache(ctx, SweepControl {}, relative, std.sys.Clock.now() + JOB_LIMIT, mut members, false, false)
+}
+
+priv fn effect_commit(ctx: CacheContext, targets: Vec<CacheTarget>) -> SweepResult
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let plan = SweepPlan { state: ctx.state.clone(), home: ctx.home.clone(), root: ctx.root.clone(), review: std.sys.Clock.wall().ns, targets: targets.clone() }
+    let feed = std.sync.Mutex.new(SweepFeed {})
+    defer { let _ = std.sync.Mutex.into_inner(move feed) }
+    commit_sweep(plan, true, SweepControl {}, feed, "${ctx.settings}/operations.lock", ctx.place)?
+}
+
+// The names that are still there, in the order in which they would go.
+priv fn left_of(ctx: CacheContext) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let left = ""
+    for name in ["a", "b", "c", ""] { if std.sys.Fs.exists(std.path.join("${ctx.home}/$KILN", name))? { left.push(if name.is_empty() { "/" } else { name }) } }
+    left
+}
+
+test "an answer about running programs is idle, running or unknown and nothing else" {
+    let world = std.sync.Shared.new_mutex(World { busy: ["Up", "app Up", "/up"], lost: ["Lost", "app Lost", "/lost"] })
+    defer std.sync.Shared.release_mutex(move world)
+    provide { KnownActivity(world) } {
+        // Every owner of up to three programs. One that runs decides, and one
+        // without an answer never counts as stopped.
+        let names: Vec<str> = ["Gone", "Up", "Lost"]
+        for a in 0..3 { for b in 0..4 { for c in 0..4 {
+            let some: Vec<u64> = [a]
+            if b < 3 { some.push(b) }
+            if c < 3 { some.push(c) }
+            let owner = std.text.join(some.map { i => names[i].clone() }, "|")
+            let idle = owner_idle(owner)
+            let want = if some.contains(1) { "running" } else if some.contains(2) { "unknown" } else { "idle" }
+            assert "$owner ${match idle { .No => "running", .Unknown => "unknown", .Yes => "idle" }}" == "$owner $want"
+        } } }
+        assert owner_idle("") is .Unknown && owner_idle(NOBODY) is .Yes
+        // An unknown app counts by its program, its name and each folder.
+        for (programs, app, folder, want) in [("Gone", "Gone", "/gone", 0u64), ("Up", "Gone", "/gone", 1u64), ("Gone", "Up", "/gone", 1u64), ("Gone", "Gone", "/up", 1u64),
+            ("Lost", "Gone", "/gone", 2u64), ("Gone", "Lost", "/gone", 2u64), ("Gone", "Gone", "/lost", 2u64), ("Lost", "Up", "/lost", 1u64), ("Lost", "Lost", "/up", 1u64)] {
+            let idle = writers_idle(Writers { programs: programs.clone(), app: app.clone(), folders: ["/gone", folder.clone()] })
+            assert match want { 0 => idle is .Yes, 1 => idle is .No, _ => idle is .Unknown }
+        }
+        for code in [-2147483648i32, -7i32, -1i32, 2i32, 255i32] { assert idle_state(code) is .Unknown }
+        // What macOS recorded for a container, and whether a home is this user's.
+        for (code, want) in [(1i32, 1u64), (0i32, 0u64), (-1i32, 2u64), (5i32, 2u64)] {
+            world.with_mutex { mut w => w.container = code; w.home = code }
+            let known_ = container_identity("/h", "Library/Containers/com.example.Kiln/Data/Library/Caches/x")
+            assert match want { 1 => known_ is .Yes, 0 => known_ is .No, _ => known_ is .Unknown }
+            provide { std.sys.Env.Test, std.os.Libc } { assert system_scope("/h", true).available == (code == 1) && !system_scope("/h", false).available }
+        }
+    }
+}
+
+test "a snapshot answers for a quarter of a second and a file is asked about every time" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { KnownActivity(world), std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 1000000000 })
+        let place = OwnerCheck { path: "/cache", who: Writers { programs: "Kiln" } }
+        assert still_idle(mut place, 1, 2) is .Yes && world.with_mutex { mut w => w.snapshots } == 1
+        world.with_mutex { mut w => w.busy.push("Kiln") }
+        std.sys.Clock.Test.advance(std.time.Duration { ns: ACTIVITY_AGE.to_i64() })
+        assert still_idle(mut place, 1, 2) is .Yes && world.with_mutex { mut w => w.snapshots } == 1
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 1 })
+        assert still_idle(mut place, 1, 2) is .No && world.with_mutex { mut w => w.snapshots } == 2
+        world.with_mutex { mut w => w.busy = []; w.lost = ["/cache"] }
+        std.sys.Clock.Test.advance(std.time.Duration { ns: ACTIVITY_AGE.to_i64() + 1 })
+        assert still_idle(mut place, 1, 2) is .Unknown && world.with_mutex { mut w => w.snapshots } == 3
+        // The last snapshot is young enough, and this file was opened since.
+        world.with_mutex { mut w => w.lost = []; w.from_file = w.files + 1; w.answer = 1 }
+        assert still_idle(mut place, 1, 2) is .No && world.with_mutex { mut w => w.snapshots } == 3
+        world.with_mutex { mut w => w.answer = -1 }
+        assert still_idle(mut place, 1, 2) is .Unknown && world.with_mutex { mut w => w.files } == 6
+    }
+}
+
+test "a review names what runs and what could not be checked" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { PathNames, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Host, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-world")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let ctx = effect_home(std.sys.Fs.resolve(tmp.path())?)?
+        let ready = effect_review(ctx, KILN)
+        assert ready.eligible && ready.entries == 4 && ready.logical_bytes == 30
+        let folder = "${ctx.home}/$KILN"
+        for (name, running, unsure) in [("app com.example.Kiln", "app is running", UNKNOWN_APPS), (folder, "app is running", UNKNOWN_APPS),
+            ("${ctx.home}/$SUPPORT/com.example.Kiln", "app is running", UNKNOWN_APPS), ("${ctx.home}/$LOGS/com.example.Kiln", "app is running", UNKNOWN_APPS)] {
+            world.with_mutex { mut w => w.busy = [name.clone()]; w.lost = [] }
+            let kept = effect_review(ctx, KILN)
+            assert !kept.eligible && !kept.unknown && kept.reason == running
+            world.with_mutex { mut w => w.busy = []; w.lost = [name.clone()] }
+            let unknown = effect_review(ctx, KILN)
+            assert !unknown.eligible && unknown.unknown && unknown.reason == unsure
+        }
+        // Each of the four entries, open or without an answer.
+        for at in 1..5 {
+            for (answer, reason) in [(1i32, "in use"), (-1i32, UNKNOWN_FILES)] {
+                world.with_mutex { mut w => w.lost = []; w.files = 0; w.from_file = at; w.answer = answer }
+                let row = effect_review(ctx, KILN)
+                assert !row.eligible && row.reason == reason && row.unknown == (answer == -1)
+            }
+        }
+    }
+}
+
+// The review under the lock asks about four entries, and the removal asks
+// again before each of them.
+test "a file that opens during a removal stops it at that file" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { PathNames, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-opened")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        for answer in [1i32, -1i32] {
+            for at in 1..10 {
+                let ctx = effect_home("$base/$answer-$at")?
+                world.with_mutex { mut w => w = World {} }
+                let row = effect_review(ctx, KILN)
+                world.with_mutex { mut w => w.files = 0; w.from_file = at; w.answer = answer }
+                let result = effect_commit(ctx, [row])?
+                let gone = if at > 5 { at - 5 } else { 0 }
+                let counts = result.jobs[0].counts
+                assert left_of(ctx)? == ["abc/", "bc/", "c/", "/", ""][gone]
+                assert result.jobs[0].entries == gone && counted(counts) == 1
+                assert if gone == 4 { counts.removed == 1 } else if gone > 0 { counts.partial == 1 } else { counts.kept == 1 }
+                let saved = activity_records(ctx.state)?
+                assert saved.len() == 1 && saved[0].state == (if gone == 4 { "deleted" } else if gone > 0 { "partial" } else { "kept" })
+                assert gone == 4 || saved[0].reason.contains(if answer == 1 { "in use" } else { UNKNOWN_FILES })
+            }
+        }
+    }
+}
+
+// Every look at the clock makes the last snapshot too old, so the review takes
+// the first snapshot and each entry one of its own.
+test "an app that starts during a removal stops it at the next entry" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { PathNames, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-started")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        for answer in [1i32, -1i32] {
+            for at in 1..7 {
+                let ctx = effect_home("$base/$answer-$at")?
+                world.with_mutex { mut w => w = World {} }
+                let row = effect_review(ctx, KILN)
+                world.with_mutex { mut w => w.snapshots = 0; w.from_snapshot = at; w.answer = answer }
+                let result = effect_commit(ctx, [row])?
+                let gone = if at > 2 { at - 2 } else { 0 }
+                assert left_of(ctx)? == ["abc/", "bc/", "c/", "/", ""][gone]
+                assert result.jobs[0].entries == gone
+                assert world.with_mutex { mut w => w.snapshots } == (if at > 5 { 5 } else { at })
+            }
+        }
+    }
+}
+
+test "rules that the disk refuses to show are never an empty list" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { std.sys.MemFs, RefusingFs(world) } {
+        std.sys.Fs.make_dir_all("/settings")?
+        assert read_preferences("/settings/rules.json")?.excluded.is_empty()
+        std.sys.write_text("/settings/rules.json", "{\"excluded\":[\"path:.npm\"]}")?
+        assert read_preferences("/settings/rules.json")?.excluded == ["path:.npm"]
+        for step in ["look", "open"] {
+            for kind in [std.sys.IoKind.Denied, std.sys.IoKind.Other { code: 5 }, std.sys.IoKind.NotDir] {
+                world.with_mutex { mut w => w.refused = Refused { step: step.clone(), path: "/settings/rules.json", kind } }
+                let told = match (try read_preferences("/settings/rules.json")) { .Ok(_) => "", .Err(e) => settings_refusal(e) }
+                assert told == "Could not read settings at /settings/rules.json."
+            }
+        }
+        // The disk said that it exists and then that it does not.
+        world.with_mutex { mut w => w.refused = Refused { step: "open", path: "/settings/rules.json", kind: .NotFound } }
+        assert (try read_preferences("/settings/rules.json")) is .Err(_)
+    }
+}
+
+// Clean reads the rules again under the lock, once for each job.
+test "rules that become unreadable under the lock stop every later job" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { PathNames, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host, LaterClock(world), KnownActivity(world), RefusingFs(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-refused")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        for step in ["look", "open"] {
+            for at in 1..4 {
+                let ctx = effect_home("$base/$step-$at")?
+                let targets: Vec<CacheTarget> = [effect_review(ctx, KILN), effect_review(ctx, LOOM)]
+                let file = "${ctx.settings}/rules.json"
+                world.with_mutex { mut w => w.refused = Refused { step: step.clone(), path: file.clone(), from: at } }
+                let result = effect_commit(ctx, targets)?
+                world.with_mutex { mut w => w.refused = Refused {} }
+                assert result.jobs.len() == at - 1
+                assert std.sys.Fs.exists("${ctx.home}/$KILN")? == (at == 1) && std.sys.Fs.exists("${ctx.home}/$LOOM")? == (at < 3)
+                assert if at < 3 { result.reason == "Could not read settings at $file. The rest was not started." } else { result.reason == "" }
+                let saved = activity_records(ctx.state)?
+                assert saved.len() == 2
+                for i in 0..2 { assert saved[i].state == (if i + 1 < at { "deleted" } else { "not attempted" }) }
+            }
+        }
+    }
+}
+
+test "a rule saved after the review counts at the removal" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { PathNames, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-late")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        for rule in ["path:$KILN", "path:LIBRARY/caches/com.EXAMPLE.kiln/a", "job:other-app-caches"] {
+            let ctx = effect_home("$base/${rule.replace("/", "-")}")?
+            let targets: Vec<CacheTarget> = [effect_review(ctx, KILN), effect_review(ctx, LOOM)]
+            std.sys.write_text("${ctx.settings}/rules.json", std.json.encode(Preferences { excluded: [rule.clone()] }))?
+            let result = effect_commit(ctx, targets)?
+            assert left_of(ctx)? == "abc/"
+            assert !std.sys.Fs.exists("${ctx.home}/$LOOM")?
+            assert result.jobs[0].kept.len() == 1 && result.jobs[0].kept[0].reason == OWN_RULE && result.outcomes[0].state == "kept" && result.outcomes[1].state == "deleted"
+        }
+    }
+}
+
+// The plan, the intent of the job and its result are three writes. Nothing may
+// go before the second is on the disk, and without the third the record keeps
+// saying that the result is not known.
+test "a journal that cannot be written stops the removal before it starts" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { PathNames, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host, LaterClock(world), KnownActivity(world), RefusingFs(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-journal")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        for at in 1..5 {
+            let ctx = effect_home("$base/$at")?
+            let row = effect_review(ctx, KILN)
+            world.with_mutex { mut w => w.refused = Refused { step: "replace", path: "${ctx.state}/activity.json", from: at } }
+            let failed = (try effect_commit(ctx, [row])) is .Err(_)
+            world.with_mutex { mut w => w.refused = Refused {} }
+            assert failed == (at < 4)
+            assert left_of(ctx)? == (if at < 3 { "abc/" } else { "" })
+            let saved = activity_records(ctx.state)?
+            if at == 1 { assert saved.is_empty() }
+            else { assert saved.len() == 1 && saved[0].state == ["", "", "not attempted", "unknown", "deleted"][at] && (at != 3 || saved[0].reason.contains("Interrupted")) }
+        }
+    }
+}
+
+test "a place that the disk refuses to show is never free" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { PathNames, CloneInfo, CatalogInfo, std.os.Libc, std.sys.Host, LaterClock(world), KnownActivity(world), RefusingFs(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-hidden")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let ctx = effect_home(std.sys.Fs.resolve(tmp.path())?)?
+        let other = location_rules(Preferences { excluded: ["path:$LOOM"] }, ctx.home, [], [])
+        assert excluded_by_user(place_of("${ctx.home}/$KILN"), "", other) is .No && effect_review(ctx, KILN).eligible
+        for hidden in ["${ctx.home}/$KILN", "${ctx.home}/Library/Caches", ctx.home.clone()] {
+            world.with_mutex { mut w => w.refused = Refused { step: "look", path: hidden.clone() } }
+            // Nothing can say that it is another place. The same name still can.
+            assert excluded_by_user(place_of("${ctx.home}/$KILN"), "", other) is .Unknown
+            let own = location_rules(Preferences { excluded: ["path:$KILN"] }, ctx.home, [], [])
+            assert excluded_by_user(place_of("${ctx.home}/$KILN"), "", own) is .Yes
+            let row = effect_review(ctx, KILN)
+            assert !row.eligible && row.unknown
+        }
+        world.with_mutex { mut w => w.refused = Refused { step: "resolve", path: "${ctx.home}/Library/Caches" } }
+        let denied = effect_review(ctx, KILN)
+        assert !denied.eligible && denied.unknown && denied.reason == DENIED
+    }
+}

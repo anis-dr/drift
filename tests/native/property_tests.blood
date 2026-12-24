@@ -1,0 +1,442 @@
+namespace drift
+
+// Generated cases beside the exhaustive models. Each property draws an input
+// from its seed, asks production and asks an oracle that shares no code with
+// it. A failure prints the smallest input found, both answers, the seed and a
+// token. Put the token in replay: to run that one input again.
+
+// Five folders by number, each with several spellings that this file system
+// takes for one name. The oracle compares only the numbers.
+priv fn spellings(id: u64) -> Vec<str> {
+    match id {
+        0 => ["cache", "CACHE", "Cache"],
+        1 => ["caf\u{e9}", "cafe\u{301}", "CAF\u{c9}", "CAFE\u{301}"],
+        2 => ["cache2", "Cache2"],
+        3 => ["stra\u{df}e", "STRASSE"],
+        _ => ["a b", "A B"],
+    }
+}
+
+@derive(std.Show)
+priv struct ExclusionCase {
+    target: str
+    at: Vec<u64>
+    rules: Vec<str> = []
+    places: Vec<Vec<u64>> = []
+    // The last rule that the user already had. The others came later.
+    before: u64 = 0
+}
+
+priv fn draw_place(mut t: std.Tape) -> (str, Vec<u64>) {
+    let ids = t.vec(3) { mut t => t.pick(5) }
+    if ids.is_empty() { ids.push(t.pick(5)) }
+    let names: Vec<str> = []
+    for id in ids { let all = spellings(id); names.push(all[t.pick(all.len())].clone()) }
+    (std.text.join(names, "/"), ids)
+}
+
+priv fn draw_exclusions(mut t: std.Tape) -> ExclusionCase {
+    let (target, at) = draw_place(mut t)
+    let c = ExclusionCase { target, at }
+    for _ in 0..t.uint_span(1, 4) {
+        let (rule, place) = draw_place(mut t)
+        c.rules.push("path:$rule")
+        c.places.push(place)
+    }
+    c.before = t.pick(c.rules.len())
+    c
+}
+
+priv fn same_start(a: Vec<u64>, b: Vec<u64>) -> bool {
+    for i in 0..std.num.min(a.len(), b.len()) { if a[i] != b[i] { return false } }
+    true
+}
+
+priv fn known_text(value: Known) -> str { match value { .Yes => "yes", .No => "no", .Unknown => "unknown" } }
+
+test "generated exclusions reach every name of a place and only grow" {
+    provide { PathNames, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-generated")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        verify.compare(.{ name: "exclusions", seed: 2583, trials: 400 }, draw_exclusions, { c =>
+            let answers: Vec<str> = []
+            let few = c.rules.slice(0, c.before + 1)
+            let turned: Vec<str> = []
+            for i in 0..c.rules.len() { turned.push(c.rules[c.rules.len() - 1 - i].clone()) }
+            let twice = c.rules.clone()
+            for rule in turned { twice.push(rule.clone()) }
+            for rules in [few, c.rules.clone(), turned, twice] {
+                answers.push(known_text(excluded_by_user(place_of("$home/${c.target}"), "", location_rules(Preferences { excluded: rules.clone() }, home, [], []))))
+            }
+            answers
+        }) { c =>
+            let few = false
+            let all = false
+            for i in 0..c.places.len() { if same_start(c.at, c.places[i]) { all = true; if i <= c.before { few = true } } }
+            let word: Vec<str> = [if few { "yes" } else { "no" }]
+            for _ in 0..3 { word.push(if all { "yes" } else { "no" }) }
+            word
+        }
+    }
+}
+
+@derive(std.Show)
+priv struct SettingsCase {
+    rules: Vec<str> = []
+    valid: bool = true
+}
+
+priv fn draw_settings(mut t: std.Tape) -> SettingsCase {
+    let c = SettingsCase {}
+    for _ in 0..t.pick(5) {
+        let good: Vec<str> = ["job:npm-cache", "job:vlc-cache", "task:databases", "path:.npm", "path:Library/Caches/app", "path:/Library/Logs", "path:job:npm-cache", "path:a b"]
+        let rule = good[t.pick(good.len())].clone()
+        match t.pick(8) {
+            0 => { rule = rule[1..rule.len()].clone(); c.valid = false },
+            1 => { rule = std.text.ascii_upper_str(rule); c.valid = false },
+            2 => { rule = " $rule"; c.valid = false },
+            3 => { rule = "$rule/../x"; c.valid = false },
+            _ => (),
+        }
+        c.rules.push(rule)
+    }
+    c
+}
+
+test "generated settings are used whole or not at all" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/settings")?
+        verify.compare(.{ name: "settings", seed: 2583, trials: 300 }, draw_settings, { c =>
+            let read = try {
+                std.sys.write_text("/settings/rules.json", std.json.encode(Preferences { excluded: c.rules.clone() }))?
+                read_preferences("/settings/rules.json")?.excluded.clone()
+            } catch { std.sys.IoError { .. } => ["refused"] }
+            read
+        }) { c => if c.valid { c.rules.clone() } else { ["refused"] } }
+    }
+}
+
+// Files by inode. Inodes with one stream are clones of each other, so their
+// data counts once and only the rest of each file counts again.
+@derive(Copy, std.Show)
+priv struct TrueFile {
+    stream: u64
+    own: i64
+    outside: bool
+}
+
+@derive(std.Show)
+priv struct DiskCase {
+    length: Vec<i64> = []
+    data: Vec<i64> = []
+    files: Vec<TrueFile> = []
+    // The folder and the file behind each name, in the order they are found.
+    names: Vec<(u64, u64)> = []
+}
+
+priv const DISK_FOLDERS: u64 = 3
+
+priv fn draw_disk(mut t: std.Tape) -> DiskCase {
+    let c = DiskCase {}
+    for _ in 0..3 { c.length.push(t.int_span(0, 100000)); c.data.push(t.int_span(1, 64) * 4096) }
+    for _ in 0..t.uint_span(1, 5) { c.files.push(TrueFile { stream: t.pick(3), own: t.int_span(0, 8) * 4096, outside: t.bool() }) }
+    let count = c.files.len()
+    for _ in 0..t.uint_span(1, 9) { c.names.push((t.pick(DISK_FOLDERS), t.pick(count))) }
+    c
+}
+
+// The bytes behind these names, counting every inode and every stream once.
+priv fn true_bytes(c: DiskCase, folder: Option<u64>) -> (i64, i64) {
+    let files: Set<u64> = Set.new()
+    let streams: Set<u64> = Set.new()
+    let logical: i64 = 0
+    let allocated: i64 = 0
+    for i in 0..c.names.len() {
+        let (at, id) = c.names[i]
+        if folder is .Some(only) && only != at { continue }
+        let file = c.files[id]
+        if files.insert(id) { logical += c.length[file.stream]; allocated += file.own }
+        if streams.insert(file.stream) { allocated += c.data[file.stream] }
+    }
+    (logical, allocated)
+}
+
+priv fn measured_disk(c: DiskCase) -> Vec<i64> {
+    let folders: Vec<Aggregate> = []
+    for _ in 0..DISK_FOLDERS { folders.push(Aggregate {}) }
+    for i in 0..c.names.len() {
+        let (at, id) = c.names[i]
+        let file = c.files[id]
+        let size = Charge { logical: c.length[file.stream], allocated: c.data[file.stream] + file.own }
+        let clones: u64 = 0
+        let names: u64 = if file.outside { 1 } else { 0 }
+        for other in c.files { if other.stream == file.stream { clones += 1 } }
+        for (_, other) in c.names { if other == id { names += 1 } }
+        let info = sharing([id + 1, size.logical.to_u64(), c.data[file.stream].to_u64(), file.stream + 1, clones, if clones > 1 { 1 } else { 0 }], id + 1, size)
+        add_observation(mut folders[at], "$i", id + 1, 1, names > 1, LinkedFile { logical: size.logical, allocated: size.allocated, info }, true)
+    }
+    let output = Collector { mode: .Usage, lazy: true }
+    let sum = Aggregate {}
+    let result: Vec<i64> = []
+    for at in 0..DISK_FOLDERS {
+        let part = usage_folder(mut output, "$at", "$at", std.sys.Stat { kind: .Dir, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: at + 100 }, folders[at].clone(), true)
+        combine(mut sum, part)
+        let listing = output.folders[output.folders.len() - 1]
+        let left = listing.logical_bytes
+        let blocks = listing.allocated_bytes
+        for row in listing.entries { left -= row.logical_bytes; blocks -= row.allocated_bytes; if row.logical_bytes < 0 || row.allocated_bytes < 0 { left = -1 } }
+        for n in [listing.logical_bytes, listing.allocated_bytes, left, blocks] { result.push(n) }
+    }
+    let _ = usage_folder(mut output, "", "", std.sys.Stat { kind: .Dir, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 1 }, sum, true)
+    let top = output.folders[output.folders.len() - 1]
+    let left = top.logical_bytes
+    let blocks = top.allocated_bytes
+    for row in top.entries { left -= row.logical_bytes; blocks -= row.allocated_bytes }
+    for n in [top.logical_bytes, top.allocated_bytes, left, blocks] { result.push(n) }
+    result
+}
+
+test "generated trees charge every file and every shared block once" {
+    verify.compare(.{ name: "charges", seed: 2583, trials: 1000 }, draw_disk, measured_disk) { c =>
+        let result: Vec<i64> = []
+        for at in 0..DISK_FOLDERS { let (logical, allocated) = true_bytes(c, .Some(at)); for n in [logical, allocated, 0, 0] { result.push(n) } }
+        let (logical, allocated) = true_bytes(c, .None)
+        for n in [logical, allocated, 0, 0] { result.push(n) }
+        result
+    }
+}
+
+// The same disk scanned as separate locations. Names of one file in several
+// locations still count once in the sum of all of them.
+test "generated locations add up to the files that they hold" {
+    verify.compare(.{ name: "locations", seed: 2583, trials: 500 }, draw_disk, { c =>
+        let totals = RootTotals { combine: true }
+        let backward = RootTotals { combine: true }
+        let accounts: Vec<Accounting> = []
+        let failed: i64 = 0
+        for at in 0..DISK_FOLDERS {
+            let account = Accounting { links: Set.new() }
+            for (folder, id) in c.names {
+                let size = Charge { linked: true, logical: c.length[c.files[id].stream], allocated: c.files[id].own }
+                if folder == at && account.links.insert(FileKey { device: 1, inode: id }) {
+                    account.linked_sizes.insert(FileKey { device: 1, inode: id }, size)
+                    account.remaining -= size.logical
+                    account.remaining_blocks_bytes -= size.allocated
+                }
+            }
+            accounts.push(account)
+        }
+        for i in 0..DISK_FOLDERS {
+            combine_root(mut totals, accounts[i]) catch { std.sys.IoError { .. } => { failed = 1 } }
+            combine_root(mut backward, accounts[DISK_FOLDERS - 1 - i]) catch { std.sys.IoError { .. } => { failed = 1 } }
+        }
+        let sums: Vec<i64> = [totals.bytes, totals.allocated, backward.bytes, backward.allocated, failed]
+        sums
+    }) { c =>
+        let seen: Set<u64> = Set.new()
+        let logical: i64 = 0
+        let allocated: i64 = 0
+        for (_, id) in c.names { if seen.insert(id) { logical += c.length[c.files[id].stream]; allocated += c.files[id].own } }
+        let sums: Vec<i64> = [logical, allocated, logical, allocated, 0]
+        sums
+    }
+}
+
+@derive(std.Show)
+priv struct RankCase {
+    rows: Vec<(str, i64, Option<i64>)> = []
+    logical: bool = false
+}
+
+priv fn draw_rank(mut t: std.Tape) -> RankCase {
+    let c = RankCase { logical: t.bool() }
+    let left: Vec<str> = ["a", "b", "a/b", "B", "aa", "\u{e9}"]
+    for _ in 0..t.uint_span(1, 6) {
+        let name = left[t.pick(left.len())].clone()
+        left = left.filter { other => other != name }
+        c.rows.push((name, t.int_span(0, 2), if t.pick(3) == 0 { .None } else { .Some(t.int_span(0, 2)) }))
+    }
+    c
+}
+
+// Whether a comes before b: the known sizes first, large before small, then
+// the longer file and then the smaller path. Between two unknown sizes only
+// the path decides.
+priv fn ranks_before(c: RankCase, a: u64, b: u64) -> bool {
+    let (left, left_len, left_size) = c.rows[a]
+    let (right, right_len, right_size) = c.rows[b]
+    let x = if c.logical { Option<i64>.Some(left_len) } else { left_size }
+    let y = if c.logical { Option<i64>.Some(right_len) } else { right_size }
+    if x.is_some() != y.is_some() { return x.is_some() }
+    if x is .Some(m) && y is .Some(n) {
+        if m != n { return m > n }
+        if left_len != right_len { return left_len > right_len }
+    }
+    std.text.cmp(left, right) is .Less
+}
+
+test "generated findings have one order and unknown sizes come last" {
+    verify.compare(.{ name: "ranking", seed: 2583, trials: 1000 }, draw_rank, { c =>
+        let inv = Inventory { root: "/", timestamp: "" }
+        for (name, logical, size) in c.rows {
+            inv.findings.push(Finding { path: name.clone(), rule: keep("File", "test"), logical_bytes: logical, allocated_bytes: size, modified_ns: 1 })
+        }
+        rank_inventory(mut inv, c.logical)
+        inv.findings.map { item => item.path.clone() }
+    }) { c =>
+        // The place of each row is the number of rows that come before it.
+        let order: Vec<str> = []
+        for place in 0..c.rows.len() {
+            for i in 0..c.rows.len() {
+                let above: u64 = 0
+                for j in 0..c.rows.len() { if j != i && ranks_before(c, j, i) { above += 1 } }
+                if above == place { let (name, _, _) = c.rows[i]; order.push(name.clone()) }
+            }
+        }
+        order
+    }
+}
+
+@derive(Copy, std.Show)
+priv struct ReplyCase {
+    edit: u64
+    at: u64
+    age: i64
+}
+
+priv fn draw_reply(mut t: std.Tape) -> ReplyCase {
+    let ages: Vec<i64> = [0, 1, REVIEW_LIFETIME - 1, REVIEW_LIFETIME, REVIEW_LIFETIME + 1, -1]
+    ReplyCase { edit: t.pick(12), at: t.pick(100), age: ages[t.pick(ages.len())] }
+}
+
+test "generated replies approve only the exact phrase of the live plan in time" {
+    let row = CacheTarget { relative: "Library/Caches/app", job: "vlc-cache", eligible: true, entries: 2, inode: 7, device: 1, parent: 3, logical_bytes: 10, allocated_bytes: 4096, digest: 9 }
+    let plan = SweepPlan { state: "/s", home: "/h", root: "/h", review: 1000000000000, targets: [row] }
+    let phrase = sweep_phrase(plan)
+    verify.compare(.{ name: "replies", seed: 2583, trials: 1500 }, draw_reply, { c =>
+        let live = plan.clone()
+        let reply = phrase.clone()
+        let at = c.at % phrase.len()
+        match c.edit {
+            0 | 1 | 2 | 3 => (),
+            4 => { reply = "${phrase[0..at]}${phrase[at + 1..phrase.len()]}" },
+            5 => { reply = "${phrase[0..at]}#${phrase[at + 1..phrase.len()]}" },
+            6 => { reply = "${phrase[0..at]}0${phrase[at..phrase.len()]}" },
+            7 => { reply = "$phrase\n" },
+            8 => { live.targets[0].inode += 1 },
+            9 => { live.targets[0].digest += 1 },
+            10 => { live.targets[0].relative = "Library/Caches/apps" },
+            _ => { live.root = "/" },
+        }
+        sweep_approval(live, reply, plan.review + c.age)
+    }) { c => c.edit < 4 && c.age >= 0 && c.age <= 300000000000 }
+}
+
+@derive(std.Show)
+priv struct PlanCase { places: Vec<Vec<u64>> = [], blocked: Option<u64> = .None }
+
+test "generated plans are ready only when no item holds another" {
+    verify.compare(.{ name: "plans", seed: 2583, trials: 1000 }, { mut t =>
+        let c = PlanCase {}
+        for _ in 0..t.pick(5) { let one = t.vec(3) { mut t => t.pick(3) }; one.push(t.pick(3)); c.places.push(one) }
+        if t.pick(6) == 0 && !c.places.is_empty() { c.blocked = .Some(t.pick(c.places.len())) }
+        c
+    }, { c =>
+        let plan = SweepPlan { state: "/s", home: "/h", root: "/h", review: 1 }
+        for i in 0..c.places.len() {
+            let path = std.text.join(c.places[i].map { id => ["a", "ab", "a b"][id].clone() }, "/")
+            plan.targets.push(CacheTarget { relative: path, eligible: c.blocked != .Some(i), entries: 1, inode: 1 })
+        }
+        sweep_ready(plan)
+    }) { c =>
+        let ready = !c.places.is_empty() && c.blocked.is_none()
+        for i in 0..c.places.len() { for j in 0..i { if same_start(c.places[i], c.places[j]) { ready = false } } }
+        ready
+    }
+}
+
+@derive(std.Show)
+priv struct RemovalCase {
+    // Folders and files of one cache. A file sits in the folder of its number.
+    folders: u64
+    files: Vec<u64> = []
+    stop: u64
+    answer: i32
+}
+
+// A real removal of a generated cache that is interrupted at any question.
+test "generated interruptions remove a counted part and nothing beside it" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { PathNames, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-interrupted")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        let run: u64 = 0
+        verify.compare(.{ name: "interruptions", seed: 2583, trials: 60 }, { mut t =>
+            let folders = t.uint_span(1, 4)
+            let c = RemovalCase { folders, stop: 0, answer: if t.bool() { 1 } else { -1 } }
+            for _ in 0..t.pick(7) { c.files.push(t.pick(folders)) }
+            c.stop = t.uint_span(1, 2 * (folders + c.files.len()) + 2)
+            c
+        }, { c =>
+            run += 1
+            interrupted_run("$base/$run", c, world) catch { std.sys.IoError { .. } => ["failed"] }
+        }) { c =>
+            // The review asks about every entry once, and the removal again.
+            let total = c.folders + c.files.len()
+            let gone = if c.stop > total + 1 { std.num.min(total, c.stop - total - 1) } else { 0 }
+            ["$gone of $total", if gone == total { "deleted" } else if gone > 0 { "partial" } else { "kept" }, "rest whole"]
+        }
+    }
+}
+
+priv fn interrupted_run(base: str, c: RemovalCase, world: std.sync.Shared<std.sync.Mutex<World>>) -> Vec<str>
+    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let ctx = effect_home(base)?
+    let cache = "${ctx.home}/Library/Caches/com.example.Reef"
+    // Each folder lies in the one before it, so a parent may never go first.
+    let folders: Vec<str> = [cache]
+    for i in 1..c.folders { folders.push("${folders[i - 1]}/d$i") }
+    std.sys.Fs.make_dir_all(folders[c.folders - 1])?
+    let files: Vec<str> = []
+    for i in 0..c.files.len() { files.push("${folders[c.files[i]]}/f$i"); std.sys.write_text(files[i], "data")? }
+    world.with_mutex { mut w => w = World {} }
+    let row = effect_review(ctx, "Library/Caches/com.example.Reef")
+    world.with_mutex { mut w => w.files = 0; w.from_file = c.stop; w.answer = c.answer }
+    let result = effect_commit(ctx, [row])?
+    let left: u64 = 0
+    let whole = left_of(ctx)? == "abc/" && std.sys.Fs.exists("${ctx.home}/$LOOM/today.log")?
+    for i in 0..files.len() {
+        if !std.sys.Fs.exists(files[i])? { continue }
+        left += 1
+        for j in 0..c.files[i] + 1 { if !std.sys.Fs.exists(folders[j])? { whole = false } }
+    }
+    for path in folders { if std.sys.Fs.exists(path)? { left += 1 } }
+    let total = folders.len() + files.len()
+    let saved = activity_records(ctx.state)?
+    if result.jobs[0].entries != total - left { whole = false }
+    ["${total - left} of $total", saved[0].state.clone(), if whole { "rest whole" } else { "lost more" }]
+}
+
+// Only a rule that is written like the target covers it here, which is wrong.
+priv fn text_covers(c: ExclusionCase) -> bool {
+    for rule in c.rules { if within("path:${c.target}", rule) { return true } }
+    false
+}
+
+priv fn truly_covered(c: ExclusionCase) -> bool {
+    for place in c.places { if same_start(c.at, place) { return true } }
+    false
+}
+
+// The generators have to be able to find a mistake, and say how to repeat it.
+test "a generated failure names its seed its input and both answers" {
+    let found = verify.check_compare(.{ name: "written names", seed: 2583, trials: 400 }, draw_exclusions, text_covers, truly_covered)
+    let .Violated { detail, .. } = found else { assert false; return }
+    let token = found.token() ?? ""
+    assert detail.contains("seed") && detail.contains("ExclusionCase") && detail.contains("oracle true") && !token.is_empty() && detail.contains(token)
+    let again = verify.check_compare(.{ name: "written names", replay: token }, draw_exclusions, text_covers, truly_covered)
+    assert again is .Violated { .. }
+}

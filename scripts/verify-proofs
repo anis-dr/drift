@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the entire proof directory and require fresh, complete Blood verdicts."""
+"""Run every proof and every native test and require fresh, complete Blood verdicts."""
 
 import json
 import os
@@ -58,55 +58,141 @@ REQUIRED = {
     "drift.exhaustive removal attempts keep what is open unchecked or in doubt",
     "drift.exhaustive saved exclusions reach every place of a job for every command",
 }
-# Seconds for one proof. The largest works on thousands of real files, and a
+NATIVE = {
+    "drift.journal makes room by evicting only entire earlier batches",
+    "drift.clone discounts require a valid matching data stream and file observation",
+    "drift.only the data fork is shared and different stream IDs remain independent",
+    "drift.an unknown allocation is never shown as zero",
+    "drift.findings of one size are listed by path whatever order they came in",
+    "drift.app data has one row even for copies and conflicting name matches across roots",
+    "drift.system apps and incomplete scans never offer review paths",
+    "drift.app scope does not rediscover helpers, cloud placeholders or sandbox stores",
+    "drift.bulk batches preserve sorted no-follow metadata, links and clone measurements",
+    "drift.catalog installer ZIPs require local directory evidence and never inspect cloud ZIPs",
+    "drift.catalog roots and links are isolated and cancellation is explicit",
+    "drift.catalog metadata distinguishes personal media, cloud uncertainty and cache locations",
+    "drift.catalog packages count members once and nested cache roots keep their context",
+    "drift.provider preview cannot request eviction and missing evidence refuses",
+    "drift.provider refuses malformed paths before accessing any provider",
+    "drift.duplicate verification rejects digest collisions and stale snapshots",
+    "drift.duplicate review never marks the only independent copy",
+    "drift.an answer about running programs is idle, running or unknown and nothing else",
+    "drift.a snapshot answers for a quarter of a second and a file is asked about every time",
+    "drift.a review names what runs and what could not be checked",
+    "drift.a file that opens during a removal stops it at that file",
+    "drift.an app that starts during a removal stops it at the next entry",
+    "drift.rules that the disk refuses to show are never an empty list",
+    "drift.rules that become unreadable under the lock stop every later job",
+    "drift.a rule saved after the review counts at the removal",
+    "drift.a journal that cannot be written stops the removal before it starts",
+    "drift.a place that the disk refuses to show is never free",
+    "drift.keeper requires complete equal data and live separate paths",
+    "drift.keeper refuses ambiguous metadata resource forks and APFS clones",
+    "drift.keeper refuses cloud partial and empty copies",
+    "drift.keeper rechecks pinned names even when only an ancestor moved",
+    "drift.folded names agree with the volume",
+    "drift.a location is known by every name and by its identity",
+    "drift.a location that cannot be looked at is never free",
+    "drift.no command treats a folder of installed programs as a cache",
+    "drift.only waiting ages a review and it never becomes current again",
+    "drift.a review that ends while waiting for the rules starts nothing",
+    "drift.a review of single items also ends while waiting for the rules",
+    "drift.rules that cannot be used stop reviewed items before the first removal",
+    "drift.generated exclusions reach every name of a place and only grow",
+    "drift.generated settings are used whole or not at all",
+    "drift.generated trees charge every file and every shared block once",
+    "drift.generated locations add up to the files that they hold",
+    "drift.generated findings have one order and unknown sizes come last",
+    "drift.generated replies approve only the exact phrase of the live plan in time",
+    "drift.generated plans are ready only when no item holds another",
+    "drift.generated interruptions remove a counted part and nothing beside it",
+    "drift.a generated failure names its seed its input and both answers",
+    "drift.app removal checks the local bundle and separately tagged disposable cache",
+    "drift.app removal refuses nested components, links, personal data and incomplete apps",
+    "drift.cache patterns match whole names and leave hidden files to exact rules",
+    "drift.a location belongs to the one job that lists it exactly",
+    "drift.jobs for other apps have four shapes and never a named app",
+    "drift.an unknown app loses only what its names allow",
+    "drift.the catalog lists exact owners and never any app",
+    "drift.no pattern may reach every app or a private part of a container",
+    "drift.personal content is recognized by name at any depth",
+    "drift.an engine cache holds only names that an engine writes",
+    "drift.one rule decides exclusions for every command",
+    "drift.an old review never reaches a removal",
+    "drift.settings that exist but cannot be read are not empty",
+    "drift.one exit status covers every removal",
+    "drift.saved rules have one format and name only what exists",
+    "drift.settings with anything unknown in them are refused whole and left alone",
+    "drift.sizes use decimal units and never round up a unit",
+    "drift.status reports carry one state and the program name",
+    "drift.a tunnel is ruled out only by complete evidence",
+    "drift.system jobs and tasks never share a name",
+    "drift.open system files are known only from a complete answer",
+    "drift.a setting is off only when macOS says that it does not exist",
+    "drift.a review expires after five minutes and never comes from the future",
+    "drift.a system removal names exact files and treats wildcards as text",
+}
+SUITES = {"proofs/": REQUIRED, "tests/native/": NATIVE}
+# Seconds for one test. The largest works on thousands of real files, and a
 # busy Mac is no reason to fail. Reaching the limit still fails.
 LIMIT = "180"
 
 
-def check_report(report):
-    # A green exit can mean only one proof matched. Check identities AND
+def check_report(report, required):
+    # A green exit can mean only one test matched. Check identities AND
     # execution evidence, including per-case status, before accepting it.
     choices = report["choices"]
     names = [case["name"] for case in choices]
-    if sorted(names) != sorted(REQUIRED):
-        raise ValueError(f"expected {sorted(REQUIRED)}, received {names}")
-    totals = dict.fromkeys(("picked", "executed", "passed"), len(REQUIRED))
+    if sorted(names) != sorted(required):
+        raise ValueError(f"missing {sorted(set(required) - set(names))}, not registered {sorted(set(names) - set(required))}, {len(names)} in all")
+    totals = dict.fromkeys(("picked", "executed", "passed"), len(required))
     totals.update(cached=0, failed=0, skipped=0, refused=0, omitted=0, exit_code=0)
     for key, expected in totals.items():
         if report[key] != expected:
             raise ValueError(f"expected {key}={expected}, received {report[key]}")
-    if report["ok"] is not True or report["listing"] is not False or report["exclusions"] or report["refusals"]:
-        raise ValueError("Blood did not complete the full proof suite")
+    if report["ok"] is not True or report["listing"] is not False or report["requested_engine"] != "native" or report["exclusions"] or report["refusals"]:
+        raise ValueError("Blood did not complete the full suite")
     for case in choices:
         observed = case["observation"]
-        if (case["cached"] is not False or case["refusal"] or case["cases"] != 1
+        if (case["cached"] is not False or case["refusal"] or case["cases"] != 1 or case["engine"] != "native"
                 or observed["engine"] != "native" or observed["stop"] != "Complete"
                 or observed["ran"] != 1 or observed["budget_reached"] is not False):
-            raise ValueError(f"incomplete or cached proof {case['name']}")
+            raise ValueError(f"incomplete or cached test {case['name']}")
+
+
+def prepare():
+    os.environ["BLOOD_NO_VERDICT_CACHE"] = "1"
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    os.environ.setdefault("BLOOD_CC", "/usr/bin/clang")
+    for key in tuple(os.environ):
+        if key.startswith("DRIFT_") or key in ("BLOOD_DB", "PYTHONOPTIMIZE"):
+            del os.environ[key]
+    tools = Path("/Library/Developer/CommandLineTools")
+    if (tools / "usr/bin/clang").is_file():
+        os.environ.setdefault("DEVELOPER_DIR", str(tools))
+    version = subprocess.check_output(["blood", "--version"], text=True).split()
+    if version[:2] != ["blood", "0.0.19"]:
+        sys.exit("Proofs require Blood 0.0.19")
+    subprocess.run(["blood", "pkg", "fetch"], check=True, cwd=ROOT)
 
 
 def main():
     if len(sys.argv) != 1:
         sys.exit("Usage: scripts/verify-proofs (no filters)")
     os.chdir(ROOT)
-    os.environ["BLOOD_NO_VERDICT_CACHE"] = "1"
-    os.environ.setdefault("BLOOD_CC", "/usr/bin/clang")
-    os.environ.pop("BLOOD_DB", None)
-    version = subprocess.check_output(["blood", "--version"], text=True).split()
-    if version[:2] != ["blood", "0.0.19"]:
-        sys.exit("Proofs require Blood 0.0.19")
-    subprocess.run(["blood", "pkg", "fetch"], check=True)
-    result = subprocess.run(["blood", "test", "--engine", "native", "--timeout", LIMIT, "--json", "proofs/"],
-                            text=True, stdout=subprocess.PIPE)
-    if result.returncode:
-        print(result.stdout, file=sys.stderr)
-        sys.exit(result.returncode)
-    try:
-        check_report(json.loads(result.stdout))
-    except (KeyError, TypeError, ValueError) as error:
-        sys.exit(f"Proof check failed: {error}")
-    for name in sorted(REQUIRED):
-        print(f"PASS (uncached) {name}")
+    prepare()
+    for folder, required in SUITES.items():
+        result = subprocess.run(["blood", "test", "--engine", "native", "--timeout", LIMIT, "--json", folder],
+                                text=True, stdout=subprocess.PIPE)
+        if result.returncode:
+            print(result.stdout, file=sys.stderr)
+            sys.exit(result.returncode)
+        try:
+            check_report(json.loads(result.stdout), required)
+        except (KeyError, TypeError, ValueError) as error:
+            sys.exit(f"Check of {folder} failed: {error}")
+        for name in sorted(required):
+            print(f"PASS (uncached) {name}")
 
 
 if __name__ == "__main__":

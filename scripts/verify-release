@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import unittest
@@ -38,6 +39,10 @@ REQUIRED = {
     "test_verification.Verification.test_proof_completion",
     "test_verification.Verification.test_case_completion",
     "test_verification.Verification.test_matrix_completion",
+    "test_verification.Verification.test_only_a_fresh_failure_at_the_named_place_counts",
+    "test_verification.Verification.test_only_a_changed_program_and_the_named_assertion_count",
+    "test_verification.Verification.test_every_mutant_is_one_change_of_the_current_source",
+    "test_verification.Verification.test_the_mutation_gate_accepts_nothing_but_a_caught_change",
     "test_verification.Verification.test_hook_exports_outgoing_commit",
     "test_usage_workers.UsageWorkers.test_storage_and_usage_split_inside_a_wide_root",
     "test_clones.Clones.test_hard_link_and_its_clone_are_counted_once_per_selection",
@@ -145,6 +150,10 @@ REQUIRED = {
     "test_places.Places.test_a_rule_that_cannot_be_compared_stops_the_run",
     "test_places.Places.test_installed_programs_are_never_a_cache",
     "test_places.Places.test_an_npx_install_is_no_project",
+    "test_metamorphic.Metamorphic.test_every_rule_keeps_exactly_its_own_places",
+    "test_metamorphic.Metamorphic.test_rules_combine_in_any_order_and_only_ever_keep_more",
+    "test_metamorphic.Metamorphic.test_every_name_of_one_place_is_the_same_rule",
+    "test_metamorphic.Metamorphic.test_a_confirmed_run_takes_what_the_preview_offered",
 }
 
 
@@ -180,14 +189,7 @@ def main():
     if len(sys.argv) != 1 or not __debug__:
         sys.exit("Usage: scripts/verify-release (no filtering or optimization)")
     os.chdir(ROOT)
-    for key in tuple(os.environ):
-        if key.startswith("DRIFT_") or key in ("BLOOD_DB", "PYTHONOPTIMIZE"):
-            del os.environ[key]
-    os.environ.update(BLOOD_NO_VERDICT_CACHE="1", PYTHONDONTWRITEBYTECODE="1")
-    os.environ.setdefault("BLOOD_CC", "/usr/bin/clang")
-    tools = Path("/Library/Developer/CommandLineTools")
-    if (tools / "usr/bin/clang").is_file():
-        os.environ.setdefault("DEVELOPER_DIR", str(tools))
+    runpy.run_path(str(ROOT / "scripts/verify-proofs"))["prepare"]()
     subprocess.run([ROOT / "scripts/verify-proofs"], check=True)
     subprocess.run(["blood", "build", "--release"], check=True)
     matrix = subprocess.check_output([sys.executable, "-B", "tests/differential.py", "--seed", "3300"],
@@ -197,6 +199,7 @@ def main():
     sys.path.insert(0, str(ROOT / "tests"))
     suite = unittest.defaultTestLoader.loadTestsFromNames(sorted(REQUIRED))
     check_cases(unittest.TextTestRunner(verbosity=2, resultclass=Evidence).run(suite))
+    subprocess.run([ROOT / "scripts/verify-mutations"], check=True)
 
 
 if __name__ == "__main__":

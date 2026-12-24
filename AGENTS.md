@@ -70,15 +70,26 @@ catalog. Optimize
 only reports on databases, window states, routes, periodic scripts and
 download history.
 
-Tests see the real processes of this account. Use apps that are not running
-for positive cases, and pass process evidence through the production checks.
+Program tests see the real processes of this account. Use apps that are not
+running for positive cases, and pass process evidence through the production
+checks. Native tests can provide a layer for `ActivityInfo`, the clock or the
+file system instead, as in `tests/native/effects_tests.blood`. Only
+`LiveActivity` calls macOS. Never add a switch for tests to the program.
+
+When a cleanup decision changes, change its mutant in
+`scripts/verify-mutations` too, and add one for a new rule. Pin the assertion
+with its values, or the exact counterexample, from a run that you have read.
+Never accept a compile error, time limit, trap or another failure as caught.
+Give generated tests a fixed seed and an oracle that shares no code with
+production.
 
 Run `scripts/verify-release` before every branch push. The hook checks each
 distinct outgoing branch tip, skipping deletions. macOS CI runs the same
 gate on pushes and pull requests. It
-includes `scripts/verify-proofs` (47 uncached named checks), a new release
-build, the seeded 2,048-tree differential matrix and mandatory end-to-end
-cases. Require exact exploration and conformance with `.Proved` for every
+includes `scripts/verify-proofs` (47 uncached named proofs and 72 native
+tests), a new release build, the seeded 2,048-tree differential matrix,
+mandatory end-to-end cases and `scripts/verify-mutations` (30 broken
+decisions). Require exact exploration and conformance with `.Proved` for every
 positive graph. Preserve counterexamples for broken consent, stale rules,
 lost keepers, provider and app evidence, depth gaps, misplaced charges and
 unsorted signatures. Never replace these checks with filters, cached

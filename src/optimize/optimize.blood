@@ -175,7 +175,7 @@ priv fn optimize(home: str, state: str, whole: bool, dry_run: bool, json: bool) 
 }
 
 priv fn optimize_session(mut ui: Inline, ctx: TaskContext, reading: Capacity, dry_run: bool) -> SessionEnd
-    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
+    needs { PathNames, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
         std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     optimize_header(mut ui, reading, dry_run)?
     say(mut ui, "")?
@@ -237,7 +237,7 @@ priv fn optimize_session(mut ui: Inline, ctx: TaskContext, reading: Capacity, dr
 }
 
 priv fn apply_tasks(mut ui: Inline, ctx: TaskContext, ready: Vec<TaskCheck>, rest: Vec<TaskCheck>, review: i64, partial: bool) -> SessionEnd
-    needs { PathNames, ActivityInfo, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
+    needs { PathNames, CacheRemoval, CloneInfo, CatalogInfo, VolumeInfo, TtySession, std.tasks.Tasks, std.os.Libc,
         std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let opened = false
     let admin = false

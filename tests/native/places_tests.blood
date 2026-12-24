@@ -121,7 +121,7 @@ priv fn hold(lock: str, ready: std.sync.Atomic<bool>, ms: i64) needs { std.sys.F
 }
 
 test "a review that ends while waiting for the rules starts nothing" {
-    provide { PathNames, ActivityInfo, CacheRemoval, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } {
+    provide { PathNames, LiveActivity, ActivityCalls, CacheRemoval, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } {
         let tmp = std.test.TempDir.with_prefix("drift-wait")?
         defer std.test.TempDir.close_quiet(move tmp)
         let home = location(tmp.path())?.path
@@ -168,7 +168,7 @@ priv layer HomeAt(move home: str): std.sys.Env {
 }
 
 test "a review of single items also ends while waiting for the rules" {
-    provide { PathNames, ActivityInfo, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } {
+    provide { PathNames, LiveActivity, ActivityCalls, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } {
         let tmp = std.test.TempDir.with_prefix("drift-wait")?
         defer std.test.TempDir.close_quiet(move tmp)
         let home = location(tmp.path())?.path
@@ -207,7 +207,7 @@ test "a review of single items also ends while waiting for the rules" {
 }
 
 test "rules that cannot be used stop reviewed items before the first removal" {
-    provide { PathNames, ActivityInfo, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } {
+    provide { PathNames, LiveActivity, ActivityCalls, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.os.Libc, std.sys.Host } {
         let tmp = std.test.TempDir.with_prefix("drift-broken")?
         defer std.test.TempDir.close_quiet(move tmp)
         let home = location(tmp.path())?.path

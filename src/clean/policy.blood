@@ -4,7 +4,7 @@ namespace drift
 // Every query answers 1 in use, 0 idle or -1 unknown. container compares the
 // application that macOS recorded for a sandbox container: 1 the same, 0
 // another one, -1 unknown.
-priv shareable extern service ActivityInfo {
+priv shareable extern service ActivityCalls {
     fn refresh() -> i32 = "drift_activity_refresh"
     fn path(text: [u8]) -> i32 = "drift_activity_path"
     fn file(device: u64, inode: u64) -> i32 = "drift_activity_file"
@@ -13,6 +13,29 @@ priv shareable extern service ActivityInfo {
     fn related(name: [u8]) -> i32 = "drift_activity_related"
     fn own_home(home: [u8]) -> i32 = "drift_activity_own_home"
     fn container(record: [u8], id: [u8]) -> i32 = "drift_activity_container"
+}
+
+// What other programs are doing, as every decision about removal asks for it.
+// main provides the live answers. A test provides answers of its own, so that
+// each decision meets every one of them without a program that has to run.
+priv shareable service ActivityInfo {
+    fn refresh() -> i32
+    fn path(path: str) -> i32
+    fn file(device: u64, inode: u64) -> i32
+    fn program(name: str) -> i32
+    fn related(app: str) -> i32
+    fn own_home(home: str) -> i32
+    fn container(metadata: str, id: str) -> i32
+}
+
+priv layer LiveActivity: ActivityInfo needs { ActivityCalls } {
+    fn refresh() -> i32 { ActivityCalls.refresh() }
+    fn path(path: str) -> i32 { ActivityCalls.path(path) }
+    fn file(device: u64, inode: u64) -> i32 { ActivityCalls.file(device, inode) }
+    fn program(name: str) -> i32 { ActivityCalls.program(name) }
+    fn related(app: str) -> i32 { ActivityCalls.related(app) }
+    fn own_home(home: str) -> i32 { ActivityCalls.own_home(home) }
+    fn container(metadata: str, id: str) -> i32 { ActivityCalls.container(metadata, id) }
 }
 
 // One reviewed location. The digest covers the identity, times and length of

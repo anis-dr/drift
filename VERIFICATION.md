@@ -20,24 +20,27 @@ python3 tests/contracts.py
 
 Run suites that share a login serially: one fixture is a program nobody can identify, which changes the process checks of every other test.
 
-[The release gate](scripts/verify-release) runs three mandatory stages.
+[The release gate](scripts/verify-release) runs four mandatory stages.
 
 1. [verify-proofs](scripts/verify-proofs) checks the compiler version, fetches
-   locked dependencies and runs every proof with the native engine and
-   `BLOOD_NO_VERDICT_CACHE=1`. It checks exact names, counts and individual
+   locked dependencies and runs all 47 proofs and 72 native tests with the
+   native engine and `BLOOD_NO_VERDICT_CACHE=1`. It checks exact names, counts and individual
    completion records. Filtering, cached results, skips, exclusions, refusals,
-   incomplete exploration and extra or missing names fail. Each proof has 180
+   incomplete exploration and extra or missing names fail. Each test has 180
    seconds, because one works on thousands of real files. Reaching the limit
    fails. Pass `--timeout 180` to `blood test` on a slow or busy Mac.
 2. Build the release executable and run the [independent scanner](tests/differential.py)
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 134 individually registered critical cases against the exported
+3. Run the 142 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests and [gate regressions](tests/test_verification.py).
    Run the broader suites above for the additional OS and category fixtures.
+4. [verify-mutations](scripts/verify-mutations) breaks 30 decisions, one at a
+   time, and requires that the named test fails at the named place. See
+   [Broken decisions](#broken-decisions).
 
 The gate accepts no report file or filter. Register new names with the
 corresponding script and update these counts, the bounds below and the
@@ -330,7 +333,7 @@ must also trip the negative controls below.
 ## Exhaustive checks
 
 The lockfile pins Blood's `pkg/verify` as a test-only dependency.
-The gate runs 47 named checks. All positive models require `.Proved` for exact graph exploration and for conformance
+The gate runs 47 named proofs. All positive models require `.Proved` for exact graph exploration and for conformance
 against every reachable edge. They run without depth or state budgets,
 symmetry folding or random sampling. The tests also assert the graph sizes.
 A bounded, sampled or unknown result fails the proof gate.
@@ -346,7 +349,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Scope, prefix outcomes and space observations](proofs/permanent_tests.blood) | 6,145 | 6,144 | Proved | Proved |
 | [Action, volume and keeper isolation](proofs/group_consent_tests.blood) | 129 | 128 | Proved | Proved |
 | [Duplicate pair validation](proofs/keeper_tests.blood) | 32,257 | 32,256 | Proved | Proved |
-| [Provider evidence](proofs/provider_tests.blood) | 2,049 | 2,048 | Proved | Proved |
+| [Provider evidence](proofs/provider_tests.blood) | 2,157 | 2,156 | Proved | Proved |
 | [Exclusive app ownership](proofs/app_removal_tests.blood) | 1,537 | 1,536 | Proved | Proved |
 | [Protection](proofs/protection_tests.blood) | 433 | 432 | Proved | Proved |
 | [Parallel charges](proofs/traversal_tests.blood) | 129 | 128 | Proved | Proved |
@@ -494,7 +497,9 @@ and for personal files, duplicates and project caches.
 
 The keeper adapter crosses identity, metadata, selection and per-copy
 independence evidence. The provider adapter crosses ten evidence bits and
-the request to execute. Both reject deliberately weakened versions.
+the request to execute. It also sets each of the 54 bits without a meaning
+beside all ten, in both modes, and each must refuse. Two or more such bits at
+once are not covered. Both reject deliberately weakened versions.
 The app model crosses six selection types, eight installation scenarios
 and 32 combinations of registration, layout, management, activity and
 cache evidence. Ignoring a second owner must fail conformance.
@@ -513,6 +518,94 @@ and also has a final race window. Third-party sync outside recognizable
 locations or metadata may escape detection. Provider tests compile doubles
 in a separate disposable package. No test contacts a live cloud account,
 mounts a disk image or removes a user app.
+
+## Controlled effects
+
+[Effect tests](tests/native/effects_tests.blood) run the production review and
+removal on disposable folders and replace only what macOS answers. Drift asks
+about programs and open files through the `ActivityInfo` service. The program
+provides `LiveActivity`, which calls macOS. A test provides `KnownActivity`,
+which answers idle, running or unknown for each name, or changes its answer at
+the nth file or snapshot. `RefusingFs` refuses one operation on one path from
+the nth time, and `LaterClock` makes every snapshot too old to use again. The
+program has no switch for any of this.
+
+The tests cross three programs with three answers. They open a file and start
+an app at every step of a removal, once as running and once as unknown. They
+refuse the look at the rules, break the rules before every job, save a rule
+after the review, refuse each write of the journal and hide a folder from the
+protection check. The expected files are written in each test.
+
+The stand-ins show what Drift does with an answer, not that macOS gives the
+right one. The native probes and [open file cases](tests/test_busy.py) still
+use real processes. The final kernel refusal is real in every test, but no
+effect test holds a file open.
+
+## Generated cases
+
+[Properties](tests/native/property_tests.blood) draw inputs from seed 2583 and
+compare production with an oracle that shares no code with it.
+
+| Property | Inputs | What the oracle knows |
+| --- | ---: | --- |
+| Exclusions, and more, reversed or repeated rules | 400 | Folder numbers behind several spellings on the real volume |
+| Settings used whole or refused | 300 | Whether a rule was damaged |
+| Sizes of folders and their sum | 1,000 | Sets of inodes and shared streams |
+| Sizes of several locations, in both orders | 500 | One set of inodes |
+| Order of findings | 1,000 | The number of rows before each row |
+| Replies, changed plans and expiry | 1,500 | The kind of edit and five minutes |
+| Plans with items inside each other | 1,000 | Lists of folder numbers |
+| Interrupted removals of real folders | 60 | Counting the questions |
+
+A failure prints the smallest input found, both answers, the seed and a token.
+To run that input alone, put the token in the options of its property as
+`replay: "bt1_…"`, run the test by name and remove it again. A control uses a
+wrong rule and requires a counterexample that repeats from its token. These
+tests sample. They add shapes that the finite models leave out and prove
+nothing about inputs that were not drawn. Changing a seed or a generator
+changes the pinned counterexamples below.
+
+[Relations between runs](tests/test_metamorphic.py) use the release binary on
+one disposable home. A table written by hand says what each of 16 rules keeps.
+Twenty seeded sets of rules must give the same preview in another order and
+with repeated rules, and one more rule may only keep more. A place named in
+capitals, in another Unicode form, as a full path, by something inside it or
+through a link must be the same rule. Every preview compares the whole home
+and the settings before and after. One confirmed run must take exactly what
+its preview offered.
+
+## Broken decisions
+
+[verify-mutations](scripts/verify-mutations) copies the sources to a temporary
+folder for every mutant and replaces one piece of production code there. The
+27 mutants for proofs and native tests run up to four at a time. The three
+for the program are built and then run alone, one by one. No mutant touches
+the checkout or an installed Drift, and all targets are disposable. They cover
+consent, changed and expired reviews, overlapping items, running programs and
+open files, saved rules under the lock, the journal, protection, accounting,
+unknown sizes, provider evidence, browser settings and exit statuses.
+
+First every named test must pass on an unchanged copy. A mutant then counts as
+caught only with all of this evidence:
+
+- The process ended by itself, with exit 1 and a report that says the same.
+  The Python wrapper of a program test must end with 0.
+- Exactly the named test ran, once, on the native engine, without a listing,
+  refusal, skip or old result.
+- Blood reports another source than the control, or the built program differs.
+- An assertion failed, and the output holds the named line and the compared
+  values, or the named counterexample.
+
+A compile error, time limit, trap, broken contract or failure at any other
+place fails the gate, and so does original text that is missing or occurs
+twice. [Gate tests](tests/test_verification.py) run the whole runner with a
+stand-in for Blood through each of these paths.
+
+When you change a decision, change its mutant with it. When you add a cleanup
+rule, add a mutant and pin its evidence from a run that you have read. If a
+contract stops the program first, change the contract in the same replacement.
+Thirty chosen changes show that these tests notice these mistakes. They are
+not a mutation score for the rest of the source.
 
 ## Runtime contracts
 

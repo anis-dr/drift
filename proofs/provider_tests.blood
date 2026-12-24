@@ -1,9 +1,13 @@
 namespace drift
 
-// Every combination of ten missing guarantees, in preview and execution.
+// Every combination of ten missing guarantees, in preview and execution. Then
+// each of the 54 bits that no provider check sets, beside all ten that it does.
 // The spec counts hazards, independently of the provider's positive bit mask.
 @derive(Copy)
 priv struct ProviderModel {}
+
+priv const PROVIDER_FACTS: u64 = 2048
+priv const PROVIDER_INPUTS: u64 = 2156
 
 @derive(Copy, std.Eq, std.Hash)
 priv struct ProviderPoint {
@@ -15,10 +19,10 @@ priv struct ProviderPoint {
 impl verify.Model<ProviderPoint, u64> for ProviderModel {
     fn init(_m: Self, mut out: Vec<ProviderPoint>) { out.push(ProviderPoint {}) }
     fn actions(_m: Self, s: ProviderPoint, mut out: Vec<u64>) {
-        if s.index == 0 { for i in 0..2048 { out.push(i) } }
+        if s.index == 0 { for i in 0..PROVIDER_INPUTS { out.push(i) } }
     }
     fn step(_m: Self, s: ProviderPoint, i: u64) -> Option<ProviderPoint> {
-        if s.index != 0 || i >= 2048 { return .None }
+        if s.index != 0 || i >= PROVIDER_INPUTS { return .None }
         .Some(ProviderPoint { index: i + 1, accepted: i < 2, requested_eviction: i == 1 })
     }
 }
@@ -44,6 +48,11 @@ impl verify.Sut<ProviderPoint, u64> for ProviderAdapter {
         for fact in facts {
             if !bit(i, fact * 2) { evidence += fact }
         }
+        if i >= PROVIDER_FACTS {
+            evidence = 1024
+            for _ in 0..(i - PROVIDER_FACTS) / 2 { evidence *= 2 }
+            evidence += 1023
+        }
         if sut.assume_uploaded && perform { evidence = evidence | 64 }
         let action = provider_action(evidence, perform)
         sut.point = ProviderPoint { index: i + 1, accepted: action != .Refuse,
@@ -58,7 +67,7 @@ test "exhaustive provider review requires all evidence before eviction" {
     let sut = ProviderAdapter {}
     let proof = sp.try_conform(graph.space, mut sut, .{ name: "provider review" })
     proof.assert_proved()
-    assert graph.space.states_len() == 2049 && graph.space.generated_edges() == 2048
+    assert graph.space.states_len() == 2157 && graph.space.generated_edges() == 2156
 }
 
 test "provider review rejects an assumed upload" {

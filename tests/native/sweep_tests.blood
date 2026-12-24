@@ -138,7 +138,7 @@ test "one rule decides exclusions for every command" {
 // Interactive review, purge and uninstall all end in this commit. It must
 // refuse by itself, because the answer may come long after the question.
 test "an old review never reaches a removal" {
-    provide { ActivityInfo, PathNames, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.os.Libc, std.sys.Host } {
+    provide { LiveActivity, ActivityCalls, PathNames, CatalogInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, std.os.Libc, std.sys.Host } {
         let tmp = std.test.TempDir.with_prefix("drift-expiry")?
         defer std.test.TempDir.close_quiet(move tmp)
         let path = std.path.join(tmp.path(), "notes.txt")

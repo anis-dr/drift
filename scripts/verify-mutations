@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""Break one decision about removal at a time and require that a test notices.
+
+Every mutant is one replacement in a disposable copy of the sources. It counts
+only when the named test ran afresh on the changed source and failed at the
+named assertion or counterexample. No build, no run, a time limit, an old
+result or a failure anywhere else ends the gate."""
+
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import tempfile
+import time
+from typing import NamedTuple
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PROOFS = runpy.run_path(str(ROOT / "scripts/verify-proofs"))
+SOURCES = ("src", "proofs", "tests", "package.blood", "package.lock", ".blood")
+# Seconds for one compile and test. The slowest takes a tenth of it.
+LIMIT = 300
+
+
+class Mutant(NamedTuple):
+    name: str
+    file: str
+    old: str
+    new: str
+    # A Blood test, or a test of the built program as module.Class.test.
+    test: str
+    # All of what the failure has to show: the line of the assertion and what it
+    # compared, or the counterexample that a proof or a property reports.
+    at: tuple
+
+
+class Run(NamedTuple):
+    # None when it was stopped at the time limit.
+    exit: object
+    report: object
+
+
+CONSENT = "drift.exhaustive cleanup consent and live eligibility"
+REPLIES = "drift.generated replies approve only the exact phrase of the live plan in time"
+ANSWERS = "drift.an answer about running programs is idle, running or unknown and nothing else"
+PROVIDER = "drift.exhaustive provider review requires all evidence before eviction"
+OPENED = "drift.a file that opens during a removal stops it at that file"
+# A decision with a contract is changed together with it. The contract would
+# stop the program first, and then nobody learns whether the test notices.
+MUTANTS = (
+    Mutant("consent accepts any reply", "src/cleanup/decisions.blood",
+           '!phrase.is_empty() && reply == "${phrase}\\n"', '!phrase.is_empty() && !reply.is_empty()',
+           CONSENT,
+           ("cases and its code disagree on input 1:",)),
+    Mutant("consent survives a changed review", "src/cleanup/decisions.blood",
+           "(tty && reviewed == current) } {\n    tty && reviewed == current && !phrase.is_empty()", "tty } {\n    tty && !phrase.is_empty()",
+           CONSENT,
+           ("cases and its code disagree on input 4:",)),
+    Mutant("a changed item is still removed", "src/cleanup/decisions.blood",
+           "std.json.encode(prior) == std.json.encode(fresh)", "prior.target == fresh.target",
+           CONSENT,
+           ("cases and its code disagree on input 512:",)),
+    Mutant("a longer reply approves one item", "src/cleanup/batch.blood",
+           "reply == approval_phrase(plan)", "reply.starts_with(approval_phrase(plan))",
+           "drift.exhaustive scoped approval binds actions identities and expiry",
+           ("cases and its code disagree on input 129:",)),
+    Mutant("a longer reply approves one cache", "src/clean/sweep.blood",
+           "reply == sweep_phrase(plan)", "reply.starts_with(sweep_phrase(plan))",
+           REPLIES,
+           ("compare: replies diverged", "input found ReplyCase { edit: 7, at: 0, age: 0 }: fast true")),
+    Mutant("a review never expires", "src/clean/policy.blood",
+           "review > 0 && review <= now && now - review <= REVIEW_LIFETIME", "review > 0 && review <= now",
+           REPLIES,
+           ("compare: replies diverged", "input found ReplyCase { edit: 0, at: 0, age: 300000000001 }")),
+    Mutant("one plan holds an item and its folder", "src/clean/sweep.blood",
+           "if item.relative.byte(at) == 47 && paths.contains(item.relative[0..at]) { return false }", "",
+           "drift.generated plans are ready only when no item holds another",
+           ("compare: plans diverged", "input found PlanCase { places: [[1, 0], [1]], blocked: Option.None }")),
+    Mutant("no answer means idle", "src/clean/policy.blood",
+           "else if value == 1 { .No } else { .Unknown }", "else if value == 1 { .No } else { .Yes }",
+           ANSWERS,
+           ('"Gone|Gone|Lost idle" != "Gone|Gone|Lost unknown"',)),
+    Mutant("one idle program is enough", "src/clean/policy.blood",
+           "if a is .No || b is .No { return .No }", "if a is .No && b is .No { return .No }",
+           ANSWERS,
+           ('"Gone|Gone|Up unknown" != "Gone|Gone|Up running"',)),
+    Mutant("an open file is not asked about", "src/clean/sweep.blood",
+           "both(idle, idle_state(ActivityInfo.file(device, inode)))", "idle",
+           OPENED,
+           ('"" != "abc/"', 'assert left_of(ctx)? == ["abc/", "bc/", "c/", "/", ""][gone]')),
+    Mutant("a removal goes on past an open file", "src/clean/sweep.blood",
+           "attempt(idle, if idle is .Yes { CacheRemoval.remove(member.path, member.facts, temporary) } else { 0 })",
+           "attempt(.Yes, CacheRemoval.remove(member.path, member.facts, temporary))",
+           OPENED,
+           ('"" != "abc/"', 'assert left_of(ctx)? == ["abc/", "bc/", "c/", "/", ""][gone]')),
+    Mutant("running programs are asked about only once", "src/clean/sweep.blood",
+           "place.seen > ACTIVITY_AGE", "place.seen > 1000 * ACTIVITY_AGE",
+           "drift.an app that starts during a removal stops it at the next entry",
+           ('"" != "abc/"', 'assert left_of(ctx)? == ["abc/", "bc/", "c/", "/", ""][gone]')),
+    Mutant("rules that broke under the lock count as none", "src/clean/sweep.blood",
+           '.Err(e) => { halted = "${settings_refusal(e)} The rest was not started."; Option<SweepJobResult>.None },',
+           ".Err(_) => Option<SweepJobResult>.Some(sweep_job(plan, edges[i], end, start + i, mut rows, confirmed, control, feed, settings, Preferences {}, place)?),",
+           "drift.rules that become unreadable under the lock stop every later job",
+           ("2 != 0", "assert result.jobs.len() == at - 1")),
+    Mutant("rules saved after the review are ignored", "src/clean/sweep.blood",
+           "use_rules(mut ctx, prefs, other_job(ctx.jobs, result.job))", "use_rules(mut ctx, Preferences {}, other_job(ctx.jobs, result.job))",
+           "drift.a rule saved after the review counts at the removal",
+           ('"" != "abc/"', 'assert left_of(ctx)? == "abc/"')),
+    Mutant("settings that cannot be looked at are empty", "src/config/preferences.blood",
+           "if e.kind is .NotFound { return false }; fail e", "return false",
+           "drift.rules that the disk refuses to show are never an empty list",
+           ('"" != "Could not read settings at /settings/rules.json."', 'assert told == ')),
+    Mutant("a removal starts before its intent is saved", "src/clean/sweep.blood",
+           "    persist_activity(plan.state, rows)?\n    feed.with", "    feed.with",
+           "drift.a journal that cannot be written stops the removal before it starts",
+           ('"" != "abc/"', 'assert left_of(ctx)? == (if at < 3 { "abc/" }')),
+    Mutant("a folder that cannot be looked at is known", "src/safety/places.blood",
+           "std.sys.Fs.stat(at) catch { std.sys.IoError { .. } => { place.unsure = true; return } }", "std.sys.Fs.stat(at) catch { std.sys.IoError { .. } => return }",
+           "drift.a place that the disk refuses to show is never free",
+           ('assert excluded_by_user(place_of("${ctx.home}/$KILN"), "", other) is .Unknown',)),
+    Mutant("a rule reaches names that only start alike", "src/safety/rules.blood",
+           'path.starts_with("$parent/")', "path.starts_with(parent)",
+           "drift.generated exclusions reach every name of a place and only grow",
+           ("compare: exclusions diverged", "input found ExclusionCase { target: cache, at: [0], rules: ")),
+    Mutant("an invalid rule is dropped", "src/config/preferences.blood",
+           "if !refusal.is_empty() { fail std.sys.io(.Invalid, refusal) }", "",
+           "drift.generated settings are used whole or not at all",
+           ("compare: settings diverged", "input found SettingsCase { rules: [ob:npm-cache], valid: false ")),
+    Mutant("shared blocks count for every clone", "src/usage/accounting.blood",
+           "            listing.allocated_bytes -= d.allocated\n", "",
+           "drift.generated trees charge every file and every shared block once",
+           ("compare: charges diverged", "input found DiskCase { length: [0, 0, 0], data: [4096, 4096, 409")),
+    Mutant("a file in two locations counts twice", "src/discovery/locations.blood",
+           "extra -= size.logical; blocks -= size.allocated", "blocks -= size.allocated",
+           "drift.generated locations add up to the files that they hold",
+           ("compare: locations diverged", "input found DiskCase { length: [1, 0, 0], data: [4096, 4096, ")),
+    Mutant("an unknown allocation is zero", "src/discovery/metrics.blood",
+           "else { item.allocated_bytes }", "else { .Some(item.allocated_bytes ?? 0) }",
+           "drift.an unknown allocation is never shown as zero",
+           ("assert finding_size(item, false).is_none()",)),
+    Mutant("equal sizes are listed backwards", "src/discovery/metrics.blood",
+           "std.text.cmp(a.path, b.path)", "std.text.cmp(b.path, a.path)",
+           "drift.findings of one size are listed by path whatever order they came in",
+           ('"cba" != "abc"',)),
+    Mutant("a preview accepts unknown provider bits", "src/cloud/provider.blood",
+           "if evidence != PROVIDER_READY", "if evidence != PROVIDER_READY && (perform || evidence < PROVIDER_READY)",
+           PROVIDER, ("disagree on provider input 2048:",)),
+    Mutant("an eviction accepts unknown provider bits", "src/cloud/provider.blood",
+           "(perform && evidence == PROVIDER_READY) } {\n    if evidence != PROVIDER_READY {",
+           "perform } {\n    if evidence != PROVIDER_READY && (!perform || evidence < PROVIDER_READY) {",
+           PROVIDER, ("disagree on provider input 2049:",)),
+    Mutant("a late system removal counts as kept", "src/clean/system.blood",
+           "if run.late { return .Uncertain }", "if run.late { return .Kept }",
+           "drift.exhaustive system removals need a finished run that names the missing file",
+           ("cases and its code disagree on input 4:",)),
+    Mutant("a partial result exits as done", "src/cleanup/journal.blood",
+           "else if short { 2 }", "else if short { 0 }",
+           "drift.exhaustive exit statuses never report a short or uncertain removal as done",
+           ("cases and its code disagree on input 3:",)),
+    Mutant("browser settings are taken with a cache", "src/clean/protected.blood",
+           '"preferences", "secure preferences", ', "",
+           "test_other.Other.test_private_or_installed_content_keeps_the_whole_app",
+           ('if rows[f"{CACHES}/app{number}"]["eligible"]], [])', "Lists differ: ['Preferences', 'Profile 1/Secure Preferences'] != []")),
+    Mutant("a reply in capitals starts a removal", "src/clean/clean.blood",
+           'SWEEP_PHRASE, "${reply ?? ""}\\n")', 'SWEEP_PHRASE, "${std.text.ascii_lower_str(reply ?? "")}\\n")',
+           "test_sweep.Sweep.test_every_refusal_changes_nothing",
+           ('self.assertIn("Nothing was removed", view.text)', "cancel: YES", "Cleanup complete")),
+    Mutant("the program ignores rules that broke late", "src/clean/sweep.blood",
+           '.Err(e) => { halted = "${settings_refusal(e)} The rest was not started."; Option<SweepJobResult>.None },',
+           ".Err(_) => Option<SweepJobResult>.Some(sweep_job(plan, edges[i], end, start + i, mut rows, confirmed, control, feed, settings, Preferences {}, place)?),",
+           "test_sweep.Sweep.test_rules_that_break_late_stop_the_rest",
+           ("self.assertEqual(view.finish(), 1, view.text)", "0 != 1 : ", "Cleanup complete")),
+)
+# One case of the built program, reported as data. The place of a failure is
+# the last line that the test itself was at.
+CASE = """
+import json, sys, traceback, unittest
+class Report(unittest.TextTestResult):
+    lines = []
+    def note(self, err):
+        at = [f.line for f in traceback.extract_tb(err[2]) if f.name.startswith("test_")]
+        self.lines.append([(at[-1] if at else "") + "\\n" + str(err[1]), issubclass(err[0], AssertionError)])
+    def addFailure(self, test, err): super().addFailure(test, err); self.note(err)
+    def addSubTest(self, test, sub, err):
+        super().addSubTest(test, sub, err)
+        if err: self.note(err)
+suite = unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])
+with open(sys.argv[2], "w") as out:
+    result = unittest.TextTestRunner(stream=sys.stderr, resultclass=Report).run(suite)
+    json.dump(dict(ran=result.testsRun, errors=len(result.errors), skipped=len(result.skipped),
+                   expected=len(result.expectedFailures) + len(result.unexpectedSuccesses), failed=result.lines), out)
+"""
+
+
+class Missed(Exception):
+    """This run says nothing about the mutant, or the test did not notice it."""
+
+
+def is_program(mutant):
+    return mutant.test.startswith("test_")
+
+
+def finished(run, exits):
+    """The report of a process that ended by itself, in a way that fits a
+    report. Every verdict and every control starts here."""
+    if run.exit is None:
+        raise Missed("no verdict within the time limit")
+    if not isinstance(run.report, dict):
+        raise Missed(f"no report, exit {run.exit}")
+    if run.exit not in exits:
+        raise Missed(f"ended with exit {run.exit}: {str(run.report.get('refusals'))[:300]}")
+    return run.report
+
+
+def evidence_of(mutant, evidence):
+    if not all(mark in evidence for mark in mutant.at):
+        raise Missed(f"failed somewhere else: {evidence[:600]}")
+    return evidence
+
+
+def judge_blood(mutant, run, control, line_at):
+    """Accept only a fresh failure of the one named test at the named place.
+    control is the digest of the unchanged source."""
+    report = finished(run, (0, 1))
+    if (report["exit_code"], report["ok"]) != (run.exit, run.exit == 0):
+        raise Missed("the report does not fit the exit status")
+    names = [case["name"] for case in report["choices"]]
+    if names != [mutant.test] or report["picked"] != 1:
+        raise Missed(f"ran {names} instead of its test")
+    case = report["choices"][0]
+    seen = case["observation"]
+    if (report["listing"] or report["refusals"] or report["refused"] or case["refusal"] or report["requested_engine"] != "native"
+            or case["engine"] != "native" or not seen or seen["engine"] != "native"):
+        raise Missed("listed, refused or run by another engine")
+    if not report["evaluated"] or report["evaluated"] == control or report["cached"] or case["cached"]:
+        raise Missed("an old result, or the source without the change")
+    if report["skipped"] or report["omitted"] or report["exclusions"] or report["executed"] != 1 or case["cases"] != 1 or seen["ran"] != 1:
+        raise Missed("the test did not run completely")
+    if (run.exit, report["passed"], report["failed"], seen["stop"]) == (0, 1, 0, "Complete"):
+        raise Missed("survived, the test still passes")
+    if (run.exit, report["passed"], report["failed"], seen["stop"]) != (1, 0, 1, "Failed") or seen["budget_reached"]:
+        raise Missed(f"no verdict: {seen['stop']}")
+    detail = seen["detail"]
+    if not detail.startswith("blood failure: assert failed in "):
+        raise Missed(f"stopped before its assertion: {detail[:300]}")
+    place = re.search(r"\(([\w/.-]+\.blood):(\d+)\)", detail)
+    return evidence_of(mutant, detail + (line_at(place[1], int(place[2])) if place else ""))
+
+
+def judge_program(mutant, run, built, control):
+    if not built or built == control:
+        raise Missed("did not compile, or built the program without the change")
+    report = finished(run, (0,))
+    if report["ran"] != 1 or report["errors"] or report["skipped"] or report["expected"]:
+        raise Missed(f"the test did not run completely: {report}")
+    if not report["failed"]:
+        raise Missed("survived, the test still passes")
+    for evidence, asserted in report["failed"]:
+        if not asserted:
+            raise Missed(f"failed somewhere else: {evidence[:600]}")
+        evidence_of(mutant, evidence)
+    return report["failed"][0][0]
+
+
+def check_mutants(mutants):
+    """Each one is a change of production code that can be told apart."""
+    names = [mutant.name for mutant in mutants]
+    if not mutants or len(set(names)) != len(names):
+        raise ValueError("mutants need names of their own")
+    if len({(mutant.file, mutant.old, mutant.new, mutant.test) for mutant in mutants}) != len(mutants):
+        raise ValueError("the same mutant twice")
+    for mutant in mutants:
+        if not mutant.file.startswith("src/") or mutant.old == mutant.new or not mutant.at or not all(mutant.at):
+            raise ValueError(f"not a change of production code with a named place: {mutant.name}")
+
+
+def change(folder, mutant):
+    path = folder / mutant.file
+    body = path.read_text()
+    if body.count(mutant.old) != 1:
+        raise Missed(f"{mutant.file} holds the original text {body.count(mutant.old)} times, not once")
+    path.write_text(body.replace(mutant.old, mutant.new))
+
+
+def copy(source, target):
+    """The sources and what Blood already compiled. APFS shares the blocks."""
+    target.mkdir()
+    for name in SOURCES:
+        subprocess.run(["/bin/cp", "-Rc", source / name, target / name], check=True)
+
+
+def run_in(folder, *command, report=None):
+    """One process with its own report: a file, or else what it printed."""
+    if report:
+        report.unlink(missing_ok=True)
+    try:
+        run = subprocess.run(command, cwd=folder, text=True, capture_output=True, timeout=LIMIT)
+    except subprocess.TimeoutExpired:
+        return Run(None, None)
+    try:
+        return Run(run.returncode, json.loads(report.read_text() if report else run.stdout))
+    except (OSError, ValueError):
+        return Run(run.returncode, None)
+
+
+def blood_run(folder, *names):
+    return run_in(folder, "blood", "test", *names, "--engine", "native", "--timeout", PROOFS["LIMIT"], "--json")
+
+
+def case_run(folder, name):
+    out = folder / "case.json"
+    return run_in(folder / "tests", sys.executable, "-B", "-c", CASE, name, str(out), report=out)
+
+
+def build(folder):
+    """The digest of a new program, and nothing when there is none."""
+    program = folder / "drift"
+    program.unlink(missing_ok=True)
+    try:
+        run = subprocess.run(["blood", "build", "--release"], cwd=folder, capture_output=True, timeout=LIMIT)
+    except subprocess.TimeoutExpired:
+        return ""
+    return hashlib.sha256(program.read_bytes()).hexdigest() if run.returncode == 0 and program.is_file() else ""
+
+
+def controls(folder):
+    """Every test passes on the unchanged copy, so a failure is the change."""
+    names = sorted({mutant.test for mutant in MUTANTS if not is_program(mutant)})
+    report = finished(blood_run(folder, *names), (0,))
+    PROOFS["check_report"](report, names)
+    if not report["evaluated"]:
+        raise ValueError("Blood did not say which source it ran")
+    program = build(folder)
+    if not program:
+        raise ValueError("the unchanged copy did not build")
+    for name in sorted({mutant.test for mutant in MUTANTS if is_program(mutant)}):
+        if finished(case_run(folder, name), (0,)) != dict(ran=1, errors=0, skipped=0, expected=0, failed=[]):
+            raise ValueError(f"{name} does not pass on the unchanged copy")
+    return report["evaluated"], program
+
+
+def attempt(base, number, mutant, source, program):
+    """Whether the mutant was caught, and the evidence or the reason why not."""
+    folder = base / f"mutant-{number}"
+    try:
+        copy(base / "control", folder)
+        change(folder, mutant)
+        if is_program(mutant):
+            built = build(folder)
+            return True, judge_program(mutant, case_run(folder, mutant.test) if built else None, built, program)
+
+        def line_at(file, line):
+            lines = (folder / file).read_text().splitlines() if (folder / file).is_file() else []
+            return "\n" + lines[line - 1].strip() if 0 < line <= len(lines) else ""
+        return True, judge_blood(mutant, blood_run(folder, mutant.test), source, line_at)
+    except Missed as reason:
+        return False, str(reason)
+    except (KeyError, TypeError, ValueError) as error:
+        return False, f"unreadable report: {error!r}"
+
+
+def main():
+    if len(sys.argv) != 1:
+        sys.exit("Usage: scripts/verify-mutations (no filters)")
+    PROOFS["prepare"]()
+    started = time.monotonic()
+    check_mutants(MUTANTS)
+    with tempfile.TemporaryDirectory(prefix="drift-mutations-") as name:
+        base = Path(name).resolve()
+        copy(ROOT, base / "control")
+        try:
+            source, program = controls(base / "control")
+        except (Missed, KeyError, TypeError, ValueError) as error:
+            sys.exit(f"Mutation control failed: {error}")
+        print(f"PASS controls in {time.monotonic() - started:.0f} s", flush=True)
+
+        def run(number):
+            caught, why = attempt(base, number, MUTANTS[number], source, program)
+            print(f"{'CAUGHT' if caught else 'MISSED'} {MUTANTS[number].name}: {' · '.join(why.split(chr(10)))[:600]}", flush=True)
+            return caught
+        # The proofs and native tests share nothing. The program tests look at
+        # every process of this login, so they run alone and one by one.
+        order = [number for number, mutant in enumerate(MUTANTS) if not is_program(mutant)]
+        with ThreadPoolExecutor(max(1, min(4, (os.cpu_count() or 1) // 3))) as pool:
+            results = list(pool.map(run, order))
+        results += [run(number) for number, mutant in enumerate(MUTANTS) if is_program(mutant)]
+    caught = results.count(True)
+    if caught != len(MUTANTS):
+        sys.exit(f"{len(MUTANTS) - caught} of {len(MUTANTS)} mutants were not caught")
+    print(f"PASS {len(MUTANTS)} mutants caught in {time.monotonic() - started:.0f} s")
+
+
+if __name__ == "__main__":
+    main()

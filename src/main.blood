@@ -127,7 +127,7 @@ priv fn run(options: Invocation) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { BulkInfo, PathNames, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, ActivityInfo, CacheRemoval, TtySession } {
+    provide { BulkInfo, PathNames, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, LiveActivity, ActivityCalls, CacheRemoval, TtySession } {
         let invocation = read_command() catch { usage => {
             // Exit 2 is reserved for a partial scan.
             return if cli.report(move usage) == 0 { 0 } else { 1 }

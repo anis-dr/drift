@@ -200,7 +200,7 @@ class Other(unittest.TestCase):
                 self.assertEqual(exact["eligible"], known not in stay, exact)
 
     def test_private_or_installed_content_keeps_the_whole_app(self):
-        names = ("Cookies", "Report.docx", "a/song.m4a", "sessions/one", "auth.json", "accounts/x", "a/model.gguf", "models/x", "Downloads/x", "outbox/1", "store.realm", "pyvenv.cfg",
+        names = ("Preferences", "Profile 1/Secure Preferences", "Cookies", "Report.docx", "a/song.m4a", "sessions/one", "auth.json", "accounts/x", "a/model.gguf", "models/x", "Downloads/x", "outbox/1", "store.realm", "pyvenv.cfg",
                  "Drafts/x", "node_modules/x/index.js", ".git/HEAD", "Local Storage/leveldb/1.log")
         for number, name in enumerate(names):
             self.mac.file(f"{CACHES}/app{number}/data")
@@ -210,6 +210,7 @@ class Other(unittest.TestCase):
         self.mac.file(f"{SUPPORT}/New App/Code Cache/Letter to Sam")
         self.mac.file(f"{CACHES}/plain/session.js")
         rows = self.rows()
+        self.assertEqual([name for number, name in enumerate(names) if rows[f"{CACHES}/app{number}"]["eligible"]], [])
         self.assertEqual({name for name, row in rows.items() if row["eligible"]}, {f"{CACHES}/plain", f"{SUPPORT}/New App/Code Cache/js"})
         self.assertEqual({row["reason"] for row in rows.values() if not row["eligible"]}, {MANUAL})
         self.assertEqual(len(rows), len(names) + 4)

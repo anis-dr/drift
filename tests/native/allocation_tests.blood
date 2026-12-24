@@ -27,3 +27,26 @@ test "only the data fork is shared and different stream IDs remain independent" 
     let _ = account_streams(mut listing, "")
     assert listing.allocated_bytes == 3 * 8192 - 4096
 }
+
+test "an unknown allocation is never shown as zero" {
+    let item = Finding { path: "a", rule: keep("File", "test"), logical_bytes: 100, modified_ns: 1 }
+    assert finding_size(item, false).is_none() && finding_size(item, true) == .Some(100)
+    item.allocated_bytes = .Some(0)
+    assert finding_size(item, false) == .Some(0) && finding_size(item, true) == .Some(100)
+    assert measured_text(finding_size(item, false)) != measured_text(.None)
+}
+
+test "findings of one size are listed by path whatever order they came in" {
+    for logical in [false, true] {
+        for blocks in [Option<i64>.None, .Some(0), .Some(8)] {
+            for order in [["a", "b", "c"], ["a", "c", "b"], ["b", "a", "c"], ["b", "c", "a"], ["c", "a", "b"], ["c", "b", "a"]] {
+                let inv = Inventory { root: "/", timestamp: "" }
+                for name in order {
+                    inv.findings.push(Finding { path: name.clone(), rule: keep("File", "test"), logical_bytes: 100, allocated_bytes: blocks, modified_ns: 1 })
+                }
+                rank_inventory(mut inv, logical)
+                assert std.text.join(inv.findings.map { item => item.path.clone() }, "") == "abc"
+            }
+        }
+    }
+}
