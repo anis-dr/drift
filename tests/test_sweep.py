@@ -382,7 +382,7 @@ class Sweep(unittest.TestCase):
         seen = self.evidence(view)
         self.assertEqual(path.read_bytes() if path.exists() else None, saved, f"the rules never broke\n{seen}")
         self.assertTrue(all(item.exists() for item in caches), seen)
-        self.assertEqual(code, 2, seen)
+        self.assertEqual(code, 1, seen)
         self.assertFalse(report.exists(), seen)
         for text in ("Cleanup interrupted", "1 item", "Not started: 2 items", "The rest was not started."):
             self.assertIn(text, view.text)
