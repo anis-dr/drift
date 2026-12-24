@@ -125,6 +125,7 @@ REQUIRED = {
     "test_other.Other.test_exact_path_and_older_kinds",
     "test_guards.Guards.test_a_saved_rule_has_one_format",
     "test_guards.Guards.test_rules_that_cannot_be_used_stop_every_command",
+    "test_sweep.Sweep.test_rules_broken_by_a_removal_stop_the_rest",
     "test_sweep.Sweep.test_rules_that_break_late_stop_the_rest",
     "test_optimize.Optimize.test_rules_that_break_during_a_run_stop_the_rest",
     "test_guards.Guards.test_a_confirmed_run_removes_listed_caches_and_nothing_else",

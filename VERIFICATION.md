@@ -18,6 +18,8 @@ python3 -m unittest discover -s tests -v
 python3 tests/contracts.py
 ```
 
+Run suites that share a login serially: one fixture is a program nobody can identify, which changes the process checks of every other test.
+
 [The release gate](scripts/verify-release) runs three mandatory stages.
 
 1. [verify-proofs](scripts/verify-proofs) checks the compiler version, fetches
@@ -31,7 +33,7 @@ python3 tests/contracts.py
    with seed 3300. Check the input count, backends, commands, worker limits,
    actual coverage, partial cases and refusals. Missing APFS support fails
    this gate. A standalone run reports whether clones were supported.
-3. Run the 133 individually registered critical cases against the exported
+3. Run the 134 individually registered critical cases against the exported
    source and binary. Require every expected success exactly once, without
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests and [gate regressions](tests/test_verification.py).

@@ -39,6 +39,10 @@ class Sweep(unittest.TestCase):
     def journal(self):
         return json.loads((self.state / "activity.json").read_text())
 
+    def evidence(self, view):
+        """What a failed run needs to show why it ended as it did."""
+        return "\n".join((view.text, json.dumps(self.journal(), indent=1), *self.mac.calls()))
+
     def caches(self):
         return [self.mac.file(f"{CACHE}/{name}/data", 20000) for name in ("one", "two")]
 
@@ -319,8 +323,8 @@ class Sweep(unittest.TestCase):
         self.assertFalse(any(row["eligible"] for row in json.loads(self.cli("clean", "--json"))["entries"]))
 
     def test_rules_that_break_late_stop_the_rest(self):
-        """Broken at the question, in the list of exclusions, and by the first
-        removal itself. Nothing after that moment may go."""
+        """Broken at the question, in the list of exclusions, and while the
+        first job runs. Nothing after that moment may go."""
         caches = self.caches()
         path = self.home / ".config/drift/rules.json"
         view = self.open()
@@ -341,19 +345,48 @@ class Sweep(unittest.TestCase):
         self.assertIn('"lima-download-cache"', view.text)
         self.assertEqual(path.read_bytes(), saved)
         path.unlink()
-        # System files go first, with the stand-in for find.
+        # System files go first. The stand-in for lsof runs under the lock. It
+        # breaks the rules and says that the only file is open, so that job
+        # ends without a removal.
         report = self.crash()
-        self.mac.tool("usr/bin/find", f'cp "{self.home}/broken" "{path}"\nexec /usr/bin/find "$@"')
+        before = {item: item.read_bytes() for item in (report, *caches)}
+        self.mac.tool("usr/sbin/lsof", f'cp "{self.home}/broken" "{path}"\nprintf "p1\\nf3\\nn%s\\n" "{report}"')
         (self.home / "broken").write_bytes(saved)
         view = self.open()
         view.expect(ASK, b"yes\r")
-        self.assertEqual(self.granted(view).finish(), 2, view.text)
-        self.assertFalse(report.exists())
-        self.assertTrue(all(item.exists() for item in caches))
+        code = self.granted(view).finish()
+        seen = self.evidence(view)
+        self.assertEqual(path.read_bytes() if path.exists() else None, saved, f"the rules never broke\n{seen}")
+        self.assertEqual({item: item.read_bytes() for item in before if item.exists()}, before, seen)
+        self.assertEqual(len(self.mac.calls("lsof")), 1, seen)
+        self.assertEqual(self.mac.calls("find"), [], seen)
+        self.assertEqual(code, 1, seen)
+        for text in ("Cleanup interrupted", "Removed: 0B", "Kept: 1 item ", "Not started: 2 items", '"lima-download-cache"', "The rest was not started."):
+            self.assertIn(text, view.text)
+        first, rest = self.journal()[-2:]
+        self.assertEqual((first["state"], first["kept"], rest["state"], rest["reviewed_entries"]), ("kept", 1, "not attempted", 2), seen)
+        self.assertEqual(first["reason"], f"{report}: in use", seen)
+        self.assertIn('1 saved exclusion is not valid: "lima-download-cache"', rest["reason"])
+
+    def test_rules_broken_by_a_removal_stop_the_rest(self):
+        """The first job removes its file and breaks the rules on the way."""
+        caches, report = self.caches(), self.crash()
+        self.rules(excluded=["lima-download-cache"])
+        path = self.home / ".config/drift/rules.json"
+        saved = path.read_bytes()
+        path.rename(self.home / "broken")
+        self.mac.tool("usr/bin/find", f'cp "{self.home}/broken" "{path}"\nexec /usr/bin/find "$@"')
+        view = self.open()
+        view.expect(ASK, b"yes\r")
+        code = self.granted(view).finish()
+        seen = self.evidence(view)
+        self.assertEqual(path.read_bytes() if path.exists() else None, saved, f"the rules never broke\n{seen}")
+        self.assertTrue(all(item.exists() for item in caches), seen)
+        self.assertEqual(code, 2, seen)
+        self.assertFalse(report.exists(), seen)
         for text in ("Cleanup interrupted", "1 item", "Not started: 2 items", "The rest was not started."):
             self.assertIn(text, view.text)
-        self.assertEqual([row["state"] for row in self.journal()][-2:], ["deleted", "not attempted"])
-        self.assertEqual(path.read_bytes(), saved)
+        self.assertEqual([row["state"] for row in self.journal()][-2:], ["deleted", "not attempted"], seen)
 
     def test_system_files_are_bound_to_their_reviewed_identity(self):
         names = ["renamed.ips", "touched.ips", "replaced.ips", "linked.ips", "missing.ips", "held.ips", "odd[1]*?.ips", "plain.ips"]
