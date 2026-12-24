@@ -31,7 +31,7 @@ struct header {
     attrreference_t name;
     dev_t device;
     fsobj_type_t type;
-    struct timespec modified, changed;
+    struct timespec created, modified, changed;
     uint32_t mode, flags;
 };
 #pragma pack(pop)
