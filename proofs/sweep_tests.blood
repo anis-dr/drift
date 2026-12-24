@@ -11,30 +11,37 @@ priv fn fact_digit(i: u64, n: u64) -> u64 {
     rest % 3
 }
 
-priv fn expect_cache_rule(i: u64) -> i64 {
-    let first: i64 = 0
-    let unknown: i64 = 0
-    for n in 0..10 { if first == 0 && fact_digit(i, n) > 0 { first = n.to_i64() + 1; unknown = fact_digit(i, n).to_i64() - 1 } }
-    first + 16 * unknown + 32 * flag(i == 0)
+@derive(Copy)
+priv struct CacheRuleCases {}
+
+impl CaseRule for CacheRuleCases {
+    fn expect(i: u64) -> i64 {
+        let first: i64 = 0
+        let unknown: i64 = 0
+        for n in 0..10 { if first == 0 && fact_digit(i, n) > 0 { first = n.to_i64() + 1; unknown = fact_digit(i, n).to_i64() - 1 } }
+        first + 16 * unknown + 32 * flag(i == 0)
+    }
 }
 
 priv fn fact_of(i: u64, n: u64) -> Known { match fact_digit(i, n) { 0 => .Yes, 1 => .No, _ => .Unknown } }
 
-priv fn observe_cache_rule(i: u64) -> i64 {
-    let facts = CacheFacts { listed: fact_of(i, 0), unprotected: fact_of(i, 1), included: fact_of(i, 2), owned: fact_of(i, 3), identified: fact_of(i, 4),
-        idle: fact_of(i, 5), closed: fact_of(i, 6), contained: fact_of(i, 7), complete: fact_of(i, 8), aged: fact_of(i, 9) }
-    let refusal = cache_refusal(facts)
-    // Two gaps share the words for "could not look at everything". Their
-    // position is the first fact that does not hold.
-    let shared: i64 = if !(facts.listed is .Yes) { 1 } else if !(facts.owned is .Yes) { 4 } else if !(facts.contained is .Yes) { 8 } else { 9 }
-    let code: i64 = match refusal.reason {
-        "" => 0, "not a supported cache location" => 1, "protected" | "could not check protections" => 2, "excluded by you" | "could not check exclusions" => 3,
-        "another owner, volume or a link" => 4, "belongs to another app" | "could not confirm which app it belongs to" => 5,
-        "app is running" | "could not check running apps" => 6, "in use" | "could not check open files" => 7, "holds files that need a manual review" => 8,
-        "could not check everything inside" => shared, "recently used" | "could not check its age" => 10, _ => -1,
+impl CaseDecision for CacheRuleCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let facts = CacheFacts { listed: fact_of(i, 0), unprotected: fact_of(i, 1), included: fact_of(i, 2), owned: fact_of(i, 3), identified: fact_of(i, 4),
+            idle: fact_of(i, 5), closed: fact_of(i, 6), contained: fact_of(i, 7), complete: fact_of(i, 8), aged: fact_of(i, 9) }
+        let refusal = cache_refusal(facts)
+        // Two gaps share the words for "could not look at everything". Their
+        // position is the first fact that does not hold.
+        let shared: i64 = if !(facts.listed is .Yes) { 1 } else if !(facts.owned is .Yes) { 4 } else if !(facts.contained is .Yes) { 8 } else { 9 }
+        let code: i64 = match refusal.reason {
+            "" => 0, "not a supported cache location" => 1, "protected" | "could not check protections" => 2, "excluded by you" | "could not check exclusions" => 3,
+            "another owner, volume or a link" => 4, "belongs to another app" | "could not confirm which app it belongs to" => 5,
+            "app is running" | "could not check running apps" => 6, "in use" | "could not check open files" => 7, "holds files that need a manual review" => 8,
+            "could not check everything inside" => shared, "recently used" | "could not check its age" => 10, _ => -1,
+        }
+        let turn = i / CACHE_FACTS
+        code + 16 * flag(refusal.unknown) + 32 * flag(action_allowed(!bit(turn, 1), code == 0, !bit(turn, 2)))
     }
-    let turn = i / CACHE_FACTS
-    code + 16 * flag(refusal.unknown) + 32 * flag(action_allowed(!bit(turn, 1), code == 0, !bit(turn, 2)))
 }
 
 // Consent, then zero to two items in each of the six ends.
@@ -44,20 +51,27 @@ priv fn end_count(i: u64, n: u64) -> u64 {
     rest % 3
 }
 
-priv fn expect_sweep_result(i: u64) -> i64 {
-    let total: u64 = 0
-    for n in 0..6 { total += end_count(i, n) }
-    let removed = end_count(i, 0)
-    if bit(i, 1) { 0 } else if end_count(i, 4) > 0 { 1 } else if removed == total && total > 0 { 4 }
-    else if removed + end_count(i, 1) > 0 { 3 } else if end_count(i, 2) > 0 { 2 } else if end_count(i, 3) > 0 { 5 } else { 6 }
+@derive(Copy)
+priv struct SweepResultCases {}
+
+impl CaseRule for SweepResultCases {
+    fn expect(i: u64) -> i64 {
+        let total: u64 = 0
+        for n in 0..6 { total += end_count(i, n) }
+        let removed = end_count(i, 0)
+        if bit(i, 1) { 0 } else if end_count(i, 4) > 0 { 1 } else if removed == total && total > 0 { 4 }
+        else if removed + end_count(i, 1) > 0 { 3 } else if end_count(i, 2) > 0 { 2 } else if end_count(i, 3) > 0 { 5 } else { 6 }
+    }
 }
 
-priv fn observe_sweep_result(i: u64) -> i64 {
-    let ends: Vec<TargetEnd> = [.Removed, .Partial, .Failed, .Kept, .Unknown, .Waiting]
-    let n = SweepCounts {}
-    for k in 0..6 { for _ in 0..end_count(i, k) { count_end(mut n, ends[k]) } }
-    match sweep_outcome(!bit(i, 1), n) {
-        "skipped" => 0, "unknown" => 1, "failed" => 2, "partial" => 3, "deleted" => 4, "kept" => 5, "not attempted" => 6, _ => -1,
+impl CaseDecision for SweepResultCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let ends: Vec<TargetEnd> = [.Removed, .Partial, .Failed, .Kept, .Unknown, .Waiting]
+        let n = SweepCounts {}
+        for k in 0..6 { for _ in 0..end_count(i, k) { count_end(mut n, ends[k]) } }
+        match sweep_outcome(!bit(i, 1), n) {
+            "skipped" => 0, "unknown" => 1, "failed" => 2, "partial" => 3, "deleted" => 4, "kept" => 5, "not attempted" => 6, _ => -1,
+        }
     }
 }
 
@@ -67,91 +81,105 @@ priv fn sweep_case(relative: str) -> CacheTarget {
 
 // Eight second paths against one first path, five ways one row can be unfit,
 // then an exact reply at five ages with a current or altered plan.
-priv fn expect_sweep_plan(i: u64) -> i64 {
-    if i < 256 {
-        let path = i % 8
-        // None, a sibling, a name that only shares a prefix, or unrelated.
-        return flag((path == 0 || path == 1 || path == 2 || path == 3) && i / 8 == 0)
+@derive(Copy)
+priv struct SweepPlanCases {}
+
+impl CaseRule for SweepPlanCases {
+    fn expect(i: u64) -> i64 {
+        if i < 256 {
+            let path = i % 8
+            // None, a sibling, a name that only shares a prefix, or unrelated.
+            return flag((path == 0 || path == 1 || path == 2 || path == 3) && i / 8 == 0)
+        }
+        let n = i - 256
+        flag((n % 5 == 1 || n % 5 == 2) && n / 5 == 0)
     }
-    let n = i - 256
-    flag((n % 5 == 1 || n % 5 == 2) && n / 5 == 0)
 }
 
-priv fn observe_sweep_plan(i: u64) -> i64 {
-    let row = sweep_case("Library/Caches/app")
-    let plan = SweepPlan { state: "/state", home: "/home", root: "/home", review: 1000 }
-    if i < 256 {
-        let other = match i % 8 {
-            0 => "", 1 => "Library/Caches/other", 2 => "Library/Caches/app2", 3 => ".npm/_cacache",
-            4 => "Library/Caches/app", 5 => "Library/Caches/app/inner", 6 => "Library/Caches", _ => "../Caches/app",
+impl CaseDecision for SweepPlanCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let row = sweep_case("Library/Caches/app")
+        let plan = SweepPlan { state: "/state", home: "/home", root: "/home", review: 1000 }
+        if i < 256 {
+            let other = match i % 8 {
+                0 => "", 1 => "Library/Caches/other", 2 => "Library/Caches/app2", 3 => ".npm/_cacache",
+                4 => "Library/Caches/app", 5 => "Library/Caches/app/inner", 6 => "Library/Caches", _ => "../Caches/app",
+            }
+            if bit(i, 8) { row.eligible = false }
+            if bit(i, 16) { row.reason = "protected" }
+            if bit(i, 32) { row.inode = 0 }
+            if bit(i, 64) { row.entries = 0 }
+            if bit(i, 128) { row.logical_bytes = -1 }
+            plan.targets.push(row)
+            if !other.is_empty() { plan.targets.push(sweep_case(other)) }
+            return flag(sweep_ready(plan))
         }
-        if bit(i, 8) { row.eligible = false }
-        if bit(i, 16) { row.reason = "protected" }
-        if bit(i, 32) { row.inode = 0 }
-        if bit(i, 64) { row.entries = 0 }
-        if bit(i, 128) { row.logical_bytes = -1 }
+        let n = i - 256
         plan.targets.push(row)
-        if !other.is_empty() { plan.targets.push(sweep_case(other)) }
-        return flag(sweep_ready(plan))
+        let reply = sweep_phrase(plan)
+        match n / 5 {
+            1 => { plan.targets[0].digest = 10 },
+            2 => { plan.targets[0].inode = 20 },
+            3 => { plan.review = 1001 },
+            4 => { plan.root = "/home/Library" },
+            5 => { plan.targets.push(sweep_case("Library/Caches/more")) },
+            6 => { reply = "yes" },
+            _ => (),
+        }
+        let now: i64 = match n % 5 { 0 => 999, 1 => 1001, 2 => 300000001000, 3 => 300000001002, _ => 0 }
+        flag(sweep_approval(plan, reply, now))
     }
-    let n = i - 256
-    plan.targets.push(row)
-    let reply = sweep_phrase(plan)
-    match n / 5 {
-        1 => { plan.targets[0].digest = 10 },
-        2 => { plan.targets[0].inode = 20 },
-        3 => { plan.review = 1001 },
-        4 => { plan.root = "/home/Library" },
-        5 => { plan.targets.push(sweep_case("Library/Caches/more")) },
-        6 => { reply = "yes" },
-        _ => (),
-    }
-    let now: i64 = match n % 5 { 0 => 999, 1 => 1001, 2 => 300000001000, 3 => 300000001002, _ => 0 }
-    flag(sweep_approval(plan, reply, now))
 }
 
 // Consent, administrator access, a needed grant and four ways the second
 // check can differ. Then zero to two of two steps, a failure that may have
 // acted, an unseen end, whether the result can be observed, and a last check
 // that still finds work, agrees, could not look or does not name the target.
-priv fn expect_maintenance(i: u64) -> i64 {
-    let go = !bit(i, 1) && !(bit(i, 2) && bit(i, 4)) && i / 8 % 32 == 0
-    let run = i / 256
-    let done = run % 3
-    let touched = bit(run / 3, 1)
-    let late = bit(run / 3, 2)
-    let settles = bit(run / 3, 4)
-    let last = run / 24
-    let end: i64 = if !go { 0 } else if late { 1 } else if done == 2 { if !settles { 5 } else if last == 1 { 4 } else if last == 0 { 3 } else { 1 } }
-        else if done > 0 || touched { 3 } else { 2 }
-    flag(go) + 2 * end
+@derive(Copy)
+priv struct MaintenanceCases {}
+
+impl CaseRule for MaintenanceCases {
+    fn expect(i: u64) -> i64 {
+        let go = !bit(i, 1) && !(bit(i, 2) && bit(i, 4)) && i / 8 % 32 == 0
+        let run = i / 256
+        let done = run % 3
+        let touched = bit(run / 3, 1)
+        let late = bit(run / 3, 2)
+        let settles = bit(run / 3, 4)
+        let last = run / 24
+        let end: i64 = if !go { 0 } else if late { 1 } else if done == 2 { if !settles { 5 } else if last == 1 { 4 } else if last == 0 { 3 } else { 1 } }
+            else if done > 0 || touched { 3 } else { 2 }
+        flag(go) + 2 * end
+    }
 }
 
-priv fn observe_maintenance(i: u64) -> i64 {
-    let prior = TaskCheck { id: "ds-store", label: "", state: .Ready, note: "", work: [ToolCall { program: "/usr/bin/defaults", args: ["write"] }],
-        evidence: ["1:2:3"], targets: ["/a"] }
-    let fresh = prior.clone()
-    if bit(i, 8) { fresh.state = .Unchanged }
-    if bit(i, 16) { fresh.work[0].args = ["delete"] }
-    if bit(i, 32) { fresh.evidence = ["1:2:4"] }
-    if bit(i, 64) { fresh.work[0].admin = true }
-    if bit(i, 128) { fresh.targets.push("/b") }
-    let go = action_allowed(sweep_authorized(!bit(i, 1), bit(i, 2), !bit(i, 4)), fresh.state is .Ready, same_task(prior, fresh))
-    if step_current(prior, fresh, prior.work[0]) != (i / 8 % 32 == 0) { return -2 }
-    let run = i / 256
-    let steps = StepRun { done: run % 3, count: 2, touched: bit(run / 3, 1), late: bit(run / 3, 2) }
-    let after = TaskCheck { id: "ds-store", label: "", state: .Unchanged, note: "" }
-    match run / 24 {
-        0 => { after.state = .Ready },
-        1 => { after.settled = ["/a"] },
-        2 => { after.state = .Unknown; after.partial = true; after.settled = ["/a"] },
-        _ => (),
+impl CaseDecision for MaintenanceCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let prior = TaskCheck { id: "ds-store", label: "", state: .Ready, note: "", work: [ToolCall { program: "/usr/bin/defaults", args: ["write"] }],
+            evidence: ["1:2:3"], targets: ["/a"] }
+        let fresh = prior.clone()
+        if bit(i, 8) { fresh.state = .Unchanged }
+        if bit(i, 16) { fresh.work[0].args = ["delete"] }
+        if bit(i, 32) { fresh.evidence = ["1:2:4"] }
+        if bit(i, 64) { fresh.work[0].admin = true }
+        if bit(i, 128) { fresh.targets.push("/b") }
+        let go = action_allowed(sweep_authorized(!bit(i, 1), bit(i, 2), !bit(i, 4)), fresh.state is .Ready, same_task(prior, fresh))
+        if step_current(prior, fresh, prior.work[0]) != (i / 8 % 32 == 0) { return -2 }
+        let run = i / 256
+        let steps = StepRun { done: run % 3, count: 2, touched: bit(run / 3, 1), late: bit(run / 3, 2) }
+        let after = TaskCheck { id: "ds-store", label: "", state: .Unchanged, note: "" }
+        match run / 24 {
+            0 => { after.state = .Ready },
+            1 => { after.settled = ["/a"] },
+            2 => { after.state = .Unknown; after.partial = true; after.settled = ["/a"] },
+            _ => (),
+        }
+        let end = task_outcome(go, steps, bit(run / 3, 4), task_settled(prior, after))
+        let shown = task_state(end)
+        let code: i64 = match end { "skipped" => 0, "unknown" => 1, "failed" => 2, "partial" => 3, "applied" => 4, "requested" => 5, _ => -10 }
+        let named: i64 = match shown { .Skipped => 0, .Unknown => 1, .Failed => 2, .Partial => 3, .Applied => 4, .Requested => 5, _ => -1 }
+        if named == code { flag(go) + 2 * code } else { -1 }
     }
-    let end = task_outcome(go, steps, bit(run / 3, 4), task_settled(prior, after))
-    let shown = task_state(end)
-    let code: i64 = match end { "skipped" => 0, "unknown" => 1, "failed" => 2, "partial" => 3, "applied" => 4, "requested" => 5, _ => -10 }
-    let named: i64 = match shown { .Skipped => 0, .Unknown => 1, .Failed => 2, .Partial => 3, .Applied => 4, .Requested => 5, _ => -1 }
-    if named == code { flag(go) + 2 * code } else { -1 }
 }
 
 // Places that hold what a person made or cannot get back, and four known
@@ -188,20 +216,25 @@ priv fn hostile_patterns() -> Vec<str> {
 priv const PLACE_JOBS: u64 = 87
 priv const PLACE_CASES: u64 = 37584
 
-priv fn expect_cache_place(i: u64) -> i64 {
-    let place = i % 48
-    if place < 44 { return 0 }
-    // A control stays removable until its own job is the one taken away, or a
-    // fallback claims the same place and leaves it with no single owner.
-    let (id, _) = known_places()[place - 44]
-    let lost = i / 432
-    let jobs = clean_jobs()
-    if lost < jobs.len() && job_id(jobs[lost]) == id { return 0 }
-    let extra = i / 48 % 9
-    let hit: bool = match extra {
-        1 => place == 45, 3 => place == 46, 4 | 5 => place > 44, 6 => place == 47, 7 => place == 46, 8 => place == 44, _ => false,
+@derive(Copy)
+priv struct CachePlaceCases {}
+
+impl CaseRule for CachePlaceCases {
+    fn expect(i: u64) -> i64 {
+        let place = i % 48
+        if place < 44 { return 0 }
+        // A control stays removable until its own job is the one taken away, or a
+        // fallback claims the same place and leaves it with no single owner.
+        let (id, _) = known_places()[place - 44]
+        let lost = i / 432
+        let jobs = clean_jobs()
+        if lost < jobs.len() && job_id(jobs[lost]) == id { return 0 }
+        let extra = i / 48 % 9
+        let hit: bool = match extra {
+            1 => place == 45, 3 => place == 46, 4 | 5 => place > 44, 6 => place == 47, 7 => place == 46, 8 => place == 44, _ => false,
+        }
+        flag(!hit)
     }
-    flag(!hit)
 }
 
 priv fn changed_catalog(i: u64) -> Vec<CleanJob> {
@@ -258,13 +291,18 @@ priv fn hostile_shapes() -> Vec<str> {
 // claims every cache, 8 no named job at all, 9 no job for other apps.
 // The answer is 0 or the job that may take it: 1 caches, 2 logs, 3 web caches,
 // 4 crash reports. The label is all that the reader of the preview sees.
-priv fn expect_other_place(i: u64) -> i64 {
-    let (_, caches, logs, support) = other_apps()[i % 16]
-    let shape = i / 16 % 24
-    let change = i / 384
-    if shape > 7 || change == 9 || (change == 7 && shape == 0) { return 0 }
-    let taken = if shape < 2 { shape.to_i64() + 1 } else if shape < 7 { 3 } else { 4 }
-    match (if shape == 0 { caches } else if shape == 1 { logs } else { support }) { .Ordinary => taken, .Held => if change == 8 { taken } else { 0 }, .Kept => 0 }
+@derive(Copy)
+priv struct OtherPlaceCases {}
+
+impl CaseRule for OtherPlaceCases {
+    fn expect(i: u64) -> i64 {
+        let (_, caches, logs, support) = other_apps()[i % 16]
+        let shape = i / 16 % 24
+        let change = i / 384
+        if shape > 7 || change == 9 || (change == 7 && shape == 0) { return 0 }
+        let taken = if shape < 2 { shape.to_i64() + 1 } else if shape < 7 { 3 } else { 4 }
+        match (if shape == 0 { caches } else if shape == 1 { logs } else { support }) { .Ordinary => taken, .Held => if change == 8 { taken } else { 0 }, .Kept => 0 }
+    }
 }
 
 priv fn other_kind(item: CleanJob) -> i64 {
@@ -297,12 +335,19 @@ priv fn observe_other_place(jobs: Vec<CleanJob>, i: u64, patterns_only: bool) ->
 }
 
 // Started, ended well, ended unseen, printed, unlink refused, still there.
-priv fn expect_system_end(i: u64) -> i64 {
-    if bit(i, 4) { 2 } else if !bit(i, 1) || bit(i, 32) { 0 } else if !bit(i, 2) { 2 } else { flag(bit(i, 8) && !bit(i, 16)) }
+@derive(Copy)
+priv struct SystemEndCases {}
+
+impl CaseRule for SystemEndCases {
+    fn expect(i: u64) -> i64 {
+        if bit(i, 4) { 2 } else if !bit(i, 1) || bit(i, 32) { 0 } else if !bit(i, 2) { 2 } else { flag(bit(i, 8) && !bit(i, 16)) }
+    }
 }
 
-priv fn observe_system_end(i: u64) -> i64 {
-    match system_end(ToolRun { ran: bit(i, 1), ok: bit(i, 2), late: bit(i, 4) }, bit(i, 8), bit(i, 16), bit(i, 32)) { .Kept => 0, .Removed => 1, .Uncertain => 2 }
+impl CaseDecision for SystemEndCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        match system_end(ToolRun { ran: bit(i, 1), ok: bit(i, 2), late: bit(i, 4) }, bit(i, 8), bit(i, 16), bit(i, 32)) { .Kept => 0, .Removed => 1, .Uncertain => 2 }
+    }
 }
 
 // Two locations of one job finish in any order under one durable intent.
@@ -375,44 +420,65 @@ impl verify.Sut<SweepPoint, u64> for SweepAdapter {
 }
 
 test "exhaustive cache removal requires every live fact consent and an unchanged review" {
-    assert prove_cases(.CacheRule, 4 * CACHE_FACTS) == 4 * CACHE_FACTS + 1
+    assert prove_cases<CacheRuleCases>(4 * CACHE_FACTS) == 4 * CACHE_FACTS + 1
 }
 
 test "exhaustive sweep outcomes never call a short or uncertain removal deleted" {
-    assert prove_cases(.SweepResult, 1458) == 1459
+    assert prove_cases<SweepResultCases>(1458) == 1459
 }
 
 test "exhaustive sweep plans reject overlaps unfit rows and stale phrases" {
-    assert prove_cases(.SweepPlan, 291) == 292
+    assert prove_cases<SweepPlanCases>(291) == 292
 }
 
 test "exhaustive maintenance needs consent the same check and an observed result" {
-    assert prove_cases(.Maintenance, 24576) == 24577
+    assert prove_cases<MaintenanceCases>(24576) == 24577
+}
+
+// Building a changed catalog takes long, so the inputs in a row that use the
+// same one share it.
+priv struct PlaceAdapter {
+    other: bool = false
+    patterns_only: bool = false
+    jobs: Vec<CleanJob> = []
+    made: Option<u64> = .None
+    point: CasePoint = CasePoint {}
+}
+
+impl verify.Sut<CasePoint, u64> for PlaceAdapter {
+    fn reset(mut sut: Self) { sut.point = CasePoint {} }
+    fn observe(sut: Self) -> CasePoint { sut.point }
+    fn apply(mut sut: Self, i: u64) fails { verify.Refused } {
+        if sut.point.index != 0 { fail verify.Refused {} }
+        let change = if sut.other { i / 384 } else { i / 48 }
+        if sut.made != .Some(change) {
+            sut.jobs = if sut.other { other_catalog(change) } else { changed_catalog(i) }
+            sut.made = .Some(change)
+        }
+        let value = if sut.other { observe_other_place(sut.jobs, i, sut.patterns_only) } else { observe_cache_place(sut.jobs, i, sut.patterns_only) }
+        sut.point = CasePoint { index: i + 1, value }
+    }
 }
 
 test "exhaustive catalog changes never open a personal place" {
     assert personal_places().len() == 44 && known_places().len() == 4 && hostile_patterns().len() == 9 && clean_jobs().len() <= PLACE_JOBS
-    assert prove_cases(.CachePlace, PLACE_CASES) == PLACE_CASES + 1
-    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .CachePlace, count: 352 })
-    let graph = sp.try_explore(.{ name: "places" })
-    let sut = CaseAdapter { domain: .CachePlace, ignore_scope: true }
-    let rejected = sp.try_conform(graph.space, mut sut, .{ name: "patterns alone" })
-    assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
+    let sut = PlaceAdapter {}
+    assert prove_adapter<CachePlaceCases, PlaceAdapter>(mut sut, PLACE_CASES) == PLACE_CASES + 1
+    let broken = PlaceAdapter { patterns_only: true }
+    reject_adapter<CachePlaceCases, PlaceAdapter>(mut broken, 352, "patterns alone")
 }
 
 test "exhaustive other apps stay in their few shapes and behind every named job" {
     assert other_apps().len() == 16 && hostile_shapes().len() == 7
-    assert prove_cases(.OtherPlace, OTHER_CASES) == OTHER_CASES + 1
+    let sut = PlaceAdapter { other: true }
+    assert prove_adapter<OtherPlaceCases, PlaceAdapter>(mut sut, OTHER_CASES) == OTHER_CASES + 1
     // A pattern without the names and the reserved folders reaches too much.
-    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .OtherPlace, count: 384 })
-    let graph = sp.try_explore(.{ name: "other places" })
-    let sut = CaseAdapter { domain: .OtherPlace, ignore_scope: true }
-    let rejected = sp.try_conform(graph.space, mut sut, .{ name: "patterns alone" })
-    assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
+    let broken = PlaceAdapter { other: true, patterns_only: true }
+    reject_adapter<OtherPlaceCases, PlaceAdapter>(mut broken, 384, "patterns alone")
 }
 
 test "exhaustive system removals need a finished run that names the missing file" {
-    assert prove_cases(.SystemEnd, 64) == 65
+    assert prove_cases<SystemEndCases>(64) == 65
 }
 
 test "exhaustive sweep records agree when locations finish in any order" {

@@ -7,26 +7,33 @@ priv const ENDINGS: u64 = 1458
 
 priv fn ending(i: u64, n: u64) -> u64 { (if n == 0 { i } else if n == 1 { i / 9 } else { i / 81 }) % 9 }
 
-priv fn expect_exit_status(i: u64) -> i64 {
-    let gone: u64 = 0
-    let part: u64 = 0
-    let left: u64 = 0
-    let lost: u64 = 0
-    for n in 0..3 {
-        let end = ending(i, n)
-        if end == 1 || end == 2 { gone += 1 }
-        if end == 3 { part += 1 }
-        if end >= 4 && end <= 6 { left += 1 }
-        if end > 6 { lost += 1 }
+@derive(Copy)
+priv struct ExitStatusCases {}
+
+impl CaseRule for ExitStatusCases {
+    fn expect(i: u64) -> i64 {
+        let gone: u64 = 0
+        let part: u64 = 0
+        let left: u64 = 0
+        let lost: u64 = 0
+        for n in 0..3 {
+            let end = ending(i, n)
+            if end == 1 || end == 2 { gone += 1 }
+            if end == 3 { part += 1 }
+            if end >= 4 && end <= 6 { left += 1 }
+            if end > 6 { lost += 1 }
+        }
+        if i >= 729 || lost > 0 || gone + part == 0 { 1 } else if part + left == 0 { 0 } else { 2 }
     }
-    if i >= 729 || lost > 0 || gone + part == 0 { 1 } else if part + left == 0 { 0 } else { 2 }
 }
 
-priv fn observe_exit_status(i: u64) -> i64 {
-    let words = ["", "deleted", "download removed", "partial", "kept", "skipped", "not attempted", "failed", "unknown"]
-    let rows: Vec<str> = []
-    for n in 0..3 { if ending(i, n) > 0 { rows.push(words[ending(i, n)].clone()) } }
-    outcome_code(rows, i < 729).to_i64()
+impl CaseDecision for ExitStatusCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let words = ["", "deleted", "download removed", "partial", "kept", "skipped", "not attempted", "failed", "unknown"]
+        let rows: Vec<str> = []
+        for n in 0..3 { if ending(i, n) > 0 { rows.push(words[ending(i, n)].clone()) } }
+        outcome_code(rows, i < 729).to_i64()
+    }
 }
 
 // The last look at the programs, every number the native removal can report and
@@ -35,32 +42,35 @@ priv fn observe_exit_status(i: u64) -> i64 {
 // 0 removed, 1 kept, 2 partly removed, 3 failed, 4 unknown.
 priv const ATTEMPTS: u64 = 42
 
-priv fn expect_attempt(i: u64) -> i64 {
-    let code = i / 3 % 7
-    let some = i / 21 == 1
-    let end: i64 = if i % 3 == 1 { 1 } else if i % 3 == 2 { 2 } else if code == 1 { 0 } else if code == 2 { 1 } else if code == 3 { 2 } else if code == 0 { 3 } else { 4 }
-    let whole: i64 = if end == 0 { 0 } else if end == 4 { 4 } else if some { 2 } else if end == 3 { 3 } else { 1 }
-    end + 8 * whole
+@derive(Copy)
+priv struct AttemptCases {}
+
+impl CaseRule for AttemptCases {
+    fn expect(i: u64) -> i64 {
+        let code = i / 3 % 7
+        let some = i / 21 == 1
+        let end: i64 = if i % 3 == 1 { 1 } else if i % 3 == 2 { 2 } else if code == 1 { 0 } else if code == 2 { 1 } else if code == 3 { 2 } else if code == 0 { 3 } else { 4 }
+        let whole: i64 = if end == 0 { 0 } else if end == 4 { 4 } else if some { 2 } else if end == 3 { 3 } else { 1 }
+        end + 8 * whole
+    }
 }
 
-priv fn observe_attempt(i: u64, ignore_busy: bool) -> i64 {
-    let idle: Known = match i % 3 { 0 => .Yes, 1 => .No, _ => .Unknown }
-    let codes: Vec<i32> = [0, 1, 2, 3, -1, -2, 4]
-    let status = codes[i / 3 % 7]
-    if ignore_busy && status == 2 { status = 1 }
-    let end = attempt(idle, status)
-    let whole: i64 = if end is .Removed { 0 } else { match stopped_end(end, i / 21) { .Kept => 1, .Partial => 2, .Failed => 3, .Unknown => 4, _ => -1 } }
-    (match end { .Removed => 0, .InUse => 1, .Unchecked => 2, .Refused => 3, .InDoubt => 4 }) + 8 * whole
+impl CaseDecision for AttemptCases {
+    fn decide(i: u64, ignore_busy: bool) -> i64 {
+        let idle: Known = match i % 3 { 0 => .Yes, 1 => .No, _ => .Unknown }
+        let codes: Vec<i32> = [0, 1, 2, 3, -1, -2, 4]
+        let status = codes[i / 3 % 7]
+        if ignore_busy && status == 2 { status = 1 }
+        let end = attempt(idle, status)
+        let whole: i64 = if end is .Removed { 0 } else { match stopped_end(end, i / 21) { .Kept => 1, .Partial => 2, .Failed => 3, .Unknown => 4, _ => -1 } }
+        (match end { .Removed => 0, .InUse => 1, .Unchecked => 2, .Refused => 3, .InDoubt => 4 }) + 8 * whole
+    }
 }
 
 test "exhaustive removal attempts keep what is open unchecked or in doubt" {
-    assert prove_cases(.Attempt, ATTEMPTS) == ATTEMPTS + 1
+    assert prove_cases<AttemptCases>(ATTEMPTS) == ATTEMPTS + 1
     // Taking a busy file for a removed one must fail.
-    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .Attempt, count: ATTEMPTS })
-    let graph = sp.try_explore(.{ name: "attempts" })
-    let sut = CaseAdapter { domain: .Attempt, ignore_scope: true }
-    let rejected = sp.try_conform(graph.space, mut sut, .{ name: "ignored busy file" })
-    assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
+    reject_broken<AttemptCases>(ATTEMPTS, "ignored busy file")
 }
 
 // A review asks group by group. What the groups before came to, whether this
@@ -69,37 +79,40 @@ test "exhaustive removal attempts keep what is open unchecked or in doubt" {
 // there is none, and 8 more when the next group may be offered.
 priv const TURNS: u64 = 256
 
-priv fn expect_group_turn(i: u64) -> i64 {
-    let before = (i % 4).to_i64()
-    let accepted = i / 4 % 2 == 1
-    let one = i / 16 % 4
-    let two = i / 64
-    // A failure ends the review with exit 1, whatever came before it.
-    if i / 8 % 2 == 1 { return 2 }
-    // Saying no is only a short result when something was confirmed before.
-    if !accepted { return if before == 0 { 0 } else if before == 2 { 2 } else { 3 } }
-    let own: i64 = if one == 3 || two == 3 || (one == 2 && two == 2) { 1 } else if one == 0 && two == 0 { 0 } else { 2 }
-    let whole = if before == 2 { 1 } else if own == 0 { std.num.max(0, before - 1) } else { own }
-    whole + 1 + (if one == 3 || two == 3 { 0 } else { 8 })
+@derive(Copy)
+priv struct GroupTurnCases {}
+
+impl CaseRule for GroupTurnCases {
+    fn expect(i: u64) -> i64 {
+        let before = (i % 4).to_i64()
+        let accepted = i / 4 % 2 == 1
+        let one = i / 16 % 4
+        let two = i / 64
+        // A failure ends the review with exit 1, whatever came before it.
+        if i / 8 % 2 == 1 { return 2 }
+        // Saying no is only a short result when something was confirmed before.
+        if !accepted { return if before == 0 { 0 } else if before == 2 { 2 } else { 3 } }
+        let own: i64 = if one == 3 || two == 3 || (one == 2 && two == 2) { 1 } else if one == 0 && two == 0 { 0 } else { 2 }
+        let whole = if before == 2 { 1 } else if own == 0 { std.num.max(0, before - 1) } else { own }
+        whole + 1 + (if one == 3 || two == 3 { 0 } else { 8 })
+    }
 }
 
-priv fn observe_group_turn(i: u64, ignore_failure: bool) -> i64 {
-    let words = ["deleted", "partial", "not attempted", "unknown"]
-    let result = BatchResult { accepted: i / 4 % 2 == 1, failed: i / 8 % 2 == 1 && !ignore_failure }
-    for end in [i / 16 % 4, i / 64] { result.outcomes.push(ActivityRecord { batch: 1, original: "", action: "", category: "", device: 0, inode: 0, parent: 0, logical_bytes: 0, digest: 0, reviewed_entries: 0, state: words[end].clone() }) }
-    let before: Option<u8> = match i % 4 { 0 => .None, 1 => .Some(0), 2 => .Some(1), _ => .Some(2) }
-    let turn = group_turn(before, result)
-    (match turn.code { .None => 0, .Some(code) => code.to_i64() + 1 }) + (if turn.more { 8 } else { 0 })
+impl CaseDecision for GroupTurnCases {
+    fn decide(i: u64, ignore_failure: bool) -> i64 {
+        let words = ["deleted", "partial", "not attempted", "unknown"]
+        let result = BatchResult { accepted: i / 4 % 2 == 1, failed: i / 8 % 2 == 1 && !ignore_failure }
+        for end in [i / 16 % 4, i / 64] { result.outcomes.push(ActivityRecord { batch: 1, original: "", action: "", category: "", device: 0, inode: 0, parent: 0, logical_bytes: 0, digest: 0, reviewed_entries: 0, state: words[end].clone() }) }
+        let before: Option<u8> = match i % 4 { 0 => .None, 1 => .Some(0), 2 => .Some(1), _ => .Some(2) }
+        let turn = group_turn(before, result)
+        (match turn.code { .None => 0, .Some(code) => code.to_i64() + 1 }) + (if turn.more { 8 } else { 0 })
+    }
 }
 
 test "exhaustive group reviews stop at a failure and never call it cancelled" {
-    assert prove_cases(.GroupTurn, TURNS) == TURNS + 1
+    assert prove_cases<GroupTurnCases>(TURNS) == TURNS + 1
     // Taking a failed group for a refused answer must fail.
-    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .GroupTurn, count: TURNS })
-    let graph = sp.try_explore(.{ name: "group reviews" })
-    let sut = CaseAdapter { domain: .GroupTurn, ignore_scope: true }
-    let rejected = sp.try_conform(graph.space, mut sut, .{ name: "failure as cancellation" })
-    assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
+    reject_broken<GroupTurnCases>(TURNS, "failure as cancellation")
 }
 
 // A file with the name of an unfinished version: whether it is a regular file,
@@ -107,23 +120,26 @@ test "exhaustive group reviews stop at a failure and never call it cancelled" {
 // record without an inode comes from no file at all.
 priv const STAGES: u64 = 72
 
-priv fn expect_staged(i: u64) -> i64 { flag(i == 9) }
+@derive(Copy)
+priv struct StagedCases {}
 
-priv fn observe_staged(i: u64, name_only: bool) -> i64 {
-    let inode = i / 6 % 3
-    let made = Staged { name: ".a.drift-new-1", device: 5, inode: if i / 36 == 0 { 1 } else { 0 } }
-    if name_only { made.inode = inode }
-    flag(staged_by_drift(made, i % 2 == 1, i / 2 % 3, if i / 18 % 2 == 0 { 5 } else { 6 }, inode))
+impl CaseRule for StagedCases {
+    fn expect(i: u64) -> i64 { flag(i == 9) }
+}
+
+impl CaseDecision for StagedCases {
+    fn decide(i: u64, name_only: bool) -> i64 {
+        let inode = i / 6 % 3
+        let made = Staged { name: ".a.drift-new-1", device: 5, inode: if i / 36 == 0 { 1 } else { 0 } }
+        if name_only { made.inode = inode }
+        flag(staged_by_drift(made, i % 2 == 1, i / 2 % 3, if i / 18 % 2 == 0 { 5 } else { 6 }, inode))
+    }
 }
 
 test "exhaustive leftovers are removed only with the recorded identity" {
-    assert prove_cases(.Staged, STAGES) == STAGES + 1
+    assert prove_cases<StagedCases>(STAGES) == STAGES + 1
     // Trusting the name must fail.
-    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .Staged, count: STAGES })
-    let graph = sp.try_explore(.{ name: "leftovers" })
-    let sut = CaseAdapter { domain: .Staged, ignore_scope: true }
-    let rejected = sp.try_conform(graph.space, mut sut, .{ name: "name alone" })
-    assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
+    reject_broken<StagedCases>(STAGES, "name alone")
 }
 
 // One saved rule, one place and three callers: a command that knows only the
@@ -132,20 +148,25 @@ test "exhaustive leftovers are removed only with the recorded identity" {
 // sides, not for the place, or not for the rule.
 priv const EXCLUSIONS: u64 = 780
 
-priv fn expect_exclusion(i: u64) -> i64 {
-    let rule = i % 13
-    let place = i / 13 % 5
-    let caller = i / 65 % 3
-    if (caller == 1 && rule == 10) || (caller == 2 && rule == 1) { return 1 }
-    // Nothing saved, or only a task: there is no location to compare.
-    if rule == 0 || rule == 2 || rule == 10 { return 0 }
-    if i / 195 > 1 { return 2 }
-    // The rules that reach a cached file, its folder, the home folder, an
-    // unrelated download and the cache of an app that no job names. A longer
-    // name and another job are no match, and a job for other apps never
-    // reaches one that is named.
-    let reach: Vec<Vec<u64>> = [[1, 3, 4, 5], [1, 3, 4, 5, 6], [1, 3, 4, 5, 6, 7, 8, 9, 11, 12], [], [4, 11]]
-    flag(reach[place].contains(rule))
+@derive(Copy)
+priv struct ExclusionCases {}
+
+impl CaseRule for ExclusionCases {
+    fn expect(i: u64) -> i64 {
+        let rule = i % 13
+        let place = i / 13 % 5
+        let caller = i / 65 % 3
+        if (caller == 1 && rule == 10) || (caller == 2 && rule == 1) { return 1 }
+        // Nothing saved, or only a task: there is no location to compare.
+        if rule == 0 || rule == 2 || rule == 10 { return 0 }
+        if i / 195 > 1 { return 2 }
+        // The rules that reach a cached file, its folder, the home folder, an
+        // unrelated download and the cache of an app that no job names. A longer
+        // name and another job are no match, and a job for other apps never
+        // reaches one that is named.
+        let reach: Vec<Vec<u64>> = [[1, 3, 4, 5], [1, 3, 4, 5, 6], [1, 3, 4, 5, 6, 7, 8, 9, 11, 12], [], [4, 11]]
+        flag(reach[place].contains(rule))
+    }
 }
 
 // A volume where every path exists and the path decides the identity.
@@ -165,35 +186,33 @@ priv fn model_rule(path: str, rest: str, lost: bool) -> RulePlace {
     RulePlace { base: model_place(path), rest: std.text.ascii_lower_str(rest) }
 }
 
-priv fn observe_exclusion(i: u64, names_only: bool) -> i64 {
-    let file = "Library/Caches/org.videolan.vlc/part.cache"
-    let rules = ["", "job:vlc-cache", "task:vlc-cache", "path:$file", "path:Library/Caches", "path:$file/inner", "path:${file}2", "job:npm-cache", "job:other-app-web-caches", "path:vlc-cache", "task:permissions", "job:other-app-caches", "job:other-app-logs"]
-    let places = ["/Home/$file", "/Home/Library/Caches/org.videolan.vlc", "/Home", "/Home/Downloads/a.dmg", "/Home/Library/Caches/com.example.new"]
-    let target = model_place(places[i / 13 % 5])
-    let saved: Vec<str> = if i % 13 == 0 { [] } else { [rules[i % 13].clone()] }
-    let id = match i / 65 % 3 { 0 => "", 1 => "task:permissions", _ => "job:vlc-cache" }
-    let known_ = LocationRules { named: saved.clone() }
-    let jobs = all_jobs(SystemScope {})
-    let lost = i / 195 == 3
-    for (path, rest) in excluded_places(saved, "/Home", jobs) { known_.excluded.push(model_rule(path, rest, lost)) }
-    for (path, rest) in other_places(saved, "/Home", jobs) { known_.others.push(model_rule(path, rest, lost)) }
-    if !known_.others.is_empty() { for path in reserved_apps(jobs) { known_.reserved.push(model_rule("/Home/$path", "", lost)) } }
-    if i / 195 > 0 { target.names = ["/link/x"] }
-    if i / 195 == 2 { target = Place { names: ["/link/x"], unsure: true } }
-    if names_only { target.chain = []; target.unsure = false }
-    known_code(excluded_by_user(target, id, known_))
+impl CaseDecision for ExclusionCases {
+    fn decide(i: u64, names_only: bool) -> i64 {
+        let file = "Library/Caches/org.videolan.vlc/part.cache"
+        let rules = ["", "job:vlc-cache", "task:vlc-cache", "path:$file", "path:Library/Caches", "path:$file/inner", "path:${file}2", "job:npm-cache", "job:other-app-web-caches", "path:vlc-cache", "task:permissions", "job:other-app-caches", "job:other-app-logs"]
+        let places = ["/Home/$file", "/Home/Library/Caches/org.videolan.vlc", "/Home", "/Home/Downloads/a.dmg", "/Home/Library/Caches/com.example.new"]
+        let target = model_place(places[i / 13 % 5])
+        let saved: Vec<str> = if i % 13 == 0 { [] } else { [rules[i % 13].clone()] }
+        let id = match i / 65 % 3 { 0 => "", 1 => "task:permissions", _ => "job:vlc-cache" }
+        let known_ = LocationRules { named: saved.clone() }
+        let jobs = all_jobs(SystemScope {})
+        let lost = i / 195 == 3
+        for (path, rest) in excluded_places(saved, "/Home", jobs) { known_.excluded.push(model_rule(path, rest, lost)) }
+        for (path, rest) in other_places(saved, "/Home", jobs) { known_.others.push(model_rule(path, rest, lost)) }
+        if !known_.others.is_empty() { for path in reserved_apps(jobs) { known_.reserved.push(model_rule("/Home/$path", "", lost)) } }
+        if i / 195 > 0 { target.names = ["/link/x"] }
+        if i / 195 == 2 { target = Place { names: ["/link/x"], unsure: true } }
+        if names_only { target.chain = []; target.unsure = false }
+        known_code(excluded_by_user(target, id, known_))
+    }
 }
 
 test "exhaustive exit statuses never report a short or uncertain removal as done" {
-    assert prove_cases(.ExitStatus, ENDINGS) == ENDINGS + 1
+    assert prove_cases<ExitStatusCases>(ENDINGS) == ENDINGS + 1
 }
 
 test "exhaustive saved exclusions reach every place of a job for every command" {
-    assert prove_cases(.Exclusion, EXCLUSIONS) == EXCLUSIONS + 1
+    assert prove_cases<ExclusionCases>(EXCLUSIONS) == EXCLUSIONS + 1
     // Comparing names alone misses a cached file under another name.
-    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .Exclusion, count: EXCLUSIONS })
-    let graph = sp.try_explore(.{ name: "exclusions" })
-    let sut = CaseAdapter { domain: .Exclusion, ignore_scope: true }
-    let rejected = sp.try_conform(graph.space, mut sut, .{ name: "names alone" })
-    assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
+    reject_broken<ExclusionCases>(EXCLUSIONS, "names alone")
 }

@@ -2,32 +2,39 @@ namespace drift
 
 // A valid pair can cross locations and categories, but never actions,
 // volumes, keeper boundaries, parent selections or review identities.
-priv fn expect_group_consent(i: u64) -> i64 {
-    let accepted = i % 32 == 0
-    flag(accepted) + 2 * flag(accepted && !bit(i, 32))
+@derive(Copy)
+priv struct GroupConsentCases {}
+
+impl CaseRule for GroupConsentCases {
+    fn expect(i: u64) -> i64 {
+        let accepted = i % 32 == 0
+        flag(accepted) + 2 * flag(accepted && !bit(i, 32))
+    }
 }
 
-priv fn observe_group_consent(i: u64) -> i64 {
-    let inv = Inventory { root: "/root", timestamp: "scan" }
-    let basket: Vec<ReviewedItem> = []
-    let cloud = bit(i, 64)
-    for j in 0..2 {
-        let name = if j == 0 { "one" } else if bit(i, 1) { "one/sub" } else { "two" }
-        let kind = if (j == 1 && bit(i, 2)) != cloud { "cloud" } else if j == 0 { "duplicate" } else { "personal" }
-        let target = "/root/$name"
-        let member = Member { path: target.clone(), device: if j == 1 && bit(i, 4) { 2 } else { 1 },
-            parent: 1, inode: 3 + j, changed: 1, modified: 1, directory: false, bytes: 2 }
-        let plan = Preview { target, reason: "", category: kind, eligible: j == 0 || !bit(i, 8),
-            keeper: if j == 0 && bit(i, 16) { "/root/two" } else { "" }, members: [member] }
-        let item = Finding { path: name, rule: rule("owner", .File, REVIEW, "", ""), modified_ns: 1, logical_bytes: 2 }
-        if !add_selection(mut basket, inv, ReviewedItem { item, plan }) { return 0 }
+impl CaseDecision for GroupConsentCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let inv = Inventory { root: "/root", timestamp: "scan" }
+        let basket: Vec<ReviewedItem> = []
+        let cloud = bit(i, 64)
+        for j in 0..2 {
+            let name = if j == 0 { "one" } else if bit(i, 1) { "one/sub" } else { "two" }
+            let kind = if (j == 1 && bit(i, 2)) != cloud { "cloud" } else if j == 0 { "duplicate" } else { "personal" }
+            let target = "/root/$name"
+            let member = Member { path: target.clone(), device: if j == 1 && bit(i, 4) { 2 } else { 1 },
+                parent: 1, inode: 3 + j, changed: 1, modified: 1, directory: false, bytes: 2 }
+            let plan = Preview { target, reason: "", category: kind, eligible: j == 0 || !bit(i, 8),
+                keeper: if j == 0 && bit(i, 16) { "/root/two" } else { "" }, members: [member] }
+            let item = Finding { path: name, rule: rule("owner", .File, REVIEW, "", ""), modified_ns: 1, logical_bytes: 2 }
+            if !add_selection(mut basket, inv, ReviewedItem { item, plan }) { return 0 }
+        }
+        let batch = BatchPlan { items: basket, state: "/state", review: 1 }
+        let ready = ready_for_review(batch)
+        let reply = if cloud != bit(i, 32) { "REMOVE DOWNLOAD 5\n" } else { "DELETE 5\n" }
+        flag(ready) + 2 * flag(ready && consent(true, 5, 5, challenge(batch, 5), reply))
     }
-    let batch = BatchPlan { items: basket, state: "/state", review: 1 }
-    let ready = ready_for_review(batch)
-    let reply = if cloud != bit(i, 32) { "REMOVE DOWNLOAD 5\n" } else { "DELETE 5\n" }
-    flag(ready) + 2 * flag(ready && consent(true, 5, 5, challenge(batch, 5), reply))
 }
 
 test "exhaustive group consent isolates volumes operations and all keepers" {
-    assert prove_cases(.GroupConsent, 128) == 129
+    assert prove_cases<GroupConsentCases>(128) == 129
 }

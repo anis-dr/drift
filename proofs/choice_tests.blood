@@ -8,49 +8,52 @@ priv const CHOICES: u64 = 576
 // Which items go, how many the question named, whether macOS is asked, and
 // which row is marked first. Written down by row, without the choices
 // themselves.
-priv fn expect_clean_choice(i: u64) -> i64 {
-    let user = i % 3
-    let system = i / 3 % 3
-    let row = i / 9 % 4
-    let consent = i / 36 % 8 == 0
-    let access = i / 288 == 0
-    let takes_user = row == 0 && user + system > 0
-    let takes_system = system > 0 && row == (if user > 0 { 1 } else { 0 })
-    let start = if user > 0 { 0 } else if system > 0 { 2 } else { 1 }
-    let named = (if takes_user || takes_system { user } else { 0 }) + (if takes_system { system } else { 0 })
-    if user > 0 && row == 1 && system > 0 { takes_user = true }
-    let gone = if consent && (takes_user || takes_system) { user } else { 0 }
-    let gone_system = if consent && takes_system && access { system } else { 0 }
-    (gone + 3 * gone_system + 9 * named + 45 * start).to_i64() + 180 * flag(consent && takes_system)
+@derive(Copy)
+priv struct CleanChoiceCases {}
+
+impl CaseRule for CleanChoiceCases {
+    fn expect(i: u64) -> i64 {
+        let user = i % 3
+        let system = i / 3 % 3
+        let row = i / 9 % 4
+        let consent = i / 36 % 8 == 0
+        let access = i / 288 == 0
+        let takes_user = row == 0 && user + system > 0
+        let takes_system = system > 0 && row == (if user > 0 { 1 } else { 0 })
+        let start = if user > 0 { 0 } else if system > 0 { 2 } else { 1 }
+        let named = (if takes_user || takes_system { user } else { 0 }) + (if takes_system { system } else { 0 })
+        if user > 0 && row == 1 && system > 0 { takes_user = true }
+        let gone = if consent && (takes_user || takes_system) { user } else { 0 }
+        let gone_system = if consent && takes_system && access { system } else { 0 }
+        (gone + 3 * gone_system + 9 * named + 45 * start).to_i64() + 180 * flag(consent && takes_system)
+    }
 }
 
-priv fn observe_clean_choice(i: u64, take_all: bool) -> i64 {
-    let plan = SweepPlan { state: "/s", home: "/h", root: "/h", review: 1 }
-    for n in 0..i % 3 { plan.targets.push(CacheTarget { relative: "Library/Caches/$n", eligible: true, inode: 1 + n, entries: 1, allocated_bytes: 4096 }) }
-    for n in 0..i / 3 % 3 { plan.targets.push(CacheTarget { relative: "/Library/Logs/$n", eligible: true, inode: 5 + n, entries: 1, allocated_bytes: 512, admin: true }) }
-    let offer = clean_offer(plan.targets)
-    let rows = clean_choices(offer)
-    // A mark below the last row cannot be reached. It chooses nothing.
-    let choice = if i / 9 % 4 < rows.len() { rows[i / 9 % 4] } else { CleanChoice.Cancel }
-    let live = plan.clone()
-    if bit(i / 36, 4) { live.review += 1 }
-    let confirmed = choice_consent(!bit(i / 36, 1), !bit(i / 36, 2), choice, sweep_stamp(plan), sweep_stamp(live))
-    let chosen = chosen_plan(plan, if take_all && choice is .User { .System } else { choice })
-    if chosen.review != plan.review || choice_bytes(choice, offer) != total_allocated(chosen_plan(plan, choice).targets) { return -1 }
-    let gone: i64 = 0
-    for row in chosen.targets { if sweep_authorized(confirmed, row.admin, i / 288 == 0) { gone += if row.admin { 3 } else { 1 } } }
-    let asked = confirmed && (chosen.targets.any { row => row.admin })
-    gone + 9 * choice_items(choice, offer).to_i64() + 45 * first_choice(offer).to_i64() + 180 * flag(asked)
+impl CaseDecision for CleanChoiceCases {
+    fn decide(i: u64, take_all: bool) -> i64 {
+        let plan = SweepPlan { state: "/s", home: "/h", root: "/h", review: 1 }
+        for n in 0..i % 3 { plan.targets.push(CacheTarget { relative: "Library/Caches/$n", eligible: true, inode: 1 + n, entries: 1, allocated_bytes: 4096 }) }
+        for n in 0..i / 3 % 3 { plan.targets.push(CacheTarget { relative: "/Library/Logs/$n", eligible: true, inode: 5 + n, entries: 1, allocated_bytes: 512, admin: true }) }
+        let offer = clean_offer(plan.targets)
+        let rows = clean_choices(offer)
+        // A mark below the last row cannot be reached. It chooses nothing.
+        let choice = if i / 9 % 4 < rows.len() { rows[i / 9 % 4] } else { CleanChoice.Cancel }
+        let live = plan.clone()
+        if bit(i / 36, 4) { live.review += 1 }
+        let confirmed = choice_consent(!bit(i / 36, 1), !bit(i / 36, 2), choice, sweep_stamp(plan), sweep_stamp(live))
+        let chosen = chosen_plan(plan, if take_all && choice is .User { .System } else { choice })
+        if chosen.review != plan.review || choice_bytes(choice, offer) != total_allocated(chosen_plan(plan, choice).targets) { return -1 }
+        let gone: i64 = 0
+        for row in chosen.targets { if sweep_authorized(confirmed, row.admin, i / 288 == 0) { gone += if row.admin { 3 } else { 1 } } }
+        let asked = confirmed && (chosen.targets.any { row => row.admin })
+        gone + 9 * choice_items(choice, offer).to_i64() + 45 * first_choice(offer).to_i64() + 180 * flag(asked)
+    }
 }
 
 test "exhaustive clean choices take only what they name after a deliberate return" {
-    assert prove_cases(.CleanChoice, CHOICES) == CHOICES + 1
+    assert prove_cases<CleanChoiceCases>(CHOICES) == CHOICES + 1
     // A Clean now that takes the system files along must fail.
-    let sp = verify.spec<Cases, CasePoint, u64>(Cases { domain: .CleanChoice, count: CHOICES })
-    let graph = sp.try_explore(.{ name: "clean choices" })
-    let sut = CaseAdapter { domain: .CleanChoice, ignore_scope: true }
-    let rejected = sp.try_conform(graph.space, mut sut, .{ name: "system files unasked" })
-    assert match rejected { .Violated { witness: .Edge { .. }, .. } => true, _ => false }
+    reject_broken<CleanChoiceCases>(CHOICES, "system files unasked")
 }
 
 // One Return, measured on both sides of every limit: the rest since the last
@@ -58,16 +61,23 @@ test "exhaustive clean choices take only what they name after a deliberate retur
 // itself. The longest pause of a held key on macOS is 1.8 seconds.
 priv const RETURNS: u64 = 160
 
-priv fn expect_return_key(i: u64) -> i64 { flag(i % 5 >= 3 && i / 5 % 4 >= 2 && i / 20 % 4 >= 2 && i / 80 == 1) + 2 * flag(i % 5 >= 3 && i / 5 % 4 >= 2) }
+@derive(Copy)
+priv struct ReturnKeyCases {}
 
-priv fn observe_return_key(i: u64) -> i64 {
-    let rest: [i32; 5] = [0, 1800, 1999, 2000, 90000]
-    let shown: [i32; 4] = [0, 499, 500, 90000]
-    let apart: [i32; 4] = [0, 24, 25, 90000]
-    let ready = return_ready(rest[i % 5], shown[i / 5 % 4])
-    flag(return_counts(rest[i % 5], shown[i / 5 % 4], apart[i / 20 % 4], i / 80 == 1)) + 2 * flag(ready)
+impl CaseRule for ReturnKeyCases {
+    fn expect(i: u64) -> i64 { flag(i % 5 >= 3 && i / 5 % 4 >= 2 && i / 20 % 4 >= 2 && i / 80 == 1) + 2 * flag(i % 5 >= 3 && i / 5 % 4 >= 2) }
+}
+
+impl CaseDecision for ReturnKeyCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let rest: [i32; 5] = [0, 1800, 1999, 2000, 90000]
+        let shown: [i32; 4] = [0, 499, 500, 90000]
+        let apart: [i32; 4] = [0, 24, 25, 90000]
+        let ready = return_ready(rest[i % 5], shown[i / 5 % 4])
+        flag(return_counts(rest[i % 5], shown[i / 5 % 4], apart[i / 20 % 4], i / 80 == 1)) + 2 * flag(ready)
+    }
 }
 
 test "exhaustive returns count only alone and after a rest longer than a held key" {
-    assert prove_cases(.ReturnKey, RETURNS) == RETURNS + 1
+    assert prove_cases<ReturnKeyCases>(RETURNS) == RETURNS + 1
 }
