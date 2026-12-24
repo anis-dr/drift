@@ -78,7 +78,7 @@ this table. The gate requires exactly these numbers.
 | --- | ---: | --- |
 | Named proofs | 53: 48 positive graphs and 5 required counterexamples | [verify-proofs](scripts/verify-proofs) |
 | Native tests | 86 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 211 | [verify-release](scripts/verify-release) |
+| Critical cases | 212 | [verify-release](scripts/verify-release) |
 | Mutants | 57: 43 for proofs and native tests, 14 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### Push and pull request checks
