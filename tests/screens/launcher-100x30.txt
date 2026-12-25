@@ -3,7 +3,7 @@
  ____       _  __ _
 |  _ \ _ __(_)/ _| |_
 | | | | '__| | |_| __|
-| |_| | |  | |  _| |_    Drift 3.5.0
+| |_| | |  | |  _| |_    Drift <version>
 |____/|_|  |_|_|  \__|   Explore and clean your Mac.
 
 ➤ 1. Clean        Free up disk space
@@ -18,7 +18,7 @@
  ____       _  __ _
 |  _ \ _ __(_)/ _| |_
 | | | | '__| | |_| __|
-| |_| | |  | |  _| |_    Drift 3.5.0
+| |_| | |  | |  _| |_    Drift <version>
 |____/|_|  |_|_|  \__|   Explore and clean your Mac.
 
   1. Clean        Free up disk space
@@ -93,7 +93,7 @@
  ____       _  __ _
 |  _ \ _ __(_)/ _| |_
 | | | | '__| | |_| __|
-| |_| | |  | |  _| |_    Drift 3.5.0
+| |_| | |  | |  _| |_    Drift <version>
 |____/|_|  |_|_|  \__|   Explore and clean your Mac.
 
 ➤ 1. Clean        Free up disk space
@@ -104,7 +104,7 @@
 
 ↑↓  |  Enter  |  M More  |  V Version  |  Q Quit
 === v
-Drift 3.5.0
+Drift <version>
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 Native macOS storage browser
 drift --help   Command reference

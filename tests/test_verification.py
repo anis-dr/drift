@@ -131,7 +131,7 @@ class Verification(unittest.TestCase):
 
     def test_case_completion(self):
         names = sorted(RELEASE["REQUIRED"])
-        self.assertEqual(len(names), 230)
+        self.assertEqual(len(names), 236)
         result = dict(wasSuccessful=lambda: True, skipped=[], expectedFailures=[],
                       passed=names, testsRun=len(names))
         check = RELEASE["check_cases"]
@@ -225,7 +225,7 @@ class Verification(unittest.TestCase):
         start("verify-push")
         linux = run_path(str(ROOT / "scripts/verify-linux"))
         self.assertEqual(done, [("prepare", True), ("run_cases", linux["GATE"]), ("build",), ("run_proofs", "--push")])
-        self.assertEqual({name.split(".")[0] for name in linux["GATE"]}, {"test_verification"})
+        self.assertEqual({name.split(".")[0] for name in linux["GATE"]}, {"test_release", "test_verification"})
         start("verify-integration", "--here")
         self.assertEqual(done, [("prepare",), ("alone",), ("build",), ("run_matrix",), ("run_cases", RELEASE["REQUIRED"])])
         for step in ("run_cases", "build", "run_proofs", "run_matrix"):

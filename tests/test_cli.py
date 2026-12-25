@@ -3,12 +3,15 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
 
 
-BINARY = Path(__file__).resolve().parents[1] / "drift"
+ROOT = Path(__file__).resolve().parents[1]
+BINARY = ROOT / "drift"
+[VERSION] = re.findall(r'^    version: "([^"]*)"$', (ROOT / "package.blood").read_text(), re.M)
 MIB = 1024 * 1024
 
 
@@ -52,7 +55,7 @@ class DriftCLI(unittest.TestCase):
             self.assertNotIn("--samples", page)
         self.assertIn("home directory", help_text)
         self.assertIn("drift usage .", help_text)
-        self.assertEqual(self.cli("--version").strip(), "drift 3.5.0")
+        self.assertEqual(self.cli("--version").strip(), f"drift {VERSION}")
         for shell in ("bash", "zsh", "fish"):
             script = self.cli("--completions", shell)
             for word in ("drift", "discover", "detectors", "clean", "apply", "confirm", "usage", "logical", "receipts"):

@@ -18,7 +18,7 @@ priv fn wordmark(mut out: Page, width: u64) {
     ]
     for i in 0..logo.len() {
         tint(mut out, if i < 3 { .Mint } else { .Blue }, logo[i])
-        if i == 3 && width >= 52 { tint(mut out, .Bold, "   Drift 3.5.0") }
+        if i == 3 && width >= 52 { tint(mut out, .Bold, "   Drift $VERSION") }
         if i == 4 && width >= 52 { tint(mut out, .Dim, "   Explore and clean your Mac.") }
         newline(mut out)
     }
@@ -39,7 +39,7 @@ priv fn launch_menu(entries: Vec<Choice>, start: u64, unavailable: u64) -> Optio
                     newline(mut out)
                     wordmark(mut out, w)
                 } else {
-                    tint(mut out, .Mint, "≋ Drift 3.5.0")
+                    tint(mut out, .Mint, "≋ Drift $VERSION")
                     newline(mut out)
                 }
                 if unavailable > 0 { tint(mut out, .Warning, "$unavailable unavailable · M for Settings") }

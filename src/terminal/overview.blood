@@ -132,7 +132,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
         let .Some(section) = launch_menu(sections, cursor, locations.unavailable.len())? else { return 0 }
         for i in 0..sections.len() { if sections[i].label == section { cursor = i } }
         if section == "Version" {
-            read_panel("Drift 3.5.0", ["Native macOS storage browser", "drift --help   Command reference", "drift --version"] )?
+            read_panel("Drift $VERSION", ["Native macOS storage browser", "drift --help   Command reference", "drift --version"] )?
             continue
         }
         if section == "More" {
