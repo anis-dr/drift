@@ -73,6 +73,7 @@ REQUIRED = {
     "test_verification.Verification.test_only_a_changed_program_and_the_named_assertion_count",
     "test_verification.Verification.test_every_mutant_is_one_change_of_the_current_source",
     "test_verification.Verification.test_the_mutation_gate_accepts_nothing_but_a_caught_change",
+    "test_verification.Verification.test_the_documented_counts_are_the_registered_ones",
     "test_verification.Verification.test_the_release_and_push_checks_run_their_whole_work",
     "test_verification.Verification.test_only_a_push_may_reuse_a_verdict",
     "test_verification.Verification.test_the_routine_check_runs_all_that_linux_can",
