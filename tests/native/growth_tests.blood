@@ -1,0 +1,294 @@
+namespace drift
+
+// What Analyze says about growth between two scans of a real folder: scan,
+// change something, scan again. What to expect comes from the files.
+
+priv const OBJECTS: str = "Work/tools/blood/scratch/arch/.blood/objs"
+
+// Two films, a download and 200 small files far down.
+priv fn grown_home(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    sized("$root/Movies/Summer edit/Proxies/first.mov", 6 * MIB)?
+    sized("$root/Movies/Summer edit/Proxies/second.mov", 5 * MIB)?
+    sized("$root/Downloads/old.zip", 3 * MIB)?
+    for i in 0..200 { sized("$root/$OBJECTS/${i % 64}/$i.o", 8192)? }
+}
+
+priv fn analyze_with(gravity: GravityOptions) -> Action { .Analyze { gravity: gravity.clone(), output: json() } }
+
+priv fn since(id: str, keep: bool = false) -> Action { analyze_with(GravityOptions { compare: .Some(id.clone()), no_history: !keep }) }
+
+// The rows and the rest are the difference, whatever the depth.
+priv fn adds_up(report: Read) needs { std.test.Asserts } fails { NotRead } {
+    let total = number(report, "growth.now.allocated_bytes")? - number(report, "growth.before.allocated_bytes")?
+    assert number(report, "growth.net_bytes")? == total
+    assert number(report, "growth.increases_bytes")? - number(report, "growth.decreases_bytes")? == total
+    assert total_of(report, "growth.changes", "change_bytes")? + number(report, "growth.other.change_bytes")? == total
+}
+
+priv fn changed(report: Read) -> str fails { NotRead } { table(report, "growth.changes", ["path", "change", "change_bytes"])? }
+
+test "a build that grew is named where it is and a rename is no growth" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-grew")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        grown_home(root)?
+        choose_folder(root)
+        let first = report_of(home, analyze_with(GravityOptions { growth: true }), 2)?
+        same("nothing to compare", facts(first, ["growth.reference", "growth.changes", "growth.elapsed_seconds"])?, "null | [] | null")
+        has(says(first, "growth.reason")?, "No earlier scan")
+        let id = says(first, "history.saved")?
+        assert scan_id(id)
+        let before = disk_bytes(root)?
+        for i in 0..2000 { sized("$root/$OBJECTS/${i % 64}/new$i.o", 8192)? }
+        std.sys.Fs.remove("$root/Downloads/old.zip")?
+        std.sys.Fs.rename("$root/Movies/Summer edit", "$root/Movies/Winter edit")?
+        let report = report_of(home, analyze_with(GravityOptions { growth: true }))?
+        adds_up(report)?
+        same("both sizes", facts(report, ["growth.before.allocated_bytes", "growth.now.allocated_bytes"])?, "$before | ${disk_bytes(root)?}")
+        same("sums and reference", facts(report, ["growth.increases_bytes", "growth.decreases_bytes", "growth.reference.id"])?, "${2000u64 * 8192} | ${3 * MIB} | $id")
+        same("rows", changed(report)?, "$OBJECTS | grew | ${2000u64 * 8192}\nDownloads/old.zip | gone | -${3 * MIB}")
+        // A higher level gives the same bytes to the folder at that level.
+        let top = report_of(home, analyze_with(GravityOptions { compare: .Some(id.clone()), depth: .Some("1") }))?
+        same("the first level", table(top, "growth.changes", ["path", "change_bytes"])?, "Work | ${2000u64 * 8192}\nDownloads | -${3 * MIB}")
+        let only = report_of(home, analyze_with(GravityOptions { compare: .Some(id.clone()), top: .Some(1) }))?
+        adds_up(only)?
+        same("one row and the rest", "${items_of(.Some(picked(only, "growth.changes")?))?.len()} ${says(only, "growth.other.change_bytes")?}", "1 -${3 * MIB}")
+        let text = text_from(home, .Analyze { gravity: GravityOptions { compare: .Some(id.clone()) }, output: plain_text() })?
+        let squeezed = std.text.join(text.split(" ").filter { part => !part.is_empty() }, " ")
+        has(squeezed, "+15.6 MiB 1.6 MiB 17.2 MiB $OBJECTS/\n")
+        has(squeezed, "-3 MiB 3 MiB \u{2014} Downloads/old.zip [gone]\n")
+        lacks(text, "Winter")
+    }
+}
+
+test "growth names the project of what is new and of what is gone" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-grew")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        written("$root/Work/engine/Cargo.toml", "[package]\n")?
+        sized("$root/Work/engine/target/debug/old", 2 * MIB)?
+        choose_folder(root)
+        let id = says(report_of(home, analyze_with(GravityOptions {}))?, "history.saved")?
+        sized("$root/Work/engine/target/debug/engine", 4 * MIB)?
+        std.sys.Fs.remove("$root/Work/engine/target/debug/old")?
+        same("rows", table(report_of(home, since(id))?, "growth.changes", ["path", "change", "context.path", "context.name", "context.part"])?,
+            "Work/engine/target/debug/engine | new | Work/engine | Rust project | build output\nWork/engine/target/debug/old | gone | Work/engine | Rust project | build output")
+        let text = text_from(home, .Analyze { gravity: GravityOptions { compare: .Some(id.clone()), no_history: true }, output: plain_text() })?
+        has(text, "Work/engine/target/debug/engine  [new]  [Build output in Rust project]\n")
+    }
+}
+
+test "every way to scan finds the same growth" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-grew")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        grown_home(root)?
+        std.os.link("$root/Movies/Summer edit/Proxies/first.mov", "$root/Downloads/alias.mov")?
+        choose_folder(root)
+        let id = says(report_of(home, analyze_with(GravityOptions {}))?, "history.saved")?
+        sized("$root/Work/more.bin", 2 * MIB)?
+        sized("$root/Movies/Summer edit/Proxies/second.mov", MIB)?
+        let first = ""
+        for (workers, mode) in ways_to_scan() {
+            scan_with(workers, mode)
+            let report = report_of(home, since(id))?
+            adds_up(report)?
+            let answer = without(picked(report, "growth")?, "elapsed_seconds")?
+            if first.is_empty() { first = answer.clone() }
+            same("$workers workers, $mode", answer, first)
+            same("$workers workers, $mode", table(report, "growth.changes", ["path", "change_bytes"])?, "Movies/Summer edit/Proxies/second.mov | -${4 * MIB}\nWork/more.bin | ${2 * MIB}")
+        }
+    }
+}
+
+test "what one scan could not read is never called gone or new" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-grew")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        grown_home(root)?
+        choose_folder(root)
+        let whole = says(report_of(home, analyze_with(GravityOptions {}))?, "history.saved")?
+        defer { let _ = try commit_shell(home, "chmod 700 sample/Movies") }
+        assert commit_shell(home, "chmod 0 sample/Movies")?
+        sized("$root/Work/more.bin", 2 * MIB)?
+        let report = report_of(home, analyze_with(GravityOptions { growth: true }), 2)?
+        adds_up(report)?
+        same("rows", changed(report)?, "Work/more.bin | new | ${2 * MIB}")
+        same("not compared", facts(report, ["growth.decreases_bytes", "growth.not_compared"])?, "0 | [{path: Movies, read_before: true, read_now: false}]")
+        has(text_from(home, .Analyze { gravity: GravityOptions { compare: .Some(whole.clone()), no_history: true }, output: plain_text() }, 2)?, "Not compared \u{b7} Movies \u{b7} not readable now")
+        has(text_from(home, .Analyze { gravity: GravityOptions { growth: true, no_history: true }, output: plain_text() }, 2)?, "Not compared \u{b7} Movies \u{b7} not readable in either scan")
+        let partial = says(report, "history.saved")?
+        assert commit_shell(home, "chmod 700 sample/Movies")?
+        let open = report_of(home, since(partial, true))?
+        same("after it opened", facts(open, ["growth.changes", "growth.increases_bytes", "growth.not_compared.0"])?, "[] | 0 | {path: Movies, read_before: false, read_now: true}")
+        same("against the whole scan", changed(report_of(home, since(whole, true))?)?, "Work/more.bin | new | ${2 * MIB}")
+    }
+}
+
+test "only a finished Analyze scan is saved and nothing else is touched" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-grew")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        grown_home(root)?
+        choose_folder(root)
+        // Names, numbers and times of change, as ls sees them.
+        let before = shell_text(root, "find . -exec stat -f '%N %i %m %Fm %Fc' {} + | sort")?
+        let unsaved = report_of(home, analyze_with(GravityOptions { no_history: true }))?
+        same("a scan that nobody wants to keep", facts(unsaved, ["history.saved", "history.earlier", "growth"])?, "null | [] | null")
+        let _ = text_from(home, .Analyze { gravity: GravityOptions { history: true }, output: plain_text() })?
+        assert !std.sys.Fs.exists("$home/state")?
+        // A filter only changes what is shown. The whole scan is saved.
+        let _ = report_of(home, analyze_with(GravityOptions { created: .Some("1h"), depth: .Some("1"), top: .Some(1) }))?
+        same("saved scans", table(report_of(home, analyze_with(GravityOptions { history: true }))?, "scans", ["allocated_bytes", "files", "unread"])?, "${disk_bytes(root)?} | 203 | 0")
+        same("no growth", changed(report_of(home, analyze_with(GravityOptions { growth: true }))?)?, "")
+        let _ = report_of(home, .Usage { path: .Some(root.clone()), logical: false, output: json() })?
+        same("saved scans after usage", "${scans_on_disk(home)?.len()}", "2")
+        same("the scanned folder", shell_text(root, "find . -exec stat -f '%N %i %m %Fm %Fc' {} + | sort")?, before)
+        same("the state folder", "${listed_in("$home/state")?} ${shell_text(home, "stat -f %Lp state/history")?}", "history 700")
+    }
+}
+
+priv fn scans_on_disk(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$home/state/history")? { return [] }
+    let names: Vec<str> = []
+    for item in std.sys.Fs.list("$home/state/history")? { if item.name.starts_with("scan-") { names.push(item.name.clone()) } }
+    names
+}
+
+test "history in the scanned folder is not growth" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-grew")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        grown_home(root)?
+        choose_folder(root)
+        std.sys.Env.Test.set("DRIFT_STATE_DIR", "$root/Library/state")
+        let _ = report_of(home, analyze_with(GravityOptions {}))?
+        for turn in 0..3 {
+            let report = report_of(home, analyze_with(GravityOptions { growth: true }))?
+            same("scan $turn", facts(report, ["growth.changes", "growth.net_bytes"])?, "[] | 0")
+        }
+        // The scans really are in there.
+        assert std.sys.Fs.list("$root/Library/state/history")?.len() == 5
+    }
+}
+
+test "a folder keeps its history under a new name and hands it to no other folder" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-grew")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        grown_home(root)?
+        choose_folder(root)
+        let _ = report_of(home, analyze_with(GravityOptions {}))?
+        choose_folder("$root/Movies")
+        has(says(report_of(home, analyze_with(GravityOptions { growth: true }), 2)?, "growth.reason")?, "No earlier scan")
+        std.sys.Fs.rename(root, "$home/renamed")?
+        choose_folder("$home/renamed")
+        same("the renamed folder", says(report_of(home, analyze_with(GravityOptions { growth: true }))?, "growth.net_bytes")?, "0")
+        // Another folder at the old path is not the same one.
+        std.sys.Fs.create_dir(root)?
+        choose_folder(root)
+        same("another folder", says(report_of(home, analyze_with(GravityOptions { history: true }))?, "scans")?, "[]")
+    }
+}
+
+test "a scan that is unknown or damaged is never compared" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-grew")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        grown_home(root)?
+        choose_folder(root)
+        let id = says(report_of(home, analyze_with(GravityOptions {}))?, "history.saved")?
+        // The refusal names the scans that there are.
+        has(refused_with(home, since("20200101-000000", true))?, id)
+        assert scans_on_disk(home)?.len() == 1
+        let file = "$home/state/history/${scans_on_disk(home)?[0]}"
+        let body = std.text.from_utf8_lossy(std.sys.Fs.read(file)?)
+        assert body.contains("\"files\":")
+        let at = body.find("\"files\":") catch { _ => 0 }
+        write_fixture(file, "${body[0..at]}\"filez\":${body[at + 8..body.len()]}")?
+        same("a damaged scan", facts(report_of(home, analyze_with(GravityOptions { history: true }))?, ["scans", "unusable"])?, "[] | 1")
+        let _ = refused_with(home, since(id, true))?
+        has(says(report_of(home, analyze_with(GravityOptions { growth: true }), 2)?, "growth.reason")?, "can be used")
+    }
+}
+
+test "clearing removes the saved scans of the chosen folder and nothing else" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-grew")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        grown_home(root)?
+        choose_folder(root)
+        let _ = report_of(home, analyze_with(GravityOptions {}))?
+        choose_folder("$root/Movies")
+        let _ = report_of(home, analyze_with(GravityOptions {}))?
+        written("$home/state/history/notes.txt", "mine")?
+        written("$home/state/rules.json", "[]")?
+        same("clearing one folder", shown(report_of(home, analyze_with(GravityOptions { clear_history: true }))?), "{removed: 1, remaining: 0}")
+        assert scans_on_disk(home)?.len() == 1
+        // Without a chosen folder, all of them go.
+        choose_folder("")
+        has(text_from(home, .Analyze { gravity: GravityOptions { clear_history: true }, output: plain_text() })?, "Removed 1 saved scan\n")
+        same("what is left", listed_in("$home/state/history")?, "history.lock\nnotes.txt")
+        assert std.sys.Fs.exists("$home/state/rules.json")? && std.sys.Fs.exists("$root/Downloads/old.zip")?
+    }
+}
+
+test "a renamed file that grew says where it came from" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-grew")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        sized("$root/first.mov", 3 * MIB)?
+        sized("$root/Old/clip.mov", 2 * MIB)?
+        choose_folder(root)
+        let _ = report_of(home, analyze_with(GravityOptions {}))?
+        std.sys.Fs.rename("$root/first.mov", "$root/cut.mov")?
+        std.sys.Fs.rename("$root/Old", "$root/New")?
+        // The same file, longer. It is written in one piece, because APFS gives
+        // a file that grows in small pieces more blocks for a moment.
+        sized("$home/longer", 4 * MIB)?
+        assert commit_shell(root, "dd if=../longer of=cut.mov bs=4194304 2> /dev/null")?
+        let report = report_of(home, analyze_with(GravityOptions { growth: true }))?
+        adds_up(report)?
+        same("rows", table(report, "growth.changes", ["path", "moved_from", "change_bytes"])?, "cut.mov | first.mov | $MIB")
+    }
+}

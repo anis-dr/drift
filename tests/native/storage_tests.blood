@@ -1,0 +1,334 @@
+namespace drift
+
+// What Storage, Scan and Purge say about disposable folders, and what one
+// project path may lose. Git and lsof are the real ones.
+
+priv fn finding(detectors: str = "", logical: bool = false) -> Action {
+    .Discover { discovery: Discovery { logical, docker: false, detectors: if detectors.is_empty() { .None } else { .Some(detectors.clone()) } }, output: json() }
+}
+
+// Whether each of these projects may go.
+priv fn may_go(home: str, path: str) -> bool needs { Commands } fails { std.Malformed, NotRead } {
+    let (_, row) = exact(home, path, .Project)?
+    row.ready
+}
+
+priv const PACKAGE: str = "app/node_modules/pkg/file"
+
+// An installed package that its lock file and its install record agree on.
+// The record is written last, as npm does.
+priv fn npm_project(root: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    sized("$root/$PACKAGE", MIB)?
+    let package = "\"node_modules/pkg\":{\"version\":\"1.0.0\",\"resolved\":\"https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz\",\"integrity\":\"sha512-${std.text.repeat("A", 86)}==\"}"
+    let manifest = "{\"name\":\"app\",\"dependencies\":{\"pkg\":\"1.0.0\"}}"
+    written("$root/app/node_modules/pkg/package.json", "{\"name\":\"pkg\",\"version\":\"1.0.0\"}")?
+    written("$root/app/package.json", manifest)?
+    written("$root/app/package-lock.json", "{\"name\":\"app\",\"lockfileVersion\":3,\"packages\":{\"\":$manifest,$package}}")?
+    written("$root/app/.gitignore", "node_modules/\n")?
+    let _ = shell_text(root, "/usr/bin/git init -q app")?
+    install_record(root, "{\"name\":\"app\",\"lockfileVersion\":3,\"packages\":{$package}}")?
+}
+
+// npm writes its record in place and after everything else. Drift compares the
+// times, so a file that is only moved into the folder would not do.
+priv fn install_record(root: str, body: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    written("$root/../record.new", body)?
+    let _ = shell_text(root, "cat ../record.new > app/node_modules/.package-lock.json")?
+}
+
+test "storage finds stores and large files and charges each byte to one of them" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let _ = shell_text(root, "mkdir -p .ollama/models/blobs Library/Developer/Xcode/DerivedData Downloads app; T=/usr/bin/truncate
+        $$T -s 1024m .ollama/models/blobs/model; $$T -s 256m Library/Developer/Xcode/DerivedData/build; $$T -s 150m Downloads/test.dmg; $$T -s 1m Downloads/notes; $$T -s 120m app/data.sqlite; ln app/data.sqlite link; ln -s . loop")?
+        std.sys.Env.Test.set("DRIFT_STATE_DIR", "$root/.drift")
+        let report = report_of(home, finding())?
+        let sum: u64 = (1024u64 + 256 + 150 + 1 + 120) * MIB
+        same("the folder", says(report, "logical_bytes")?, "$sum")
+        assert total_of(report, "findings", "logical_bytes")? == sum.to_i64()
+        let rows = table(report, "findings", ["path", "rule.owner", "rule.risk"])?
+        has(rows, ".ollama/models | AI models | ")
+        for (path, risk) in [("app/data.sqlite", "Protected"), ("Downloads/test.dmg", "Review")] {
+            let seen = false
+            for row in rows.split("\n") { if row.starts_with("$path | ") { seen = true; assert row.ends_with(" | $risk") } }
+            assert seen
+        }
+        same("the same again", says(report_of(home, finding())?, "logical_bytes")?, "$sum")
+        has(text_from(home, .Discover { discovery: Discovery { logical: false, docker: false, detectors: .None }, output: plain_text() })?, "Xcode DerivedData")
+    }
+}
+
+test "a cache inside a backup is protected with the backup and by itself" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let inside = "archive.backupbundle/project"
+        sized("$root/$inside/.next/cache/output", MIB)?
+        written("$root/$inside/package.json", "")?
+        written("$root/archive.backupbundle/pyvenv.cfg", "")?
+        written("$root/$inside/.gitignore", ".next/\n")?
+        let _ = shell_text(root, "/usr/bin/git init -q $inside")?
+        same("findings", table(report_of(home, finding())?, "findings", ["path", "rule.risk"])?, "archive.backupbundle | Protected")
+        let (said, _) = exact(home, "$inside/.next/cache", .Project)?
+        assert said.code == 1
+        // The scan of the project alone does not see the bundle around it.
+        choose_folder("$root/$inside")
+        assert !may_go(home, ".next/cache")?
+    }
+}
+
+test "repeated environments are noted only below one tool and never blamed on it" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        for i in 0..5 {
+            written("$root/.mcp/servers/env$i/pyvenv.cfg", "")?
+            sized("$root/.mcp/servers/env$i/lib/site-packages/requests-2.dist-info/METADATA", MIB)?
+        }
+        written("$root/unrelated/.venv/pyvenv.cfg", "")?
+        let report = report_of(home, finding())?
+        let rows = items_of(entry(report, "findings")?)?
+        assert rows.len() == 6
+        let repeated: u64 = 0
+        for row in rows {
+            let inside = says(row, "path")?.starts_with(".mcp/")
+            assert says(row, "context")?.is_empty() != inside
+            let notes = items_of(entry(row, "notes")?)?
+            if inside { repeated += 1; assert notes.len() == 1; has(shown(notes[0]), "Repeated environment") } else { lacks(says(row, "notes")?, "Repeated") }
+        }
+        assert repeated == 5
+        has(text_from(home, .Discover { discovery: Discovery { logical: false, docker: false, detectors: .None }, output: plain_text() })?, "creator unverified")
+    }
+}
+
+test "a finding with an unreadable part is incomplete until it can be read" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        sized("$root/app/node_modules/pkg/data", 65536)?
+        defer { let _ = try commit_shell(home, "chmod 700 sample/app/node_modules/pkg") }
+        assert commit_shell(home, "chmod 0 sample/app/node_modules/pkg")?
+        let shut = report_of(home, finding(), 2)?
+        same("while it is closed", "${says(shut, "skipped")? == "[]"} ${says(shut, "findings.0.complete")?}", "false false")
+        assert commit_shell(home, "chmod 700 sample/app/node_modules/pkg")?
+        same("after it opened", facts(report_of(home, finding())?, ["skipped", "findings.0.complete"])?, "[] | true")
+    }
+}
+
+test "rules of a detector file name findings and allow no removal" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        written("$home/tools.json", "[{\"owner\":\"Demo compiler\",\"target\":\"directory\",\"suffix\":\".compiler/objects\",\"kind\":\"cache\",\"impact\":\"Check the compiler.\"},{\"owner\":\"Demo events\",\"target\":\"file\",\"suffix\":\".trace\",\"kind\":\"log\",\"impact\":\"Check trace retention.\"}]")?
+        let _ = shell_text(root, "mkdir -p app/.compiler/objects; /usr/bin/truncate -s 160m app/.compiler/objects/data; /usr/bin/truncate -s 16m app/worker.trace")?
+        let report = report_of(home, finding("$home/tools.json", true))?
+        same("findings", table(report, "findings", ["path", "rule.owner", "rule.extension", "logical_bytes"])?, "app/.compiler/objects | Demo compiler | true | ${160 * MIB}\napp/worker.trace | Demo events | true | ${16 * MIB}")
+        // The rules stay for the next scan.
+        has(text_from(home, .Discover { discovery: Discovery { logical: false, docker: false, detectors: .None }, output: plain_text() })?, "Check trace retention")
+        let (_, row) = exact(home, "app/.compiler/objects", .Project)?
+        assert !row.ready && row.phrase.is_empty()
+        let (tried, answer) = exact(home, "app/.compiler/objects", .Project, .Some("DELETE ${std.sys.Clock.wall().ns} ${std.text.repeat("0", 64)}"))?
+        assert tried.code == 1 && !answer.accepted && std.sys.Fs.exists("$root/app/.compiler/objects/data")?
+    }
+}
+
+test "the outer of two nested finds has all bytes and every environment has a row" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        sized("$root/p/w/node_modules/dep/.venv/lib", 2 * MIB)?
+        sized("$root/p/w/.venv/sub/node_modules/file", MIB)?
+        same("nested", table(report_of(home, finding())?, "findings", ["path", "rule.kind", "logical_bytes"])?, "p/w/node_modules | Dependencies | ${2 * MIB}\np/w/.venv | Environment | $MIB")
+        std.sys.Fs.create_dir("$home/mixed")?
+        choose_folder("$home/mixed")
+        let wanted: Vec<str> = []
+        for i in 0..3 { sized("$home/mixed/py/$i/pyvenv.cfg", MIB)?; wanted.push("py/$i") }
+        for i in 0..2 { sized("$home/mixed/conda/$i/conda-meta/info", MIB)?; wanted.push("conda/$i") }
+        same("mixed", sorted_table(report_of(home, finding())?, "findings", ["path"])?, in_order(wanted))
+        let text = text_from(home, .Discover { discovery: Discovery { logical: false, docker: false, detectors: .None }, output: plain_text() })?
+        for path in wanted { has(text, path) }
+    }
+}
+
+test "equal archives are possible duplicates and an old install may be abandoned" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let _ = shell_text(root, "for i in 0 1 2; do mkdir -p backups/$$i tools/$$i/node_modules; /usr/bin/truncate -s 102m backups/$$i/notes.zip; /usr/bin/truncate -s 1m tools/$$i/node_modules/test; done")?
+        for (old, wanted) in [(false, "false"), (true, "true")] {
+            if old { grow_old("$root/tools/0/node_modules/test", 100)?; grow_old("$root/tools/0/node_modules", 100)? }
+            let report = report_of(home, finding())?
+            let pairs: u64 = 0
+            for row in items_of(entry(report, "findings")?)? {
+                let path = says(row, "path")?
+                if path.starts_with("backups/") {
+                    pairs += 1
+                    assert items_of(entry(row, "notes")?)?.len() == 1
+                    has(says(row, "notes.0")?, "Possible duplicate")
+                } else { same("$path, abandoned", "${shown(row).contains("Possibly abandoned")}", if path == "tools/0/node_modules" { wanted } else { "false" }) }
+            }
+            assert pairs == 3
+        }
+        assert !may_go(home, "tools/0/node_modules")?
+    }
+}
+
+test "package fingerprints and depth gaps are the same for every way to scan" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let deep = std.text.join(Vec.filled(97, "a"), "/")
+        written("$root/scan/$deep/leaf", "123456789")?
+        written("$root/scan/b/file", "abc")?
+        std.sys.Fs.create_dir("$root/scan/c")?
+        std.os.link("$root/scan/b/file", "$root/scan/c/alias")?
+        std.sys.Fs.create_dir("$root/empty")?
+        written("$root/env/.venv/pyvenv.cfg", "")?
+        for name in ["a/site-packages/z", "b/site-packages/a"] { written("$root/env/.venv/$name.dist-info/METADATA", "")? }
+        // FNV-1a over the sorted list of packages.
+        let print = 14695981039346656037u64
+        for byte in std.bytes.of_str("[\"a.dist-info\",\"z.dist-info\"]") { print = (print ^ byte.to_u64()).wrapping_mul(1099511628211) }
+        for path in ["scan", "empty"] { let _ = text_from(home, .Settings { change: LocationOptions { add: .Some("$root/$path"), remove: .None }, output: json() })? }
+        for (workers, mode) in ways_to_scan() {
+            scan_with(workers, mode)
+            choose_folder("$root/scan")
+            same("one root, $workers workers, $mode", facts(report_of(home, finding(), 2)?, ["logical_bytes", "skipped"])?, "3 | [$deep (depth limit)]")
+            // Two saved locations replace the default.
+            choose_folder("")
+            same("both roots, $workers workers, $mode", facts(report_of(home, finding(), 2)?, ["complete", "logical_bytes", "inventories.0.skipped"])?, "false | 3 | [$deep (depth limit)]")
+            choose_folder("$root/env")
+            same("packages, $workers workers, $mode", table(report_of(home, finding())?, "findings", ["fingerprint"])?, "$print")
+        }
+    }
+}
+
+test "sizes are blocks, links across findings count once and sparse files rank last" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let _ = shell_text(root, "mkdir -p Library/Containers/com.docker.docker/Data/vms/0/data Downloads
+        /usr/bin/truncate -s 926g Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw; /usr/bin/truncate -s 200m holiday.mov; dd if=/dev/urandom of=holiday.mov bs=1048576 count=1 iflag=fullblock conv=notrunc 2> /dev/null")?
+        let report = report_of(home, finding())?
+        let length: u64 = 926 * 1024 * MIB
+        same("the folder", facts(report, ["metric", "allocated_bytes", "logical_bytes"])?, "allocated | ${disk_bytes(root)?} | ${length + 200 * MIB}")
+        has(says(report, "allocation_note")?, "APFS")
+        same("rows", table(report, "findings", ["allocated_bytes", "logical_bytes"])?, "${disk_bytes(root)?} | ${200 * MIB}\n0 | $length")
+        same("the first by blocks", says(report, "findings.0.path")?, "holiday.mov")
+        let logical = report_of(home, finding("", true))?
+        same("the first by length", facts(logical, ["metric", "findings.0.path"])?, "logical | ${says(report, "findings.1.path")?}")
+        has(text_from(home, .Discover { discovery: Discovery { logical: false, docker: false, detectors: .None }, output: plain_text() })?, "0 B allocated")
+        std.sys.Fs.create_dir("$home/linked")?
+        choose_folder("$home/linked")
+        let _ = shell_text("$home/linked", "mkdir Downloads; /usr/bin/truncate -s 256m Downloads/movie.mp4; head -c 1024 /dev/urandom > Downloads/letter; ln Downloads/letter second")?
+        same("a link in two places", says(report_of(home, finding())?, "allocated_bytes")?, disk_bytes("$home/linked")?)
+        let _ = shell_text("$home/linked", "dd if=/dev/urandom of=Downloads/movie.mp4 bs=65536 count=1 iflag=fullblock conv=notrunc 2> /dev/null")?
+        let after = report_of(home, finding())?
+        same("after a write", says(after, "allocated_bytes")?, disk_bytes("$home/linked")?)
+        same("the sum of the rows", "${total_of(after, "findings", "allocated_bytes")?}", disk_bytes("$home/linked")?)
+    }
+}
+
+test "checkouts are named by real Git metadata and never by their path" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let _ = shell_text(root, "g='/usr/bin/git -c user.name=Test -c user.email=test@example.org'
+        mkdir -p \u{4efb}\u{610f} && cd \u{4efb}\u{610f} && $$g init -q && $$g commit -q --allow-empty -m initial && $$g worktree add -q --detach '../personal/Lots of folders/A/B/C/copy' && cd ..
+        mkdir -p fake/.git bogus alias; echo 'ref: refs/heads/main' > fake/.git/HEAD; cat 'personal/Lots of folders/A/B/C/copy/.git' > bogus/.git; ln -s ../\u{4efb}\u{610f}/.git alias/.git
+        printf abc > \u{4efb}\u{610f}/notes; printf abc > 'personal/Lots of folders/A/B/C/copy/notes'")?
+        sized("$root/shelf/worktrees/book/volume/content", MIB)?
+        let linked = "personal/Lots of folders/A/B/C/copy"
+        let report = report_of(home, finding())?
+        let rows: Vec<str> = []
+        for row in items_of(entry(report, "findings")?)? { if says(row, "rule.kind")? == "Worktree" { rows.push(facts(row, ["path", "rule.owner", "rule.risk"])?) } }
+        same("checkouts", in_order(rows), "$linked | Linked Git worktree | Protected\n\u{4efb}\u{610f} | Git worktree | Protected")
+        let borders: Vec<str> = []
+        for row in items_of(entry(report, "boundaries")?)? { if says(row, "git")? == "true" { borders.push(says(row, "path")?) } }
+        same("borders", in_order(borders), "$linked\n\u{4efb}\u{610f}")
+        choose_folder("$root/$linked")
+        same("inside the linked one", says(report_of(home, finding())?, "boundaries")?, "[{path: ., git: true, manifest: false, linked: true}]")
+        choose_folder("$home/fiction")
+        sized("$home/fiction/worktrees/book/volume/node_modules/pkg/index", 4096)?
+        written("$home/fiction/worktrees/book/volume/package.json", "{}")?
+        same("a project without Git", table(report_of(home, .Purge { output: json() })?, "", ["project", "checkout", "repository", "checkout_total.count"])?, "worktrees/book/volume |  |  | 0")
+    }
+}
+
+test "old files of the state folder and unknown settings are never read as current data" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let state = "$home/state"
+        let at = std.sys.Fs.lstat(root)?
+        let guard = "{\"path\":\"$root\",\"device\":${at.dev},\"inode\":${at.inode}}"
+        let saved = "{\"protected\":[$guard],\"locations\":[$guard]}"
+        save_settings(home, saved)?
+        let shown_guard = "{path: $root, device: ${at.dev}, inode: ${at.inode}}"
+        let settings = LocationOptions { add: .None, remove: .None }
+        same("settings", shown(report_of(home, .Settings { change: settings.clone(), output: json() })?), "{protected: [$shown_guard], locations: [$shown_guard], excluded: []}")
+        let key = 14695981039346656037u64
+        for byte in std.bytes.of_str(root) { key = (key ^ byte.to_u64()).wrapping_mul(1099511628211) }
+        let old: Vec<str> = ["storage-$key.json", "usage-$key.json", "$key.json", "activity.json"]
+        for name in old { written("$state/$name", "not valid")? }
+        let turn: u64 = 0
+        for action in [finding(), finding("", true), usage_of(""), Action.Status { output: json() }, Action.Settings { change: settings.clone(), output: json() }] {
+            turn += 1
+            written("$root/folder/file", std.text.repeat("x", turn))?
+            let report = report_of(home, action.clone())?
+            for name in ["delta_bytes", "previous", "observations", "last_scan", "history", "alerts", "cached", "samples", "muted", "cleanup", "daily_growth_bytes"] { lacks(shown(report), "$name: ") }
+            lacks(shown(report), "net_")
+            if turn <= 3 { same("size $turn", says(report, "logical_bytes")?, "$turn") }
+        }
+        same("the settings file", std.text.from_utf8_lossy(std.sys.Fs.read("$home/.config/drift/rules.json")?), saved)
+        // An entry that Drift does not know could be a misspelled protection.
+        save_settings(home, "{\"protected\":[$guard],\"muted\":[$guard]}")?
+        let _ = refused_with(home, .Settings { change: settings.clone(), output: json() })?
+        same("the state folder", listed_in(state)?, in_order(old))
+        for name in old { assert std.text.from_utf8_lossy(std.sys.Fs.read("$state/$name")?) == "not valid" }
+    }
+}

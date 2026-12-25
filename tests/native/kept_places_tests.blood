@@ -346,7 +346,7 @@ test "an npx install is no project" {
             write_fixture("$home/$folder/package-lock.json", "{\"name\":\"app\",\"lockfileVersion\":3,\"packages\":{\"\":{$about},\"node_modules/pkg\":$package}}")?
             write_fixture("$home/record", "{\"name\":\"app\",\"lockfileVersion\":3,\"packages\":{\"node_modules/pkg\":$package}}")?
             write_fixture("$home/$folder/.gitignore", "node_modules/\n")?
-            assert commit_shell(home, "HOME='$home' GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git init -q '$folder' && cat record > '$folder/node_modules/.package-lock.json'")?
+            assert commit_shell(home, "/usr/bin/git init -q '$folder' && cat record > '$folder/node_modules/.package-lock.json'")?
         }
         let (_, app) = exact(home, "work/app/node_modules", .Project)?
         let (_, marked) = exact(home, "work/npx/node_modules", .Project)?

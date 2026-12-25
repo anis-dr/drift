@@ -7,7 +7,6 @@ import errno
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import time
@@ -93,9 +92,6 @@ class History(unittest.TestCase):
     def report(self, *args, status=0, env=None):
         return json.loads(self.run_analyze("--json", *args, status=status, env=env).stdout)
 
-    def changes(self, report):
-        return {row["path"]: row for row in report["growth"]["changes"]}
-
     def allocated(self, folder="."):
         return sum(p.stat().st_blocks * 512 for p in (self.root / folder).rglob("*") if p.is_file())
 
@@ -110,137 +106,6 @@ class History(unittest.TestCase):
         for i in range(200):
             self.file(f"{OBJECTS}/{i % 64:02x}/{i}.o", 8192)
 
-    def adds_up(self, report):
-        """Rows and the rest are the difference, whatever the depth."""
-        growth = report["growth"]
-        total = growth["now"]["allocated_bytes"] - growth["before"]["allocated_bytes"]
-        self.assertEqual(growth["net_bytes"], total)
-        self.assertEqual(growth["increases_bytes"] - growth["decreases_bytes"], total)
-        self.assertEqual(sum(row["change_bytes"] for row in growth["changes"]) + growth["other"]["change_bytes"], total)
-        return growth
-
-    def test_a_build_that_grew_is_named_where_it_is(self):
-        """Thousands of small new files far down, a deleted download, and a
-        renamed project that did not grow at all."""
-        self.home()
-        first = self.report("--growth", status=2)
-        self.assertEqual((first["growth"]["reference"], first["growth"]["changes"], first["growth"]["elapsed_seconds"]), (None, [], None))
-        self.assertIn("No earlier scan", first["growth"]["reason"])
-        self.assertRegex(first["history"]["saved"], r"^\d{8}-\d{6}$")
-        before = self.allocated()
-        for i in range(2000):
-            self.file(f"{OBJECTS}/{i % 64:02x}/new{i}.o", 8192)
-        (self.root / "Downloads/old.zip").unlink()
-        (self.root / "Movies/Summer edit").rename(self.root / "Movies/Winter edit")
-        report = self.report("--growth")
-        growth = self.adds_up(report)
-        self.assertEqual((growth["before"]["allocated_bytes"], growth["now"]["allocated_bytes"]), (before, self.allocated()))
-        self.assertEqual((growth["increases_bytes"], growth["decreases_bytes"]), (2000 * 8192, 3 * MIB))
-        self.assertEqual(growth["reference"]["id"], first["history"]["saved"])
-        rows = self.changes(report)
-        self.assertEqual({name: (row["change"], row["change_bytes"]) for name, row in rows.items()},
-                         {OBJECTS: ("grew", 2000 * 8192), "Downloads/old.zip": ("gone", -3 * MIB)})
-        # A higher level gives the same bytes to the folder at that level.
-        top = self.changes(self.report("--compare", first["history"]["saved"], "--depth", 1))
-        self.assertEqual({name: row["change_bytes"] for name, row in top.items()}, {"Work": 2000 * 8192, "Downloads": -3 * MIB})
-        only = self.adds_up(self.report("--compare", first["history"]["saved"], "--top", 1))
-        self.assertEqual((len(only["changes"]), only["other"]["change_bytes"]), (1, -3 * MIB))
-        text = self.run_analyze("--compare", first["history"]["saved"]).stdout
-        self.assertRegex(text, rf"\+15\.6 MiB +1\.6 MiB +17\.2 MiB +{re.escape(OBJECTS)}/\n")
-        self.assertRegex(text, r"-3 MiB +3 MiB +— +Downloads/old\.zip  \[gone\]\n")
-        self.assertNotIn("Winter", text)
-
-    def test_growth_says_which_project_grew(self):
-        self.file("Work/engine/Cargo.toml").write_text("[package]\n")
-        self.file("Work/engine/target/debug/old", 2 * MIB)
-        name = self.report()["history"]["saved"]
-        self.file("Work/engine/target/debug/engine", 4 * MIB)
-        (self.root / "Work/engine/target/debug/old").unlink()
-        rows = self.changes(self.report("--compare", name, "--no-history"))
-        # What is gone was in the same project.
-        self.assertEqual({path: (row["change"], row["context"]["path"], row["context"]["name"], row["context"]["part"]) for path, row in rows.items()},
-                         {f"Work/engine/target/debug/{file}": (change, "Work/engine", "Rust project", "build output") for file, change in (("engine", "new"), ("old", "gone"))})
-        text = self.run_analyze("--compare", name, "--no-history").stdout
-        self.assertIn("Work/engine/target/debug/engine  [new]  [Build output in Rust project]\n", text)
-
-    def test_every_way_to_scan_compares_the_same(self):
-        self.home()
-        os.link(self.root / "Movies/Summer edit/Proxies/first.mov", self.root / "Downloads/alias.mov")
-        name = self.report()["history"]["saved"]
-        self.file("Work/more.bin", 2 * MIB)
-        (self.root / "Movies/Summer edit/Proxies/second.mov").write_bytes(b"x" * MIB)
-        seen = set()
-        for workers in (1, 2, 4, 8):
-            for mode in ("bulk", "stat"):
-                growth = self.adds_up(self.report("--compare", name, "--no-history", env=dict(self.env, DRIFT_USAGE_WORKERS=str(workers), DRIFT_METADATA=mode)))
-                growth.pop("elapsed_seconds")
-                seen.add(json.dumps(growth))
-        self.assertEqual(len(seen), 1)
-        self.assertEqual({r["path"]: r["change_bytes"] for r in json.loads(seen.pop())["changes"]},
-                         {"Work/more.bin": 2 * MIB, "Movies/Summer edit/Proxies/second.mov": -4 * MIB})
-
-    def test_what_one_scan_could_not_read_is_never_called_gone_or_new(self):
-        self.home()
-        closed = self.root / "Movies"
-        self.addCleanup(closed.chmod, 0o700)
-        whole = self.report()["history"]["saved"]
-        closed.chmod(0)
-        self.file("Work/more.bin", 2 * MIB)
-        report = self.report("--growth", status=2)
-        growth = self.adds_up(report)
-        self.assertEqual({name: row["change_bytes"] for name, row in self.changes(report).items()}, {"Work/more.bin": 2 * MIB})
-        self.assertEqual(growth["decreases_bytes"], 0)
-        self.assertEqual(growth["not_compared"], [{"path": "Movies", "read_before": True, "read_now": False}])
-        self.assertIn("Not compared · Movies · not readable now", self.run_analyze("--compare", whole, "--no-history", status=2).stdout)
-        self.assertIn("Not compared · Movies · not readable in either scan", self.run_analyze("--growth", "--no-history", status=2).stdout)
-        partial = report["history"]["saved"]
-        closed.chmod(0o700)
-        report = self.report("--compare", partial)
-        self.assertEqual((self.changes(report), report["growth"]["increases_bytes"]), ({}, 0))
-        self.assertEqual(report["growth"]["not_compared"][0], {"path": "Movies", "read_before": False, "read_now": True})
-        self.assertEqual(list(self.changes(self.report("--compare", whole))), ["Work/more.bin"])
-
-    def test_only_a_finished_analyze_scan_is_saved_and_nothing_else_is_touched(self):
-        self.home()
-        before = {p: (p.stat().st_mtime_ns, p.stat().st_ctime_ns, p.stat().st_ino) for p in self.root.rglob("*")}
-        report = self.report("--no-history")
-        self.assertEqual((report["history"]["saved"], report["history"]["earlier"]), (None, []))
-        self.assertIsNone(report["growth"])
-        self.run_analyze("--history")
-        self.assertFalse(self.state.exists())
-        # A filter only changes what is shown. The whole scan is saved.
-        self.report("--created", "1h", "--depth", 1, "--top", 1, "--root", self.root)
-        rows = self.report("--history")["scans"]
-        self.assertEqual([(row["allocated_bytes"], row["files"], row["unread"]) for row in rows], [(self.allocated(), 203, 0)])
-        self.assertEqual(self.changes(self.report("--growth")), {})
-        subprocess.run([BINARY, "usage", str(self.root), "--json"], env=self.env, check=True, capture_output=True, timeout=60)
-        self.assertEqual(len(self.saved()), 2)
-        self.assertEqual({p: (p.stat().st_mtime_ns, p.stat().st_ctime_ns, p.stat().st_ino) for p in self.root.rglob("*")}, before)
-        self.assertEqual((self.state / "history").stat().st_mode & 0o777, 0o700)
-        self.assertEqual([p.name for p in self.state.iterdir()], ["history"])
-
-    def test_history_in_the_scanned_folder_is_not_growth(self):
-        self.home()
-        env = dict(self.env, DRIFT_STATE_DIR=str(self.root / "Library/state"))
-        self.report(env=env)
-        for _ in range(3):
-            report = self.report("--growth", env=env)
-            self.assertEqual((self.changes(report), report["growth"]["net_bytes"]), ({}, 0))
-
-    def test_each_folder_has_its_own_history(self):
-        self.home()
-        self.report()
-        inner = self.report("--growth", "--root", self.root / "Movies", status=2)
-        self.assertIn("No earlier scan", inner["growth"]["reason"])
-        # The folder is the same one after it was renamed.
-        moved = self.base / "renamed"
-        self.root.rename(moved)
-        self.root = moved
-        self.assertEqual(self.report("--growth", "--root", moved)["growth"]["net_bytes"], 0)
-        # Another folder at the old path is not.
-        (self.base / "sample").mkdir()
-        self.assertEqual(self.report("--history", "--root", self.base / "sample")["scans"], [])
-
     def test_a_question_without_an_answer_is_refused_before_the_scan(self):
         self.home()
         name = self.report()["history"]["saved"]
@@ -251,27 +116,6 @@ class History(unittest.TestCase):
                 self.assertEqual(self.run_analyze(*args, status=1).stdout, "")
         self.assertIn(name, self.run_analyze("--compare", "20200101-000000", status=1).stderr)
         self.assertEqual(len(self.saved()), 1)
-        # A damaged scan is listed as such and never compared.
-        file = self.state / "history" / self.saved()[0]
-        file.write_bytes(file.read_bytes().replace(b'"files":', b'"filez":', 1))
-        report = self.report("--history")
-        self.assertEqual((report["scans"], report["unusable"]), ([], 1))
-        self.run_analyze("--compare", name, status=1)
-        self.assertIn("can be used", self.report("--growth", status=2)["growth"]["reason"])
-
-    def test_clearing_removes_saved_scans_and_nothing_else(self):
-        self.home()
-        self.report()
-        self.report("--root", self.root / "Movies")
-        folder = self.state / "history"
-        (folder / "notes.txt").write_text("mine")
-        (self.state / "rules.json").write_text("[]")
-        self.assertEqual(self.report("--clear-history", "--root", self.root / "Movies"), {"removed": 1, "remaining": 0})
-        self.assertEqual(len(self.saved()), 1)
-        env = {key: value for key, value in self.env.items() if key != "DRIFT_ROOT"}
-        self.assertIn("Removed 1 saved scan\n", self.run_analyze("--clear-history", env=env).stdout)
-        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["history.lock", "notes.txt"])
-        self.assertTrue((self.state / "rules.json").exists() and (self.root / "Downloads/old.zip").exists())
 
     def test_a_save_that_fails_leaves_the_scan_and_the_history_as_they_were(self):
         self.home()
@@ -362,16 +206,6 @@ class History(unittest.TestCase):
         # The saved scans can still be removed, all of them together.
         env = {key: value for key, value in self.volume("75").items() if key != "DRIFT_ROOT"}
         self.assertIn("Removed 1 saved scan\n", self.run_analyze("--clear-history", env=env).stdout)
-
-    def test_a_rename_on_this_volume_is_not_growth(self):
-        self.file("first.mov", 3 * MIB)
-        self.file("Old/clip.mov", 2 * MIB)
-        self.report()
-        (self.root / "first.mov").rename(self.root / "cut.mov")
-        (self.root / "Old").rename(self.root / "New")
-        self.file("cut.mov", 4 * MIB)
-        growth = self.adds_up(self.report("--growth"))
-        self.assertEqual([(row["path"], row["moved_from"], row["change_bytes"]) for row in growth["changes"]], [("cut.mov", "first.mov", MIB)])
 
     def session(self, *args, cols=100, rows=30):
         return Terminal(self, self.env, BINARY, "analyze", *args, cols=cols, rows=rows)

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 
 import pool
@@ -68,7 +69,7 @@ class DriftCLI(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
     def test_cli_rejects_invalid_requests_before_io(self):
-        for args in ("missing", "clean a b", "clean a --apply --json",
+        for args in ("missing", "clean a b", "clean a --apply --json", "apps --apply", "duplicates --apply",
                      "--json --apply clean a", "clean a --apply --apply", "storage --json --json",
                      "discover --docker --docker",
                      "scan --root", "scan --root --apply", "scan --root a --root b", "discover --detectors",
@@ -103,3 +104,32 @@ class DriftCLI(unittest.TestCase):
                 report = json.loads(self.cli("files", "--kind", kind, "--json"))
                 self.assertEqual([(row["path"], row["kind"]) for row in report["entries"]], [(path, kind)])
         self.assertFalse(self.state.exists())
+
+    def test_filters_of_files_and_downloads_are_read_from_the_arguments(self):
+        for name, mib, days in (("old-1", 1, 100), ("old-3", 3, 100), ("new-1", 1, 1), ("new-3", 3, 1)):
+            then = time.time() - days * 86400
+            os.utime(self.file(name, mib * MIB), (then, then))
+        for args, wanted in (("--older 90", "old-1 old-3"), ("--newer 90", "new-1 new-3"),
+                             ("--min-mib 2", "new-3 old-3"), ("--max-mib 2", "new-1 old-1"),
+                             ("--older 90 --min-mib 2", "old-3"), ("--newer 90 --max-mib 2", "new-1")):
+            with self.subTest(args=args):
+                rows = json.loads(self.cli("files", *args.split(), "--json"))["entries"]
+                self.assertEqual(sorted(Path(row["path"]).name for row in rows), wanted.split())
+        inside = self.file("folder/inside", 1)
+        self.assertIn(str(inside.resolve()), self.cli("downloads", "--all", "--json"))
+        self.assertNotIn(str(inside.resolve()), self.cli("downloads", "--json"))
+        self.assertFalse(self.state.exists())
+
+    def test_places_are_removed_and_listed_by_the_arguments(self):
+        first, second = (self.base.resolve() / name for name in ("first", "second"))
+        saved = lambda key: [row["path"] for row in json.loads(self.cli("settings", "--json"))[key]]
+        for place in (first, second):
+            place.mkdir()
+            self.cli("settings", "--add", place)
+            self.cli("protect", place)
+        self.assertEqual((saved("locations"), saved("protected")), ([str(first), str(second)],) * 2)
+        self.cli("settings", "--remove", first)
+        self.assertEqual((saved("locations"), saved("protected")), ([str(second)], [str(first), str(second)]))
+        self.cli("protect", "--remove", second)
+        self.assertEqual((saved("locations"), saved("protected")), ([str(second)], [str(first)]))
+        self.assertEqual(self.cli("protect", "--list"), f"Protected · 1 directories\n{first}\n")

@@ -35,6 +35,10 @@ real processes or the release binary itself. Say in the pull request why a new
 Python helper is needed. See
 [Whole commands in native tests](../../VERIFICATION.md#whole-commands-in-native-tests).
 
+Start every shell of a native test or proof with `test_shell` from
+`proofs/commit_tests.blood`. It hands on nothing from the developer, whose Git
+hooks, templates or signing would change what a test makes.
+
 Write every file that a native test or proof needs with `write_fixture` from
 `tests/native/commands_tests.blood`. `std.sys.write_text` and `std.sys.Fs.write` flush
 the disk for each file, which takes milliseconds and holds up the tests beside it.

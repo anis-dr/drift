@@ -55,26 +55,6 @@ class Permanent(unittest.TestCase):
             output.writestr("Test.app/Contents/Info.plist", "installer fixture")
         return path
 
-    def test_installer_evidence_and_noninteractive_refusals(self):
-        self.archive()
-        for name in ("Downloads/plain.zip", "Downloads/plain.dmg", "Downloads/plain.pkg",
-                     "Downloads/plain.iso", "Downloads/fake.pkg/sub.zip"):
-            self.make(name).write_bytes(b"not an installer")
-            self.assertFalse(self.preview(name, "installer")["eligible"])
-        path = "Downloads/App.zip"
-        self.assertTrue(self.preview(path, "installer")["eligible"])
-        self.cli("clean", path, "--kind", "installer", "--apply", status=1)
-        self.cli("clean", path, "--kind", "installer", "--apply", "--json", status=1)
-        self.assertEqual(self.confirm(path, "installer", answer=b""), 1)
-        self.assertFalse((self.state / "activity.json").exists())
-        self.assertEqual(self.confirm(path, "installer"), 0)
-        self.assertFalse((self.root / path).exists())
-        self.assertFalse(list(self.trash.iterdir()))
-        row, = json.loads(self.cli("receipts", "--json"))
-        self.assertEqual((row["action"], row["state"]), ("delete", "deleted"))
-        for key in ("before_available_bytes", "after_available_bytes"):
-            self.assertGreater(row[key], 0)
-
     def test_real_flat_package_without_installing(self):
         folder = self.root / "Desktop"
         folder.mkdir()
@@ -89,60 +69,6 @@ class Permanent(unittest.TestCase):
         with target.open("rb"):
             self.assertFalse(self.preview("Desktop/Test.pkg", "installer")["eligible"])
         self.assertEqual(self.confirm("Desktop/Test.pkg", "installer"), 0)
-
-    def test_local_download_guard_and_replacement(self):
-        path = "Downloads/notes.txt"
-        file = self.make(path)
-        file.write_text("only copy")
-        self.cli("clean", ".Trash/Downloads/book.txt", "--kind", "personal", "--json", status=1)
-        for name in ("Downloads/Docker.raw", "Dropbox/Downloads/book.txt", "Downloads/keys.pem",
-                     "Downloads/Archive.photoslibrary/book.pdf", "Downloads/.gnupg/a.txt", "Downloads/b.backup/a.txt"):
-            self.make(name).write_text("do not touch")
-            self.assertFalse(self.preview(name, "personal")["eligible"])
-        safe = self.home / "safe"
-        safe.write_text("unreviewed")
-        def replace():
-            file.rename(self.home / "before")
-            file.symlink_to(safe)
-        self.assertEqual(self.confirm(path, "personal", during=replace), 1)
-        self.assertEqual(safe.read_text(), "unreviewed")
-        self.assertTrue(file.is_symlink())
-        file.unlink()
-        os.link(safe, file)
-        self.assertFalse(self.preview(path, "personal")["eligible"])
-
-    def test_app_cache_logs_and_temp(self):
-        self.root = self.home
-        self.env["DRIFT_ROOT"] = str(self.home)
-        for name, days in (("Library/Caches/org.videolan.vlc/a.cache", 1), ("Library/Logs/VLC/run.log", 31)):
-            file = self.make(name)
-            file.write_text("fixture")
-            fresh = self.preview(name, "junk")
-            self.assertFalse(fresh["eligible"])
-            self.assertIn("recently used", fresh["reason"])
-            then = time.time() - 86400 * days
-            os.utime(file, (then, then))
-            plan = self.preview(name, "junk")
-            self.assertTrue(plan["eligible"], plan)
-            self.assertEqual(self.confirm(name, "junk"), 0)
-        for name in ("Library/Logs/Other/run.log", "Library/Caches/org.videolan.vlc/tmp/a.tmp"):
-            os.utime(self.make(name), (0, 0))
-            self.assertFalse(self.preview(name, "junk")["eligible"])
-
-    def test_duplicate_requires_unchanged_survivor(self):
-        path, other = "Downloads/one.txt", "Downloads/two.txt"
-        file = self.make(path)
-        keeper = self.make(other)
-        for item in (file, keeper):
-            item.write_bytes(b"equal contents")
-        args = (path, "duplicate", "--keep", other)
-        plan = self.preview(*args)
-        self.assertTrue(plan["eligible"], plan)
-        self.assertEqual(self.confirm(*args, during=lambda: keeper.write_bytes(b"equal contents")), 1)
-        self.assertTrue(file.exists())
-        self.assertEqual(self.confirm(*args), 0)
-        self.assertFalse(file.exists())
-        self.assertEqual(keeper.read_bytes(), b"equal contents")
 
     def test_application_and_exclusive_cache(self):
         self.root = self.home
@@ -177,14 +103,6 @@ class Permanent(unittest.TestCase):
         self.assertTrue(info.exists())
         self.assertEqual(self.confirm(app, "app"), 0)
         self.assertFalse((self.home / app).exists())
-
-    def test_failed_intent_does_not_delete(self):
-        path = "Downloads/a.txt"
-        self.make(path).write_text("keep")
-        def obstruct():
-            (self.state / "activity.json").mkdir(parents=True)
-        self.assertEqual(self.confirm(path, "personal", during=obstruct), 1)
-        self.assertEqual((self.root / path).read_text(), "keep")
 
     def cache(self):
         path = "app/.pytest_cache"
@@ -314,18 +232,6 @@ class Permanent(unittest.TestCase):
         self.assertFalse(a.exists())
         self.assertTrue(b.exists())
         view(b"q")
-
-    def test_sensitive_descendants_and_nested_protection(self):
-        path = self.cache()
-        for child in ("Docker.qcow2", ".gnupg/pubring", "Keychains/key", "com.docker.docker/Data/vms/image"):
-            self.make(path + "/" + child)
-            self.assertFalse(self.preview(path, "project")["eligible"])
-            child_root = self.root / path / child.split("/")[0]
-            child_root.rename(self.home / child_root.name)
-        self.inventory()
-        self.assertEqual(self.confirm(path, "project", during=lambda: self.cli("protect", self.root / path)), 1)
-        self.assertTrue((self.root / path / "file1").is_file())
-
 
     def test_udif_requires_positive_unattached_evidence(self):
         import ctypes

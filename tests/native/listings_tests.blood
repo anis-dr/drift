@@ -1,0 +1,525 @@
+namespace drift
+
+// What the commands that only list say: Files, Installers, Media, Junk,
+// Review, Purge, Apps, Uninstall and Duplicates, and which folders they scan.
+
+priv fn setting(add: str, remove: str = "") -> Action {
+    .Settings { change: LocationOptions { add: if add.is_empty() { .None } else { .Some(add.clone()) }, remove: if remove.is_empty() { .None } else { .Some(remove.clone()) } }, output: json() }
+}
+
+priv fn review_of(home: str, code: u8 = 0) -> Read needs { Commands, std.test.Asserts } fails { std.Malformed, NotRead } { report_of(home, .Review { output: json() }, code)? }
+
+// The bytes on the disk, from stat(1).
+priv fn file_blocks(path: str) -> str needs { std.sys.Process } fails { std.sys.IoError } { shell_text("/", "stat -f %b '$path' | awk '{print $$1 * 512}'")? }
+
+// An app with this name for itself, in the form of property lists that people write.
+priv fn app_bundle(root: str, path: str, id: str, version: str = "1.2") needs { std.sys.Fs } fails { std.sys.IoError } {
+    let short = if version.is_empty() { "" } else { "<key>CFBundleShortVersionString</key><string>$version</string>" }
+    written("$root/$path/Contents/Info.plist", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>$id</string><key>CFBundleVersion</key><string>7</string>$short</dict></plist>\n")?
+}
+
+// What an app keeps below Library, last used this many days ago.
+priv fn app_store(root: str, path: str, days: i64 = 0) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    written("$root/Library/$path/data", "content")?
+    if days > 0 { grow_old("$root/Library/$path/data", days)?; grow_old("$root/Library/$path", days)? }
+}
+
+priv fn apps_of(home: str, code: u8 = 0) -> Read needs { Commands, std.test.Asserts } fails { std.Malformed, NotRead } { report_of(home, .Apps { output: json() }, code)? }
+
+priv fn copies_of(home: str, code: u8 = 0) -> Read needs { Commands, std.test.Asserts } fails { std.Malformed, NotRead } { report_of(home, .Duplicates { output: json() }, code)? }
+
+test "saved locations have no overlap and count a shared file once in total" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        choose_folder("")
+        let first = "$home/Personal"
+        let second = "$home/Personal2"
+        written("$first/Nested/item", "hello")?
+        same("without one it is the home", facts(report_of(home, finding())?, ["root", "logical_bytes"])?, "$home | 5")
+        std.sys.Fs.create_dir(second)?
+        std.os.link("$first/Nested/item", "$second/again")?
+        std.sys.Fs.symlink("$first/Nested", "$home/alias")?
+        for path in ["$home/alias", first.clone(), "$first/Nested", second.clone()] { let _ = report_of(home, setting(path))? }
+        same("locations", table(report_of(home, setting(""))?, "locations", ["path"])?, "$first\n$second")
+        let blocks = file_blocks("$first/Nested/item")?
+        let report = report_of(home, finding())?
+        same("in total", facts(report, ["complete", "logical_bytes", "allocated_bytes"])?, "true | 5 | $blocks")
+        same("in each", table(report, "inventories", ["logical_bytes", "allocated_bytes"])?, "5 | $blocks\n5 | $blocks")
+        let _ = report_of(home, setting("", second))?
+        same("one location", says(report_of(home, finding())?, "root")?, first)
+        // Another folder under the same name was never chosen.
+        std.sys.Fs.rename(first, "$home/moved")?
+        std.sys.Fs.create_dir(first)?
+        has(refused_with(home, finding())?, "Location changed")
+        let _ = report_of(home, setting(first))?
+        same("chosen again", says(report_of(home, finding())?, "root")?, first)
+        // Adding never saves both, but an edited file can hold a folder and one
+        // inside it, in either order. Each file is still scanned once.
+        std.sys.Fs.create_dir("$first/Inner")?
+        written("$first/Inner/note", "hello")?
+        for paths in [[first.clone(), "$first/Inner"], ["$first/Inner", first.clone()]] {
+            let rows: Vec<str> = []
+            for path in paths { let at = std.sys.Fs.lstat(path)?; rows.push("{\"path\":\"$path\",\"device\":${at.dev},\"inode\":${at.inode}}") }
+            save_settings(home, "{\"locations\":[${std.text.join(rows, ",")}]}")?
+            same("both are saved", table(report_of(home, setting(""))?, "locations", ["path"])?, std.text.join(paths.to_vec(), "\n"))
+            let whole = report_of(home, finding())?
+            assert entry(whole, "inventories")?.is_none()
+            same("one inventory", facts(whole, ["root", "logical_bytes"])?, "$first | 5")
+        }
+    }
+}
+
+test "a protection is removed by its own path although something else is there now" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let other = "$home/old"
+        std.sys.Fs.create_dir(other)?
+        for path in [other.clone(), root.clone()] { let _ = text_from(home, protect(path))? }
+        let _ = shell_text(home, "mv old elsewhere && ln -s '$root' old")?
+        let _ = text_from(home, protect(other, true))?
+        same("protections", table(report_of(home, setting(""))?, "protected", ["path"])?, root)
+    }
+}
+
+test "media, backups and cloud files are known by their names alone" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let rows = [("x.heic", "photo"), ("x.cr3", "raw"), ("Exports/x.mov", "video"), ("Recordings/x.m4a", "audio"), ("a.pages", "document"), ("x.photoslibrary/db", "photo-library"), ("MobileSync/Backup/x", "device-backup"), (".snapshots/x", "snapshot-backup"), ("Library/CloudStorage/GoogleDrive-user/object", "cloud")]
+        let wanted: Vec<str> = []
+        for (path, kind) in rows { written("$root/$path", "abc")?; wanted.push(kind.clone()) }
+        let report = report_of(home, .Media { output: json() })?
+        assert says(report, "review_only")? == "true"
+        same("kinds", sorted_table(report, "entries", ["kind"])?, in_order(wanted))
+    }
+}
+
+test "installers are found where apps leave them and junk has its own kinds" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        for path in ["Downloads/a.dmg", "Desktop/b.pkg", "Library/Caches/Homebrew/c.iso", "Library/Mail Downloads/d.mpkg", "Telegram/e.xip", "Library/CloudStorage/Dropbox/f.dmg", "Library/Caches/Chrome/cache", "Library/Caches/Slack/obj", "Library/Logs/sample.log", "Library/Logs/DiagnosticReports/new.ips", "temporary.tmp"] { written("$root/$path", "abc")? }
+        let _ = shell_text(root, "mkdir -p ../made/Example.app/Contents && cd ../made && echo fixture > Example.app/Contents/Info.plist && echo fixture > note.txt && /usr/bin/zip -q ../sample/installer.zip Example.app/Contents/Info.plist && /usr/bin/zip -q ../sample/ordinary.zip note.txt")?
+        let report = report_of(home, .Installers { output: json() })?
+        assert says(report, "review_only")? == "true"
+        let rows: Vec<str> = []
+        for row in items_of(entry(report, "entries")?)? {
+            let path = says(row, "path")?
+            rows.push(if path.ends_with(".zip") { path } else { "${says(row, "source")?}${if says(row, "source")? == "Dropbox" { " ${says(row, "locality")?}" } else { "" }}" })
+        }
+        same("installers", in_order(rows), in_order(["$root/installer.zip", "Desktop", "Downloads", "Dropbox unknown", "Homebrew cache", "Mail", "Telegram"]))
+        let kinds = table(report_of(home, .Junk { output: json() })?, "entries", ["kind"])?.split("\n")
+        for kind in ["browser-cache", "communication-cache", "log", "crash", "temporary"] { if !kinds.contains(kind) { same("kinds of junk", in_order(kinds), kind) } }
+        assert !std.sys.Fs.exists("$home/state")?
+    }
+}
+
+test "files are filtered by kind, size and the days since they changed" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let _ = shell_text(root, "mkdir Exports; /usr/bin/truncate -s 125m Exports/clip.mov; echo example > tiny.txt; TZ=UTC touch -t 197001010000.01 Exports/clip.mov")?
+        let filters = FileFilters { kind: .Some(.Video), older: .Some(90), newer: .None, min_mib: .Some(100), max_mib: .None }
+        same("large and old", table(report_of(home, .Files { filters: filters.clone(), output: json() })?, "entries", ["path", "modified_ns"])?, "$root/Exports/clip.mov | 1000000000")
+        filters.kind = .None
+        filters.min_mib = .None
+        filters.max_mib = .Some(100)
+        same("nothing smaller is old", says(report_of(home, .Files { filters: move filters, output: json() })?, "entries")?, "[]")
+    }
+}
+
+test "a review lists what the preview of each path decides" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = plain_home(tmp.path())?
+        defer drop_home(home)
+        std.sys.Fs.create_dir("$home/sample")?
+        choose_folder("$home/sample")
+        let root = "$home/sample"
+        for (path, body) in [("downloads/doc.txt", "only copy"), ("Desktop/tools/Setup.zip", "invalid"), ("Downloads/other.bin", "unknown")] { written("$root/$path", body)? }
+        std.sys.Fs.symlink("$root/downloads/doc.txt", "$root/Downloads/link.txt")?
+        let text = text_from(home, .Review { output: plain_text() })?
+        let report = review_of(home)?
+        same("the report", facts(report, ["read_only", "complete"])?, "true | true")
+        let rows = items_of(entry(report, "entries")?)?
+        let ready: u64 = 0
+        for row in rows {
+            let relative = says(row, "relative")?
+            let path = "$root/$relative"
+            same("$relative", facts(row, ["checked", "path", "logical_bytes", "allocated_bytes"])?, "true | $path | ${std.sys.Fs.lstat(path)?.len} | ${file_blocks(path)?}")
+            assert entry(row, "members")?.is_none() && entry(row, "confirmation")?.is_none()
+            let kind = match says(row, "kind")? { "personal" => CleanupKind.Personal, "installer" => CleanupKind.Installer, _ => CleanupKind.Project }
+            let plan = plan_of(home, relative, kind)?
+            same("the plan of $relative", "${plan.ready} ${plan.reason}", facts(row, ["eligible", "reason"])?.replace(" | ", " "))
+            has(text, path)
+            has(text, plan.reason)
+            if plan.ready { ready += 1; same("ready", relative.split("/")[1], "doc.txt") }
+        }
+        assert rows.len() == 3 && ready == 1 && !std.sys.Fs.exists("$home/state")?
+        let _ = shell_text(root, "mkdir -p ../bare/Downloads && printf hello > ../bare/gift.dmg")?
+        choose_folder("$home/bare")
+        same("an installer elsewhere", table(review_of(home)?, "entries", ["eligible"])?, "false")
+        has(text_from(home, .Review { output: plain_text() })?, says(review_of(home)?, "entries.0.reason")?)
+    }
+}
+
+test "a review of a partial scan offers no project" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = plain_home(tmp.path())?
+        defer drop_home(home)
+        std.sys.Fs.create_dir("$home/sample")?
+        choose_folder("$home/sample")
+        let root = "$home/sample"
+        same("nothing yet", says(review_of(home)?, "entries")?, "[]")
+        npm_project(root)?
+        written("$root/Downloads/doc.txt", "only copy")?
+        let _ = shell_text(root, "mkdir -m 0 closed")?
+        defer { let _ = try commit_shell(home, "chmod 700 sample/closed") }
+        let report = review_of(home, 2)?
+        assert says(report, "complete")? == "false" && says(report, "skipped")? != "[]"
+        let projects: u64 = 0
+        for row in items_of(entry(report, "entries")?)? { if says(row, "kind")? == "project" { projects += 1; assert says(row, "eligible")? == "false"; has(says(row, "reason")?, "Partial") } }
+        assert projects == 1
+        has(text_from(home, .Review { output: plain_text() }, 2)?, "Partial")
+    }
+}
+
+test "every way to scan reviews linked files the same and offers none" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = plain_home(tmp.path())?
+        defer drop_home(home)
+        std.sys.Fs.create_dir("$home/sample")?
+        choose_folder("$home/sample")
+        let root = "$home/sample"
+        written("$root/Downloads/a/test.txt", "linked")?
+        for i in 0..10 { written("$root/Downloads/z$i/separate.bin", "fixture")?; std.os.link("$root/Downloads/a/test.txt", "$root/Downloads/z$i/copy.txt")? }
+        let first = ""
+        for (workers, mode) in ways_to_scan() {
+            scan_with(workers, mode)
+            let report = review_of(home)?
+            if first.is_empty() { first = shown(report) }
+            same("$workers workers, $mode", shown(report), first)
+            same("eligible, $workers workers, $mode", table(report, "entries", ["eligible"])?, std.text.join(Vec.filled(11, "false"), "\n"))
+        }
+    }
+}
+
+test "artifacts are summed by project, worktree and repository" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let _ = shell_text(root, "g='/usr/bin/git -c user.name=Test -c user.email=test@example.org'
+        mkdir app && cd app && $$g init -q && $$g commit -q --allow-empty -m start && $$g worktree add -q --detach ../linked")?
+        for name in ["app", "app/pkg", "linked", "app2"] { written("$root/$name/package.json", "{}")?; written("$root/$name/.gitignore", ".pytest_cache/\n")?; written("$root/$name/.pytest_cache/CACHEDIR.TAG", "tag")? }
+        let _ = shell_text(root, "/usr/bin/git init -q app2")?
+        sized("$root/app/pkg/dist/output", 3 * MIB)?
+        let rows = report_of(home, projects_of())?
+        let names: Vec<str> = ["path", "project", "checkout", "repository", "linked_checkout", "quiet", "project_total.count", "checkout_total.count", "repository_total.count", "repository_total.eligible", "repository_total.logical_bytes"]
+        let sum = 3 * MIB + 9
+        same("artifacts", in_order(table(rows, "", names)?.split("\n")), in_order(["app/.pytest_cache | app | app | app | false | false | 1 | 3 | 4 | 3 | $sum", "app/pkg/.pytest_cache | app/pkg | app | app | false | false | 2 | 3 | 4 | 3 | $sum", "app/pkg/dist | app/pkg | app | app | false | false | 2 | 3 | 4 | 3 | $sum",
+            "linked/.pytest_cache | linked | linked | app | true | false | 1 | 1 | 4 | 3 | $sum", "app2/.pytest_cache | app2 | app2 | app2 | false | false | 1 | 1 | 1 | 1 | 3"]))
+    }
+}
+
+test "storage of apps says what it was matched with and none of it may go" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        app_bundle(root, "Applications/Example.app", "com.demo.Example")?
+        let _ = shell_text(root, "/usr/bin/plutil -convert binary1 Applications/Example.app/Contents/Info.plist")?
+        let rows = [("Library/Caches/com.demo.Example", "Matching application"), ("Library/Application Support/org.gone.app", "Possible orphan"), ("Library/Group Containers/group.demo.shared", "Shared"), ("Library/Logs/uncertain", "uncertain"),
+            // TextEdit is outside the scanned folder.
+            ("Library/Caches/com.apple.TextEdit", "registered with macOS"), ("Library/Caches/org.bad.name with spaces", "uncertain"), ("Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 15.0.simruntime", "runtime bundle"),
+            ("Library/Logs/DiagnosticReports/failure.ips", "Diagnostic"), ("Library/Application Support/Code/Cache", ""), ("Downloads/old.dmg", "Old installer")]
+        for (path, _) in rows {
+            let file = path.ends_with(".ips") || path.ends_with(".dmg")
+            let data = if file { "$root/$path" } else { "$root/$path/data" }
+            sized(data, 4096)?
+            if !path.ends_with(".ips") && !path.contains("/Code/") { grow_old(data, 120)?; if !file { grow_old("$root/$path", 120)? } }
+        }
+        let report = report_of(home, finding())?
+        let found = table(report, "findings", ["path", "rule.evidence"])?.split("\n")
+        for (path, evidence) in rows {
+            let seen: Vec<str> = []
+            for row in found { if row.starts_with("$path | ") { seen.push(row.clone()) } }
+            if seen.len() != 1 || !seen[0].contains(evidence) { same("evidence for $path", std.text.join(seen, "\n"), evidence) }
+        }
+        same("projects", shown(report_of(home, projects_of())?), "[]")
+        for row in items_of(entry(report, "findings")?)? { blocked(home, says(row, "path")?, .Project)? }
+    }
+}
+
+test "a plan for an app names the app and the cache that only it has" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let app = "Applications/Example.app"
+        app_bundle(root, app, "org.drift.Example")?
+        app_bundle(root, "$app/Contents/Helpers/Nested.app", "org.drift.Example")?
+        for path in ["Caches/org.drift.example", "Logs/Example", "Containers/org.drift.Example", "Application Support/org.drift.example", "Group Containers/org.drift.example"] { app_store(root, path)? }
+        std.os.link("$root/Library/Caches/org.drift.example/data", "$root/Library/Caches/org.drift.example/alias")?
+        written("$root/Library/Preferences/org.drift.Example.plist", "settings")?
+        let report = apps_of(home)?
+        same("the report", facts(report, ["complete", "review_only", "recoverable_bytes"])?, "true | true | null")
+        let size = std.sys.Fs.lstat("$root/$app/Contents/Info.plist")?.len * 2
+        same("the app", table(report, "apps", ["path", "version", "logical_bytes", "uninstall_plan"])?, "$root/$app | 1.2 | $size | [$root/$app, $root/Library/Caches/org.drift.example]")
+        let kept: Vec<str> = []
+        for row in items_of(entry(report, "storage")?)? {
+            let category = says(row, "category")?
+            same("the owner of $category", says(row, "owners")?, "[$root/$app]")
+            if category == "Caches" { same("the cache", facts(row, ["logical_bytes", "exclusion"])?, "7 | ") } else { kept.push(category.clone()); assert !says(row, "exclusion")?.is_empty() }
+            if category == "Logs" { same("a name", says(row, "evidence")?, "Name match only") }
+            if category == "Group Containers" { same("a group", says(row, "exclusion")?, "Shared container") }
+        }
+        same("kept", in_order(kept), "Application Support\nContainers\nGroup Containers\nLogs\nPreferences")
+        has(text_from(home, .Apps { output: plain_text() })?, "Uninstall plan \u{b7} review only")
+        assert !std.sys.Fs.exists("$home/state")?
+    }
+}
+
+test "two copies of an app own its storage together and plan only themselves" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let one = "$root/Applications/Example.app"
+        let two = "$root/Applications/Tools/Example 2.app"
+        app_bundle(root, "Applications/Example.app", "org.drift.Example")?
+        app_bundle(root, "Applications/Tools/Example 2.app", "ORG.DRIFT.EXAMPLE", "")?
+        app_store(root, "Caches/org.drift.example")?
+        let report = apps_of(home)?
+        same("apps", sorted_table(report, "apps", ["path", "version", "copies", "uninstall_plan"])?, "$one | 1.2 | 2 | [$one]\n$two | 7 | 2 | [$two]")
+        let owners: Vec<str> = []
+        for owner in items_of(.Some(picked(report, "storage.0.owners")?))? { owners.push(shown(owner)) }
+        same("owners", in_order(owners), "$one\n$two")
+        has(says(report, "storage.0.exclusion")?, "Shared")
+        has(text_from(home, .Apps { output: plain_text() })?, "Other copy")
+    }
+}
+
+test "only old storage of no known app may be left over and never after a partial scan" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        app_bundle(root, "Applications/Example.app", "org.drift.Example")?
+        for (path, days) in [("Application Support/org.drift.fixture-uninstalled", 120i64), ("Caches/org.drift.fresh", 0i64), ("Caches/com.apple.drift-fixture", 120i64), ("Containers/group.drift.shared", 120i64), ("Group Containers/org.drift.unmatched", 120i64), ("Logs/org.bad.id with spaces", 120i64)] { app_store(root, path, days)? }
+        let left: Vec<str> = []
+        for row in items_of(entry(apps_of(home)?, "storage")?)? { if says(row, "possible_leftover")? == "true" { left.push(says(row, "path")?) } }
+        same("left over", in_order(left), "$root/Library/Application Support/org.drift.fixture-uninstalled")
+        has(text_from(home, .Apps { output: plain_text() })?, "Possible leftover")
+        std.sys.Fs.make_dir_all("$root/Applications/Invalid.app/Contents")?
+        std.sys.Fs.symlink("$root/Applications/Example.app/Contents/Info.plist", "$root/Applications/Invalid.app/Contents/Info.plist")?
+        let partial = apps_of(home, 2)?
+        same("partial", facts(partial, ["complete", "apps.0.uninstall_plan"])?, "false | []")
+        has(says(partial, "skipped.0")?, "Invalid.app")
+        lacks(table(partial, "storage", ["possible_leftover"])?, "true")
+        has(text_from(home, .Apps { output: plain_text() }, 2)?, "plans and leftover hints withheld")
+    }
+}
+
+test "apps in the cloud, in the state folder and behind links are not listed" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let state = "$root/Applications/state"
+        std.sys.Env.Test.set("DRIFT_STATE_DIR", state)
+        let app = "Applications/Example.app"
+        app_bundle(root, app, "org.drift.Example")?
+        for path in ["Applications/state/Private.app", "Library/CloudStorage/Applications/Remote.app", "Library/Mobile Documents/Remote.app", "../Outside.app"] { app_bundle(root, path, "org.drift.Example")? }
+        std.sys.Fs.symlink("$home/Outside.app", "$root/Applications/Alias.app")?
+        std.sys.Fs.symlink("$home/Outside.app", "$root/$app/Contents/alias")?
+        same("apps", table(apps_of(home)?, "apps", ["path", "logical_bytes"])?, "$root/$app | ${std.sys.Fs.lstat("$root/$app/Contents/Info.plist")?.len}")
+        for path in [state, "$root/Library/CloudStorage", "$root/Applications/Alias.app"] { choose_folder(path); let _ = refused_with(home, .Apps { output: json() })? }
+        choose_folder(root)
+        written("$root/$app/Contents/.remote.icloud", "")?
+        let partial = apps_of(home, 2)?
+        same("a file in the cloud", says(partial, "apps.0.complete")?, "false")
+        has(says(partial, "skipped.0")?, ".remote.icloud")
+    }
+}
+
+test "an app without a sound description is skipped and withholds every plan" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        app_bundle(root, "Applications/Example.app", "org.drift.Example")?
+        app_bundle(root, "Applications/Bad ID.app", "org.bad.id with spaces")?
+        app_bundle(root, "Applications/Dropbox/Hidden.app", "org.drift.Example")?
+        app_bundle(root, "Applications/Not an app.app", "org.demo.lib")?
+        let _ = shell_text(root, "/usr/bin/plutil -insert CFBundlePackageType -string BNDL 'Applications/Not an app.app/Contents/Info.plist'")?
+        app_bundle(home, "Real.app", "org.demo.linked")?
+        std.sys.Fs.make_dir_all("$root/Applications/Linked.app/Contents")?
+        std.os.link("$home/Real.app/Contents/Info.plist", "$root/Applications/Linked.app/Contents/Info.plist")?
+        let report = apps_of(home, 2)?
+        same("apps", table(report, "apps", ["path", "uninstall_plan"])?, "$root/Applications/Example.app | []")
+        let skipped = shown(picked(report, "skipped")?)
+        for name in ["Bad ID.app", "Dropbox", "Not an app.app", "Linked.app"] { has(skipped, name) }
+        assert items_of(entry(report, "skipped")?)?.len() == 4
+    }
+}
+
+test "uninstall offers an app with its own tagged cache unless another copy has it too" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        choose_folder(home)
+        let make_app = "add() { mkdir -p \"Applications/$$1.app/Contents/MacOS\" && cp /bin/sleep \"Applications/$$1.app/Contents/MacOS/$$1\" && printf '<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleIdentifier</key><string>org.driftfixture.Paint</string><key>CFBundleExecutable</key><string>%s</string><key>CFBundleVersion</key><string>1</string></dict></plist>' \"$$1\" > \"Applications/$$1.app/Contents/Info.plist\"; }"
+        let _ = shell_text(home, "$make_app; add Paint")?
+        let cache = "Library/Caches/org.driftfixture.Paint"
+        written("$home/$cache/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n")?
+        written("$home/$cache/blob.cache", "cache")?
+        for path in ["Library/Caches/Paint", "Library/Caches/org.unrelated.app", "Library/Application Support/org.driftfixture.Paint"] { written("$home/$path/keep", "")? }
+        let list: Action = .Uninstall { output: json() }
+        let report = report_of(home, list.clone())?
+        same("the report", facts(report, ["complete", "read_only"])?, "true | true")
+        same("offered", table(report, "entries", ["kind", "path", "eligible", "checked"])?, "app | $home/Applications/Paint.app | true | true\napp-data | $home/$cache | true | true")
+        for row in items_of(entry(report, "entries")?)? { assert !says(row, "reason")?.is_empty() && number(row, "logical_bytes")? > 0 && entry(row, "members")?.is_none() && entry(row, "confirmation")?.is_none() }
+        has(text_from(home, .Uninstall { output: plain_text() })?, "Exclusive app cache")
+        let _ = shell_text(home, "$make_app; add Copy")?
+        same("with a copy", table(report_of(home, list.clone())?, "entries", ["kind", "eligible"])?, "app | false\napp | false")
+        let _ = shell_text(home, "mv Applications/Copy.app gone; mkdir -p Applications/Broken.app/Contents; : > Applications/Broken.app/Contents/Info.plist")?
+        let partial = report_of(home, move list, 2)?
+        assert says(partial, "complete")? == "false"
+        same("after a partial scan", table(partial, "entries", ["kind", "path", "eligible"])?, "app | $home/Applications/Paint.app | false")
+        assert !std.sys.Fs.exists("$home/state")?
+    }
+}
+
+test "copies are compared in stages down to every byte" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let _ = shell_text(root, "mkdir nested; for f in a b nested/c near different; do head -c 2097152 /dev/zero > $$f; done
+        printf x | dd of=near bs=1 seek=8192 conv=notrunc 2> /dev/null; printf y | dd of=different conv=notrunc 2> /dev/null
+        printf unique > unique; printf identical > small; printf identical > 'also small'; : > empty; : > 'also empty'")?
+        let report = copies_of(home)?
+        same("the report", facts(report, ["review_only", "complete", "recoverable_bytes", "files", "sampled", "hashed", "compared"])?, "true | true | null | 8 | 7 | 6 | 3")
+        same("groups", table(report, "groups", ["logical_bytes", "keeper"])?, "${2 * MIB} | $root/a\n9 | $root/also small")
+        same("copies", table(report, "groups.0.copies", ["path", "review"])?, "$root/a | false\n$root/b | true\n$root/nested/c | true")
+        same("the same again", shown(copies_of(home)?), shown(report))
+        assert !std.sys.Fs.exists("$home/state")?
+    }
+}
+
+test "links and clones are never independent copies" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let _ = shell_text(root, "head -c 1048576 /dev/urandom > a; ln a alias")?
+        same("one file", says(copies_of(home)?, "groups")?, "[]")
+        let _ = shell_text(root, "cat a > b; /bin/cp -c b c")?
+        let report = copies_of(home)?
+        same("links", facts(report, ["hard_link_aliases", "groups.0.keeper"])?, "1 | null")
+        same("a link and a clone", table(report, "groups.0.copies", ["links", "clone_shared", "review"])?, "2 | false | false\n1 | true | false\n1 | true | false")
+        let _ = shell_text(root, "cat a > d; cat a > e")?
+        let grown = copies_of(home)?
+        same("the one to keep", says(grown, "groups.0.keeper")?, "$root/d")
+        same("the one to review", table(grown, "groups.0.copies", ["review"])?, "false\nfalse\nfalse\nfalse\ntrue")
+    }
+}
+
+test "copies elsewhere, unfinished and unreadable files are skipped and said" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        std.sys.Env.Test.set("DRIFT_STATE_DIR", "$root/state")
+        for path in ["state/sub/other", "Library/CloudStorage/other", "Library/Mobile Documents/other", "OneDrive - Test/other", "ok", ".pending.icloud", "pending.crdownload", "blocked"] { written("$root/$path", "payload")? }
+        let _ = shell_text(root, "ln -s '$root/ok' link; ln -s '$root' alias; mkfifo pipe; chmod 0 blocked")?
+        let report = copies_of(home, 2)?
+        same("the report", facts(report, ["complete", "groups", "files"])?, "false | [] | 1")
+        assert items_of(entry(report, "skipped")?)?.len() == 6
+        has(says(report, "skipped")?, "blocked")
+        for path in ["state/sub", "Library/CloudStorage"] { choose_folder("$root/$path"); same("files in $path", says(copies_of(home, 2)?, "files")?, "0") }
+        for path in ["alias/", "alias/Library", "ok"] { choose_folder("$root/$path/"); let _ = refused_with(home, .Duplicates { output: json() })? }
+    }
+}
+
+test "samples rule out large sparse files before one is read whole" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        // A whole pass would read 256 GiB.
+        let _ = shell_text(root, "i=0; while [ $$i -lt 128 ]; do printf \"$$i \" > $$i; i=$$((i+1)); done; /usr/bin/truncate -s 2g *")?
+        same("the stages", facts(copies_of(home)?, ["sampled", "hashed", "compared", "groups"])?, "128 | 0 | 0 | []")
+    }
+}

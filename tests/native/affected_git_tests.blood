@@ -2,8 +2,9 @@ namespace drift.dev
 
 fn in_shell(folder: str, script: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let cmd = std.sys.command("/bin/sh")
-    cmd.args = ["-ec", "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; git() { command git -c user.name=T -c user.email=t@example.org \"$$@\"; }; $script"]
+    cmd.args = ["-ec", "git() { command git -c user.name=T -c user.email=t@example.org \"$$@\"; }; $script"]
     cmd.cwd = folder.clone()
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "HOME=$folder", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"])
     let _ = std.sys.Process.run(cmd)?
 }
 
