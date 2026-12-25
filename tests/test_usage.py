@@ -52,34 +52,6 @@ class Usage(unittest.TestCase):
         os.link(dense, self.root / "second")
         return dense, tiny, sparse
 
-    def test_all_sizes_and_link_accounting(self):
-        files = self.populate()
-        report = json.loads(self.run_usage("--json"))
-        self.assertEqual(report["root"], str(self.root))
-        self.assertTrue(report["complete"])
-        self.assertIsNone(report["recoverable_bytes"])
-        self.assertEqual(report["metric"], "allocated")
-        self.assertEqual(report["logical_bytes"], sum(f.stat().st_size for f in files))
-        self.assertEqual(report["allocated_bytes"], sum(f.stat().st_blocks * 512 for f in files))
-        self.assertEqual(report["entries"][0]["name"], "data")
-        rows = {e["name"]: e for e in report["entries"]}
-        self.assertEqual(set(rows), {"a", "data", "empty", "second", "sparse"})
-        self.assertEqual(rows["data"]["logical_bytes"], 256 * 1024)
-        self.assertEqual(rows["a"]["logical_bytes"], 5)
-        self.assertEqual(rows["second"]["logical_bytes"], 0)
-        self.assertEqual(rows["second"]["allocated_bytes"], 0)
-        self.assertTrue(rows["empty"]["directory"])
-        self.assertAlmostEqual(sum(i["share_percent"] for i in rows.values()), 100, delta=0.2)
-        logical = json.loads(self.run_usage("--logical", "--json"))
-        self.assertEqual(logical["entries"][0]["name"], "sparse")
-        self.assertGreater(logical["entries"][0]["share_percent"], 99)
-        text = self.run_usage("--logical")
-        self.assertIn("32 MiB", text)
-        self.assertIn("recoverable space unknown", text)
-        self.assertIn("data/", text)
-        self.assertNotIn("loop", text)
-        self.assertFalse(self.state.exists())
-
     def test_paths_empty_directory_and_no_cleanup_flags(self):
         self.populate()
         empty = self.root / "empty"
@@ -203,22 +175,3 @@ class Usage(unittest.TestCase):
         view(b"\r", until="nested/")
         self.assertIn("1 selected", view(b" "))
         view(b"q")
-
-    def test_clone_evidence_and_downloads(self):
-        source = self.root / "old"
-        source.write_bytes(os.urandom(65536))
-        subprocess.run(["cp", "-c", source, self.root / "clone"], check=True)
-        os.utime(source, (1, 1))
-        downloads = json.loads(self.cli("downloads", "--json"))
-        self.assertEqual([r["name"] for r in downloads["entries"]], ["old"])
-        self.assertTrue(downloads["entries"][0]["clone_shared"])
-        report = json.loads(self.run_usage("--json"))
-        (self.root / "fresh").write_bytes(b"hello")
-        if os.getuid() != 0:
-            locked = self.root / "locked"
-            locked.mkdir()
-            locked.chmod(0)
-            try:
-                self.run_usage("--json", status=2)
-            finally:
-                locked.chmod(0o700)

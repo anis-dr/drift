@@ -1,0 +1,447 @@
+namespace drift
+
+// One exact path from its preview to its end, for the kinds that ask for
+// "DELETE" and a number. Git, lsof and the disk are the real ones. What
+// changes while the question is open changes from another program.
+
+priv fn one_path(path: str, kind: CleanupKind, keep: str = "", say_json: bool = true) -> Cleanup {
+    let request = cleaning()
+    request.target = .Some(path.clone())
+    request.kind = .Some(kind)
+    request.keep = if keep.is_empty() { .None } else { .Some(keep.clone()) }
+    request.output = Output { json: say_json }
+    request
+}
+
+priv fn plan_of(home: str, path: str, kind: CleanupKind, keep: str = "") -> Seen needs { Commands } fails { std.Malformed, NotRead } {
+    seen(read_whole(drift(home, .Clean { request: one_path(path, kind, keep) })?.out)?)?
+}
+
+priv fn blocked(home: str, path: str, kind: CleanupKind) needs { Commands, std.test.Asserts } fails { std.Malformed, NotRead } {
+    let plan = plan_of(home, path, kind)?
+    if plan.ready || !plan.phrase.is_empty() || plan.reason.is_empty() { same("$path", "${plan.ready}, ${plan.reason}", "blocked, with a reason") }
+}
+
+priv fn offered(home: str, path: str, kind: CleanupKind, keep: str = "") -> str needs { Commands, std.test.Asserts } fails { std.Malformed, NotRead } {
+    let plan = plan_of(home, path, kind, keep)?
+    if !plan.ready || !plan.phrase.starts_with("DELETE ") { same("$path", "${plan.ready}, ${plan.reason}", "offered") }
+    plan.phrase
+}
+
+// With these words, as an agent sends them. Only accepted words end with 0.
+priv fn applied(home: str, path: str, kind: CleanupKind, words: str, keep: str = "") -> bool needs { Commands, std.test.Asserts } fails { std.Malformed, NotRead } {
+    let request = one_path(path, kind, keep)
+    request.apply = true
+    request.confirm = .Some(words.clone())
+    let said = drift(home, .Clean { request: move request })?
+    let taken = says(read_whole(said.out)?, "accepted")? == "true"
+    same("exit status, after ${said.err}", "${said.code}", if taken { "0" } else { "1" })
+    taken
+}
+
+// Types these words, or those on the screen, after the script has run. Empty
+// words are a Return alone.
+priv layer Meanwhile(folder: str, script: str, words: Option<str>): std.sys.Stdio needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Process } {
+    fn read_in_max(mut into: std.bytes.Bytes, most: u64) -> u64 fails { std.sys.IoError } {
+        let asked = asked_words(std.sys.Stdio.CaptureControl.stdout_text() catch { _ => fail std.sys.io(.Invalid, "question") })
+        if asked.is_empty() { return 0 }
+        if !script.is_empty() { let _ = shell_text(folder, script)? }
+        std.sys.Stdio.CaptureControl.feed_text("${words.clone() ?? asked}\n")
+        std.sys.Stdio.read_in_max(mut into, most)?
+    }
+    ..
+}
+
+// The exit status of a question that somebody answers.
+priv fn typed(home: str, path: str, kind: CleanupKind, script: str = "", keep: str = "", words: Option<str> = .None) -> u8 needs { Commands, std.test.Asserts } fails { std.Malformed } {
+    std.sys.Stdio.Capture.set_tty(true)
+    defer std.sys.Stdio.Capture.set_tty(false)
+    let request = one_path(path, kind, keep, false)
+    request.apply = true
+    let said = provide { Meanwhile("$home/sample", script, words) } { drift(home, .Clean { request: move request })? }
+    if !asked_words(said.out).starts_with("DELETE ") { same("question for $path, ${said.err}", said.out, "a question") }
+    has(said.out, "irreversible")
+    has(said.out, path)
+    said.code
+}
+
+// One saved protection, as another Drift would write it.
+priv fn protect_script(home: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = std.sys.Fs.lstat(path)?
+    "mkdir -p '$home/.config/drift' && echo '{\"protected\":[{\"path\":\"$path\",\"device\":${at.dev},\"inode\":${at.inode}}]}' > '$home/.config/drift/rules.json' && chmod 600 '$home/.config/drift/rules.json'"
+}
+
+priv fn protect(path: str, remove: bool = false) -> Action { .Protect { rule: RuleRequest { path: .Some(path.clone()), list: false, remove, output: plain_text() } } }
+
+priv fn projects_of() -> Action { .Purge { output: json() } }
+
+// A test cache in a project of Git.
+priv fn tagged_project(root: str, name: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    written("$root/$name/.pytest_cache/CACHEDIR.TAG", "tag")?
+    written("$root/$name/.gitignore", ".pytest_cache/\n")?
+    let _ = shell_text(root, "/usr/bin/git init -q $name")?
+}
+
+test "installed packages stay after an edit, with a wrong record or another manager" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        npm_project(root)?
+        let modules = "app/node_modules"
+        let record = "$root/app/node_modules/.package-lock.json"
+        let good = std.text.from_utf8_lossy(std.sys.Fs.read(record)?)
+        let _ = offered(home, modules, .Project)?
+        std.sys.Fs.rename(record, "$home/record")?
+        blocked(home, modules, .Project)?
+        install_record(root, good.replace("1.0.0", "2.0.0"))?
+        blocked(home, modules, .Project)?
+        install_record(root, good)?
+        let _ = offered(home, modules, .Project)?
+        written("$root/app/bun.lock", "")?
+        blocked(home, modules, .Project)?
+        std.sys.Fs.rename("$root/app/bun.lock", "$home/bun.lock")?
+        let _ = offered(home, modules, .Project)?
+        let _ = shell_text(root, "/usr/bin/git -C app add -f node_modules/pkg/file")?
+        blocked(home, modules, .Project)?
+        let _ = shell_text(root, "/usr/bin/git -C app reset -q")?
+        let _ = offered(home, modules, .Project)?
+        written("$root/$PACKAGE", "manual edit")?
+        blocked(home, modules, .Project)?
+        // An old time does not hide the edit.
+        grow_old("$root/$PACKAGE", 9000)?
+        blocked(home, modules, .Project)?
+        // Neither pnpm nor uv leaves a record that Drift can check.
+        std.sys.Fs.rename(record, "$home/record")?
+        std.sys.Fs.rename("$root/app/package-lock.json", "$home/lock")?
+        for (name, body) in [("pnpm-lock.yaml", ""), ("node_modules/.modules.yaml", "packageManager: pnpm@10.0.0"), ("pyproject.toml", ""), ("uv.lock", ""), (".venv/pyvenv.cfg", ""), (".venv/edited.py", ""), (".gitignore", "node_modules/\n.venv/\n")] { written("$root/app/$name", body)? }
+        same("findings", sorted_table(report_of(home, finding())?, "findings", ["path", "rule.risk"])?, "app | Protected\napp/.git | Protected\napp/.venv | Review\napp/node_modules | Review")
+        for path in [modules, "app/.venv"] { blocked(home, path, .Project)? }
+        assert std.sys.Fs.exists("$root/$PACKAGE")? && !std.sys.Fs.exists("$home/.Trash")?
+    }
+}
+
+test "installed packages go with the words on the screen while nothing changed" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        npm_project(root)?
+        let modules = "app/node_modules"
+        let record = "$root/app/node_modules/.package-lock.json"
+        let good = std.text.from_utf8_lossy(std.sys.Fs.read(record)?)
+        // Without somebody at a terminal there is no question.
+        let request = one_path(modules, .Project, "", false)
+        request.apply = true
+        same("nobody at a terminal", "${drift(home, .Clean { request: request.clone() })?.code}", "1")
+        request.target = .Some("../sample/$modules")
+        same("a path that goes up", "${drift(home, .Clean { request: move request })?.code}", "1")
+        same("another answer", "${typed(home, modules, .Project, "", "", .Some("no"))?}", "1")
+        assert !std.sys.Fs.exists("$home/state/activity.json")?
+        same("an edit", "${typed(home, modules, .Project, "touch $PACKAGE")?}", "1")
+        blocked(home, modules, .Project)?
+        install_record(root, good)?
+        same("a new lock file", "${typed(home, modules, .Project, "touch app/package-lock.json")?}", "1")
+        assert std.sys.Fs.exists("$root/$PACKAGE")?
+        install_record(root, good)?
+        same("the words", "${typed(home, modules, .Project)?}", "0")
+        assert !std.sys.Fs.exists("$root/$modules")? && std.sys.Fs.exists("$root/app/package.json")? && !std.sys.Fs.exists("$home/.Trash")?
+        same("receipts", table(report_of(home, .Receipts { output: json() })?, "", ["state"])?, "skipped\nskipped\ndeleted")
+    }
+}
+
+test "the preview of a project says the same everywhere and old state is no obstacle" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        npm_project(root)?
+        let rows = report_of(home, projects_of())?
+        let plan = report_of(home, .Clean { request: one_path("app/node_modules", .Project) })?
+        same("projects", table(rows, "", ["path"])?, "app/node_modules")
+        same("the plan", without(picked(rows, "0.plan")?, "confirmation")?, without(plan, "confirmation")?)
+        same("words in the list", says(rows, "0.plan.confirmation")?, "null")
+        has(text_from(home, .Clean { request: one_path("app/node_modules", .Project, "", false) })?, says(plan, "reason")?)
+        let key = 14695981039346656037u64
+        for byte in std.bytes.of_str(root) { key = (key ^ byte.to_u64()).wrapping_mul(1099511628211) }
+        assert !std.sys.Fs.exists("$home/state")?
+        written("$home/state/storage-$key.json", "broken")?
+        let request = one_path("app/node_modules", .Project)
+        request.apply = true
+        request.confirm = .Some(says(plan, "confirmation")?)
+        let said = drift(home, .Clean { request: move request })?
+        same("with old state, ${said.err}", "${said.code} ${says(read_whole(said.out)?, "done")?}", "0 1")
+        assert !std.sys.Fs.exists("$root/$PACKAGE")? && std.text.from_utf8_lossy(std.sys.Fs.read("$home/state/storage-$key.json")?) == "broken"
+    }
+}
+
+test "a download goes with its exact words and nothing is written before" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = plain_home(tmp.path())?
+        defer drop_home(home)
+        std.sys.Fs.create_dir("$home/sample")?
+        choose_folder("$home/sample")
+        let root = "$home/sample"
+        let path = "Downloads/only copy.txt"
+        written("$root/$path", "one")?
+        same("downloads", table(report_of(home, .Downloads { all: true, output: json() })?, "entries", ["path"])?, "$root/$path")
+        let phrase = offered(home, path, .Personal)?
+        has(text_from(home, .Clean { request: one_path(path, .Personal, "", false) })?, plan_of(home, path, .Personal)?.reason)
+        assert !applied(home, path, .Personal, "$phrase ")?
+        assert std.sys.Fs.exists("$root/$path")? && !std.sys.Fs.exists("$home/state")?
+        let request = one_path(path, .Personal)
+        request.apply = true
+        request.confirm = .Some(phrase)
+        let result = report_of(home, .Clean { request: move request })?
+        same("result", facts(result, ["accepted", "done", "outcomes.0.state"])?, "true | 1 | deleted")
+        assert !std.sys.Fs.exists("$root/$path")?
+        same("receipts", shown(report_of(home, .Receipts { output: json() })?), says(result, "outcomes")?)
+    }
+}
+
+test "words count for one file, one action and one state of both files" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = plain_home(tmp.path())?
+        defer drop_home(home)
+        std.sys.Fs.create_dir("$home/sample")?
+        choose_folder("$home/sample")
+        let root = "$home/sample"
+        let (one, other) = ("Downloads/file.txt", "Downloads/other.txt")
+        for path in [one.clone(), other.clone()] { written("$root/$path", "same")? }
+        let phrase = offered(home, one, .Personal)?
+        assert !applied(home, other, .Personal, phrase)?
+        assert !applied(home, one, .Duplicate, phrase, other)?
+        let kept = offered(home, one, .Duplicate, other)?
+        written("$root/$other", "edit")?
+        assert !applied(home, one, .Duplicate, kept, other)?
+        written("$root/$one", "edit")?
+        assert !applied(home, one, .Personal, phrase)?
+        let fresh = offered(home, one, .Personal)?
+        let _ = text_from(home, protect("$root/Downloads"))?
+        blocked(home, one, .Personal)?
+        has(text_from(home, .Clean { request: one_path(one, .Personal, "", false) })?, plan_of(home, one, .Personal)?.reason)
+        assert !applied(home, one, .Personal, fresh)?
+        for path in [one.clone(), other.clone()] { same(path, std.text.from_utf8_lossy(std.sys.Fs.read("$root/$path")?), "edit") }
+        assert !std.sys.Fs.exists("$home/state")?
+    }
+}
+
+test "a copy goes only while the file that stays is untouched" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = plain_home(tmp.path())?
+        defer drop_home(home)
+        std.sys.Fs.create_dir("$home/sample")?
+        choose_folder("$home/sample")
+        let root = "$home/sample"
+        let (one, other) = ("Downloads/one.txt", "Downloads/two.txt")
+        for path in [one.clone(), other.clone()] { written("$root/$path", "equal contents")? }
+        let _ = offered(home, one, .Duplicate, other)?
+        same("the same bytes again", "${typed(home, one, .Duplicate, "printf 'equal contents' > $other", other)?}", "1")
+        assert std.sys.Fs.exists("$root/$one")?
+        same("untouched", "${typed(home, one, .Duplicate, "", other)?}", "0")
+        same("left", listed_in("$root/Downloads")?, "two.txt")
+        same("its bytes", std.text.from_utf8_lossy(std.sys.Fs.read("$root/$other")?), "equal contents")
+    }
+}
+
+test "only a local personal file in Downloads is offered and never its replacement" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = plain_home(tmp.path())?
+        defer drop_home(home)
+        std.sys.Fs.create_dir("$home/sample")?
+        choose_folder("$home/sample")
+        let root = "$home/sample"
+        let path = "Downloads/notes.txt"
+        written("$root/$path", "only copy")?
+        let trash = drift(home, .Clean { request: one_path(".Trash/Downloads/book.txt", .Personal) })?
+        same("a file in the Trash", "${trash.code} ${says(read_whole(trash.out)?, "eligible")?}", "1 false")
+        for name in ["Papers/book.txt", "Downloads/Docker.raw", "Dropbox/Downloads/book.txt", "Downloads/keys.pem", "Downloads/Archive.photoslibrary/book.pdf", "Downloads/.gnupg/a.txt", "Downloads/b.backup/a.txt"] {
+            written("$root/$name", "do not touch")?
+            blocked(home, name, .Personal)?
+        }
+        written("$home/safe", "unreviewed")?
+        same("a link in its place", "${typed(home, path, .Personal, "mv $path ../before && ln -s ../../safe $path")?}", "1")
+        same("what it leads to", shell_text(root, "cat $path; readlink $path")?, "unreviewed../../safe")
+        same("a hard link in its place", shell_text(root, "mv $path ../gone && ln ../safe $path && cat $path")?, "unreviewed")
+        blocked(home, path, .Personal)?
+        // Nothing goes when the intent cannot be written.
+        written("$root/Downloads/a.txt", "keep")?
+        same("no intent", "${typed(home, "Downloads/a.txt", .Personal, "mkdir -p ../state/activity.json")?}", "1")
+        same("a.txt", std.text.from_utf8_lossy(std.sys.Fs.read("$root/Downloads/a.txt")?), "keep")
+    }
+}
+
+test "an installer needs an installer inside and leaves a receipt" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = plain_home(tmp.path())?
+        defer drop_home(home)
+        std.sys.Fs.create_dir("$home/sample")?
+        choose_folder("$home/sample")
+        let root = "$home/sample"
+        let path = "Downloads/App.zip"
+        let _ = shell_text(root, "mkdir -p ../made/Test.app/Contents Downloads/fake.pkg && echo fixture > ../made/Test.app/Contents/Info.plist && cd ../made && /usr/bin/zip -qr ../sample/$path Test.app/Contents/Info.plist")?
+        for name in ["plain.zip", "plain.dmg", "plain.pkg", "plain.iso", "fake.pkg/sub.zip"] {
+            written("$root/Downloads/$name", "not an installer")?
+            blocked(home, "Downloads/$name", .Installer)?
+        }
+        let _ = offered(home, path, .Installer)?
+        let request = one_path(path, .Installer, "", false)
+        request.apply = true
+        same("nobody at a terminal", "${drift(home, .Clean { request: move request })?.code}", "1")
+        same("a Return", "${typed(home, path, .Installer, "", "", .Some(""))?}", "1")
+        assert !std.sys.Fs.exists("$home/state/activity.json")? && std.sys.Fs.exists("$root/$path")?
+        same("the words", "${typed(home, path, .Installer)?}", "0")
+        assert !std.sys.Fs.exists("$root/$path")? && !std.sys.Fs.exists("$home/.Trash")?
+        let receipts = report_of(home, .Receipts { output: json() })?
+        same("receipts", table(receipts, "", ["action", "state"])?, "delete | deleted")
+        for name in ["before_available_bytes", "after_available_bytes"] { assert number(receipts, "0.$name")? > 0 }
+    }
+}
+
+test "older junk needs a known app and days without use" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        choose_folder(home)
+        for (name, days) in [("Library/Caches/org.videolan.vlc/a.cache", 1i64), ("Library/Logs/VLC/run.log", 31i64)] {
+            written("$home/$name", "fixture")?
+            blocked(home, name, .Junk)?
+            has(plan_of(home, name, .Junk)?.reason, "recently used")
+            grow_old("$home/$name", days)?
+            let _ = offered(home, name, .Junk)?
+            same("the words", "${typed(home, name, .Junk)?}", "0")
+            assert !std.sys.Fs.exists("$home/$name")?
+        }
+        for name in ["Library/Logs/Other/run.log", "Library/Caches/org.videolan.vlc/tmp/a.tmp"] {
+            make(home, name, 9000)?
+            blocked(home, name, .Junk)?
+        }
+    }
+}
+
+test "protection counts at once, through a link and in both directions" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        npm_project(root)?
+        let modules = "app/node_modules"
+        let pkg = "$root/app/node_modules/pkg"
+        std.sys.Fs.symlink(pkg, "$home/alias")?
+        let risk = "findings.0.rule.risk"
+        same("protected while it asks", "${typed(home, modules, .Project, protect_script(home, pkg)?)?}", "1")
+        assert std.sys.Fs.exists("$root/$PACKAGE")?
+        blocked(home, modules, .Project)?
+        let _ = text_from(home, protect(pkg, true))?
+        let _ = offered(home, modules, .Project)?
+        let _ = text_from(home, protect("$home/alias"))?
+        blocked(home, modules, .Project)?
+        same("projects", shown(report_of(home, projects_of())?), "[]")
+        has(text_from(home, .Protect { rule: RuleRequest { path: .None, list: true, remove: false, output: plain_text() } })?, pkg)
+        same("the finding", says(report_of(home, finding())?, risk)?, "Protected")
+        let _ = text_from(home, protect("$home/alias", true))?
+        let _ = offered(home, modules, .Project)?
+        let _ = text_from(home, protect("$root/app"))?
+        blocked(home, modules, .Project)?
+        assert std.sys.Fs.exists("$root/$PACKAGE")? && !std.sys.Fs.exists("$home/.Trash")?
+    }
+}
+
+test "a saved detector protects what is inside until it is replaced" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        npm_project(root)?
+        let modules = "app/node_modules"
+        let rules = "$home/detectors.json"
+        written(rules, "[{\"owner\":\"Private\",\"kind\":\"data\",\"target\":\"file\",\"suffix\":\"file\",\"impact\":\"Keep\"}]")?
+        let _ = offered(home, modules, .Project)?
+        let _ = report_of(home, finding(rules))?
+        blocked(home, modules, .Project)?
+        same("the next scan", says(report_of(home, finding())?, "findings.0.rule.risk")?, "Protected")
+        blocked(home, modules, .Project)?
+        // The saved rules appear while the question is open.
+        let _ = shell_text(home, "mkdir aside && mv .config/drift/detectors-*.json aside")?
+        same("while it asks", "${typed(home, modules, .Project, "mv ../aside/*.json ../.config/drift/")?}", "1")
+        assert std.sys.Fs.exists("$root/$PACKAGE")?
+        blocked(home, modules, .Project)?
+        written(rules, "[]")?
+        let _ = report_of(home, finding(rules))?
+        let _ = offered(home, modules, .Project)?
+    }
+}
+
+test "media, documents and private data inside a cache keep the whole cache" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let cache = "web/.next/cache"
+        written("$root/web/package.json", "")?
+        written("$root/web/.gitignore", ".next/\n")?
+        sized("$root/$cache/output", 4096)?
+        let _ = shell_text(root, "/usr/bin/git init -q web")?
+        let _ = offered(home, cache, .Project)?
+        same("a photo while it asks", "${typed(home, cache, .Project, "touch $cache/original.CR3")?}", "1")
+        blocked(home, cache, .Project)?
+        std.sys.Fs.rename("$root/$cache/original.CR3", "$root/$cache/report.pdf")?
+        blocked(home, cache, .Project)?
+        std.sys.Fs.rename("$root/$cache/report.pdf", "$home/report.pdf")?
+        let _ = offered(home, cache, .Project)?
+        tagged_project(root, "app")?
+        let tests = "app/.pytest_cache"
+        let _ = offered(home, tests, .Project)?
+        for child in ["Docker.qcow2", ".gnupg/pubring", "Keychains/key", "com.docker.docker/Data/vms/image"] {
+            written("$root/$tests/$child", "")?
+            blocked(home, tests, .Project)?
+            let first = child.split("/")[0]
+            std.sys.Fs.rename("$root/$tests/$first", "$home/$first")?
+        }
+        let _ = offered(home, tests, .Project)?
+        same("protected while it asks", "${typed(home, tests, .Project, protect_script(home, "$root/$tests")?)?}", "1")
+        assert std.sys.Fs.exists("$root/$tests/CACHEDIR.TAG")? && std.sys.Fs.exists("$root/$cache/output")?
+    }
+}

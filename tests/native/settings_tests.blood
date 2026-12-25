@@ -9,7 +9,8 @@ priv enum Read {
     Flag { on: bool },
     // A number without a fraction, an exponent or a sign, that fits.
     Whole { n: u64 },
-    Other,
+    // Any other number, as it is written.
+    Other { raw: str },
     Text { s: str },
     List { items: Vec<Read> },
     // In the order of the file, with every repeated name.
@@ -44,6 +45,7 @@ priv fn count_digits(data: [u8], mut r: Cursor) -> u64 fails { NotRead } {
 }
 
 priv fn read_number(data: [u8], mut r: Cursor) -> Read fails { NotRead } {
+    let start = r.at
     let below = next_byte(data, r.at) == '-'
     if below { r.at += 1 }
     let from = r.at
@@ -57,14 +59,15 @@ priv fn read_number(data: [u8], mut r: Cursor) -> Read fails { NotRead } {
         if next_byte(data, r.at) == '+' || next_byte(data, r.at) == '-' { r.at += 1 }
         let _ = count_digits(data, mut r)?
     }
-    if !whole || count > 20 { return .Other }
+    let raw = std.text.from_utf8_lossy(data[start..r.at])
+    if !whole || count > 20 { return .Other { raw } }
     let n: u64 = 0
     for i in from..from + count {
         let digit = (data[i] - '0').to_u64()
-        if n > (18446744073709551615 - digit) / 10 { return .Other }
+        if n > (18446744073709551615 - digit) / 10 { return .Other { raw } }
         n = n * 10 + digit
     }
-    if below && n > 0 { .Other } else { .Whole { n } }
+    if below && n > 0 { .Other { raw } } else { .Whole { n } }
 }
 
 priv fn read_unit(data: [u8], mut r: Cursor) -> u32 fails { NotRead } {
@@ -385,7 +388,7 @@ test "settings from the corpus and at the limits are read exactly or refused" {
 priv fn plain(value: Option<Read>) -> str {
     let .Some(v) = value else { return "" }
     match v {
-        .Nothing => "null", .Flag { on } => if on { "true" } else { "false" }, .Whole { n } => "$n", .Other => "0.5",
+        .Nothing => "null", .Flag { on } => if on { "true" } else { "false" }, .Whole { n } => "$n", .Other { .. } => "0.5",
         .Text { s } => "\"$s\"",
         .List { items } => {
             let parts: Vec<str> = []

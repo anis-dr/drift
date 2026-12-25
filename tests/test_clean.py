@@ -55,7 +55,6 @@ class Clean(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
     def test_empty_partial_and_project_scope(self):
-        self.assertEqual(json.loads(self.cli("review", "--json"))["entries"], [])
         view = Terminal(self, self.env, BINARY, "review")
         self.assertIn("No cleanup candidates", view(until="v review"))
         view(b"q")
@@ -65,13 +64,6 @@ class Clean(unittest.TestCase):
         hidden.mkdir()
         hidden.chmod(0)
         try:
-            report = json.loads(self.cli("review", "--json", status=2))
-            self.assertFalse(report["complete"])
-            self.assertTrue(report["skipped"])
-            self.assertIn("Partial", self.cli("review", status=2))
-            project, = [row for row in report["entries"] if row["kind"] == "project"]
-            self.assertFalse(project["eligible"])
-            self.assertIn("Partial", project["reason"])
             menu = json.loads(self.cli("--json"))
             self.assertEqual(menu["sections"], ["Clean", "Uninstall", "Optimize", "Analyze", "Status"])
             view = Terminal(self, self.env, BINARY)
@@ -150,23 +142,6 @@ class Clean(unittest.TestCase):
         view(b"q")
         self.assertEqual(len(list(self.root.rglob("*.cache"))), 11)
         self.assertFalse(self.state.exists())
-
-    def test_worker_replay_keeps_one_charge(self):
-        file = self.make("Downloads/a/test.txt")
-        file.write_bytes(b"linked")
-        for i in range(10):
-            self.make(f"Downloads/z{i}/separate.bin").write_bytes(b"fixture")
-            os.link(file, self.root / f"Downloads/z{i}/copy.txt")
-        expected = None
-        for workers in (1, 2, 4, 8):
-            for backend in ("bulk", "stat"):
-                self.env.update(DRIFT_WORKERS=str(workers), DRIFT_METADATA=backend)
-                data = json.loads(self.cli("review", "--json"))
-                if expected is None:
-                    expected = data
-                self.assertEqual(data, expected)
-                self.assertEqual(len(data["entries"]), 11)
-                self.assertFalse(any(r["eligible"] for r in data["entries"]))
 
     def test_duplicate_action_cannot_reuse_personal_mark(self):
         for name in ("a.txt", "b.txt"):

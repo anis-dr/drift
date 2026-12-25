@@ -1,0 +1,151 @@
+namespace drift
+
+// Reports of whole commands on a disposable folder, as an agent reads them.
+// commands_tests.blood runs the command. Here are the folder, the options and
+// a short way to compare what a report says with what a test wrote by hand.
+
+priv const MIB: u64 = 1048576
+
+// A file of this many bytes that takes its blocks on the disk.
+priv fn sized(path: str, bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? path)?
+    write_fixture(path, Vec.filled(bytes, 120u8))?
+}
+
+priv fn written(path: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? path)?
+    write_fixture(path, body)?
+}
+
+// What another program says, for answers that Drift has no part in.
+priv fn shell_text(base: str, script: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let out = std.sys.run_bytes(test_shell(base, script), 1048576)?
+    if out.status != .Code(0) { fail std.sys.io(.Invalid, script) }
+    std.text.from_utf8_lossy(out.stdout.view_of()).trim()
+}
+
+// The blocks of every file below a folder, each inode once, from stat(1).
+priv fn disk_bytes(folder: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    shell_text(folder, "find . -type f -exec stat -f '%i %b' {} + | sort -u | awk '{s += $$2} END {print s * 512}'")?
+}
+
+// One value of a report, such as growth.before.allocated_bytes or entries.0.
+priv fn picked(value: Read, path: str) -> Read fails { NotRead } {
+    let now = value.clone()
+    if path.is_empty() { return now }
+    for name in path.split(".") {
+        let next = match now {
+            .List { items } => { let at = std.num.parse_u64(name) catch { _ => fail NotRead { at: 0 } }; items.get_cloned(at) },
+            _ => entry(now, name)?,
+        }
+        let .Some(found) = next else { fail NotRead { at: 0 } }
+        now = found
+    }
+    now
+}
+
+// Text without quotes, so that expected values stay readable.
+priv fn shown(value: Read) -> str {
+    match value {
+        .Nothing => "null", .Flag { on } => if on { "true" } else { "false" }, .Whole { n } => "$n", .Other { raw } => raw.clone(), .Text { s } => s.clone(),
+        .List { items } => { let rows: Vec<str> = []; for item in items { rows.push(shown(item)) }; "[${std.text.join(rows, ", ")}]" },
+        .Entries { names, values } => { let rows: Vec<str> = []; for i in 0..names.len() { rows.push("${names[i]}: ${shown(values[i])}") }; "{${std.text.join(rows, ", ")}}" },
+    }
+}
+
+priv fn says(value: Read, path: str) -> str fails { NotRead } { shown(picked(value, path)?) }
+
+// These values side by side, separated by bars.
+priv fn facts(value: Read, names: Vec<str>) -> str fails { NotRead } {
+    let parts: Vec<str> = []
+    for name in names { parts.push(says(value, name)?) }
+    std.text.join(parts, " | ")
+}
+
+// One line for each row of a list, in the order of the report.
+priv fn table(value: Read, list: str, names: Vec<str>) -> str fails { NotRead } {
+    let lines: Vec<str> = []
+    for row in items_of(.Some(picked(value, list)?))? { lines.push(facts(row, names)?) }
+    std.text.join(lines, "\n")
+}
+
+priv fn number(value: Read, path: str) -> i64 fails { NotRead } { std.num.parse_i64(says(value, path)?) catch { _ => fail NotRead { at: 0 } } }
+
+// The sum of one number over the rows of a list.
+priv fn total_of(value: Read, list: str, name: str) -> i64 fails { NotRead } {
+    let sum: i64 = 0
+    for row in items_of(.Some(picked(value, list)?))? { sum += number(row, name)? }
+    sum
+}
+
+priv fn json() -> Output { Output { json: true } }
+
+priv fn plain_text() -> Output { Output { json: false } }
+
+// The scanned folder comes from DRIFT_ROOT, as if somebody chose it. Without
+// one, it is the home.
+priv fn choose_folder(root: str) needs { std.sys.Env.TestControl } { std.sys.Env.Test.set("DRIFT_ROOT", root) }
+
+// The JSON of one command, with the exit status that it has to have.
+priv fn report_of(home: str, move action: Action, code: u8 = 0) -> Read needs { Commands, std.test.Asserts } fails { std.Malformed, NotRead } {
+    let said = drift(home, move action)?
+    same("exit status, after ${said.err}", "${said.code}", "$code")
+    read_whole(said.out)?
+}
+
+priv fn text_from(home: str, move action: Action, code: u8 = 0) -> str needs { Commands, std.test.Asserts } fails { std.Malformed } {
+    let said = drift(home, move action)?
+    same("exit status, after ${said.err}", "${said.code}", "$code")
+    said.out.clone()
+}
+
+// The reason why a command ended with 1, and it said nothing else.
+priv fn refused_with(home: str, move action: Action) -> str needs { Commands, std.test.Asserts } fails { std.Malformed } {
+    let said = drift(home, move action)?
+    same("exit status, after ${said.err}", "${said.code} ${said.out}", "1 ")
+    said.err.clone()
+}
+
+priv fn has(text: str, part: str) needs { std.test.Asserts } { if !text.contains(part) { same("part of the output", text, part) } }
+
+priv fn lacks(text: str, part: str) needs { std.test.Asserts } { if text.contains(part) { same("never in the output", text, "nothing about $part") } }
+
+// The names directly in a folder, or nothing when it is not there.
+priv fn listed_in(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(folder)? { return "" }
+    let names: Vec<str> = []
+    for item in std.sys.Fs.list(folder)? { names.push(item.name.clone()) }
+    in_order(names)
+}
+
+// Workers and the two ways to read metadata, all eight.
+priv fn ways_to_scan() -> Vec<(u64, str)> {
+    let ways: Vec<(u64, str)> = []
+    for workers in [1u64, 2, 4, 8] { ways.push((workers, "bulk")); ways.push((workers, "stat")) }
+    ways
+}
+
+priv fn scan_with(workers: u64, mode: str) needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("DRIFT_USAGE_WORKERS", "$workers")
+    std.sys.Env.Test.set("DRIFT_WORKERS", "$workers")
+    std.sys.Env.Test.set("DRIFT_METADATA", mode)
+}
+
+// A whole report except one value, such as its time.
+priv fn without(value: Read, name: str) -> str fails { NotRead } {
+    let .Entries { names, values } = value else { fail NotRead { at: 0 } }
+    let rows: Vec<str> = []
+    for i in 0..names.len() { if names[i] != name { rows.push("${names[i]}: ${shown(values[i])}") } }
+    std.text.join(rows, "\n")
+}
+
+// The home of a new disposable folder, with an empty folder "sample" in it
+// that is chosen for the next commands.
+priv fn sample_home(tmp: str) -> str needs { std.sys.Fs, std.sys.Env.TestControl } fails { std.sys.IoError } {
+    let home = std.sys.Fs.resolve(tmp)?
+    std.sys.Fs.create_dir("$home/sample")?
+    choose_folder("$home/sample")
+    home
+}
+
+priv fn sorted_table(value: Read, list: str, names: Vec<str>) -> str fails { NotRead } { in_order(table(value, list, names)?.split("\n")) }

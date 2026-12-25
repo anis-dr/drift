@@ -38,27 +38,6 @@ class Uninstall(unittest.TestCase):
         self.make(cache + "/blob.cache").write_bytes(b"cache")
         return self.root / cache
 
-    def test_read_only_exact_cache_and_ambiguous_owner(self):
-        app, cache = self.bundle(), self.cache()
-        for path in ["Library/Caches/Paint", "Library/Caches/org.unrelated.app",
-                     "Library/Application Support/org.driftfixture.Paint"]:
-            self.make(path + "/keep")
-        report = json.loads(self.cli(*self.command, "--json"))
-        self.assertTrue(report["complete"] and report["read_only"])
-        self.assertEqual([r["path"] for r in report["entries"]], [str(app), str(cache)])
-        self.assertEqual([r["kind"] for r in report["entries"]], ["app", "app-data"])
-        for row in report["entries"]:
-            self.assertTrue(row["eligible"] and row["checked"] and row["reason"], row)
-            self.assertGreater(row["logical_bytes"], 0)
-            self.assertNotIn("members", row)
-            self.assertNotIn("confirmation", row)
-        self.assertIn("Exclusive app cache", self.cli(*self.command))
-        self.bundle("Copy")
-        rows = json.loads(self.cli(*self.command, "--json"))["entries"]
-        self.assertEqual(len(rows), 2)
-        self.assertTrue(all(r["kind"] == "app" and not r["eligible"] for r in rows))
-        self.assertFalse(self.state.exists())
-
     def test_search_mark_review_and_cancel(self):
         app, cache = self.bundle(), self.cache()
         view = Terminal(self, self.env, BINARY)
@@ -153,9 +132,6 @@ class Uninstall(unittest.TestCase):
     def test_partial_scan_blocks_selection(self):
         self.bundle()
         self.make("Applications/Broken.app/Contents/Info.plist")
-        report = json.loads(self.cli(*self.command, "--json", status=2))
-        self.assertFalse(report["complete"])
-        self.assertFalse(report["entries"][0]["eligible"])
         view = Terminal(self, self.env, BINARY, *self.command)
         self.assertIn("Blocked", view(until="Partial scan"))
         self.assertIn("0/1 selected", view(b" \r", until="Space selects"))
