@@ -65,8 +65,8 @@ pub fn run(folder: str, program: str, args: Vec<str>, seconds: u64, env: Vec<str
     Done { code, out: done.stdout, err: if code < 0 { "$program was killed" } else { done.stderr }, ms }
 }
 
-priv fn must(folder: str, program: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fails { Broken } {
-    let done = run(folder, program, args, 600)
+priv fn must(folder: str, program: str, args: Vec<str>, env: Vec<str> = []) -> str needs { std.sys.Process, std.sys.Clock } fails { Broken } {
+    let done = run(folder, program, args, 600, env)
     if done.code != 0 { fail Broken { why: "$program: ${last_part(done.err, 600)}" } }
     done.out
 }
@@ -198,13 +198,25 @@ pub fn copy_sources(from: str, work: str, name: str) needs { std.sys.Process, st
     if !must(work, "/usr/bin/find", [name.clone(), "-type", "l"])?.is_empty() { fail Broken { why: "The source holds a link" } }
 }
 
-// Answers count only for the copied source, the tests, the rules of the audit
-// and the tools that gave them. The mistakes are compared one by one instead,
-// so a new one makes no answer old. Documents are left out.
+// Settings besides those of Blood that change what a compiler makes.
+const TOOL_SETTINGS: [str; 7] = ["CC", "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH"]
+// Files of the copy that change no answer, by their whole path. Those of the
+// mistakes are here because the mistakes are compared one by one.
+const NO_INPUT: [str; 12] = ["docs/*", "README.md", "VERIFICATION.md", "AGENTS.md", ".blood/*", "tools/*/.blood/*", "tools/audit/tests/*", "tools/gate/tests/*", "tools/budgets/*",
+    "tools/audit/src/probes.blood", "tools/audit/src/report.blood", "tools/gate/src/mutants.blood"]
+
+// Answers count only for the same copy and the same tools. Every copied file
+// counts except those above, so nobody has to remember to add a new one.
 pub fn key_of(places: Places) -> str needs { std.sys.Process, std.sys.Clock } fails { Broken } {
-    let files = must(places.control, "/bin/sh", ["-c", "for name in src proofs tests scripts tools/audit tools/gate package.blood package.lock; do [ ! -e \"$$name\" ] || find \"$$name\" -type f ! -path '*/__pycache__/*' ! -path '*/.blood/*' ! -path 'tools/*/tests/*' ! -name probes.blood ! -name mutants.blood ! -name report.blood -print0; done | LC_ALL=C sort -z | xargs -0 shasum -a 256"])?
-    let tools: Vec<str> = [must(places.control, places.blood, ["--version"])?, must(places.control, "/usr/bin/env", ["python3", "--version"])?, must(places.control, "/usr/bin/clang", ["--version"])?]
-    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("$files\n${std.text.join(tools, "\n")}").view_of()))
+    let find = "find . -type f ! -path '*/__pycache__/*'"
+    for path in NO_INPUT { find.push(" ! -path './$path'") }
+    let files = must(places.control, "/bin/sh", ["-c", "$find -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256"])?
+    // The compiler that Blood gets, and those of the program tests: /usr/bin/clang,
+    // which is the one of the command line tools when they are there.
+    let tools = must(places.control, "/bin/sh", ["-c", "for tool in \"$$0\" \"$${BLOOD_CC:-cc}\" /usr/bin/clang python3 git; do path=$$(command -v \"$$tool\") && shasum -a 256 < \"$$path\" && \"$$path\" --version || exit 1; done; shasum -a 256 < \"$$(xcrun --show-sdk-path)/SDKSettings.json\" && sw_vers || exit 1; more=/Library/Developer/CommandLineTools; [ ! -e $$more/usr/bin/clang ] || { $$more/usr/bin/clang --version && shasum -a 256 < $$more/SDKs/MacOSX.sdk/SDKSettings.json; }", places.blood.clone()], places.env)?
+    let settings = places.env.filter { set => set.starts_with("BLOOD_") || TOOL_SETTINGS.any({ name => set.starts_with("$name=") }) }
+    settings.sort()
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("$files\n$tools\n${std.text.join(settings, "\n")}").view_of()))
 }
 
 priv fn sources(folder: str) -> Vec<str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Broken, std.sys.IoError, Malformed } {

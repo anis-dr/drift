@@ -388,7 +388,7 @@ priv fn small(dir: str) -> Small needs { std.sys.Fs, std.sys.Process, std.sys.Cl
 priv fn mistake(word: str) -> Mistake { Mistake { name: word.clone(), file: "src/a.blood", old: "good", new: word.clone() } }
 
 // One start of the audit, with a work folder of its own as in main.
-priv fn go(small: Small, words: Vec<str>) -> str needs { Works } {
+priv fn go(small: Small, words: Vec<str>, only_report: bool = false) -> str needs { Works } {
     try {
         let dir = open_results(small.results, small.places.root, true)?
         defer std.os.DirFd.close_quiet(move dir)
@@ -396,7 +396,7 @@ priv fn go(small: Small, words: Vec<str>) -> str needs { Works } {
         defer std.test.TempDir.close_quiet(move tmp)
         let work = tmp.path().clone()
         let places = Places { work: work.clone(), control: "$work/control", ..small.places.clone() }
-        "${work_on(places, dir, [mistake(word) for word in words], [], [], false)?}"
+        "${work_on(places, dir, [mistake(word) for word in words], [], [], only_report)?}"
     } catch { Broken { why } => why, Unfinished { why } => "unfinished: $why", std.sys.IoError { path, .. } => path, _ => "other" }
 }
 
@@ -461,6 +461,53 @@ test "results belong to one source, one set of rules and one Blood" {
         let before = rows_of(small).len()
         for path in ["docs/a.md", "tools/audit/src/probes.blood", "tools/gate/src/mutants.blood", "tools/audit/tests/a.blood"] { put("$root/$path", "new")? }
         assert go(small, ["bad"]) == "0" && rows_of(small).len() == before
+        // Nor does a report say anything about a program that changed after a finished audit.
+        assert go(small, ["bad"], true) == "0"
+        put("$root/src/usage/report.blood", "new")?
+        assert go(small, ["bad"], true) == "Nothing is measured yet for this source"
+        assert go(small, ["bad"]) == "0" && rows_of(small).len() == before + 1
+    }
+}
+
+priv fn with(small: Small, more: Vec<str>) -> Places {
+    let env = small.places.env.clone()
+    for set in more { env.push(set.clone()) }
+    Places { control: small.places.root.clone(), env, ..small.places.clone() }
+}
+
+test "only files that change no answer are left out of the key" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-key")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let small = small(std.sys.Fs.resolve(tmp.path())?)?
+        let (root, tools) = (small.places.root.clone(), small.tools.clone())
+        // Two compilers that answer the same.
+        put("$tools/cc", "#!/bin/sh\necho same\n")?
+        put("$tools/other", "#!/bin/sh\necho same # but not the same program\n")?
+        assert run(root, "/bin/chmod", ["+x", "$tools/cc", "$tools/other"], 5).code == 0
+        let first = key_of(with(small, ["BLOOD_CC=$tools/cc"]))?
+        for path in ["docs/a.md", "README.md", "tools/audit/src/report.blood", "tools/audit/src/probes.blood", "tools/gate/src/mutants.blood", "tools/audit/tests/a.blood"] {
+            put("$root/$path", "new")?
+            assert key_of(with(small, ["BLOOD_CC=$tools/cc"]))? == first
+        }
+        // Each of these is an input, also where its name is the one of a file above.
+        let seen: Vec<str> = [first.clone()]
+        for path in ["src/apps/report.blood", "src/gravity/report.blood", "src/history/report.blood", "src/usage/report.blood", "src/probes.blood", "src/docs/a.blood", "src/README.md", "tests/native/mutants.blood", "tools/gate/src/report.blood", "tools/release/src/main.blood", ".github/workflows/release.yml", "skills/drift/SKILL.md", "new"] {
+            put("$root/$path", "new")?
+            let now = key_of(with(small, ["BLOOD_CC=$tools/cc"]))?
+            assert !seen.contains(now)
+            seen.push(now)
+        }
+        assert key_of(with(small, ["BLOOD_CC=$tools/cc", "EDITOR=x"]))? == seen[seen.len() - 1]
+        let changes: Vec<Vec<str>> = [["BLOOD_CC=$tools/other"], ["BLOOD_CC=$tools/cc", "BLOOD_NO_LTO=1"], ["BLOOD_CC=$tools/cc", "MACOSX_DEPLOYMENT_TARGET=14.0"]]
+        for more in changes {
+            let now = key_of(with(small, more))?
+            assert !seen.contains(now)
+            seen.push(now)
+        }
+        // Another program at the same place.
+        assert run(root, "/bin/cp", ["$tools/other", "$tools/cc"], 5).code == 0
+        assert !seen.contains(key_of(with(small, ["BLOOD_CC=$tools/cc"]))?)
     }
 }
 

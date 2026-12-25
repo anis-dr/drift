@@ -1359,8 +1359,12 @@ replaces only its own report. It refuses links and files that are not its own.
 All copies of the source are in a temporary folder. If the audit is killed, that
 folder can stay behind.
 
-An answer counts only for the same source, tests, rules of the audit, Blood,
-Python and compiler. Answers for other ones stay in the file and are not used.
+An answer counts only for the same files and tools. Every copied file counts,
+except documents, the tests and benchmark of the tools, the text of the report
+and the lists of mistakes. `NO_INPUT` in [main.blood](tools/audit/src/main.blood)
+names them by their whole path. The tools are Blood, Python, Git, macOS, the SDK
+and each compiler, including the one in `BLOOD_CC`, and the settings that change
+what they make. Answers for other ones stay in the file and are not used.
 If a tool crashes, or a test gives no report, the mistake has no answer and the
 next start tries it again. Exit status 1 says that some are left.
 
