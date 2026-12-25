@@ -35,8 +35,8 @@ out. After a change to it, run `blood check && blood test` in `tools/budgets`.
 | --- | --- |
 | cold | A new clone after `mise run setup`. Blood has compiled and passed nothing. It has no `origin/main` to compare with, so `test` has to run everything. macOS may have files in its cache |
 | no change | The same command just passed, and `origin/main` is the measured commit |
-| ordinary edit | A function of the Analyze ranking is rewritten. 9 of 166 proofs and native tests reach its file |
-| shared edit | A function of the cleanup decisions is rewritten too. 44 of 166 reach its file |
+| ordinary edit | A function of the Analyze ranking is rewritten. `test` then picks 38 of 199 proofs and native tests |
+| shared edit | A function of the cleanup decisions is rewritten too. `test` then picks 82 of 199 |
 | broken edit | Any reply counts as consent. For `check`, an unknown name instead |
 | still broken | The same again, so an earlier failure cannot turn into a pass |
 
@@ -49,8 +49,12 @@ the real hook, to an empty repository beside the clone. It is right only when
 the proof of commits on real files ran uncached, the passing commit arrived and
 the broken one did not.
 
+The commands get the environment of your shell without its Git, Drift and Blood test
+switches, and without the Git settings of you and of the Mac. A test that fails only
+here may depend on one of them. Pin it in the test.
+
 If a wrong outcome ends the benchmark with status 1, look at that first, because
-its time means nothing. If an edit no longer fits the source, choose another one in
+its time means nothing and has no result against the budget. If an edit no longer fits the source, choose another one in
 [cases.blood](../../tools/budgets/src/cases.blood) that leaves the text of every
 [mutant](../../VERIFICATION.md#broken-decisions) alone, or the push check stops
 there. Then measure both sides of a comparison again.
@@ -93,28 +97,34 @@ work.
 
 ## Current results
 
-`main` at 855465c on 25 December 2026, macOS 27.0.1, Blood 0.0.22, one trial. Every
-outcome was right. Other work used 3 to 9 cores, so measure the misses again on a
-quiet Mac before you rely on their size.
+`main` at 2666ddf on 25 December 2026, macOS 27.0.1, Blood 0.0.22. Every outcome
+below was right. `check` and `test` are medians of three trials, push and integration
+are one trial. The integration run is of b4d86ac, which adds only a fixed branch name to
+a test of the screens and changes to the benchmark. Other work used 2 to 3 cores throughout, although nobody else held the
+lock. The programs of a Mac in use take that much, so a quiet Mac may be somewhat faster.
 
 | Command | Case | Time | Target | Result | Tests run | Reused |
 | --- | --- | ---: | ---: | --- | ---: | ---: |
-| check | cold | 8.9 s | 2 s | 6.9 s over | | |
-| check | no change | 0.3 s | 2 s | met | | |
-| check | ordinary edit | 0.2 s | 2 s | met | | |
-| check | shared edit | 0.2 s | 2 s | met | | |
-| test | cold | 101.8 s | 45 s | 56.8 s over | 166 | 0 |
-| test | no change | 64.5 s | none | | 114 | 52 |
-| test | ordinary edit | 69.9 s | 15 s | 54.9 s over | 114 | 52 |
-| test | shared edit | 72.2 s | none | | 114 | 52 |
-| push | cold | 113.7 s | 30 s | 83.7 s over | 165 | 0 |
-| push | no change | 101.3 s | 30 s | 71.3 s over | 113 | 52 |
-| push | ordinary edit | 109.0 s | 30 s | 79.0 s over | 113 | 52 |
-| push | shared edit | 103.5 s | 30 s | 73.5 s over | 113 | 52 |
+| check | cold | 2.9 s | 2 s | 0.9 s over | | |
+| check | no change | 0.1 s | 2 s | met | | |
+| check | ordinary edit | 0.1 s | 2 s | met | | |
+| check | shared edit | 0.1 s | 2 s | met | | |
+| test | cold | 74.5 s | 45 s | 29.5 s over | 199 | 0 |
+| test | no change | 1.0 s | none | | 0 | 2 |
+| test | ordinary edit | 14.4 s | 15 s | met, barely | 35 | 3 |
+| test | shared edit | 68.9 s | none | | 79 | 3 |
+| push | cold | 93.9 s | 30 s | 63.9 s over | 198 | 0 |
+| push | no change | 79.6 s | 30 s | 49.6 s over | 143 | 55 |
+| push | ordinary edit | 76.3 s | 30 s | 46.3 s over | 143 | 55 |
+| push | shared edit | 78.3 s | 30 s | 48.3 s over | 143 | 55 |
+| integration | cold | 267.8 s | 180 s | 87.8 s over | | |
 
-Of a push, the tests of the gate itself took 24 to 30 s, the build 2 to 6 s and the
-proofs and native tests 69 to 79 s. These runs waited 20 to 28 minutes for their
-turn, which is not part of any time above.
+The three trials of `test` after an ordinary edit took 14.3 to 14.5 s. An earlier single
+run took 16.1 s, so a little more work in those tests breaks this budget.
 
-The integration run has no figure yet, because its tests are being rewritten.
+Of a push, the proofs and native tests took 74 to 83 s and the build 1 to 7 s. Of the
+integration run, 141 live cases beside the scanner matrix took 152 s. The proofs
+and native tests that need a Mac took 104 s, with 83 simulated cases beside them. The two
+builds took 12 s.
+
 Measure a command again when a change to it is merged, and replace its rows.

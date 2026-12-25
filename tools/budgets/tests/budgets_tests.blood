@@ -87,7 +87,7 @@ test "medians keep every mistake and an unknown wait" {
     let found = summary([row(14000, .Some(5), ""), row(40000, .None, "late"), row(16500, .Some(9), ""), Row { task: .Test, case: "cold", ms: .Some(1), queue: .Some(3), others: .Some(0), tests: .Some(Tests { fresh: 0, reused: 0 }), wrong: "" }], 3)
     assert found.len() == 2 && found[0].known == 3 && found[0].ms == .Some(16500) && found[0].wrong == "late" && found[0].queue == .None && found[1].queue == .Some(3)
     let text = table(found)
-    assert text.contains("| test | ordinary edit | 16.5 s | 3 | 15.0 s | 1.5 s over | WRONG: late | 9 | 1 | unknown | 0.2 cores |")
+    assert text.contains("| test | ordinary edit | 16.5 s | 3 | 15.0 s | none | WRONG: late | 9 | 1 | unknown | 0.2 cores |")
     assert text.contains("| test | cold | 0.0 s | 1 of 3 | 45.0 s | met | right | 0 | 0 | 0.0 s | 0.0 cores |")
     assert median([.Some(4), .Some(1), .None, .Some(3), .Some(2)]) == .Some(2) && median([.Some(7)]) == .Some(7) && median([.None]) == .None
 }
@@ -193,8 +193,9 @@ test "a run that does not say when its wait ended has no known load" {
 }
 
 test "the settings of the login reach the command without its own switches" {
-    let env = settings([("PATH", "/bin"), ("GIT_DIR", "x"), ("DRIFT_ROOT", "x"), ("BLOOD_CC", "clang"), ("BLOOD_NO_VERDICT_CACHE", "1"), ("BLOOD_TEST_VM", "1")], "/b")
+    let env = settings([("PATH", "/bin"), ("GIT_DIR", "x"), ("GIT_CONFIG_NOSYSTEM", "0"), ("GIT_CONFIG_GLOBAL", "/mine"), ("DRIFT_ROOT", "x"), ("BLOOD_CC", "clang"), ("BLOOD_NO_VERDICT_CACHE", "1"), ("BLOOD_TEST_VM", "1")], "/b")
     assert env.contains("PATH=/bin") && env.contains("BLOOD_CC=clang") && env.contains("MISE_TRUSTED_CONFIG_PATHS=/b")
+    assert env.contains("GIT_CONFIG_GLOBAL=/dev/null") && env.contains("GIT_CONFIG_NOSYSTEM=1")
     assert !env.any(|line| line.starts_with("GIT_DIR") || line.starts_with("DRIFT_") || line.starts_with("BLOOD_NO") || line.starts_with("BLOOD_TEST"))
 }
 

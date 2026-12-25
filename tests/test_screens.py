@@ -92,7 +92,7 @@ def home(case, name=""):
     (machine.home / "files/site/package.json").write_text("{}")
     machine.file("files/tool/.pytest_cache/CACHEDIR.TAG", 6000, 100)
     (machine.home / "files/tool/.gitignore").write_text(".pytest_cache/\n")
-    subprocess.run(["/usr/bin/git", "init", "-q", "--template=", machine.home / "files/tool"], check=True, env=machine.environment(), timeout=20)
+    subprocess.run(["/usr/bin/git", "init", "-q", "--initial-branch=main", "--template=", machine.home / "files/tool"], check=True, env=machine.environment(), timeout=20)
     # Only the header of a program. A real one has another size on every
     # version of macOS.
     program = machine.file("Applications/Test.app/Contents/MacOS/Test")
