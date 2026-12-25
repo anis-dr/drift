@@ -97,34 +97,39 @@ work.
 
 ## Current results
 
-`main` at 2666ddf on 25 December 2026, macOS 27.0.1, Blood 0.0.22. Every outcome
-below was right. `check` and `test` are medians of three trials, push and integration
-are one trial. The integration run is of b4d86ac, which adds only a fixed branch name to
-a test of the screens and changes to the benchmark. Other work used 2 to 3 cores throughout, although nobody else held the
-lock. The programs of a Mac in use take that much, so a quiet Mac may be somewhat faster.
+`main` on 25 December 2026, macOS 27.0.1, Blood 0.0.22. Test, push and integration are of
+0b91c47. The `check` rows are older, of 2666ddf. Every outcome was right. `check` and
+`test` are medians of three trials, push and integration are one trial.
 
-| Command | Case | Time | Target | Result | Tests run | Reused |
-| --- | --- | ---: | ---: | --- | ---: | ---: |
-| check | cold | 2.9 s | 2 s | 0.9 s over | | |
-| check | no change | 0.1 s | 2 s | met | | |
-| check | ordinary edit | 0.1 s | 2 s | met | | |
-| check | shared edit | 0.1 s | 2 s | met | | |
-| test | cold | 74.5 s | 45 s | 29.5 s over | 199 | 0 |
-| test | no change | 1.0 s | none | | 0 | 2 |
-| test | ordinary edit | 14.4 s | 15 s | met, barely | 35 | 3 |
-| test | shared edit | 68.9 s | none | | 79 | 3 |
-| push | cold | 93.9 s | 30 s | 63.9 s over | 198 | 0 |
-| push | no change | 79.6 s | 30 s | 49.6 s over | 143 | 55 |
-| push | ordinary edit | 76.3 s | 30 s | 46.3 s over | 143 | 55 |
-| push | shared edit | 78.3 s | 30 s | 48.3 s over | 143 | 55 |
-| integration | cold | 267.8 s | 180 s | 87.8 s over | | |
+The Mac was in use, so every miss of 0b91c47 came with the advice to repeat it. A quiet Mac
+may be faster. The rows of the two commits come from separate runs, and so do those of
+earlier versions of this table, so they show no speedup.
 
-The three trials of `test` after an ordinary edit took 14.3 to 14.5 s. An earlier single
-run took 16.1 s, so a little more work in those tests breaks this budget.
+| Command | Case | Time | Target | Result | Tests run | Reused | Other work |
+| --- | --- | ---: | ---: | --- | ---: | ---: | ---: |
+| check | cold | 2.9 s | 2 s | 0.9 s over | | | 2 to 3 cores |
+| check | no change | 0.1 s | 2 s | met | | | 2 to 3 cores |
+| check | ordinary edit | 0.1 s | 2 s | met | | | 2 to 3 cores |
+| check | shared edit | 0.1 s | 2 s | met | | | 2 to 3 cores |
+| test | cold | 62.4 s | 45 s | 17.4 s over | 199 | 0 | 4.4 cores |
+| test | no change | 1.0 s | none | | 0 | 2 | 4.5 cores |
+| test | ordinary edit | 15.6 s | 15 s | 0.6 s over | 35 | 3 | 3.8 cores |
+| test | shared edit | 54.2 s | none | | 79 | 3 | 2.8 cores |
+| push | cold | 66.9 s | 30 s | 36.9 s over | 198 | 0 | 2.6 cores |
+| push | no change | 53.9 s | 30 s | 23.9 s over | 143 | 55 | 3.2 cores |
+| push | ordinary edit | 55.6 s | 30 s | 25.6 s over | 143 | 55 | 3.3 cores |
+| push | shared edit | 53.7 s | 30 s | 23.7 s over | 143 | 55 | 2.8 cores |
+| integration | cold | 251.0 s | 180 s | 71.0 s over | | | 2.8 cores |
 
-Of a push, the proofs and native tests took 74 to 83 s and the build 1 to 7 s. Of the
-integration run, 141 live cases beside the scanner matrix took 152 s. The proofs
-and native tests that need a Mac took 104 s, with 83 simulated cases beside them. The two
-builds took 12 s.
+No time includes the wait for the lock. Push waited 20 s, the trials of `test` 341, 108 and
+18 s, and integration 728 s.
+
+The three trials of `test` after an ordinary edit took 15.2 to 17.1 s, so all of them missed
+this budget. The slowest had the most other work, 5.2 cores.
+
+Of a push, the proofs and native tests took 51 to 57 s and the build 1 to 7 s. Of the
+integration run, 141 live cases beside the scanner matrix took 149 s. The proofs
+and native tests that need a Mac took 89 s, with 83 simulated cases beside them. The two
+builds took 13 s.
 
 Measure a command again when a change to it is merged, and replace its rows.
