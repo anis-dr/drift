@@ -245,15 +245,66 @@ def nanoseconds(text, where):
     return int(seconds) * 10**9 + int((match[2] or "").ljust(9, "0"))
 
 
-def ranking(binary, root, env, tree, clones, question, status, where):
-    """One real ranking against the reference, with the times that it names."""
+def retained(scans):
+    """The last ten, the newest of each day in two weeks and of each week in
+    half a year, by definition. The newest scan comes first."""
+    day = 86400 * 10**9
+    ends = [nanoseconds(scan["finished"], "history") for scan in scans]
+    return [scan for i, scan in enumerate(scans) if i < 10 or any(
+        ends[0] - ends[i] <= days * day and all(newer // (unit * day) != ends[i] // (unit * day) for newer in ends[:i])
+        for unit, days in ((1, 14), (7, 182)))]
+
+
+def grown(earlier, report, question, gaps):
+    """What two scans of a tree that never changes have to say about growth."""
     metric, depth, period = question
+    if period:
+        return None
+    before = earlier[0] if earlier else None
+    size = {key: report[key] if before else 0 for key in ("allocated_bytes", "logical_bytes")}
+    return dict(reference=before, reason=None if before else "No earlier scan of this folder",
+                before=size, now=size, net_bytes=0, increases_bytes=0, decreases_bytes=0,
+                depth=depth if before and depth != "all" else None, automatic_depth=bool(before) and depth is None, changes=[],
+                other=dict(before=size, now=size, change_bytes=0),
+                not_compared=[dict(path=path, read_before=False, read_now=False) for path in gaps] if before else [])
+
+
+def check_history(actual, past, question, asked, gaps, finished, whole, where):
+    """The scan is saved, lists the ones before it and finds no change. A period
+    limits the report and never what is saved, which is the whole folder."""
+    saved, listed = actual["history"]["saved"], actual["history"]["earlier"]
+    stamp = re.sub(r"\D", "", finished[:19])
+    require(re.fullmatch(rf"{stamp[:8]}-{stamp[8:]}(-\d+)?", saved or "") and saved not in [scan["id"] for scan in past],
+            f"{where}: scan saved as {saved!r}")
+    if past:
+        # Only the next report names the time at which a scan began.
+        require(listed, f"{where}: the scan before is not listed")
+        began = past[0]["started"] = listed[0]["started"]
+        require(0 <= nanoseconds(past[0]["finished"], where) - nanoseconds(began, where) < 60 * 10**9, f"{where}: began {began}")
+    growth = actual.pop("growth")
+    if growth:
+        growth["not_compared"].sort(key=lambda row: row["path"])
+        spent = nanoseconds(finished, where) - nanoseconds(past[0]["finished"], where) if past else None
+        require(growth.pop("elapsed_seconds") == (spent // 10**9 if past else None), f"{where}: elapsed time")
+    compare(grown(past, whole, question, gaps) if asked else None, growth, f"{where}.growth")
+    compare(dict(saved=saved, reason=None, earlier=past), actual.pop("history"), f"{where}.history")
+    past[:] = retained([dict(id=saved, started="", finished=finished, unread=len(gaps),
+                             **{key: whole[key] for key in ("allocated_bytes", "logical_bytes", "files")}), *past])
+
+
+def ranking(binary, root, env, tree, clones, question, past, where):
+    """One real ranking against the reference, with the times that it names.
+    With past, the scans of this root before it, it also asks for growth."""
+    metric, depth, period = question
+    gaps = sorted(n.path for n in contents(tree) if n.error)
+    asked = past is not None and not period
+    status = 2 if gaps or asked and not past else 0
     args = ["analyze", "--root", str(root), "--top", "1000", *(["--logical"] if metric == "logical" else []),
-            *(["--depth", str(depth)] if depth else []), *([f"--{period}", "7d"] if period else [])]
+            *(["--depth", str(depth)] if depth else []), *([f"--{period}", "7d"] if period else []), *(["--growth"] if asked else [])]
     result = run_cli(binary, root, env, *args)
     require(result.returncode == status, f"{where}: exit {result.returncode}, {result.stderr[:256]}")
     actual = json.loads(result.stdout)
-    nanoseconds(actual.pop("measured"), where)
+    finished = actual.pop("measured")
     window, chosen = None, actual.pop("filter")
     require((chosen is not None) == (period is not None), f"{where}: wrong filter")
     if chosen:
@@ -270,6 +321,8 @@ def ranking(binary, root, env, tree, clones, question, status, where):
             require(nanoseconds(times[1], where) == meta.st_mtime_ns
                     and abs(nanoseconds(times[0], where) - meta.st_birthtime * 10**9) < 1000, f"{where}: times of {row['path']}")
     expected = gravity(root, tree, clones, metric, depth, window)
+    whole = gravity(root, tree, clones, metric, depth) if window and past is not None else expected
+    check_history(actual, [] if past is None else past, question, asked, gaps, finished, whole, where)
     expected["skipped"] = sorted(f"{n.path} ({n.error})" for n in contents(tree) if n.error)
     compare(expected, actual, where)
     return result.stderr.strip(), len(actual["locations"])
@@ -306,6 +359,7 @@ def verify(binary, root, probe, clones, partial, counts):
                 compare(report, actual, label)
                 counts["runs"] += 1
                 counts["partial_runs"] += int(partial)
+    past = []
     for mode in METADATA:
         witness = "bulk=1 scalar=0" if mode == "bulk" else "bulk=0 scalar=1"
         for workers in WORKERS:
@@ -314,7 +368,7 @@ def verify(binary, root, probe, clones, partial, counts):
                 run_env = dict(env, DRIFT_USAGE_WORKERS=str(workers), DYLD_INSERT_LIBRARIES=str(probe))
                 if mode == "stat":
                     run_env["DRIFT_METADATA"] = mode
-                seen, _ = ranking(binary, root, run_env, tree, clones, question, 2 if partial else 0, label)
+                seen, _ = ranking(binary, root, run_env, tree, clones, question, past, label)
                 require(seen == witness, f"{label}: expected {witness}, got {seen[:256]}")
                 counts["runs"] += 1
                 counts["partial_runs"] += int(partial)
@@ -325,7 +379,7 @@ def verify(binary, root, probe, clones, partial, counts):
         index = int(child.name.removeprefix("case-"))
         question = (("allocated", "logical")[index % 2], (None, "all", 1, 3)[index // 2 % 4], (None, None, "created", "modified")[index // 8 % 4])
         run_env = dict(env, DRIFT_USAGE_WORKERS=str(WORKERS[index // 32 % 4]), DRIFT_METADATA=METADATA[index // 128 % 2])
-        return ranking(binary, root / child.name, run_env, snapshot(root / child.name), clones, question, 0, f"{root.name}/{child.name}/{question}")[1]
+        return ranking(binary, root / child.name, run_env, snapshot(root / child.name), clones, question, None, f"{root.name}/{child.name}/{question}")[1]
 
     with ThreadPoolExecutor(4) as pool:
         rows = list(pool.map(alone, [child for child in tree.children if child.name.startswith("case-")]))

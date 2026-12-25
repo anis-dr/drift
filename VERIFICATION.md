@@ -258,7 +258,7 @@ The final answer includes the completeness status and ownership of bytes.
 | 7. Text, JSON and TUI use the same policy | `cache_refusal`, `governing_job`, `job_excluded`, `check_candidate`, `mark_candidate`, `clean`, `purge`, `review_selection`, terminal review and locked recheck | [Clean marks](proofs/clean_mark_tests.blood), [Consent](proofs/cleanup_tests.blood), [groups](proofs/group_consent_tests.blood), [quiet selection](proofs/review_tests.blood), [other apps](proofs/sweep_tests.blood), [protection](proofs/protection_tests.blood) | Compare project reason and eligibility in text, JSON, purge and PTY, then exercise stale scope and refusals. Terminal rendering and every possible combination of UI events remain outside the model. |
 | 8. A ranking gives every byte to one location | `weigh_file`, `merge_mass`, `settle`, `gather`, `natural_depth`, `rank_spots`, `in_window` | [Rankings and periods](proofs/gravity_tests.blood) | [Generated trees](tests/native/gravity_tests.blood), every tree of the differential matrix as a root of its own, and [whole situations](tests/test_gravity.py) in JSON, text and a terminal. |
 | 9. A folder gets a name only from evidence in it, and a row the nearest project | `sign_of`, `recognize`, `context_of`, `part_of` | [Nesting and rank](proofs/context_tests.blood) | [Listings with lookalikes](tests/native/context_tests.blood), every rotation, and real Git layouts. No command shows these names yet. [Folder recognition](RECOGNITION.md#what-the-rules-were-compared-with) lists what was compared with real folders. |
-| 10. A comparison reports only what two finished scans show | `snapshot_of`, `join_scans`, `growth_in`, `default_reference`, `worth_keeping`, `save_scan`, `clear_scans` | [Comparisons, retention and references](proofs/history_tests.blood) | [Generated histories](tests/native/history_tests.blood) and [whole situations](tests/test_history.py): failed saves, overlapping and cancelled scans, unreadable folders, and all views in a terminal. |
+| 10. A comparison reports only what two finished scans show | `snapshot_of`, `join_scans`, `growth_in`, `default_reference`, `worth_keeping`, `save_scan`, `clear_scans` | [Comparisons, retention and references](proofs/history_tests.blood) | [Generated histories](tests/native/history_tests.blood) and [whole situations](tests/test_history.py): failed saves, overlapping and cancelled scans, unreadable folders, and all views in a terminal. The differential matrix finds no growth between scans of an unchanged tree. |
 
 ### Rankings of Analyze
 
@@ -588,7 +588,10 @@ hard links, Unicode, sparse files, APFS clones and a separate resource fork.
 and lstat, component ordering, separate classification logic and known
 sharing relationships. It compares the full parsed scan, usage and Analyze objects
 including skips, complete flags, order, fingerprints and byte counts. Only
-the validated observation timestamp is removed. Each of the 96 CLI launches
+the validated observation timestamp is removed. The trees never change, so
+every Analyze scan of a root also has to list the saved scans before it and
+report no growth, whatever the metadata path and worker limit of either
+scan, and the same places as not compared. Each of the 96 CLI launches
 on the two roots must also return the expected exit code. A [native probe](tests/differential_probe.c)
 checks which metadata path actually ran. Six project previews test
 refusals. The oracle does not simulate a race, classify every application
