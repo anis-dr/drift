@@ -1,0 +1,254 @@
+namespace drift
+
+// What it costs to name folders, apart from the scan that reads them.
+//
+// The rules of src/context name generated listings in memory. No folder is
+// opened, so the figures hold no disk or traversal time. Each figure is the CPU
+// time of a process of its own, without that of one that only makes the
+// listings. The lowest of several runs counts, since a busy Mac can only add to it.
+//
+//   mise run context-cost              measure every shape
+//   mise run context-cost --find       and compare with /usr/bin/find
+//   mise run context-cost --make DIR   write the shapes as empty files
+//
+// Use the trees of --make to compare two release binaries of Drift, with and
+// without names, for the cost in a real scan.
+
+@derive(cli.Command)
+@cli.Command(name: "context_cost", about: "Measure what it costs to name folders, apart from the scan that reads them")
+priv struct CostOptions {
+    @cli.Command(value_name: "DIR", help: "Write the shapes as empty files to a folder that does not exist")
+    make: Option<str>
+    @cli.Command(help: "Compare with /usr/bin/find on the same trees")
+    find: bool
+    @cli.Command(help: "Folders in the shape of small folders, 8000 by default")
+    scale: Option<u64>
+    @cli.Command(help: "Runs of each measurement, 5 by default")
+    trials: Option<u64>
+}
+
+priv struct CostFolder { path: str, name: str, entries: Vec<std.sys.DirEntry> }
+
+priv const COST_SHAPES: [str; 5] = ["small", "flat", "media", "projects", "nested"]
+
+// Endings and names as in ordinary folders, none of them a sign.
+priv const COST_PLAIN: [str; 15] = ["index.html", "notes.txt", "style.css", "report.pdf", "Makefile", "data.csv", "LICENSE", "déjà vu.txt",
+    "module.min.js", "main.c", "Screenshot 2026-05-01 at 10.00.00.png", "archive.tar.gz", "holiday.heic",
+    "0123456789abcdef0123456789abcdef01234567", ".DS_Store"]
+
+priv fn cost_folder(path: str, files: Vec<str>, inside: Vec<str>) -> CostFolder {
+    let entries: Vec<std.sys.DirEntry> = []
+    for name in inside { entries.push(std.sys.DirEntry { name: name.clone(), kind: .Dir }) }
+    for name in files { entries.push(std.sys.DirEntry { name: name.clone(), kind: .File }) }
+    let parts = path.split("/")
+    CostFolder { path: path.clone(), name: parts[parts.len() - 1].clone(), entries }
+}
+
+priv fn cost_plain(first: u64, count: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in first..first + count { out.push("$i-${COST_PLAIN[i % 15]}") }
+    out
+}
+
+priv fn cost_numbered(before: str, count: u64, after: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..count { out.push("$before$i$after") }
+    out
+}
+
+// The folders of one shape. Parents come first.
+priv fn cost_shape(shape: str, scale: u64) -> Vec<CostFolder> {
+    let out: Vec<CostFolder> = []
+    let made: [str; 4] = ["package.json", "Cargo.toml", "pyproject.toml", "go.mod"]
+    match shape {
+        "small" => {
+            out.push(cost_folder("top", [], cost_numbered("f", scale, "")))
+            for i in 0..scale { out.push(cost_folder("top/f$i", cost_plain(i, 5), [])) }
+        },
+        "projects" => {
+            out.push(cost_folder("top", [], cost_numbered("p", scale / 4, "")))
+            for i in 0..scale / 4 {
+                out.push(cost_folder("top/p$i", ["README.md", made[i % 4].clone(), ".gitignore"], ["src", "node_modules"]))
+                out.push(cost_folder("top/p$i/src", cost_plain(i, 6), []))
+                out.push(cost_folder("top/p$i/node_modules", [], ["left"]))
+                out.push(cost_folder("top/p$i/node_modules/left", ["index.js", "package.json"], []))
+            }
+        },
+        "nested" => for i in 0..scale / 64 {
+            let path = "n$i"
+            for depth in 0..16 {
+                let files: Vec<str> = [made[depth % 4].clone()]
+                files.append_move(cost_plain(depth, 4))
+                out.push(cost_folder(path, files, if depth < 15 { ["in"] } else { [] }))
+                path = "$path/in"
+            }
+        },
+        _ => {
+            let files: Vec<str> = []
+            for i in 0..scale * 5 {
+                let digits = "$i"
+                while digits.len() < 6 { digits = "0$digits" }
+                files.push("IMG_$digits${if shape == "media" { ".CR3" } else { ".txt" }}")
+            }
+            out.push(cost_folder(shape, files, []))
+        },
+    }
+    out
+}
+
+// Marks as a scan would hold them, for the rows that ask for their project.
+priv fn cost_marks(folders: Vec<CostFolder>) -> Vec<Vec<ContextMark>> {
+    let known: Map<str, Recognition> = Map.new()
+    for f in folders { if recognize(f.name, f.entries, 0) is .Some(r) { known.insert(f.path.clone(), r) } }
+    let chains: Vec<Vec<ContextMark>> = []
+    for f in folders {
+        let chain: Vec<ContextMark> = []
+        let at = ""
+        let parts = f.path.split("/")
+        for i in 0..parts.len() {
+            at = if i == 0 { parts[i].clone() } else { "$at/${parts[i]}" }
+            if known.lookup(at) is .Some(r) { chain.push(ContextMark { depth: i + 1, found: r }) }
+        }
+        chains.push(chain)
+    }
+    chains
+}
+
+// The work of a measured process. The number of answers is its output, so the
+// compiler cannot leave the work out.
+priv fn cost_work(mode: str, folders: Vec<CostFolder>, rounds: u64) -> u64 {
+    let answers: u64 = 0
+    if mode == "name" {
+        for _ in 0..rounds { for f in folders { if recognize(f.name, f.entries, 0).is_some() { answers += 1 } } }
+    } else {
+        let chains = cost_marks(folders)
+        for _ in 0..rounds { for i in 0..folders.len() { if context_of(folders[i].path, chains[i]).is_some() { answers += 1 } } }
+    }
+    answers
+}
+
+// Every shape in a new folder. The first step makes that folder and fails when
+// anything has its name, or when the folder around it is missing.
+priv fn cost_make(target: str, scale: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(target, 0o777)?
+    for shape in COST_SHAPES {
+        std.sys.Fs.create_dir_mode("$target/$shape", 0o777)?
+        for f in cost_shape(shape, scale) {
+            std.sys.Fs.make_dir_all("$target/$shape/${f.path}")?
+            for entry in f.entries {
+                let path = "$target/$shape/${f.path}/${entry.name}"
+                // Nothing is written, so nothing has to reach the disk either.
+                if entry.kind is .Dir { std.sys.Fs.create_dir_mode(path, 0o777)? } else { std.sys.Fs.close(std.sys.Fs.open(path, .CreateNew)?)? }
+            }
+        }
+    }
+}
+
+// Control-C, or another request to end.
+priv struct CostStopped {}
+
+// The CPU time of one process in nanoseconds. What it says goes to a file. A
+// request to end stops it, so that the caller can remove its files.
+priv fn cost_cpu(program: str, args: Vec<str>, said: str, watch: std.sys.SignalWatcher) -> i64 needs { std.sys.Process, std.sys.ProcSys, std.sys.Signals } fails { std.sys.IoError, CostStopped } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: said.clone(), append: false }, stderr: .Inherit, own_group: false, reset_sigpipe: false })?
+    // Only the wait below tells the CPU time, so the handle must not wait first.
+    let pid = match std.sys.IoChild.detach(move child) {
+        .Ok(pid) => pid,
+        .Err(left) => { let std.sys.IoDetachError { child, error } = move left; std.sys.IoChild.abort(move child); fail move error },
+    }
+    let stopped = false
+    while std.sys.peek_child_exit(pid.to_i32())? is .None {
+        if std.sys.Signals.wait(watch, .Some(2000000))? is .Some(_) {
+            stopped = true
+            let _ = try std.sys.Process.kill(pid.to_u64(), 9)
+            break
+        }
+    }
+    let (end, used) = std.perf.wait4_rusage(pid.to_i32()) catch { std.os.Errno { code } => fail std.sys.io_of(code, program) }
+    // Control-C reaches the process as well, and that one can end first.
+    if stopped || (!(end is .Code { code: 0 }) && std.sys.Signals.wait(watch, .Some(100000000))?.is_some()) { fail CostStopped {} }
+    if !(end is .Code { code: 0 }) { fail std.sys.io(.Invalid, "$program did not end with 0") }
+    (used.user_ns + used.sys_ns).to_i64()
+}
+
+// The nearest whole number. A difference of two noisy times can be below zero.
+priv fn cost_rounded(value: i64, by: u64) -> i64 {
+    let whole = by.to_i64()
+    if value < 0 { -((whole / 2 - value) / whole) } else { (value + whole / 2) / whole }
+}
+
+priv fn cost_tenths(value: i64) -> str {
+    let size = if value < 0 { -value } else { value }
+    "${if value < 0 { "-" } else { "" }}${size / 10}.${size % 10}"
+}
+
+// Measures with processes of this program, me. All files are in a new folder in base.
+priv fn cost_measure(me: str, base: str, scale: u64, trials: u64, find: bool) needs { std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, CostStopped } {
+    // Open until the folder is gone, so that a second Control-C cannot keep it.
+    let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { let _ = try std.sys.SignalWatcher.close(move watch) }
+    let tmp = std.test.TempDir.new_in(base, "drift-context-cost")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let said = "${tmp.path()}/said"
+    let trees = "${tmp.path()}/trees"
+    // In a process of its own, because it takes long and has to stop at once.
+    if find { let _ = cost_cpu(me, ["--make", trees.clone(), "--scale", "$scale"], said, watch)? }
+    for shape in COST_SHAPES {
+        let folders = cost_shape(shape, scale)
+        let entries: u64 = 0
+        for f in folders { entries += f.entries.len() }
+        let rounds = std.num.max(4000000 / entries, 1)
+        // Without and with the work, first for names and then for places.
+        let runs: [(str, u64); 4] = [("name", 0), ("name", rounds), ("place", 0), ("place", rounds)]
+        let best: [i64; 4] = [std.i64.MAX; 4]
+        let named: u64 = 0
+        for _ in 0..trials {
+            for i in 0..4 {
+                let (mode, times) = runs[i]
+                best[i] = std.num.min(best[i], cost_cpu(me, ["work", mode.clone(), shape.clone(), "$scale", "$times"], said, watch)?)
+                if i == 1 { named = std.num.parse_u64(std.sys.Fs.read_text(said)?.trim())? / rounds }
+            }
+        }
+        let (name, place) = (best[1] - best[0], best[3] - best[2])
+        let row = "{\"shape\": \"$shape\", \"folders\": ${folders.len()}, \"entries\": $entries, \"named\": $named"
+        row.push(", \"name_ns_per_entry\": ${cost_tenths(cost_rounded(name * 10, rounds * entries))}, \"name_ns_per_folder\": ${cost_rounded(name, rounds * folders.len())}")
+        row.push(", \"place_ns_per_row\": ${cost_rounded(place, rounds * folders.len())}")
+        if find {
+            let walk = std.i64.MAX
+            for _ in 0..trials { walk = std.num.min(walk, cost_cpu("/usr/bin/find", ["$trees/$shape", "-size", "+1"], said, watch)?) }
+            row.push(", \"find_ns_per_entry\": ${cost_rounded(walk, entries)}")
+        }
+        std.sys.Stdio.write_out("$row}\n")?
+    }
+}
+
+priv fn cost_run(options: CostOptions) -> u8 needs { std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, CostStopped } {
+    let (scale, trials) = (options.scale ?? 8000, options.trials ?? 5)
+    if scale < 64 || trials < 1 { std.sys.Stdio.eprintln("--scale must be 64 or more and --trials 1 or more"); return 2 }
+    let .Some(target) = options.make.clone() else {
+        cost_measure(std.sys.Process.self_path()?, std.sys.Env.var("TMPDIR") ?? "/tmp", scale, trials, options.find)?
+        return 0
+    }
+    cost_make(target, scale) catch { e => { std.sys.Stdio.eprintln("context_cost: \"${e.path}\" could not be made. --make needs a new folder in one that exists"); return 1 } }
+    0
+}
+
+pub fn drift.context_cost.main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        try {
+            let args = std.os.args()
+            // A measured process, started by cost_measure.
+            if args.len() == 5 && args[0] == "work" {
+                std.sys.Stdio.write_out("${cost_work(args[1], cost_shape(args[2], std.num.parse_u64(args[3])?), std.num.parse_u64(args[4])?)}\n")?
+                return 0
+            }
+            cli.run<CostOptions>() { options => cost_run(options)? }
+        } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("context_cost: $path"); 1 },
+            CostStopped {} => 130,
+            _ => { std.sys.Stdio.eprintln("context_cost: a measured process gave no count"); 1 },
+        }
+    }
+}

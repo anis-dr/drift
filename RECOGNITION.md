@@ -112,6 +112,6 @@ that the list of formats is complete or that a name tells the truth.
 
 ## Cost
 
-`python3 tests/context_cost.py` measures the names alone, in memory and in CPU
+`mise run context-cost` measures the names alone, in memory and in CPU
 time, for many small folders, one large folder, projects and nested projects.
 `--make DIR` writes the same shapes to disk, to compare two builds of Drift.
