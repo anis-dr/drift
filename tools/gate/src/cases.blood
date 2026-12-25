@@ -1,6 +1,6 @@
 namespace gate
 
-// Every critical case in Python, and how tests/pool.py runs it. Cases run side
+// Every critical case in Python, and how schedule.blood runs it. Cases run side
 // by side in several processes, unless they are alone.
 
 @derive(Copy, std.Eq, std.Show, std.Json)
@@ -94,7 +94,7 @@ pub fn cases() -> Vec<Case> {
     gate("test_release.Release.test_drift_has_one_version"),
     gate("test_release.Release.test_only_a_matching_stable_tag_on_main_is_released"),
     gate("test_release.Release.test_only_a_verified_program_is_packed"),
-    gate("test_verification.Verification.test_cases_in_several_processes_each_count_once", 1),
+    gate("test_verification.Verification.test_a_process_of_a_run_ends_soon_after_its_gate", 1),
     live("test_verification.Verification.test_a_simulated_case_that_needs_a_real_answer_fails"),
     gate("test_verification.Verification.test_integration_tests_a_commit_and_shows_its_result"),
     live("test_verification.Verification.test_hook_exports_outgoing_commit"),

@@ -225,6 +225,8 @@ priv layer StandIn(path: str): Runs needs { Runs } {
         if own.words[0] == "blood" { own.words[0] = path.clone() }
         Runs.run(own)?
     }
+
+    fn talk(job: Job, next: |Option<str>, mut str| -> bool, over: || -> bool) -> Ended fails { std.sys.IoError } { Runs.talk(job, next, over)? }
 }
 
 // What the runner printed and what it says in the end. The package is then as

@@ -53,12 +53,6 @@ priv fn answer(words: Vec<str>, cwd: str, fault: Fault) -> str {
 // One line for each program. A folder that a gate made for itself is TMP.
 priv fn line_of(job: Job) -> str {
     let words = job.words.clone()
-    if words.contains("tests/pool.py") {
-        let order = std.json.decode<Order>(words[words.len() - 1]) catch { _ => return "no order" }
-        let held = if order.held.is_empty() { "" } else { " locked" }
-        let sides = std.text.join(order.beside.map(|one| " beside ${std.text.join(one.command, " ")}"), "")
-        return "cases ${order.cases.len()} by ${order.workers}${if order.program.is_some() { " simulated" } else { "" }}$held$sides"
-    }
     if words[0] == "lockf" { return "lock" }
     let text = std.text.join(words.map(|word| if word.starts_with("/") && word.ends_with("/drift") { "TMP" } else { word.clone() }), " ")
     let own = if job.cwd.ends_with("/tools/gate") { "own: " } else { "" }
@@ -83,18 +77,69 @@ priv layer Scripted(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>, fault: Fault
             let inside = if simulated != (fault.leaves == (if simulated { "simulated" } else { "shipped" })) { other } else { shipped }
             std.sys.write_text(if simulated { words[words.len() - 1] } else { "${job.cwd}/drift" }, inside)?
         }
-        if words.contains("tests/pool.py") {
-            let order = std.json.decode<Order>(words[words.len() - 1]) catch { _ => return Ended { exit: .Code { code: 9 } } }
-            let names = order.cases.map(|one| one.name.clone())
-            let passed = if fault.leaves == "case" { names[1..names.len()].to_vec() } else { names.clone() }
-            let matrix = if fault.leaves == "matrix" { MATRIX.replace("\"trees\":2048", "\"trees\":2047") } else { MATRIX.clone() }
-            let beside: Vec<str> = if fault.leaves == "beside" { [] } else { order.beside.map(|one| if one.label == "scanner matrix" { matrix.clone() } else { "" }) }
-            let evidence = std.json.encode(Evidence { ran: names.len(), passed, failed: [], skipped: [], expected: [], beside })
-            std.sys.write_text(order.out, if fault.leaves == "evidence" { "{}" } else { evidence })?
+        good
+    }
+
+    fn talk(job: Job, next: |Option<str>, mut str| -> bool, over: || -> bool) -> Ended fails { std.sys.IoError } {
+        let line = line_of_talk(job)
+        std.sync.Shared.with_mutex(log) { mut all => all.push(line.clone()) }
+        if !fault.step.is_empty() && line.starts_with(fault.step) { return Ended { exit: .Code { code: 3 } } }
+        let good = Ended { exit: .Code { code: 0 } }
+        if line.starts_with("beside ") {
+            let asked = ""
+            let _ = next(.None, mut asked)
+            if !line.contains("differential.py") || fault.leaves == "beside" { return good }
+            return Ended { out: if fault.leaves == "matrix" { MATRIX.replace("\"trees\":2048", "\"trees\":2047") } else { MATRIX.clone() }, ..good }
+        }
+        let last: Option<str> = .None
+        while !over() {
+            let asked = ""
+            if !next(last, mut asked) { break }
+            let question = std.json.decode<Question>(asked) catch { _ => return Ended { exit: .Code { code: 9 } } }
+            if question.parts > 0 { std.sync.Shared.with_mutex(log) { mut all => all.push("case ${question.name}") } }
+            // Every part sees as many inputs as there are parts, and takes one.
+            let passed: Vec<str> = if fault.leaves == "case" { [] } else { [question.name.clone()] }
+            let answer = std.json.encode(Answer { good: true, ran: 1, passed, skipped: 0, expected: 0, seen: question.parts, taken: 1, milliseconds: 0, started: 0, printed: "", said: "" })
+            last = .Some(if fault.leaves == "evidence" { "{}\n" } else { "$answer\n" })
         }
         good
     }
 }
+
+// "worker" with what the run says about it, or "beside" with the command.
+priv fn line_of_talk(job: Job) -> str {
+    let words = job.words.clone()
+    let locked = if job.held.is_some() { " locked" } else { "" }
+    // Only a worker has to end soon. The scanner matrix takes as long as it needs.
+    if job.rest.is_some() == (words[3] == "beside") { return "wrong time to end" }
+    if words[3] == "beside" { return "beside ${std.text.join(words[7..words.len()].to_vec(), " ")}$locked" }
+    "worker${if words.len() > 6 { " simulated" } else { "" }}$locked"
+}
+
+// The processes of a run begin in any order, so all of them become one line. The
+// one for the cases that are alone counts too. No run has two commands beside it.
+priv fn in_runs(log: Vec<str>) -> Vec<str> {
+    let did: Vec<str> = []
+    let (at, kind, side, workers): (u64, str, str, u64) = (0, "", "", 0)
+    let names: Set<str> = Set.new()
+    for line in log {
+        if line.starts_with("case ") { names.insert(line.clone()) } else if line.starts_with("worker") || line.starts_with("beside ") {
+            let is_side = line.starts_with("beside ")
+            if did.is_empty() || workers + side.len() == 0 || is_side && !side.is_empty() || !is_side && !kind.is_empty() && kind != line {
+                kind = ""
+                side = ""
+                workers = 0
+                names = Set.new()
+                at = did.len()
+                did.push("")
+            }
+            if is_side { side = " $line".replace(" locked", "") } else { kind = line.clone(); workers += 1 }
+        } else { did.push(line.clone()); continue }
+        did[at] = "cases ${names.len()} by $workers${kind.replace("worker", "")}$side"
+    }
+    did
+}
+
 
 priv struct Seen { did: Vec<str>, said: str, wrong: str }
 
@@ -115,7 +160,7 @@ priv fn played(tmp: std.r#test.TempDir, words: Vec<str>, fault: Fault) -> Seen n
     let start = Start { root: tmp.path(), vars: [("TMPDIR", tmp.path()), ("PATH", "/usr/bin:/bin")] }
     provide { std.sys.Stdio.Capture, Scripted(log, fault) } {
         let wrong = try { play(task_of(words)?, start)?; "" } catch { Refused { why } => why, std.sys.IoError { path, kind } => broken(path, kind) }
-        let did = std.sync.Shared.with_mutex(log) { mut all => all.clone() }
+        let did = std.sync.Shared.with_mutex(log) { mut all => in_runs(all) }
         // Whatever happened, a gate leaves only the lock and the program behind.
         let left = std.sys.Fs.list(tmp.path())?.map(|one| one.name.clone()).filter(|name| name.starts_with("drift-") && name != "drift-program-tests.lock")
         assert left == []
@@ -134,7 +179,7 @@ test "a release does everything afresh and in one order" {
         let seen = played(tmp, ["release"], Fault {})?
         assert seen.wrong == ""
         assert seen.did == ["blood --version", "blood pkg fetch", "lock", "blood test --engine native --timeout 180 --json proofs/", "blood test --engine native --timeout 180 --json tests/native/",
-            "own: blood test --engine native --timeout 180 --json", "blood build --release", "cases ${cases().len()} by 4 locked$MATRIX_RUN", "scripts/verify-mutations locked"]
+            "own: blood test --engine native --timeout 180 --json", "blood build --release", "cases ${cases().len()} by 5 locked$MATRIX_RUN", "scripts/verify-mutations locked"]
         assert seen.said.count("PASS (uncached) ") == all_names().len() + own().tests.len() && !seen.said.contains("reused")
     }
 }
@@ -170,7 +215,7 @@ test "after a merge no case is left out" {
         let fast = count([.Simulated, .Neighbor])
         assert seen.wrong == ""
         assert seen.did == ["blood --version", "blood pkg fetch", "lock", "blood build --release", "blood build --release drift.simulated.main -o TMP",
-            "cases $fast by 20 simulated locked beside scripts/verify-proofs --mac", "cases ${cases().len() - fast} by 4 locked$MATRIX_RUN"]
+            "cases $fast by 20 simulated locked beside scripts/verify-proofs --mac", "cases ${cases().len() - fast} by 5 locked$MATRIX_RUN"]
     }
 }
 
@@ -221,11 +266,11 @@ test "every gate fails with each of its steps" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         copied(tmp.path())?
         let steps: Vec<(Vec<str>, Vec<str>)> = [
-            (["push"], ["blood --version", "blood pkg", "blood build", "blood test", "own:", "cases"]),
+            (["push"], ["blood --version", "blood pkg", "blood build", "blood test", "own:", "worker"]),
             (["proofs"], ["blood --version", "blood pkg", "blood test", "own:"]),
-            (["linux"], ["blood --version", "blood pkg", "cases", "own:", "blood check", "blood test --list", "blood test drift."]),
-            (["integration", "--here"], ["blood --version", "blood pkg", "lock", "blood build --release", "blood build --release drift.simulated.main", "cases ${count([.Simulated, .Neighbor])}", "cases ${cases().len() - count([.Simulated, .Neighbor])}"]),
-            (["release"], ["blood --version", "blood pkg", "lock", "blood test --engine native --timeout 180 --json proofs/", "blood test --engine native --timeout 180 --json tests/native/", "own:", "blood build", "cases", "scripts/verify-mutations"]),
+            (["linux"], ["blood --version", "blood pkg", "worker", "own:", "blood check", "blood test --list", "blood test drift."]),
+            (["integration", "--here"], ["blood --version", "blood pkg", "lock", "blood build --release", "blood build --release drift.simulated.main", "worker simulated", "beside scripts/verify-proofs", "worker locked", "beside python3"]),
+            (["release"], ["blood --version", "blood pkg", "lock", "blood test --engine native --timeout 180 --json proofs/", "blood test --engine native --timeout 180 --json tests/native/", "own:", "blood build", "worker", "beside", "scripts/verify-mutations"]),
         ]
         for (words, list) in steps {
             for step in list { std.r#test.assert_eq("${words[0]} without $step", played(tmp, words, Fault { step: step.clone() })?.wrong.is_empty(), false) }
@@ -237,7 +282,7 @@ test "every gate fails with each of its steps" {
             for leaves in list {
                 let why = match leaves {
                     "shipped" => "/drift reads the clock of a test", "simulated" => "/drift does not read the clock of a test", "case" => "critical cases missing or unsuccessful: [test_",
-                    "evidence" => "the critical cases gave no evidence", "beside" => "not every command beside the cases gave its answer", _ => "expected trees=2048, received 2047",
+                    "evidence" => "gave no evidence", "beside" => "the scanner matrix gave no whole report", _ => "expected trees=2048, received 2047",
                 }
                 std.r#test.assert_eq("${words[0]} with a wrong $leaves", played(tmp, words, Fault { leaves: leaves.clone() })?.wrong.contains(why), true)
             }

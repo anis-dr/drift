@@ -1,0 +1,205 @@
+namespace gate
+
+// Which process runs which critical case and when, and whether the case passed.
+// tests/pool.py is one of those processes: unittest and what it must see from inside.
+// Cases run side by side, the long ones first. The commands beside them run at the
+// same time. The cases that are alone wait until all of that has ended.
+
+// What a process is asked. A long case has several parts. Without any, the name is a
+// module, which makes what its cases need.
+@derive(std.Eq, std.Show, std.Json)
+priv struct Question { name: str, part: u64, parts: u64, watched: bool }
+
+// What one part of a case did. seen and taken count its inputs in mine().
+@derive(std.Json)
+pub struct Answer {
+    good: bool
+    ran: u64
+    passed: Vec<str>
+    skipped: u64
+    expected: u64
+    seen: u64
+    taken: u64
+    milliseconds: u64
+    // How often it started Drift.
+    started: u64
+    // What the case printed, and what unittest said about it.
+    printed: str
+    said: str
+}
+
+// A command that runs beside the cases, and its limit in seconds.
+pub struct Side { label: str, command: Vec<str>, seconds: u64 }
+
+// Each Drift asks macOS about all programs of the login. With more at once they
+// keep each other from an answer, and Drift then refuses. Cases with simulated
+// programs mostly wait for a terminal.
+pub const FEW: u64 = 4
+pub const MANY: u64 = 20
+
+// Seconds for a process to clean up. It gives itself up after 15.
+priv const LEAVE: u64 = 20
+
+// The questions in their order: those for any process, and those for the one that
+// runs alone. That one first makes what its cases need, beside the others.
+priv fn plan(chosen: Vec<Case>, prepared: str) -> (Vec<Question>, Vec<Question>, Vec<Question>) {
+    let (long, last) = (chosen.filter(|one| !(one.place is .Alone)), chosen.filter(|one| one.place is .Alone))
+    long.sort_by({ (a: Case, b: Case) -> std.Ordering => if a.parts == b.parts { a.name.cmp(b.name) } else { b.parts.cmp(a.parts) } })
+    last.sort_by({ (a: Case, b: Case) -> std.Ordering => a.name.cmp(b.name) })
+    let many: Vec<Question> = []
+    for one in long {
+        let parts = std.num.max(one.parts, 1)
+        for part in 0..parts { many.push(Question { name: one.name.clone(), part, parts, watched: !(one.place is .Neighbor) }) }
+    }
+    let first: Vec<Question> = if last.any(|one| one.name.starts_with("$prepared.")) { [Question { name: prepared.clone(), part: 0, parts: 0, watched: false }] } else { [] }
+    (many, first, last.map(|one| Question { name: one.name.clone(), part: 0, parts: 1, watched: true }))
+}
+
+// Why a case did not pass, or nothing. Each part has to pass, and together they have
+// to run every input once. A case without inputs would run whole in each part.
+priv fn faults(name: str, answers: Vec<Answer>) -> Vec<str> {
+    let why: Vec<str> = []
+    for one in answers {
+        if one.skipped > 0 || one.expected > 0 { why.push("it was skipped or expected to fail\n") }
+        if !one.good || one.ran != 1 || one.passed != [name.clone()] { why.push(one.said.clone()) }
+    }
+    if answers.len() > 1 {
+        let taken = answers.fold(0u64, |sum, one| sum + one.taken)
+        if answers[0].seen == 0 || taken != answers[0].seen || answers.any(|one| one.seen != answers[0].seen) {
+            why.push("the parts did not run each input once: ${std.text.join(answers.map(|one| "${one.taken} of ${one.seen}"), ", ")}\n")
+        }
+    }
+    why
+}
+
+priv fn told_of(name: str, answers: Vec<Answer>, why: Vec<str>) -> str {
+    let printed = std.text.join(answers.map(|one| one.printed.clone()), "")
+    let tenths = (answers.fold(0u64, |sum, one| sum + one.milliseconds) + 50) / 100
+    let parts = if answers.len() > 1 { " in ${answers.len()} parts" } else { "" }
+    let starts = answers.fold(0u64, |sum, one| sum + one.started)
+    let end = if why.is_empty() { "ok" } else { "FAILED" }
+    "$printed$name ... $end (${tenths / 10}.${tenths % 10} s$parts, $starts starts of Drift)\n${std.text.join(why.map(|one| "$one\n"), "")}"
+}
+
+// What all processes of a run share.
+priv struct Board {
+    waiting: Vec<Question>
+    next: u64 = 0
+    found: Map<str, Vec<Answer>>
+    passed: Vec<str>
+    // Processes and commands that the cases that are alone still wait for.
+    busy: u64
+    // What stopped the run. A case that fails does not.
+    broken: str = ""
+}
+
+priv struct Run { setup: Setup, program: Option<str>, held: Option<i32> }
+
+priv fn stop_with(board: std.sync.Mutex<Board>, why: str) { board.with { mut all => if all.broken.is_empty() { all.broken = why.clone() } } }
+priv fn is_broken(board: std.sync.Mutex<Board>) -> bool { board.with { mut all => !all.broken.is_empty() } }
+
+priv fn job_of(run: Run, words: Vec<str>) -> Job { Job { held: run.held, leave: LEAVE, ..job(run.setup, words) } }
+priv fn lock_word(run: Run) -> str { if run.held is .Some(fd) { "[$fd]" } else { "[]" } }
+
+// One text at a time. A long one takes several writes, and another in between
+// would tear it apart.
+priv fn aloud(voice: std.sync.Mutex<bool>, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { voice.with { _ => std.sys.Stdio.write_out(text)? } }
+
+// One process, which gets its questions from next until there is none.
+priv fn serve(run: Run, board: std.sync.Mutex<Board>, voice: std.sync.Mutex<bool>, next: || -> Option<Question> from {}) needs { Runs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let words: Vec<str> = ["python3", "-B", "tests/pool.py", "work", "${std.sys.Process.pid()}", lock_word(run)]
+    if run.program is .Some(path) { words.push(path.clone()) }
+    let (asked, before, wrong): (Option<Question>, str, str) = (.None, "no case", "")
+    let end = Runs.talk(Job { rest: .Some(LEAVE), ..job_of(run, words) }, { last, mut line =>
+        if last is .Some(said) && asked is .Some(question) {
+            before = question.name.clone()
+            let kept = try { keep(board, voice, question, said)?; "" } catch { Refused { why } => why, std.sys.IoError { path, kind } => broken(path, kind) }
+            if !kept.is_empty() { wrong = kept; return false }
+        }
+        asked = next()
+        if asked is .Some(question) { line = std.json.encode(question) }
+        asked.is_some()
+    }, || is_broken(board))?
+    if !wrong.is_empty() { fail refused(wrong) }
+    if asked is .Some(question) { fail refused("the process that ran ${question.name} ended with ${how(end)}. Before that it ran $before") }
+    if end.limited { std.sys.Stdio.eprintln("A process of the run did not end by itself. It may have left files behind") } else if !ok(end) { fail refused("a process of the run ended with ${how(end)} after $before") }
+}
+
+priv fn keep(board: std.sync.Mutex<Board>, voice: std.sync.Mutex<bool>, question: Question, line: str) needs { std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if question.parts == 0 { return }
+    let answer = std.json.decode<Answer>(line) catch { std.json.Bad { .. } => fail refused("the process that ran ${question.name} gave no evidence") }
+    let name = question.name.clone()
+    let text = board.with { mut all =>
+        let answers = all.found.remove(name) ?? []
+        answers.push(answer)
+        if answers.len() < question.parts { all.found.insert(name.clone(), answers); return "" }
+        let why = faults(name, answers)
+        if why.is_empty() { all.passed.push(name.clone()) }
+        told_of(name, answers, why)
+    }
+    aloud(voice, text)?
+}
+
+priv fn accompany(run: Run, board: std.sync.Mutex<Board>, voice: std.sync.Mutex<bool>, side: Side) -> str needs { Runs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    let begun = std.sys.Clock.now()
+    let words: Vec<str> = ["python3", "-B", "tests/pool.py", "beside", "${std.sys.Process.pid()}", "${side.seconds}", lock_word(run)]
+    words.append_cloned(side.command)
+    let end = Runs.talk(Job { out: true, ..job_of(run, words) }, { _, mut _ => false }, || is_broken(board))?
+    aloud(voice, "${end.out.trim()}\n${side.label}: ${spent(begun)}\n")?
+    if !ok(end) { fail refused("${std.text.join(side.command, " ")} ended with ${how(end)}") }
+    end.out
+}
+
+// Every case once, and what may run beside them. Answers what that wrote. program
+// takes the place of the release binary. held is the open file of the lock, which
+// every process keeps until it ends.
+pub fn run_cases(setup: Setup, chosen: Vec<Case>, workers: u64 = FEW, program: Option<str> = .None, beside: Vec<Side> = [], held: Option<i32> = .None, prepared: str = PREPARED) -> Vec<str>
+    needs { Works } fails { Refused } {
+    let (many, first, last) = plan(chosen, prepared)
+    let side_by_side = std.num.min(workers, many.len())
+    let (ahead, run) = (side_by_side + beside.len(), Run { setup: setup.clone(), program: program.clone(), held })
+    let board = std.sync.Mutex.new(Board { waiting: many, found: Map.new(), passed: [], busy: ahead })
+    let voice = std.sync.Mutex.new(true)
+    let free = std.sync.WaitFlag.new()
+    if ahead == 0 { free.notify_all() }
+    let said = std.tasks.for_n_bounded(ahead + (if last.is_empty() { 0 } else { 1 }), ahead + 1, { at =>
+        let text = ""
+        let why = try {
+            if at < side_by_side {
+                serve(run, board, voice, || board.with { mut all => all.next += 1; if all.next <= all.waiting.len() { .Some(all.waiting[all.next - 1].clone()) } else { .None } })?
+            } else if at < ahead {
+                text = accompany(run, board, voice, beside[at - side_by_side])?
+            } else {
+                let asked: u64 = 0
+                serve(run, board, voice, { =>
+                    asked += 1
+                    if asked <= first.len() { return .Some(first[asked - 1].clone()) }
+                    while !free.wait_timeout(LOOK) { if is_broken(board) { return .None } }
+                    let place = asked - first.len() - 1
+                    if place < last.len() && !is_broken(board) { .Some(last[place].clone()) } else { .None }
+                })?
+            }
+            ""
+        } catch { Refused { why } => why, std.sys.IoError { path, kind } => broken(path, kind) }
+        if !why.is_empty() { stop_with(board, why) }
+        let last_one = at < ahead && board.with({ mut all => all.busy -= 1; all.busy == 0 })
+        if last_one { free.notify_all() }
+        text
+    })
+    std.sync.WaitFlag.close(move free)
+    let _ = std.sync.Mutex.into_inner(move voice)
+    let end = std.sync.Mutex.into_inner(move board)
+    if !end.broken.is_empty() { fail refused(end.broken) }
+    check_passed(end.passed, chosen)?
+    said[side_by_side..ahead].to_vec()
+}
+
+// The last word on a run, whatever happened in it: every case that was asked for
+// passed, once, and no other one.
+pub fn check_passed(passed: Vec<str>, chosen: Vec<Case>) fails { Refused } {
+    let names = chosen.map(|one| one.name.clone())
+    let (missing, more) = (without(names, passed), without(passed, names))
+    if !missing.is_empty() || !more.is_empty() || passed.len() != names.len() {
+        fail refused("critical cases missing or unsuccessful: ${listed(missing)}, not asked for: ${listed(more)}, ${passed.len()} of ${names.len()} passed")
+    }
+}

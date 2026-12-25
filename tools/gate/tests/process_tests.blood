@@ -46,6 +46,23 @@ test "a program at its limit is killed with all that it started" {
     }
 }
 
+test "a program without a question ends in time unless it may take longer" {
+    let stop = std.sync.Shared.new(std.sync.Atomic.new(move false))
+    defer std.sync.Shared.release_atomic(move stop)
+    provide { std.sys.Host, std.os.Libc, LiveRuns(stop) } {
+        let begun = std.sys.Clock.now()
+        let end = Runs.talk(Job { rest: .Some(1), ..shell("/", "exec sleep 60") }, { _, mut _ => false }, || false)?
+        assert end.limited && std.sys.Clock.now() - begun < 20 * SECOND
+        assert ok(Runs.talk(Job { rest: .Some(20), ..shell("/", "read line; exit 0") }, { _, mut _ => false }, || false)?)
+        // The same after an answer.
+        let answered = Runs.talk(Job { rest: .Some(1), ..shell("/", "read line; echo $$line; exec sleep 60") }, { last, mut line => line = "x"; last.is_none() }, || false)?
+        assert answered.limited && std.sys.Clock.now() - begun < 40 * SECOND
+        // A command beside the cases has no such time, also not the one to clean up.
+        let long = Runs.talk(Job { leave: 1, ..shell("/", "sleep 2; echo done") }, { _, mut _ => false }, || false)?
+        assert ok(long) && long.out == "done\n"
+    }
+}
+
 test "an interrupted gate lets a program clean up and starts no other one" {
     let stop = std.sync.Shared.new(std.sync.Atomic.new(move false))
     defer std.sync.Shared.release_atomic(move stop)
