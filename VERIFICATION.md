@@ -360,7 +360,8 @@ scripts/release publish v3.4.0 .scratchpad/v3.4.0
   `drift-3.4.0-macos-arm64.tar.gz` and `SHA256SUMS`. A failed gate leaves
   nothing, and there is no tag yet that you would have to move.
 - `publish` makes the release. It requires that the tag on
-  GitHub is this commit and that the archive was built from it. It creates a
+  GitHub is this commit and that the archive was built from it and holds the
+  whole executable `drift` and nothing else. It creates a
   draft with generated notes, uploads both files, compares them with the
   digests that GitHub reports, publishes the draft and reads it back.
 

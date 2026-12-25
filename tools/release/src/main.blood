@@ -150,7 +150,7 @@ priv fn built(folder: str, number: str, commit: str) -> Vec<Asset> needs { std.s
     if names != wanted || !listing.invalid.is_empty() { fail refused("$folder holds [${std.text.join(names, ", ")}] and ${listing.invalid.len()} unreadable names") }
     let (data, sums) = (std.sys.Fs.read("$folder/$name")?, std.sys.Fs.read("$folder/$SUMS")?)
     if sums != std.bytes.of_str("${sum(data)}  $name\n") { fail refused("$name does not match $SUMS") }
-    let source = commit_of(data) ?? "an unknown commit"
+    let .Some(source) = commit_of(data) else { fail refused("$name is not a whole archive with the program and its commit") }
     if source != commit { fail refused("$name was built from $source, not from $commit") }
     [Asset { name: SUMS.clone(), digest: "sha256:${sum(sums)}" }, Asset { name, digest: "sha256:${sum(data)}" }]
 }

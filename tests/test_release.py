@@ -1,6 +1,8 @@
 """Run scripts/release in a small package, with a GitHub that is only a file."""
 
 import fcntl
+import gzip
+import io
 import json
 import os
 from pathlib import Path
@@ -238,6 +240,56 @@ class Release(unittest.TestCase):
         self.assertEqual(self.gates(), gates)
         self.assertEqual(self.seen()["calls"], [])
 
+    def replace_archive(self, data):
+        """Another archive whose sum is right, as after a wrong build."""
+        archive = self.files / "drift-1.2.3-macos-arm64.tar.gz"
+        archive.write_bytes(data)
+        (self.files / "SHA256SUMS").write_text(subprocess.check_output(["shasum", "-a", "256", archive.name], cwd=self.files, text=True))
+
+    def python_archive(self, *entries, comment=True):
+        """As scripts/release packed it when it was written in Python."""
+        data = io.BytesIO()
+        with gzip.GzipFile(filename="", fileobj=data, mode="wb", mtime=0) as packed, \
+                tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT, pax_headers={"comment": self.commit} if comment else {}) as archive:
+            for name, mode, body in entries:
+                entry = tarfile.TarInfo(name)
+                entry.size, entry.mode = len(body), mode
+                archive.addfile(entry, io.BytesIO(body))
+        return data.getvalue()
+
+    def check_only_whole_archives_are_published(self):
+        """Every sum fits here, so only the archive itself can stop these."""
+        archive = self.files / "drift-1.2.3-macos-arm64.tar.gz"
+        good, program = archive.read_bytes(), (self.package / "drift").read_bytes()
+        plain = gzip.decompress(good)
+        end = 1536 + len(program)
+
+        def changed(at, new):
+            return plain[:at] + new + plain[at + len(new):]
+        drift = ("drift", 0o755, program)
+        wrong = dict(
+            no_program=plain[:1024] + bytes(9216), only_the_commit=plain[:1024], only_a_header=plain[:1536], half_a_program=plain[:1536 + len(program) // 2],
+            no_end=plain[:-(-end // 512) * 512], short_end=plain[:-512], long_end=plain + bytes(512), other_name=changed(1024, b"drifx"), other_kind=changed(1024 + 156, b"2"),
+            other_size=changed(1024 + 124, b"%011o" % (len(program) - 1)), huge_size=changed(1024 + 124, b"77777777777"), no_size=changed(1024 + 124, b"x"),
+            other_padding=changed(end, b"x"), other_first_kind=changed(156, b"x"), other_first_sum=changed(148, b"000000"), other_note=changed(512, b"53"))
+        wrong = {name: gzip.compress(data) for name, data in wrong.items()}
+        wrong.update(
+            nothing=b"", no_gzip=plain, cut=good[:-9], more=good + b"x", twice=good + good, damaged=good[:len(good) // 2] + b"xxxx" + good[len(good) // 2 + 4:],
+            no_commit=self.python_archive(drift, comment=False), empty=self.python_archive(("drift", 0o755, b"")), not_executable=self.python_archive(("drift", 0o644, program)),
+            wrong_name=self.python_archive(("other", 0o755, program)), second_file=self.python_archive(drift, ("other", 0o755, program)))
+        for name, data in wrong.items():
+            with self.subTest(archive=name):
+                self.github()
+                self.replace_archive(data)
+                self.refuses("is not a whole archive", "publish", "v1.2.3", self.files)
+                self.assertEqual((self.seen()["steps"], self.seen()["releases"]), (0, []))
+        # The same check accepts what was packed before, and the archive of now.
+        for data in (self.python_archive(drift), good):
+            self.github()
+            self.replace_archive(data)
+            self.passes("publish", "v1.2.3", self.files)
+            self.check_published()
+
     def digests(self):
         return {path.name: "sha256:" + subprocess.check_output(["shasum", "-a", "256", path], text=True).split()[0] for path in self.files.iterdir()}
 
@@ -297,6 +349,7 @@ class Release(unittest.TestCase):
             with self.subTest(late=late):
                 self.github(late=late)
                 self.refuses("is published, but is not what was checked", "publish", "v1.2.3", self.files)
+        self.check_only_whole_archives_are_published()
         self.github()
         (self.files / "notes.txt").touch()
         self.refuses("notes.txt", "publish", "v1.2.3", self.files)
@@ -304,15 +357,6 @@ class Release(unittest.TestCase):
         self.commit = self.save()
         self.github()
         self.refuses("was built from", "publish", "v1.2.3", self.files)
-        # An archive that something else made names no commit.
-        data = (self.files / archive).read_bytes()
-        with tarfile.open(self.files / archive, "w:gz") as other:
-            other.add(self.package / "drift", "drift")
-        sums = (self.files / "SHA256SUMS").read_text()
-        (self.files / "SHA256SUMS").write_text(subprocess.check_output(["shasum", "-a", "256", archive], cwd=self.files, text=True))
-        self.refuses("was built from an unknown commit", "publish", "v1.2.3", self.files)
-        (self.files / archive).write_bytes(data)
-        (self.files / "SHA256SUMS").write_text(sums)
         with open(self.files / archive, "ab") as out:
             out.write(b"x")
         self.refuses("does not match SHA256SUMS", "publish", "v1.2.3", self.files)
