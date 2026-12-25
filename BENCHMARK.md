@@ -249,8 +249,9 @@ in seconds. The counts took turns, and `DRIFT_WORKERS` set them.
 | 100,000 files in one folder | 0.18 / 0.9 | 0.20 / 0.3 | 0.17 / 0.5 | 0.16 / 0.7 | 0.18 / 0.9 |
 
 - The default chose eight workers in all of these trials.
-- Splitting a wide folder between workers is not the main cause. Drift splits
-  the files of a folder only from 128, so it never does in the second tree.
+- Splitting a wide folder of files between workers is not the main cause. Drift
+  splits a folder without subfolders only from 128 entries, so the second tree
+  avoids those splits. Folders with subfolders are still split there.
 - Nearly all of the time is system time. In profiles of both large trees with
   eight workers, the busy threads were reading folder listings
   (`getattrlistbulk`).
@@ -275,10 +276,11 @@ above, for the JSON output of each command.
 | 1 million files, Analyze | 3.83 / 3.6 | 4.07 / 3.2 | 3.88 / 3.6 | 4.07 / 3.9 | 4.38 / 3.7 |
 | 1 million files, Storage | 4.31 / 3.8 | 4.09 / 3.2 | 3.87 / 3.8 | 4.19 / 3.8 | 4.35 / 3.7 |
 
-- The disk counters show that the cache was cold. In every run the internal disk
-  delivered at least as many bytes as the scan read from the image: 103 MB for
-  the home tree and 315 MB for the large one. Single trials that only attached
-  the image again read the same amounts from the disk.
+- The disk counters support a cache that was close to cold. In every run the
+  internal disk delivered at least as many bytes as were read from the image:
+  103 MB for the home tree and 315 MB for the large one. The counters include
+  other activity on the Mac, so they do not prove that every byte came from the
+  disk. Single trials that only attached the image again gave similar amounts.
 - Other work ran on the Mac. The load at launch was 5 to 19, so the default was
   sometimes four workers and sometimes eight.
 - A disk image adds work to every read. A cold scan directly on the internal
