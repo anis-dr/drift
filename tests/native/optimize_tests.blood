@@ -7,13 +7,16 @@ namespace drift
 
 // Every program that Optimize can call, on a healthy and connected Mac. It is
 // one script with many names, because macOS looks at each new program once and
-// takes long for it. It writes its name and arguments to calls.log first. sudo
+// takes long for it. It writes its name and arguments to calls.log first, and
+// what it starts gets the home and the state of the test. sqlite3 only leaves
+// its name, because its settings could start a program. sudo
 // asks nobody. It runs asked.sh instead, for what happens while its question
 // is open, and defaults runs deleted.sh after it removed a setting.
 priv const PROGRAMS: str = r#"#!/bin/sh
 home="${0%%/machine/*}"
 name="${0##*/}"
 echo "$name $*" >> "$home/calls.log"
+export HOME="$home" DRIFT_STATE_DIR="$home/state"
 case "$name" in
  sudo)
   case "$1" in
@@ -42,15 +45,15 @@ case "$name" in
  pmset) echo "Now drawing from 'AC Power'";;
  diskutil) echo "   SMART Status:              Verified";;
  ps) echo "  1.0 launchd";;
+ plutil) exec /usr/bin/plutil "$@";;
 esac
 exit 0
 "#
 
 priv const HEALTHY: str = r#"
 mkdir -p machine/usr/bin machine/usr/sbin machine/sbin machine/bin machine/private/var/log defaults Library/Preferences
-for name in usr/bin/sudo usr/bin/defaults usr/bin/getconf usr/bin/dscacheutil usr/bin/qlmanage usr/bin/killall usr/bin/mdutil usr/bin/mdfind usr/bin/pmset \
+for name in usr/bin/sudo usr/bin/defaults usr/bin/getconf usr/bin/dscacheutil usr/bin/qlmanage usr/bin/killall usr/bin/mdutil usr/bin/mdfind usr/bin/pmset usr/bin/plutil usr/bin/sqlite3 \
     usr/sbin/scutil usr/sbin/arp usr/sbin/diskutil sbin/route bin/ps; do ln -f ../programs "machine/$name"; done
-ln -sf /usr/bin/plutil /usr/bin/sqlite3 machine/usr/bin/
 "#
 
 // Something to do or to report for most tasks.
@@ -58,8 +61,8 @@ priv const USED: str = r#"
 mkdir -p 'Library/Saved Application State/com.example.old.savedState' Library/Safari
 touch -t 202001010000 'Library/Saved Application State/com.example.old.savedState'
 echo 1 > defaults/com.apple.frameworks.diskimages.skip-verify
-/usr/bin/sqlite3 Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2 'CREATE TABLE LSQuarantineEvent(a); INSERT INTO LSQuarantineEvent VALUES(1),(2);'
-/usr/bin/sqlite3 Library/Safari/History.db 'CREATE TABLE h(a); WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<4000) INSERT INTO h SELECT hex(randomblob(100)) FROM c; DELETE FROM h WHERE rowid % 5 > 0;'
+/usr/bin/sqlite3 -init /dev/null Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2 'CREATE TABLE LSQuarantineEvent(a); INSERT INTO LSQuarantineEvent VALUES(1),(2);'
+/usr/bin/sqlite3 -init /dev/null Library/Safari/History.db 'CREATE TABLE h(a); WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<4000) INSERT INTO h SELECT hex(randomblob(100)) FROM c; DELETE FROM h WHERE rowid % 5 > 0;'
 "#
 
 // Another home with its own Mac below this folder.
@@ -81,7 +84,7 @@ priv fn used_mac(base: str, name: str) -> str needs { std.sys.Fs, std.sys.Proces
 
 // Another answer of one program on this Mac.
 priv fn new_tool(home: str, name: str, body: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    write_fixture("$home/machine/$name", "#!/bin/sh\necho \"${std.path.file_name(name) ?? ""} $$*\" >> '$home/calls.log'\n$body\n")?
+    write_fixture("$home/machine/$name", "#!/bin/sh\necho \"${std.path.file_name(name) ?? ""} $$*\" >> '$home/calls.log'\nexport HOME='$home' DRIFT_STATE_DIR='$home/state'\n$body\n")?
     let _ = shell_text(home, "chmod 755 machine/$name")?
 }
 
@@ -240,8 +243,6 @@ test "optimize is never ready to change what it cannot be sure of" {
         new_tool(home, "usr/bin/defaults", "echo 'Could not read domain' >&2; exit 1")?
         same("no answer about a setting", tasks_of(report_of(home, checked(), 2)?, ["ds-store", "legacy-overrides"], ["state", "note"])?, "ds-store | Unknown | could not read this setting\nlegacy-overrides | Unknown | could not read this setting")
         let _ = shell_text(home, HEALTHY)?
-        // Settings of sqlite3 could start a program, so it never runs.
-        written("$home/.sqliterc", ".shell touch '$home/ran'\n")?
         for (folder, task, answer) in [("Library/Preferences", "preferences", NOT_READ), ("Library/Saved Application State", "app-state", NOT_READ), ("Library/LaunchAgents", "launch-agents", NOT_READ),
             ("Library/Application Support/com.apple.sharedfilelist", "shared-lists", NOT_READ), ("Library/Safari", "databases", "Unknown | true | could not check Mail, Safari and Messages databases, 2 not readable"),
             ("Library/Mail", "databases", "left in place, 1 not readable")] {
@@ -256,7 +257,9 @@ test "optimize is never ready to change what it cannot be sure of" {
         // One damaged header is not a compact database.
         written("$home/Library/Safari/History.db", std.text.repeat("not a database", 100))?
         same("a damaged header", tasks_of(report_of(home, checked(), 2)?, ["databases"], ["state", "partial", "note"])?, "databases | Unknown | true | could not check Mail, Safari and Messages databases, 1 not readable")
-        assert !std.sys.Fs.exists("$home/ran")?
+        // Settings of sqlite3 could start a program, so Drift never calls it. The
+        // log has the other tools, so it would have this one too.
+        same("calls of route and sqlite3", shell_text(home, "grep -oE '^(route|sqlite3) ' calls.log | sort -u")?, "route")
     }
 }
 
@@ -305,14 +308,16 @@ test "an optimization goes on only while its review holds" {
         same("started", writes_of(home)?, ALL_WRITES.trim())
 
         home = used_mac(base, "changed")?
-        page = confirmed(home, 2, "echo 1 > defaults/-g.NSAppSleepDisabled; rm machine/usr/sbin/scutil; printf '#!/bin/sh\necho \"* (Connected)  Office VPN\"\n' > machine/usr/sbin/scutil; chmod 755 machine/usr/sbin/scutil")?
+        new_tool(home, "connected", "echo '* (Connected)  Office VPN'")?
+        page = confirmed(home, 2, "echo 1 > defaults/-g.NSAppSleepDisabled; mv -f machine/connected machine/usr/sbin/scutil")?
         has(page, "Skipped, changed since the check")
         has(page, "Skipped, a VPN is connected")
         same("receipts", receipts_of(home)?, "Finder Cache Refresh | requested\nNetwork Cache Refresh | skipped\nPrevent Finder .DS_Store | applied\nLegacy Overrides | skipped")
         same("started", writes_of(home)?, "qlmanage -r cache\nqlmanage -r\ndefaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true\ndefaults write com.apple.desktopservices DSDontWriteUSBStores -bool true")
 
         home = used_mac(base, "lost")?
-        page = confirmed(home, 2, "rm machine/usr/sbin/scutil; printf '#!/bin/sh\nexit 1\n' > machine/usr/sbin/scutil; chmod 755 machine/usr/sbin/scutil")?
+        new_tool(home, "silent", "exit 1")?
+        page = confirmed(home, 2, "mv -f machine/silent machine/usr/sbin/scutil")?
         has(page, "could not rule out an active VPN")
         has(page, "Some checks could not finish.")
         same("started", writes_of(home)?, "qlmanage -r cache\nqlmanage -r\ndefaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true\ndefaults write com.apple.desktopservices DSDontWriteUSBStores -bool true\ndefaults delete com.apple.frameworks.diskimages skip-verify")
@@ -380,20 +385,29 @@ test "optimize says what macOS refused and what it did not keep" {
     }
 }
 
-// One run in which the nth save of the receipts, or the nth lock, is refused.
-// So many of the four tasks ran before it.
+// One run in which only the nth save of the receipts, or the nth lock, is
+// refused. Everything after it would work, so only Drift itself can stop. So
+// many of the four tasks ran before it.
 priv fn check_refused(base: str, step: str, number: u64, ran: u64) needs { Commands, std.test.Asserts } fails { std.sys.IoError, std.Malformed, NotRead } {
     let what = "$step $number"
     let home = used_mac(base, what)?
     let locks = step == "lock"
-    let world = std.sync.Shared.new_mutex(World { refused: Refused { step: step.clone(), path: if locks { "" } else { "$home/state/activity.json" }, from: number, kind: .Other { code: if locks { 77 } else { 28 } } } })
+    let world = std.sync.Shared.new_mutex(World { refused: Refused { step: step.clone(), path: if locks { "" } else { "$home/state/activity.json" }, from: number, once: true, kind: .Other { code: if locks { 77 } else { 28 } } } })
     defer std.sync.Shared.release_mutex(move world)
     let page = provide { RefusingFs(world) } { confirmed(home, 1)? }
+    let started: Vec<str> = []
+    let writes = ALL_WRITES.trim().split("\n")
+    for i in 0..[0u64, 2, 4, 6, 7][ran] { started.push(writes[i].clone()) }
+    same("started after $what", writes_of(home)?, std.text.join(started, "\n"))
     // Each task saves its intent and its result. When only the result was
     // refused, its record is one step behind. It is never ahead.
     let behind = !locks && number % 2 == 0
     has(page, "Optimization stopped\nApplied ${if ran > 2 { ran - 2 } else { 0 }} ")
     if ran > 0 { has(page, "\nRequested ${std.num.min(ran, 2)}, ") } else { lacks(page, "Requested") }
+    let waiting = 3 - (number - 1) / 2
+    let counts: Vec<str> = []
+    for line in page.split("\n") { if line.ends_with(" not started") && !line.contains("Skipped") { counts.push(line.clone()) } }
+    same("left after $what", std.text.join(counts, "\n"), if waiting > 0 { "$waiting not started" } else { "" })
     let lock = if number % 2 == 1 { "state/activity.lock" } else { ".config/drift/operations.lock" }
     has(page, if locks { "\nCould not lock $home/$lock: No locks available.\n" } else { "\nCould not save $home/state/activity.json: No space left on device.${if behind { " Receipts may show an earlier state.\n" } else { "\n" }}" })
     let rows: Vec<str> = []
@@ -402,10 +416,6 @@ priv fn check_refused(base: str, step: str, number: u64, ran: u64) needs { Comma
         rows.push("$name | ${if behind && i + 1 == ran { "unknown" } else { end }}")
     }
     same("receipts after $what", receipts_of(home)?, std.text.join(rows, "\n"))
-    let started: Vec<str> = []
-    let writes = ALL_WRITES.trim().split("\n")
-    for i in 0..[0u64, 2, 4, 6, 7][ran] { started.push(writes[i].clone()) }
-    same("started after $what", writes_of(home)?, std.text.join(started, "\n"))
 }
 
 test "a record that cannot be saved stops the rest of optimize" {

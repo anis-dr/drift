@@ -19,7 +19,6 @@ from test_cli import BINARY
 LIMA = "Library/Caches/lima/download/by-url-sha256"
 BOX = "Library/Containers"
 SUPPORT = "Library/Application Support"
-VLC = "Library/Caches/org.videolan.vlc/part.cache"
 
 
 class Guards(unittest.TestCase):

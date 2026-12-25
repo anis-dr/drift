@@ -433,7 +433,9 @@ test "settings that cannot be used stop every command that reads them" {
             request.output = Output { json: as_json }
             request.dry_run = dry_run
             request.exclusions = exclusions
-            has(drift(home, .Clean { request: move request })?.err, "\"user-app-cache\"")
+            let said = drift(home, .Clean { request: move request })?
+            same("exit status of clean, JSON $as_json, preview $dry_run, exclusions $exclusions", "${said.code}", "1")
+            has(said.err, "\"user-app-cache\"")
         }
         for (path, kind) in [("$LIMA/one", CleanupKind.Cache), (VLC_FILE, CleanupKind.Junk), ("Downloads/film.mov", CleanupKind.Personal)] {
             for words in [Option<str>.None, Option<str>.Some("DELETE ${std.sys.Clock.wall().ns} ${std.text.repeat("0", 64)}")] {

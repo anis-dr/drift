@@ -520,5 +520,10 @@ pub fn mutants() -> Vec<Mutant> {
             new: r#"            result.reason = "${end.fault}"#,
             by: "drift.a program learns what is gone when a record is refused",
             at: [r#""replace 2: 1 true | true | false | 0" != "replace 2: 1 true | false | true | 0""#] },
+        Mutant { name: "optimize goes on after a record that was refused", file: "src/optimize/optimize.blood",
+            old: "f.fault = end.fault.clone() }\n        if !end.fault.is_empty() { return }",
+            new: "if f.fault.is_empty() { f.fault = end.fault.clone() } }",
+            by: "drift.a record that cannot be saved stops the rest of optimize",
+            at: [r#""started after replace 1: dscacheutil -flushcache\nkillall "#, r#" != "started after replace 1: ""#] },
     ]
 }
