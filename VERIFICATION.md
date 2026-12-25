@@ -83,7 +83,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | --- | ---: | --- |
 | Named proofs | 53: 48 positive graphs and 5 required counterexamples | [verify-proofs](scripts/verify-proofs) |
 | Native tests | 86 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 216 | [verify-release](scripts/verify-release) |
+| Critical cases | 215 | [verify-release](scripts/verify-release) |
 | Mutants | 57: 43 for proofs and native tests, 14 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### Push and pull request checks
@@ -120,10 +120,16 @@ and the output still say it.
 
 Program tests see every process of the login. So this command and the full gate
 take one lock and wait for each other, from any worktree. Pushes need no such
-lock. Test files that you start by hand do not take it.
+lock. For test files, mutants and benchmarks that you start by hand, take it
+yourself:
 
-Nothing requires this run or the full gate before a merge. Without them, these
-mistakes can reach `main`:
+```bash
+lockf -k "$TMPDIR/drift-program-tests.lock" python3 -m unittest discover -s tests -p test_clean.py
+```
+
+GitHub requires only the `Required checks` job before a merge into `main`, and
+not that the branch is up to date. Without the integration tests and the full
+gate, these mistakes can reach `main`:
 
 - Without integration tests, a program that builds and behaves wrongly: a failed
   critical case, a screen, a scan budget or a difference between scanners.
@@ -149,26 +155,6 @@ folder of the clone. It replaces each file whose content differs, removes what
 the commit does not have and keeps `.blood`. One changed file is enough for Blood
 to run a test again when the test reaches it. Delete the folder to start fresh. A
 second push waits for the first, also from another worktree.
-
-#### Before you merge
-
-```bash
-scripts/ready-to-merge 12
-```
-
-[It](scripts/ready-to-merge) changes nothing. It prints the merge command only
-when pull request 12 is open, contains all of its base branch, and the newest
-verification of its current commit passed with its `Required checks` job. In any
-other case, also when GitHub does not answer, it says why and exits 1. A branch
-that is behind its base has to be updated and verified again, because its run
-tested another merge. The same holds after a pull request gets another base.
-It also names the result of the integration tests. If they failed for this
-commit, it says no. If they did not run, it says so and leaves the decision to
-you. It does not ask for the full gate.
-
-GitHub enforces this only with a rule for `main`, and there is none now. To add
-one, require a pull request, the status check `Required checks` and branches
-that are up to date.
 
 #### The hook
 
