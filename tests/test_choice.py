@@ -249,7 +249,7 @@ class Choices(Mac):
         for cols, rows in ((60, 40), (44, 24), (90, 30), (40, 12)):
             screen = view.resize(cols, rows, until=("Clean now", "Esc"))
             time.sleep(.5)
-            screen = subprocess.run([*view.tmux, "capture-pane", "-p"], text=True, capture_output=True, check=True).stdout.rstrip()
+            screen = view.capture().rstrip()
             lines = screen.split("\n")
             with self.subTest(cols=cols, screen=screen):
                 self.assertRegex(lines[-1], r"Enter choose")

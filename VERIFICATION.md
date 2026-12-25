@@ -84,7 +84,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
 | Native tests | 108 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 245 | [verify-release](scripts/verify-release) |
+| Critical cases | 246 | [verify-release](scripts/verify-release) |
 | Mutants | 88: 68 for proofs and native tests, 20 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### What runs when
@@ -1046,6 +1046,12 @@ the first ends exactly at the last column. Everything else is compared as it is,
 including spaces inside lines. Colors are not compared.
 Status is left out because its values belong to the Mac, and Duplicates, Apps
 and Receipts are left out too. Their own tests check them in part.
+
+Each terminal has a tmux server of its own, so no case sees the options,
+environment or screen of another. One tmux client per terminal runs every
+command. It stays outside the session of the program, where tmux would answer
+for it when Drift asks for the background color. One case without Drift checks
+this, and that nothing is left when a case ends or loses its client.
 
 ```bash
 python3 tests/test_screens.py            # shows what differs
