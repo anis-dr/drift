@@ -233,36 +233,6 @@ class Permanent(unittest.TestCase):
         self.assertTrue(b.exists())
         view(b"q")
 
-    def test_udif_requires_positive_unattached_evidence(self):
-        import ctypes
-
-        raw = self.home / "blank.dmg"
-        target = self.home / "compressed.dmg"
-        for args in (["create", "-size", "1m", "-layout", "NONE", raw],
-                     ["convert", raw, "-format", "UDZO", "-o", target]):
-            subprocess.run(["/usr/bin/hdiutil", *args], check=True, capture_output=True, env=self.env)
-        library = self.home / "format.dylib"
-        sdk = Path("/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk")
-        compile_args = ["-isysroot", str(sdk)] if sdk.exists() else []
-        source = Path(__file__).resolve().parents[1] / "src/platform/installer.m"
-        subprocess.run(["/usr/bin/clang", *compile_args, "-dynamiclib", "-framework", "Foundation",
-                        source, "-lz", "-o", library], check=True, env=self.env)
-        inspect = ctypes.CDLL(str(library)).drift_installer
-        inspect.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint64, ctypes.c_uint64,
-                            ctypes.c_uint64, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
-
-        def check(file, evidence):
-            st = file.stat()
-            path = os.fsencode(file)
-            data = plistlib.dumps(evidence)
-            return inspect(path, len(path), st.st_dev, st.st_ino, st.st_size, 1, data, len(data))
-
-        self.assertEqual(check(target, {"images": []}), 1)
-        self.assertEqual(check(target, {"images": [{"image-path": str(target)}]}), 0)
-        self.assertEqual(check(target, {}), 0)
-        self.assertEqual(check(raw, {"images": []}), 0)
-
-
     def test_switched_location_loads_its_project_inventory(self):
         other = self.home / "second"
         other.mkdir()

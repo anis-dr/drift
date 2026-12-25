@@ -257,3 +257,73 @@ test "an unknown app is kept while one file is young and leaves by its exact pat
         assert done.code == 0 && yes.accepted && !std.sys.Fs.exists("$home/$path")?
     }
 }
+
+test "private places of known apps are never offered however old they are" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-personal")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        for path in ["HTTPStorages/com.example.app.binarycookies", "HTTPStorages/com.example.app/httpstorages.sqlite", "WebKit/com.example.app/WebsiteData/LocalStorage/store.db", "Caches/com.spotify.client/Data/song", "Caches/com.spotify.client/other"] { make(home, "Library/$path", 400)? }
+        for name in ["2BUA8C4S2C.com.1password", "W5364U7YZB.group.io.tailscale.ipn.macos", "group.com.docker", "group.com.apple.notes", "group.com.example.app"] { make(home, "Library/Group Containers/$name/Library/Caches/item/data", 400)? }
+        make(home, "Library/Caches/Marigold/data", 400)?
+        same("offered", ready_names(offers(home)?), "Library/Caches/Marigold")
+    }
+}
+
+test "an exact path removes links and clones and never what they lead to" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-links")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        for path in ["Documents/precious.txt", "Documents/original", "$LIMA/links/data", "$LIMA/other/data"] { make(home, path)? }
+        let _ = shell_text(home, "ln Documents/precious.txt $LIMA/links/hard; ln -s '$home/Documents' $LIMA/links/soft; cp -c Documents/original $LIMA/links/clone; ln -s '$home/Documents' $LIMA/elsewhere")?
+        let before = everything(home)?
+        let (_, plan) = exact(home, "$LIMA/links", .Cache)?
+        let (_, other) = exact(home, "$LIMA/other", .Cache)?
+        assert plan.ready && other.ready && plan.phrase != other.phrase
+        // The words of one path are no answer for another.
+        for (path, words) in [("$LIMA/links", other.phrase.clone()), ("$LIMA/other", plan.phrase.clone()), ("$LIMA/links", "yes"), ("$LIMA/links/data", plan.phrase.clone())] {
+            let (said, answer) = exact(home, path, .Cache, .Some(words.clone()))?
+            same("$path with $words", "${said.code} ${answer.accepted}", "1 false")
+        }
+        same("before the words", in_order(changes(before, everything(home)?)), "")
+        let (said, _) = exact(home, "$LIMA/links", .Cache, .Some(plan.phrase.clone()))?
+        same("the words, ${said.err}", "${said.code}", "0")
+        same("gone", in_order(changes(before, everything(home)?)), in_order(["$LIMA/links", "$LIMA/links/clone", "$LIMA/links/data", "$LIMA/links/hard", "$LIMA/links/soft"]))
+    }
+}
+
+test "clean says when it could not look everywhere" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-everywhere")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        let reports = "$home/machine/Library/Logs/DiagnosticReports"
+        std.sys.Fs.make_dir_all(reports)?
+        let request = cleaning()
+        request.dry_run = true
+        request.output = plain_text()
+        has(text_from(home, .Clean { request: request.clone() })?, "Already clean")
+        let _ = shell_text(home, "chmod 0 '$reports'")?
+        let page = drift(home, .Clean { request: request.clone() })?
+        let report = drift(home, .Clean { request: cleaning() })?
+        let _ = shell_text(home, "chmod 700 '$reports'")?
+        same("exit status", "${page.code} ${report.code}", "2 2")
+        has(page.out, "no permission")
+        has(page.out, "Check incomplete")
+        lacks(page.out, "Already clean")
+        same("not looked at", facts(read_whole(report.out)?, ["complete", "skipped"])?, "false | [$reports]")
+        // One run reviews 500 files of the system and says that there are more.
+        let _ = shell_text(reports, "i=0; while [ $$i -lt 501 ]; do echo crash > $$i.ips; i=$$((i + 1)); done; touch -t 202001010000 *.ips")?
+        let ready: u64 = 0
+        for row in offers(home, 2)? { if row.ready { ready += 1 } }
+        same("offered", "$ready", "500")
+        has(text_from(home, .Clean { request: move request }, 2)?, "more files than one run reviews")
+    }
+}

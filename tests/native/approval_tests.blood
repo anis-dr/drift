@@ -445,3 +445,102 @@ test "media, documents and private data inside a cache keep the whole cache" {
         assert std.sys.Fs.exists("$root/$tests/CACHEDIR.TAG")? && std.sys.Fs.exists("$root/$cache/output")?
     }
 }
+
+// The answer to a program that confirms the cache of this project, while the
+// disk refuses one step, once.
+priv fn agent_answer(home: str, refused: Refused) -> (u8, Read) needs { Commands, std.test.Asserts } fails { std.Malformed, NotRead } {
+    let path = "app/.pytest_cache"
+    let request = one_path(path, .Project)
+    request.apply = true
+    request.confirm = .Some(offered(home, path, .Project)?)
+    let world = std.sync.Shared.new_mutex(World { refused: refused.clone() })
+    defer std.sync.Shared.release_mutex(move world)
+    let said = provide { RefusingFs(world) } { drift(home, .Clean { request: move request })? }
+    same("the other output", said.err, "")
+    (said.code, read_whole(said.out)?)
+}
+
+// A home with that project, copied from a finished one.
+priv fn agent_home(base: str, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env.TestControl } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$base/start")? {
+        tagged_project("$base/start/sample", "app")?
+        written("$base/start/sample/app/.pytest_cache/one", "fixture")?
+    }
+    let _ = shell_text(base, "cp -R start '$name'")?
+    choose_folder("$base/$name/sample")
+    "$base/$name"
+}
+
+test "a program learns what is gone when a record is refused" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-agent")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        // What is left, and how the item ended, when the nth write fails: the
+        // plan, the intent, one for each of three entries, and the result.
+        let left = ["CACHEDIR.TAG\none", "CACHEDIR.TAG\none", "CACHEDIR.TAG\none", "one", "", ""]
+        let ends = ["", "not attempted | 0", "not attempted | 0", "partial | 1", "partial | 2", "deleted | 3"]
+        // saved_tests.blood fails each step of one save. Here every save fails
+        // once, and one of them also while it is written and once it is there.
+        for (step, at) in [("replace", 0u64), ("replace", 1u64), ("replace", 2u64), ("replace", 3u64), ("replace", 4u64), ("replace", 5u64), ("record", 3u64), ("settle", 3u64)] {
+            let what = "$step ${at + 1}"
+            let home = agent_home(base, what)?
+            let folder = "$home/sample/app/.pytest_cache"
+            let path = match step { "replace" => "$home/state/activity.json", "settle" => "$home/state", _ => "" }
+            let (code, answer) = agent_answer(home, Refused { step: step.clone(), path, from: at + 1, once: true, kind: .Other { code: 28 } })?
+            same(what, "$code ${facts(answer, ["accepted", "saved", "failed", "done"])?}", "1 ${at > 0} | false | true | ${if at == 5 { "1" } else { "0" }}")
+            same("left after $what", "${listed_in(folder)?} ${std.sys.Fs.exists(folder)?}", "${left[at]} ${at < 5}")
+            same("the end of $what", table(answer, "outcomes", ["state", "completed_entries"])?, ends[at])
+            let reason = says(answer, "reason")?
+            has(reason, "Could not save $home/state/activity.json: ")
+            assert reason.ends_with(if at == 0 { NOTHING_REMOVED } else { STALE_RECEIPT })
+        }
+    }
+}
+
+test "a program learns that nothing started without a lock of its own" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-agent")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        for (lock, number, rest) in [("state/activity.lock", 1u64, NOTHING_REMOVED), (".config/drift/operations.lock", 2u64, REST_WAITS)] {
+            let home = agent_home(base, "refused $number")?
+            let (code, answer) = agent_answer(home, Refused { step: "lock", from: number, once: true, kind: .Other { code: 77 } })?
+            same("without $lock", "$code ${facts(answer, ["saved", "failed", "done"])?} ${listed_in("$home/sample/app/.pytest_cache")?}", "1 true | true | 0 CACHEDIR.TAG\none")
+            same("the reason", says(answer, "reason")?, "Could not lock $home/$lock: No locks available. $rest")
+            // A lock is written to. With a second name it is also some other file.
+            home = agent_home(base, "second $number")?
+            let _ = shell_text(home, "mkdir -p state .config/drift Documents; : > Documents/thesis.txt; ln Documents/thesis.txt $lock")?
+            let (after, told) = agent_answer(home, Refused {})?
+            same("a second name for $lock", "$after ${facts(told, ["failed", "done"])?} ${listed_in("$home/sample/app/.pytest_cache")?}", "1 true | 0 CACHEDIR.TAG\none")
+            has(says(told, "reason")?, "because $home/$lock has a second name.")
+            assert std.sys.Fs.lstat("$home/Documents/thesis.txt")?.len == 0
+        }
+    }
+}
+
+// What drift_installer answers for this file beside these mounted images.
+priv fn image_answer(path: str, mounts: str) -> i32 needs { RemovalIO, std.sys.Fs } fails { std.sys.IoError } {
+    let at = std.sys.Fs.lstat(path)?
+    RemovalIO.installer(path, at.dev, at.inode, at.len, 1, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>$mounts</dict></plist>")
+}
+
+test "a disk image is an installer only while macOS says that none is attached" {
+    provide { RemovalIO, std.os.Libc, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-image")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        let _ = shell_text(base, "hdiutil create -size 1m -layout NONE blank.dmg && hdiutil convert blank.dmg -format UDZO -o packed.dmg")?
+        let file = "$base/packed.dmg"
+        let none = "<key>images</key><array/>"
+        same("nothing is attached", "${image_answer(file, none)?}", "1")
+        // Any image vetoes, because this file can be mounted under another name.
+        for name in ["packed", "blank"] { same("$name is attached", "${image_answer(file, "<key>images</key><array><dict><key>image-path</key><string>$base/$name.dmg</string></dict></array>")?}", "0") }
+        same("no answer", "${image_answer(file, "")?}", "0")
+        same("a raw image", "${image_answer("$base/blank.dmg", none)?}", "0")
+    }
+}

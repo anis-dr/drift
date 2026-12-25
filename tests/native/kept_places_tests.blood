@@ -403,3 +403,52 @@ test "output of a project in the Trash stays there" {
     for trash in [".Trash", ".Trashes/501"] { assert protected_path("/Users/a/$trash/app/.next/cache") }
     assert !protected_path("/Users/a/Trash/app/.next/cache")
 }
+
+test "settings that cannot be used stop every command that reads them" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-unusable")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        make(home, "$LIMA/one/data")?
+        make(home, VLC_FILE, 120)?
+        make(home, "Downloads/film.mov")?
+        std.sys.Fs.create_dir("$home/Applications")?
+        save_rules_of(home, ["job:lima-download-cache", "user-app-cache"])?
+        let file = "$home/.config/drift/rules.json"
+        let saved = std.sys.Fs.read_text(file)?
+        let before = everything(home)?
+        let list: RuleRequest = RuleRequest { path: .None, list: true, remove: false, output: plain_text() }
+        let commands: Vec<(str, Action)> = [("purge", projects_of()), ("review", .Review { output: json() }), ("uninstall", .Uninstall { output: json() }), ("apps", .Apps { output: json() }), ("junk", .Junk { output: json() }),
+            ("home", .Browse { output: json() }), ("optimize", .Optimize { dry_run: false, output: plain_text() }), ("optimize as JSON", .Optimize { dry_run: false, output: json() }), ("optimize as a preview", .Optimize { dry_run: true, output: plain_text() }),
+            ("settings", setting("")), ("a new location", setting("$home/Downloads")), ("a location less", setting("", "$home/Downloads")), ("protect", protect("$home/Downloads")), ("protect --list", .Protect { rule: list })]
+        for (what, action) in commands {
+            let said = drift(home, action.clone())?
+            same("exit status of $what", "${said.code}", "1")
+            if !said.err.contains("\"user-app-cache\"") { same(what, said.err, "the rule that is not valid") }
+        }
+        for (as_json, dry_run, exclusions) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (true, false, true)] {
+            let request = cleaning()
+            request.output = Output { json: as_json }
+            request.dry_run = dry_run
+            request.exclusions = exclusions
+            let said = drift(home, .Clean { request: move request })?
+            same("exit status of clean, JSON $as_json, preview $dry_run, exclusions $exclusions", "${said.code}", "1")
+            has(said.err, "\"user-app-cache\"")
+        }
+        for (path, kind) in [("$LIMA/one", CleanupKind.Cache), (VLC_FILE, CleanupKind.Junk), ("Downloads/film.mov", CleanupKind.Personal)] {
+            for words in [Option<str>.None, Option<str>.Some("DELETE ${std.sys.Clock.wall().ns} ${std.text.repeat("0", 64)}")] {
+                let request = one_path(path, kind)
+                request.apply = words.is_some()
+                request.confirm = words.clone()
+                let said = drift(home, .Clean { request: move request })?
+                assert said.code != 0
+                has("${said.out}${said.err}", "user-app-cache")
+                lacks(said.out, "\"eligible\":true")
+            }
+        }
+        assert std.sys.Fs.read_text(file)? == saved && !std.sys.Fs.exists("$home/state")?
+        same("changed", in_order(changes(before, everything(home)?)), "")
+    }
+}
