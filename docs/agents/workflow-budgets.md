@@ -99,7 +99,8 @@ work.
 
 `main` at 2666ddf on 25 December 2026, macOS 27.0.1, Blood 0.0.22. Every outcome
 below was right. `check` and `test` are medians of three trials, push and integration
-are one trial. Other work used 2 to 3 cores throughout, although nobody else held the
+are one trial. The integration run is of b4d86ac, which adds only a fixed branch name to
+a test of the screens and changes to the benchmark. Other work used 2 to 3 cores throughout, although nobody else held the
 lock. The programs of a Mac in use take that much, so a quiet Mac may be somewhat faster.
 
 | Command | Case | Time | Target | Result | Tests run | Reused |
@@ -116,14 +117,14 @@ lock. The programs of a Mac in use take that much, so a quiet Mac may be somewha
 | push | no change | 79.6 s | 30 s | 49.6 s over | 143 | 55 |
 | push | ordinary edit | 76.3 s | 30 s | 46.3 s over | 143 | 55 |
 | push | shared edit | 78.3 s | 30 s | 48.3 s over | 143 | 55 |
-| integration | cold | 263.9 s | 180 s | 83.9 s over | | |
+| integration | cold | 267.8 s | 180 s | 87.8 s over | | |
 
 The three trials of `test` after an ordinary edit took 14.3 to 14.5 s. An earlier single
 run took 16.1 s, so a little more work in those tests breaks this budget.
 
 Of a push, the proofs and native tests took 74 to 83 s and the build 1 to 7 s. Of the
-integration run, 141 live cases beside the scanner matrix took 151 s. The proofs
-and native tests that need a Mac took 102 s, with 83 simulated cases beside them. The two
-builds took 11 s.
+integration run, 141 live cases beside the scanner matrix took 152 s. The proofs
+and native tests that need a Mac took 104 s, with 83 simulated cases beside them. The two
+builds took 12 s.
 
 Measure a command again when a change to it is merged, and replace its rows.
