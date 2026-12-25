@@ -67,6 +67,9 @@ REQUIRED = {
     "drift.exhaustive returns count only alone and after a rest longer than a held key",
     "drift.exhaustive rankings give each file to one location at every depth and time",
     "drift.exhaustive periods include both ends and never a missing creation time",
+    "drift.exhaustive nested folders give each row its nearest project and never a home or dependency",
+    "drift.nested folders reject the closest recognized folder as the owner",
+    "drift.exhaustive listings rank projects before Git and Git before loose files",
 }
 NATIVE = {
     "drift.journal makes room by evicting only entire earlier batches",
@@ -155,6 +158,16 @@ NATIVE = {
     "drift.a file without a creation time is counted and in no period of creation",
     "drift.periods are whole numbers of a known unit within what a clock can hold",
     "drift.the depth key reaches every level and returns to automatic",
+    "drift.folders of every supported kind are recognized with what was seen",
+    "drift.loose files of every known format give a hint in either case",
+    "drift.a listing in any order gives the same answer",
+    "drift.names alone and shared names stay unknown",
+    "drift.only verified metadata names a Git checkout or worktree",
+    "drift.a row belongs to the nearest project and dependencies open none",
+    "drift.a home folder never claims shared caches or documents for a project",
+    "drift.a single file is named by its format only",
+    "drift.real checkouts, linked worktrees and broken metadata are told apart",
+    "drift.a folder without evidence costs no heap memory",
 }
 SUITES = {"proofs/": REQUIRED, "tests/native/": NATIVE}
 # A push goes without these. The proof of commits on real files takes longer, but

@@ -54,6 +54,10 @@ OPENED = "drift.a file that opens during a removal stops it at that file"
 JOURNAL = "drift.a journal that cannot be written stops the run and hides nothing"
 RANKED = "drift.exhaustive rankings give each file to one location at every depth and time"
 PERIODS = "drift.exhaustive periods include both ends and never a missing creation time"
+NESTED = "drift.exhaustive nested folders give each row its nearest project and never a home or dependency"
+LISTED = "drift.exhaustive listings rank projects before Git and Git before loose files"
+ROWS = "drift.a row belongs to the nearest project and dependencies open none"
+UNKNOWN = "drift.names alone and shared names stay unknown"
 # A decision with a contract is changed together with it. The contract would
 # stop the program first, and then nobody learns whether the test notices.
 MUTANTS = (
@@ -284,6 +288,45 @@ MUTANTS = (
     Mutant("a folder that was not read counts as complete", "src/gravity/mass.blood",
            "mass.complete = complete\n", "mass.complete = true\n",
            "test_gravity.Gravity.test_what_cannot_be_read_is_named_and_never_complete", ("(False, True)",)),
+    Mutant('a home folder holds everything below it', "src/context/nearest.blood",
+           '.Home | .AbletonFolder => .Own,', '.AbletonFolder => .Own,',
+           NESTED, ('contexts and its code disagree on input 1:',)),
+    Mutant('installed packages count as projects', "src/context/nearest.blood",
+           '{ name == "node_modules" || name == "site-packages" }', '{ name == "site-packages" }',
+           NESTED, ('contexts and its code disagree on input 514:',)),
+    Mutant('loose files name everything below them', "src/context/nearest.blood",
+           'if found.basis is .Hint { return .Own }', 'if found.basis is .Hint { return .Below }',
+           NESTED, ('contexts and its code disagree on input 4:',)),
+    Mutant('an app opens the projects inside it', "src/context/nearest.blood",
+           'if reach_of(around) is .Sealed { return false }', 'if around.products[0] == .None { return false }',
+           NESTED, ('contexts and its code disagree on input 21:',)),
+    Mutant('a stray manifest claims all documents', "src/context/nearest.blood",
+           '(at_home && home_folder(name))', '(at_home && name == path)',
+           "drift.a home folder never claims shared caches or documents for a project", ('"1: JavaScript package" != "none"', 'assert placed("Documents/letters", stray) == "none"',)),
+    Mutant('the build folder of a web project counts as output', "src/context/nearest.blood",
+           '"build" => if holds(beside, .Gradle)', '"build" => if holds(beside, .Node) || holds(beside, .Gradle)',
+           ROWS, ('assert std.text.join(wrong, "\\n") == ""', '"a/build/icons: 1: JavaScript package, build output, not 1: JavaScript package" != ""',)),
+    Mutant('bin beside only a solution counts as output', "src/context/nearest.blood",
+           'beside.seen[0] == .DotNetProject || beside.seen[1] == .DotNetProject', 'holds(beside, .DotNet)',
+           ROWS, ('assert std.text.join(wrong, "\\n") == ""', '"a/bin: 1: .NET project, build output, not 1: .NET project" != ""',)),
+    Mutant('a package store opens the packages in it', "src/context/nearest.blood",
+           '.GemHome | .SwiftDependencies | .CargoGit | .PubCache | .RegistryPackages | .EditorExtensions', '.SwiftDependencies | .CargoGit | .PubCache | .RegistryPackages | .EditorExtensions',
+           ROWS, ('assert std.text.join(wrong, "\\n") == ""', '"g/gems/rack/lib: 3: Ruby project, in 1: Installed Ruby gems, not 1: Installed Ruby gems" != ""',)),
+    Mutant('a .git entry without verified metadata counts as a checkout', "src/context/recognize.blood",
+           'let git = if checkout == 1 || checkout == 2 { checkout } else { 0 }', 'let git = checkout',
+           "drift.only verified metadata names a Git checkout or worktree", ('"verified: Git checkout (Git metadata)" != "unknown"', 'assert told("x", ".git/ | notes.txt", 3) == "unknown"',)),
+    Mutant('loose files outrank a Git checkout', "src/context/recognize.blood",
+           'if e.products[0] == .None && git != 0 {', 'if e.products[0] == .None && git != 0 && e.signs.is_empty() {',
+           LISTED, ('listings and its code disagree on input 1025:',)),
+    Mutant('half of a pair names a project', "src/context/recognize.blood",
+           'if shows(mut e, product, [needed, other]) { return true }', 'if shows(mut e, product, [needed]) || shows(mut e, product, [other]) { return true }',
+           UNKNOWN, ('assert std.text.join(wrong, "\\n") == ""', 'Song [Audio Files/]: strong: Pro Tools session (Audio Files)',)),
+    Mutant('a cache tag hides the project that holds it', "src/context/recognize.blood",
+           '    project_products(mut e)\n    let found', '    let _ = shows(mut e, .MarkedCache, [.CacheTag])\n    project_products(mut e)\n    let found',
+           "drift.folders of every supported kind are recognized with what was seen", ('assert std.text.join(wrong, "\\n") == ""', 'app: strong: Folder marked as a cache (CACHEDIR.TAG · package.json), not strong: JavaScript package (package.json)',)),
+    Mutant('files of a GPU compiler count as Houdini', "src/context/signs.blood",
+           '"hipnc" | "hiplc" =>', '"hip" | "hipnc" | "hiplc" =>',
+           UNKNOWN, ('assert std.text.join(wrong, "\\n") == ""', 'kernels [add.hip | sum.ptx]: hint: Contains Houdini files (Houdini files)',)),
 )
 # One case of the built program, reported as data. The place of a failure is
 # the last line that the test itself was at.
