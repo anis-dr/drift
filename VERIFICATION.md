@@ -1323,6 +1323,9 @@ caught only with all of this evidence:
 - Blood reports another source than the control, or the built program differs.
 - An assertion failed, and the output holds the named line and the compared
   values, or the named counterexample.
+- A program test compared something that Drift showed or did. A failure that
+  only says that nothing came is `Waited` in [case.py](tests/case.py). It never
+  counts, even when the mutant names its text.
 
 A compile error, time limit, trap, broken contract or failure at any other
 place fails the gate, and so does original text that is missing or occurs

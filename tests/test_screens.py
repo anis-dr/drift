@@ -21,6 +21,7 @@ import tempfile
 import time
 import unittest
 
+from case import Waited
 from machine import READY, WAIT, Clock, Machine
 from pool import mine
 from terminal_session import Terminal
@@ -114,7 +115,7 @@ def settled(view):
             return now
         last = now
         time.sleep(.03)
-    raise AssertionError(f"the screen never came to rest\n{last}")
+    raise Waited(f"the screen never came to rest\n{last}")
 
 
 def capture(view, *more):

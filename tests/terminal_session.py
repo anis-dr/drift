@@ -7,6 +7,8 @@ import sys
 import tempfile
 import time
 
+from case import Waited
+
 
 class Terminal:
     def __init__(self, case, env, *argv, cols=108, rows=28):
@@ -50,4 +52,4 @@ class Terminal:
                     return self.last
                 before = screen
             time.sleep(0.02)
-        raise AssertionError(f"Terminal did not reach {until!r} after {keys!r}\n{capture.stdout}")
+        raise Waited(f"Terminal did not reach {until!r} after {keys!r}\n{capture.stdout}")

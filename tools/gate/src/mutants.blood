@@ -274,7 +274,7 @@ pub fn mutants() -> Vec<Mutant> {
             old: "    entered = now();\n    resumed = 1;",
             new: "    resumed = 1;",
             by: "test_choice.Consent.test_a_shell_in_between_starts_the_wait_again",
-            at: [r#"view.send(b"fg\n").expect(WAIT)"#, "no output for 15s"] },
+            at: [r#"self.assertEqual(hints, [WAIT], "the first hint after the shell")"#, "['Enter choose'] != ['Enter in a moment']"] },
         Mutant { name: "Docker takes as long as it likes", file: "src/detectors/docker.blood",
             old: "waited < DOCKER_GRACE && ",
             new: "",

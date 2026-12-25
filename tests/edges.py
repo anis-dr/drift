@@ -10,6 +10,8 @@ import select
 import subprocess
 import tempfile
 
+from case import Waited
+
 SOURCE = Path(__file__).with_name("edges.c")
 # Seconds until a run that never reaches its step fails the test. The library
 # gives up on a test that is gone after 30.
@@ -67,7 +69,7 @@ class Edges:
         """Wait until the process stands at its pause and nothing else moves."""
         here = self.pipes[number][0]
         if not select.select([here], [], [], PATIENCE)[0]:
-            raise AssertionError(f"pause {number} was never reached\n{self.text()}")
+            raise Waited(f"pause {number} was never reached\n{self.text()}")
         os.read(here, 1)
 
     def go(self, number=1):
