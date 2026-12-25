@@ -152,9 +152,10 @@ pub fn case_run(places: Places, folder: str, task: Task, profiles: str = "") -> 
     let notes = notes_of(places, task.name)
     for old in [report.clone(), notes.clone()] { let _ = try std.sys.Fs.remove(old) }
     let limit = task.ms / 1000
+    let end = limit + 60
     let env = places.env.clone()
     if !profiles.is_empty() { env.push("LLVM_PROFILE_FILE=$profiles/${task.name}/%c%p.profraw") }
-    let done = run("$folder/tests", "/usr/bin/env", ["python3", "-B", "$folder/tools/audit/watch.py", "case", task.name.clone(), report.clone(), notes.clone(), "$limit"], limit + 60, env)
+    let done = run("$folder/tests", "/usr/bin/env", ["python3", "-B", "$folder/tools/audit/watch.py", "case", task.name.clone(), report.clone(), notes.clone(), "$limit", "$end"], end, env)
     let said = std.sys.Fs.read_text(notes) ?? ""
     let answer = if said.split("\n").contains("limit") { Answer { name: task.name.clone(), ending: .TimeLimit } } else if done.code != 0 {
         Answer { name: task.name.clone(), ending: .NotRun, said: last_part(done.err, 300) }

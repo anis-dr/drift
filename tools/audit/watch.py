@@ -1,7 +1,7 @@
 """What only the Python process of a program test can tell the audit or do for it.
 
-    python3 -B watch.py names                          every test of this folder as JSON
-    python3 -B watch.py case TEST REPORT NOTES LIMIT   one test, with the report of case.py
+    python3 -B watch.py names                              every test of this folder as JSON
+    python3 -B watch.py case TEST REPORT NOTES LIMIT END   one test, with the report of case.py
 
 Both start in the folder with the tests. NOTES gets one line for each reason why
 the profiles of the test cannot show all that it depends on:
@@ -11,7 +11,8 @@ the profiles of the test cannot show all that it depends on:
 - it starts a program without the variable that says where the profile goes
 
 After LIMIT seconds the test gets an error, so that its own cleanup ends what it
-started. It gets one too when the audit is gone. NOTES then says "limit"."""
+started. It gets one too when the audit is gone. NOTES then says "limit". After
+END seconds the audit ends the test itself, and so does this when it is gone."""
 import atexit
 import json
 import os
@@ -41,7 +42,7 @@ def show_names():
     print("\n" + json.dumps(found))
 
 
-def case(test, report, notes, limit):
+def case(test, report, notes, limit, end):
     file = os.open(notes, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     source = os.path.realpath("../src")
     seen = set()
@@ -84,10 +85,15 @@ def case(test, report, notes, limit):
             note("limit")
             signal.setitimer(signal.ITIMER_REAL, LEAVE)
             raise Interrupted("the audit ended this test")
-    # Python forgets the handler while it ends, and the next signal would kill it.
+
+    def last():
+        # Python forgets the handler after this, so the next signal ends it. A
+        # test that is in time gets one at END, and any other keeps the one it has.
+        if not ending:
+            signal.setitimer(signal.ITIMER_REAL, max(1, begun + end - time.monotonic()))
     # Registered first, this runs last: threads and other callbacks of the test
-    # that are still at work then have the same limit.
-    atexit.register(signal.setitimer, signal.ITIMER_REAL, 0)
+    # that are still at work before it have the same limit as the test.
+    atexit.register(last)
     signal.signal(signal.SIGALRM, check)
     signal.setitimer(signal.ITIMER_REAL, 1, 1)
     sys.addaudithook(look)
@@ -100,4 +106,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "names":
         show_names()
     else:
-        case(*sys.argv[2:5], int(sys.argv[5]))
+        case(*sys.argv[2:5], *map(int, sys.argv[5:7]))
