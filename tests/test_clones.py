@@ -77,7 +77,7 @@ class Clones(unittest.TestCase):
         # The name of the project never takes the place of this warning.
         (self.root / "Cargo.toml").touch()
         for cols, wanted in ((80, "file \u00b7 sharing uncertain\n"), (120, "sharing uncertain \u00b7 In sample \u00b7 Rust project\n")):
-            view = Terminal(self, self.env, BINARY, "analyze", cols=cols)
+            view = Terminal(self, self.env, BINARY, "analyze", "--no-history", cols=cols)
             view(until=("[Size]", "Everything else", "q quit"))
             page = view(b"\x1b[B", until="/sample/b\n")
             self.assertIn(wanted, page)
