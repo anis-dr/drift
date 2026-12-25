@@ -3,7 +3,9 @@ Run `blood guide` for syntax and laws, `blood guide std` for typed stdlib
 signatures, and `blood guide list` for all topics.
 
 Run `mise run setup` once in a new clone or worktree, after `mise trust`. Run
-`mise run check` and `mise run test` after edits. Both auto-sync disk.
+`mise run check` and `mise run test` after edits. Both auto-sync disk. `test`
+runs only the [tests that your changes affect](VERIFICATION.md#tests-while-you-work)
+and is never evidence for a push, merge or release.
 `mise tasks` lists the rest, and [README](README.md#tasks) has examples.
 
 ## Read before you change

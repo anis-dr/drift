@@ -29,8 +29,8 @@ run = "blood check"
 raw_args = true
 
 [tasks.test]
-description = "Run proofs and native tests, reusing earlier passes"
-run = "blood test --timeout 180"
+description = "Run the proofs and native tests that your changes affect"
+run = "blood run tests/affected.blood --"
 raw_args = true
 
 [tasks.integration]
