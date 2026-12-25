@@ -24,9 +24,11 @@ priv struct Said {
 
 // A disposable home that Drift is told is the home of this account.
 priv fn drift(home: str, move action: Action) -> Said needs { Commands } fails { std.Malformed } {
-    for (name, value) in [("HOME", home.clone()), ("DRIFT_STATE_DIR", "$home/state"), ("DRIFT_SYSTEM_ROOT", "$home/machine"), ("TERM", "xterm-256color")] {
-        if name != "DRIFT_STATE_DIR" || std.sys.Env.var(name).is_none() { std.sys.Env.Test.set(name, value) }
-    }
+    // Every home has its own state. A folder that the test itself set stays,
+    // but not the one that this chose for the home before.
+    let state = std.sys.Env.var("DRIFT_STATE_DIR") ?? ""
+    if state.is_empty() || state == "${std.sys.Env.var("HOME") ?? ""}/state" { std.sys.Env.Test.set("DRIFT_STATE_DIR", "$home/state") }
+    for (name, value) in [("HOME", home.clone()), ("DRIFT_SYSTEM_ROOT", "$home/machine"), ("TERM", "xterm-256color")] { std.sys.Env.Test.set(name, value) }
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
     // The same last step as in main.
@@ -48,10 +50,14 @@ priv fn plain_home(tmp: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
 
 priv fn drop_home(home: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(home) }
 
+// Nothing here has to survive a power loss, so no file of a test waits for the
+// disk. write_text would, twice for each file.
+priv fn write_fixture(path: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(path, body)? }
+
 // A file under this home that was last changed so many days ago.
 priv fn make(home: str, path: str, days: i64 = 40, body: str = "cache") needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.parent("$home/$path") ?? home)?
-    std.sys.write_text("$home/$path", body)?
+    write_fixture("$home/$path", body)?
     grow_old("$home/$path", days)?
 }
 
@@ -107,7 +113,7 @@ priv fn save_rules_of(home: str, rules: Vec<str>) needs { std.sys.Fs } fails { s
 
 priv fn save_settings(home: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$home/.config/drift")?
-    std.sys.write_text("$home/.config/drift/rules.json", body)?
+    write_fixture("$home/.config/drift/rules.json", body)?
 }
 
 // One location in the JSON of Clean or of an exact path, read by the reader
@@ -428,6 +434,35 @@ priv fn asked_words(said: str) -> str {
     if after.len() < 2 { "" } else { after[after.len() - 1].split(" to ")[0].clone() }
 }
 
+// Which of these state folders hold a record.
+priv fn recorded_in(folders: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bits = ""
+    for folder in folders { bits.push(if std.sys.Fs.exists("$folder/activity.json")? { "1" } else { "0" }) }
+    bits
+}
+
+// Otherwise a check that a home has no record would look where Drift never
+// writes one.
+test "every home keeps its own records unless a test chooses the folder" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-states")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        let folders: Vec<str> = ["$base/one/state", "$base/two/state", "$base/chosen", "$base/three/state"]
+        for (name, wanted) in [("one", "1000"), ("two", "1100"), ("three", "1110")] {
+            if name == "three" { std.sys.Env.Test.set("DRIFT_STATE_DIR", "$base/chosen") }
+            let home = "$base/$name"
+            make(home, VLC_LOG)?
+            let (_, preview) = exact(home, VLC_LOG, .Cache)?
+            let (said, answer) = exact(home, VLC_LOG, .Cache, .Some(preview.phrase.clone()))?
+            assert said.code == 0 && answer.accepted
+            same("records after $name", recorded_in(folders)?, wanted)
+        }
+    }
+}
+
 // What somebody could type by mistake. A reply ends with a Return.
 priv fn near_replies(words: str) -> Vec<str> {
     let cut = words[0..words.len() - 1].clone()
@@ -455,42 +490,64 @@ priv layer Typed(turn: u64): std.sys.Stdio needs { std.sys.Stdio, std.sys.Stdio.
     ..
 }
 
+// These replies one after the other in one home, each to a whole command that
+// asks. The number after the last near reply is the words themselves.
+priv fn check_typed(kind: CleanupKind, reader: str, ask: str, replies: u64, first: u64, end: u64) needs { Commands, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let tmp = std.test.TempDir.with_prefix("drift-typed")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let home = std.sys.Fs.resolve(tmp.path())?
+    make(home, VLC_LOG)?
+    let before = everything(home)?
+    std.sys.Stdio.Capture.set_tty(true)
+    for turn in first..end {
+        let request = cleaning()
+        request.target = .Some(VLC_LOG)
+        request.kind = .Some(kind)
+        request.apply = true
+        request.output = Output { json: false }
+        let said = provide { Typed(turn) } { drift(home, .Clean { request: move request })? }
+        let words = asked_words(said.out)
+        assert words.starts_with(ask) && std.sys.Stdio.Capture.stdin_left() == 0
+        let near = near_replies(words)
+        assert near.len() == replies
+        let there = std.sys.Fs.exists("$home/$VLC_LOG")?
+        if turn < replies {
+            same("$reader, reply $turn, \"${near[turn].replace(words, "WORDS")}\"", "code ${said.code} there $there", "code 1 there true")
+            assert in_order(changes(before, everything(home)?)) == "" && !std.sys.Fs.exists("$home/state/activity.json")?
+        } else {
+            // The words themselves do remove it, and this home records it.
+            same("$reader, the words, ${said.err}", "code ${said.code} there $there", "code 0 there false")
+            assert std.sys.Fs.exists("$home/state/activity.json")?
+        }
+    }
+}
+
+// An older kind asks the real lsof before each question, so its replies are
+// dealt to three tests, which run side by side.
+priv fn older_part(part: u64) needs { Commands, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let replies: u64 = 21
+    check_typed(.Junk, "an older kind", "DELETE ", replies, (replies + 1) * part / 3, (replies + 1) * (part + 1) / 3)?
+}
+
+// Clean reads its reply in clean/exact.blood, the older kinds read theirs in
+// cleanup/batch.blood.
 test "a typed reply close to the words on the screen removes nothing" {
     let world = std.sync.Shared.new_mutex(World {})
     defer std.sync.Shared.release_mutex(move world)
     provide { TestMac, LaterClock(world), KnownActivity(world) } {
-        let tmp = std.test.TempDir.with_prefix("drift-typed")?
-        defer std.test.TempDir.close_quiet(move tmp)
-        let home = std.sys.Fs.resolve(tmp.path())?
-        make(home, VLC_LOG)?
-        let before = everything(home)?
-        std.sys.Stdio.Capture.set_tty(true)
-        // Clean reads its reply in clean/exact.blood, the older kinds read
-        // theirs in cleanup/batch.blood.
-        for (kind, reader, ask, replies) in [(CleanupKind.Cache, "Clean", "yes", 17u64), (CleanupKind.Junk, "an older kind", "DELETE ", 21u64)] {
-            for turn in 0..replies + 1 {
-                let request = cleaning()
-                request.target = .Some(VLC_LOG)
-                request.kind = .Some(kind)
-                request.apply = true
-                request.output = Output { json: false }
-                let said = provide { Typed(turn) } { drift(home, .Clean { request: move request })? }
-                let words = asked_words(said.out)
-                assert words.starts_with(ask) && std.sys.Stdio.Capture.stdin_left() == 0
-                let near = near_replies(words)
-                assert near.len() == replies
-                let there = std.sys.Fs.exists("$home/$VLC_LOG")?
-                if turn < replies {
-                    same("$reader, reply $turn, \"${near[turn].replace(words, "WORDS")}\"", "code ${said.code} there $there", "code 1 there true")
-                    assert in_order(changes(before, everything(home)?)) == "" && !std.sys.Fs.exists("$home/state/activity.json")?
-                } else {
-                    // The words themselves do remove it.
-                    same("$reader, the words, ${said.err}", "code ${said.code} there $there", "code 0 there false")
-                }
-            }
-            std.sys.Fs.remove("$home/state/activity.json")?
-            make(home, VLC_LOG)?
-            before = everything(home)?
-        }
+        check_typed(.Cache, "Clean", "yes", 17, 0, 18)?
+        older_part(0)?
     }
+}
+
+test "the middle third of typed replies to an older kind removes nothing" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } { older_part(1)? }
+}
+
+test "the last third of typed replies to an older kind removes nothing before the words" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } { older_part(2)? }
 }

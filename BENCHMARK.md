@@ -1,4 +1,4 @@
-# Drift 3.3 on-demand benchmarks
+# Benchmarks
 
 On this Mac the 10-million-entry tree took **26.53 s** to finish in
 Storage and **25.61 s** in Explore. The first usable rows arrived in
@@ -6,14 +6,16 @@ Storage and **25.61 s** in Explore. The first usable rows arrived in
 130.62 s and 126.80 s to finish. Mole Analyze took 52.46 s on Explore's
 workload. These large-tree results are single observations.
 
-This page records the measurements for Drift 3.3. The budgets that every
+This page records the measurements for Drift 3.3, and what ranking and scan
+history added to Analyze in 3.4 and 3.5. The budgets that every
 release must meet are in
 [Work and memory of a scan](VERIFICATION.md#work-and-memory-of-a-scan).
 
 - [Environment and evidence](#environment-and-evidence)
 - Results: [initial runs](#initial-runs), [repeat scans](#repeat-scans),
-  [Explore workers](#explore-worker-comparison) and
-  [flat directories](#flat-directory-reader-choice)
+  [Explore workers](#explore-worker-comparison),
+  [flat directories](#flat-directory-reader-choice) and
+  [ranking and scan history](#ranking-and-scan-history)
 - [Reproduce the runs](#reproduce-the-runs) and
   [read the measurements](#reading-the-measurements)
 
@@ -188,7 +190,71 @@ so it shows a verified empty page.
 | usage | 3.3 | 0.081 (0.081–0.084) | 0.183 (0.183–0.186) | 0.195 (0.195–0.208) | 43.14 / 78.97 |
 | usage | 3.3 stat | 0.082 (0.081–0.094) | 0.184 (0.182–0.195) | 0.194 (0.181–0.207) | 40.81 / 78.92 |
 
+## Ranking and scan history
+
+Neither ranking (3.4) nor scan history (3.5) made a scan measurably slower.
+Both cost memory. A saved scan took 405 kB for 210,006 entries and 42 kB for
+1 million, because most files in the large tree are empty.
+
+Measured 25 December 2026 on the same Mac with Analyze, 12 trials per variant
+on the small tree and 10 on the large one, after one warmup. The variants
+took turns. The tables show scans with four workers. For the small tree these
+are the 9 or 10 trials that started at a load of 10 or more, where Drift
+chooses four. For the large tree `DRIFT_USAGE_WORKERS=4` was set. Values are
+medians with minimum–maximum. Every variant found the same total.
+
+### 210,006 entries
+
+| Analyze | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON |
+| --- | --- | --- | --- | --- | --- |
+| 3.3 | 0.201 (0.152–0.226) | 0.755 (0.731–0.877) | 0.741 (0.725–0.796) | 2.59 / 2.59 | 25.5 / 11.0 |
+| 3.4 | 0.225 (0.153–0.273) | 0.755 (0.731–0.876) | 0.749 (0.729–0.860) | 2.62 / 2.66 | 41.2 / 23.1 |
+| 3.5, `--no-history` | 0.225 (0.225–0.250) | 0.757 (0.733–0.878) | 0.749 (0.740–0.870) | 2.64 / 2.59 | 41.9 / 23.6 |
+| 3.5, first scan | 0.225 (0.153–0.225) | 0.772 (0.768–0.821) | 0.766 (0.741–0.893) | 2.64 / 2.62 | 42.5 / 25.3 |
+| 3.5, compared with an earlier scan | 0.224 (0.153–0.225) | 0.773 (0.746–0.897) | 0.753 (0.734–0.881) | 2.63 / 2.59 | 48.9 / 29.2 |
+
+### 1 million entries
+
+| Analyze | First row (s) | Full page (s) | JSON (s) | CPU s, TUI / JSON | Peak MiB, TUI / JSON |
+| --- | --- | --- | --- | --- | --- |
+| 3.3 | 0.033 (0.032–0.034) | 1.524 (1.499–1.764) | 1.507 (1.466–1.668) | 4.67 / 4.65 | 13.4 / 12.4 |
+| 3.4 | 0.129 (0.129–0.130) | 1.524 (1.500–1.669) | 1.527 (1.486–1.724) | 4.73 / 4.70 | 13.9 / 13.3 |
+| 3.5, `--no-history` | 0.129 (0.129–0.130) | 1.525 (1.501–1.669) | 1.503 (1.466–2.148) | 4.74 / 4.63 | 14.3 / 13.3 |
+| 3.5, first scan | 0.129 (0.129–0.129) | 1.535 (1.511–1.656) | 1.531 (1.516–1.690) | 4.70 / 4.69 | 14.5 / 13.8 |
+| 3.5, compared with an earlier scan | 0.129 (0.129–0.129) | 1.548 (1.512–1.878) | 1.515 (1.496–1.654) | 4.76 / 4.65 | 15.0 / 13.4 |
+
+- The earlier scan was of the same unchanged tree. Comparing trees that differ
+  was not timed.
+- The first row of 3.3 is a row of the file tree. Since 3.4 it is a row of the
+  ranking.
+- The disk cache was warm in every run.
+
+### Number of workers
+
+The default runs on these trees also show how much the number of workers
+matters. Drift chooses it once, from the load at launch: eight below the number
+of cores, here 10, and four from there up to twice that number.
+
+| Tree | Eight workers | Four workers |
+| --- | --- | --- |
+| 210,006 entries, 32 files in a folder | 0.65 s, 4.2 CPU s | 0.76 s, 2.6 CPU s |
+| 1 million entries, about 1,000 files in a folder | 2.31 s, 15.7 CPU s | 1.54 s, 4.7 CPU s |
+
+These are medians of the full page over all versions. More workers help with
+many small folders and hurt with wide ones. Why the wide folders take three
+times the CPU time is not known yet.
+
+| Executable | SHA-256 |
+| --- | --- |
+| Drift 3.3.0 | `7b77315b450b003d12722fb22a7e4f6750af0b820c7d78567907e678f1f677e2` |
+| Drift 3.4.0 | `045a10ea616729370f582f86f1fd8056b696e53a0bfbbf6c2e9da42e0fe4df2f` |
+| Drift 3.5.0, production source at 8470091 | `db717b5aeeeb1557c29c5606b824f8f3e126ec236d59ff715bf27321aefa51e0` |
+
 ## Reproduce the runs
+
+The commands in this section repeat the 3.3 runs. The trees for ranking and
+history came from the same generator, with `--fixture original` and
+`--fixture skew`. The script that timed them is not in the repository.
 
 Use an unmodified 5131fa7 release executable for `before` and the 3.3.0
 release for `after`. Use absolute paths. Use the Homebrew `analyze-go`

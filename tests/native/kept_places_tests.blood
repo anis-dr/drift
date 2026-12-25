@@ -128,7 +128,7 @@ test "settings that cannot be used stop Clean and stay as they are" {
         let file = "$home/.config/drift/rules.json"
         for damage in ["dangling", "text", "folder"] {
             std.sys.Fs.remove(file)?
-            match damage { "dangling" => { std.sys.Fs.symlink("$home/nowhere", file)? }, "text" => { std.sys.write_text(file, "{")? }, _ => { std.sys.Fs.make_dir_all(file)? } }
+            match damage { "dangling" => { std.sys.Fs.symlink("$home/nowhere", file)? }, "text" => { write_fixture(file, "{")? }, _ => { std.sys.Fs.make_dir_all(file)? } }
             for turn in 0..3 {
                 let request = cleaning()
                 if turn == 1 { request.output = Output { json: false } }
@@ -341,11 +341,11 @@ test "an npx install is no project" {
             // npm writes its record last, and nothing may have changed since.
             std.sys.Fs.make_dir_all("$home/$folder/node_modules/pkg")?
             let about = "\"name\":\"app\",\"dependencies\":{\"pkg\":\"1.0.0\"}"
-            std.sys.write_text("$home/$folder/package.json", "{$about$more}")?
-            std.sys.write_text("$home/$folder/node_modules/pkg/package.json", "{\"name\":\"pkg\",\"version\":\"1.0.0\"}")?
-            std.sys.write_text("$home/$folder/package-lock.json", "{\"name\":\"app\",\"lockfileVersion\":3,\"packages\":{\"\":{$about},\"node_modules/pkg\":$package}}")?
-            std.sys.write_text("$home/record", "{\"name\":\"app\",\"lockfileVersion\":3,\"packages\":{\"node_modules/pkg\":$package}}")?
-            std.sys.write_text("$home/$folder/.gitignore", "node_modules/\n")?
+            write_fixture("$home/$folder/package.json", "{$about$more}")?
+            write_fixture("$home/$folder/node_modules/pkg/package.json", "{\"name\":\"pkg\",\"version\":\"1.0.0\"}")?
+            write_fixture("$home/$folder/package-lock.json", "{\"name\":\"app\",\"lockfileVersion\":3,\"packages\":{\"\":{$about},\"node_modules/pkg\":$package}}")?
+            write_fixture("$home/record", "{\"name\":\"app\",\"lockfileVersion\":3,\"packages\":{\"node_modules/pkg\":$package}}")?
+            write_fixture("$home/$folder/.gitignore", "node_modules/\n")?
             assert commit_shell(home, "HOME='$home' GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git init -q '$folder' && cat record > '$folder/node_modules/.package-lock.json'")?
         }
         let (_, app) = exact(home, "work/app/node_modules", .Project)?
