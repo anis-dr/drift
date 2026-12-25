@@ -183,11 +183,16 @@ test "one exit status covers every removal" {
 test "saved rules have one format and name only what exists" {
     let names = rule_names()
     let jobs = all_jobs(SystemScope { available: true })
+    // Saved rules and JSON use these names, so they stay as they are.
+    let tasks: Vec<str> = ["finder-cache", "app-state", "preferences", "dns-cache", "databases", "ds-store", "legacy-overrides", "network-stack", "permissions",
+        "spotlight", "periodic", "shared-lists", "disk-health", "login-items", "quarantine", "launch-agents", "notifications", "usage-data"]
+    assert std.Variants.values<OptimizeTask>().map { task => task_id(task) } == tasks
+    assert std.json.encode(std.Variants.values<OptimizeTask>()) == std.json.encode(tasks)
     // The jobs for system files count also where a run cannot reach them, and
     // no two jobs or tasks share a rule.
-    assert names.len() == jobs.len() + task_names().len() && names.contains("job:system-crash-reports") && names.contains("job:rotated-system-logs")
+    assert names.len() == jobs.len() + tasks.len() && names.contains("job:system-crash-reports") && names.contains("job:rotated-system-logs")
     for item in jobs { assert exclusion_valid("job:${job_id(item)}", names) && !exclusion_valid(job_id(item), names) && !exclusion_valid("task:${job_id(item)}", names) }
-    for (id, _) in task_names() { assert exclusion_valid("task:$id", names) && !exclusion_valid(id, names) && !exclusion_valid("job:$id", names) }
+    for id in tasks { assert exclusion_valid("task:$id", names) && !exclusion_valid(id, names) && !exclusion_valid("job:$id", names) }
     for good in ["path:.npm", "path:Library/Caches/app", "path:npm-cache", "path:Projects/~", "path:~notes", "path:/Library/Logs/DiagnosticReports/a.ips"] {
         assert exclusion_valid(good, names)
         let bare = good[5..good.len()].clone()
@@ -245,11 +250,38 @@ test "a tunnel is ruled out only by complete evidence" {
     assert tunnel_state(ToolRun {}, wired) is .Unknown && tunnel_state(services, ToolRun { ran: true, ok: true }) is .Unknown
 }
 
+// What docs/reference/clean-jobs.md has to say below its introduction.
+priv fn job_page() -> str {
+    let jobs = clean_jobs()
+    for item in other_jobs() { jobs.push(item.clone()) }
+    for item in system_jobs(SystemScope { available: true }) { jobs.push(item.clone()) }
+    let lines: Vec<str> = []
+    let section = ""
+    for item in jobs {
+        if item.section != section {
+            section = item.section.clone()
+            for line in ["", "## $section", "", "| Job | Exclude it with | Waits after the last change |", "| --- | --- | --- |"] { lines.push(line.clone()) }
+        }
+        lines.push("| ${item.label} | `job:${job_id(item)}` | ${if item.days == 0 { "${RECENT / 60000000000} minutes" } else { plural(item.days.to_u64(), "day", "days") }} |")
+    }
+    std.text.join(lines, "\n")
+}
+
+test "the documented jobs are exactly the jobs of clean" {
+    provide { std.sys.Host } {
+        let page = std.sys.Fs.read_text("docs/reference/clean-jobs.md")?
+        let listed = page[page.find("\n## ") ?? page.len()..page.len()].trim().split("\n")
+        let wanted = job_page().trim().split("\n")
+        for i in 0..wanted.len() { assert (if i < listed.len() { listed[i] } else { "" }) == wanted[i] }
+        assert listed.len() == wanted.len()
+    }
+}
+
 test "system jobs and tasks never share a name" {
     let place = SystemScope { available: true }
     let ids: Set<str> = Set.new()
     for item in all_jobs(place) { assert ids.insert(job_id(item)) }
-    for (id, _) in task_names() { assert !ids.contains(id) }
+    for task in std.Variants.values<OptimizeTask>() { assert !ids.contains(task_id(task)) }
 }
 
 priv fn held_code(run: ToolRun, i: u64) -> i64 { match held_files(run, ["/a", "/b"])[i] { .Yes => 0, .No => 1, .Unknown => 2 } }

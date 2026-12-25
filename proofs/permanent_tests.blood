@@ -2,25 +2,32 @@ namespace drift
 
 // Cross scope, live protection, device, linkage, authority, interrupted
 // intent, action, prefix completed and independently observed free space.
-priv fn expect_recovery(i: u64) -> i64 {
-    let scope = i % 16 == 0
-    let allowed = scope && i / 16 % 8 == 0
-    let done = i / 512 % 3
-    let state: i64 = if !allowed { 0 } else if bit(i, 128) { 1 } else if done == 0 { 2 }
-        else if done == 1 { 3 } else if bit(i, 256) { 4 } else { 5 }
-    flag(scope) + 2 * state + 16 * flag(i / 1536 == 0)
+@derive(Copy)
+priv struct RecoveryCases {}
+
+impl CaseRule for RecoveryCases {
+    fn expect(i: u64) -> i64 {
+        let scope = i % 16 == 0
+        let allowed = scope && i / 16 % 8 == 0
+        let done = i / 512 % 3
+        let state: i64 = if !allowed { 0 } else if bit(i, 128) { 1 } else if done == 0 { 2 }
+            else if done == 1 { 3 } else if bit(i, 256) { 4 } else { 5 }
+        flag(scope) + 2 * state + 16 * flag(i / 1536 == 0)
+    }
 }
 
-priv fn observe_recovery(i: u64) -> i64 {
-    let path = if bit(i, 1) { "/data/cache2/a" } else { "/data/cache/a" }
-    let scoped = in_scope("/data/cache", path, !bit(i, 2), bit(i, 4), bit(i, 8))
-    let live = action_allowed(!bit(i, 16), scoped && !bit(i, 32), !bit(i, 64))
-    let result = outcome(live, !bit(i, 128), bit(i, 256), i / 512 % 3, 2)
-    let code: i64 = match result {
-        "skipped" => 0, "unknown" => 1, "failed" => 2, "partial" => 3, "download removed" => 4, "deleted" => 5, _ => -1,
+impl CaseDecision for RecoveryCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let path = if bit(i, 1) { "/data/cache2/a" } else { "/data/cache/a" }
+        let scoped = in_scope("/data/cache", path, !bit(i, 2), bit(i, 4), bit(i, 8))
+        let live = action_allowed(!bit(i, 16), scoped && !bit(i, 32), !bit(i, 64))
+        let result = outcome(live, !bit(i, 128), bit(i, 256), i / 512 % 3, 2)
+        let code: i64 = match result {
+            "skipped" => 0, "unknown" => 1, "failed" => 2, "partial" => 3, "download removed" => 4, "deleted" => 5, _ => -1,
+        }
+        let free = observed_space(i / 1536 % 2 == 0, i / 3072 == 0, 37)
+        flag(scoped) + 2 * code + 16 * flag(free == .Some(37))
     }
-    let free = observed_space(i / 1536 % 2 == 0, i / 3072 == 0, 37)
-    flag(scoped) + 2 * code + 16 * flag(free == .Some(37))
 }
 
 @derive(Copy, std.Eq, std.Hash)
@@ -111,5 +118,5 @@ test "exhaustive cleanup policy agrees across every reachable journal edge" {
 }
 
 test "exhaustive permanent scope partial outcomes and independent volume observations" {
-    assert prove_cases(.Recovery, 6144) == 6145
+    assert prove_cases<RecoveryCases>(6144) == 6145
 }

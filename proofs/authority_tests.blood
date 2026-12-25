@@ -1,18 +1,25 @@
 namespace drift
 
-priv fn expect_authority(i: u64) -> i64 {
-    // Only the original uninterrupted review may move this entry.
-    if i == 0 { 1 } else { 0 }
+@derive(Copy)
+priv struct AuthorityCases {}
+
+impl CaseRule for AuthorityCases {
+    fn expect(i: u64) -> i64 {
+        // Only the original uninterrupted review may move this entry.
+        if i == 0 { 1 } else { 0 }
+    }
 }
 
-priv fn observe_authority(i: u64) -> i64 {
-    let request = BatchPlan { root: "/a", state: "/b", review: 1 }
-    let latest = Inventory { root: if bit(i, 1) { "/b" } else { "/a" }, timestamp: "" }
-    if bit(i, 2) { latest.detectors.push(Detector { owner: "owner", target: "file", suffix: "file", kind: "data", impact: "keep" }) }
-    let reply = if bit(i, 4) { "" } else { "DELETE 6\n" }
-    let confirmed = consent(!bit(i, 8), 6, if bit(i, 16) { 7 } else { 6 }, "DELETE 6", reply)
-    flag(current_review(request, latest.root, latest.detectors) && action_allowed(confirmed, !bit(i, 32), !bit(i, 64)))
+impl CaseDecision for AuthorityCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let request = BatchPlan { root: "/a", state: "/b", review: 1 }
+        let latest = Inventory { root: if bit(i, 1) { "/b" } else { "/a" }, timestamp: "" }
+        if bit(i, 2) { latest.detectors.push(Detector { owner: "owner", target: "file", suffix: "file", kind: "data", impact: "keep" }) }
+        let reply = if bit(i, 4) { "" } else { "DELETE 6\n" }
+        let confirmed = consent(!bit(i, 8), 6, if bit(i, 16) { 7 } else { 6 }, "DELETE 6", reply)
+        flag(current_review(request, latest.root, latest.detectors) && action_allowed(confirmed, !bit(i, 32), !bit(i, 64)))
+    }
 }
 test "exhaustive locked review rejects changed scope and interrupted confirmation" {
-    assert prove_cases(.Authority, 128) == 129
+    assert prove_cases<AuthorityCases>(128) == 129
 }

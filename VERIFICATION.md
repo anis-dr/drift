@@ -83,7 +83,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Registered | Count | Defined in |
 | --- | ---: | --- |
 | Named proofs | 56: 50 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
-| Native tests | 96 | [verify-proofs](scripts/verify-proofs) |
+| Native tests | 97 | [verify-proofs](scripts/verify-proofs) |
 | Critical cases | 223 | [verify-release](scripts/verify-release) |
 | Mutants | 71: 56 for proofs and native tests, 15 for the program | [verify-mutations](scripts/verify-mutations) |
 
@@ -349,7 +349,7 @@ unknown and crosses them with consent and an unchanged review. An unknown fact
 must refuse and be reported as unknown. It proves the decision for given
 facts. It does not show that the facts were gathered correctly.
 
-The catalog model takes away each job once, adds one of nine careless
+The catalog model takes away each job in the home folder once, adds one of nine careless
 patterns and asks about 44 personal places and four known caches. A careless
 pattern may never open a personal place or take over a known cache. Four of
 those places are folders where a package manager installs programs and runs
@@ -611,7 +611,7 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Maintenance decisions](proofs/sweep_tests.blood) | 24,577 | 24,576 | Proved | Proved |
 | [System removal results](proofs/sweep_tests.blood) | 65 | 64 | Proved | Proved |
 | [Cleanup commits on real files](proofs/commit_tests.blood) | 1,569 | 1,568 | Proved | Proved |
-| [Catalog changes and personal places](proofs/sweep_tests.blood) | 37,585 | 37,584 | Proved | Proved |
+| [Catalog changes and personal places](proofs/sweep_tests.blood) | 432 for each named job in the home folder, plus 1 | 432 for each job | Proved | Proved |
 | [Other apps, reserved folders and hostile shapes](proofs/sweep_tests.blood) | 3,841 | 3,840 | Proved | Proved |
 | [Exit statuses](proofs/outcome_tests.blood) | 1,459 | 1,458 | Proved | Proved |
 | [Saved exclusions](proofs/outcome_tests.blood) | 781 | 780 | Proved | Proved |

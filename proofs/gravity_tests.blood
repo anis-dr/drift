@@ -171,24 +171,31 @@ priv fn gravity_files(i: u64) -> Vec<RankFile> {
 
 priv fn gravity_level(i: u64) -> Option<u64> { if i % 4 == 3 { .None } else { .Some(i % 4) } }
 
-priv fn expect_gravity(i: u64) -> i64 {
-    let files = gravity_files(i)
-    let timed = bit(i, 972)
-    let depth = gravity_level(i / 3888) ?? expected_depth(expected_rows(files, 0, timed))
-    text_value(row_lines(expected_rows(files, depth, timed)))
+@derive(Copy)
+priv struct GravityCases {}
+
+impl CaseRule for GravityCases {
+    fn expect(i: u64) -> i64 {
+        let files = gravity_files(i)
+        let timed = bit(i, 972)
+        let depth = gravity_level(i / 3888) ?? expected_depth(expected_rows(files, 0, timed))
+        text_value(row_lines(expected_rows(files, depth, timed)))
+    }
 }
 
-priv fn observe_gravity(i: u64) -> i64 {
-    let windows: Vec<Window> = [Window { created: true, from: 10, to: 90 }]
-    let mass = weighed(gravity_files(i), "", "", windows, bit(i, 1944))
-    let lens = Lens { window: if bit(i, 972) { 1 } else { 0 } }
-    // An earlier question may not change the answer to this one.
-    let _ = rank_spots(mut mass, Lens { window: 1 - lens.window, logical: true }, windows, .Some(1))
-    text_value(observed_rows(rank_spots(mut mass, lens, windows, gravity_level(i / 3888))))
+impl CaseDecision for GravityCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let windows: Vec<Window> = [Window { created: true, from: 10, to: 90 }]
+        let mass = weighed(gravity_files(i), "", "", windows, bit(i, 1944))
+        let lens = Lens { window: if bit(i, 972) { 1 } else { 0 } }
+        // An earlier question may not change the answer to this one.
+        let _ = rank_spots(mut mass, Lens { window: 1 - lens.window, logical: true }, windows, .Some(1))
+        text_value(observed_rows(rank_spots(mut mass, lens, windows, gravity_level(i / 3888))))
+    }
 }
 
 test "exhaustive rankings give each file to one location at every depth and time" {
-    assert prove_cases(.Gravity, 15552) == 15553
+    assert prove_cases<GravityCases>(15552) == 15553
 }
 
 // Six moments around both ends of the period, for each of the two times.
@@ -197,20 +204,27 @@ priv fn window_moment(i: u64) -> i64 {
     moments[i % 6]
 }
 
-priv fn expect_window(i: u64) -> i64 {
-    let at = i / (if bit(i, 36) { 1 } else { 6 }) % 6
-    flag(at >= 2 && at <= 4) + 2 * flag(i % 6 == 0)
+@derive(Copy)
+priv struct TimeWindowCases {}
+
+impl CaseRule for TimeWindowCases {
+    fn expect(i: u64) -> i64 {
+        let at = i / (if bit(i, 36) { 1 } else { 6 }) % 6
+        flag(at >= 2 && at <= 4) + 2 * flag(i % 6 == 0)
+    }
 }
 
-priv fn observe_window(i: u64) -> i64 {
-    let windows: Vec<Window> = [Window { created: bit(i, 36), from: 100, to: 200 }]
-    let mass = Mass {}
-    weigh_file(mut mass, "file", Charge { logical: 1, allocated: 1 }, window_moment(i), window_moment(i / 6), Sharing { uncertain: false }, 1, windows)
-    let found = gross(mass, Lens { window: 1 })
-    if gross(mass, Lens {}).files != 1 || found.files.to_i64() != found.allocated { return -1 }
-    found.allocated + 2 * mass.undated.to_i64()
+impl CaseDecision for TimeWindowCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let windows: Vec<Window> = [Window { created: bit(i, 36), from: 100, to: 200 }]
+        let mass = Mass {}
+        weigh_file(mut mass, "file", Charge { logical: 1, allocated: 1 }, window_moment(i), window_moment(i / 6), Sharing { uncertain: false }, 1, windows)
+        let found = gross(mass, Lens { window: 1 })
+        if gross(mass, Lens {}).files != 1 || found.files.to_i64() != found.allocated { return -1 }
+        found.allocated + 2 * mass.undated.to_i64()
+    }
 }
 
 test "exhaustive periods include both ends and never a missing creation time" {
-    assert prove_cases(.TimeWindow, 72) == 73
+    assert prove_cases<TimeWindowCases>(72) == 73
 }
