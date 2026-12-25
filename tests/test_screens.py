@@ -23,7 +23,7 @@ import unittest
 
 from machine import READY, Machine
 from terminal_session import Terminal
-from test_cli import BINARY
+from test_cli import BINARY, VERSION
 
 SCREENS = Path(__file__).with_name("screens")
 SIZES = ((100, 30), (44, 24))
@@ -42,6 +42,8 @@ VOLATILE = (
     (r"DELETE \d{10,}", "DELETE <stamp>"),
     (r"(?m)^Volume \d+", "Volume <device>"),
     (r"\b20\d\d-\d\d-\d\d\b", "<date>"),
+    # Only the right version. Any other one stays and is a difference.
+    (rf"\bDrift {re.escape(VERSION)}(?![\w.])", "Drift <version>"),
 )
 
 # Name, command, and then the keys and what has to be on the screen after them.

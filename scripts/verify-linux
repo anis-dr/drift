@@ -61,6 +61,12 @@ MAC_ONLY = {
 }
 # The parts of the gate that work without macOS.
 GATE = {
+    "test_release.Release.test_a_release_appears_whole_and_a_repeated_run_completes_it",
+    "test_release.Release.test_a_tag_alone_starts_no_machine_and_a_manual_run_publishes_nothing",
+    "test_release.Release.test_a_wrong_tag_file_or_release_is_never_published",
+    "test_release.Release.test_drift_has_one_version",
+    "test_release.Release.test_only_a_matching_stable_tag_on_main_is_released",
+    "test_release.Release.test_only_a_verified_program_is_packed",
     "test_verification.Verification.test_case_completion",
     "test_verification.Verification.test_every_mutant_is_one_change_of_the_current_source",
     "test_verification.Verification.test_matrix_completion",
@@ -68,6 +74,7 @@ GATE = {
     "test_verification.Verification.test_only_a_fresh_failure_at_the_named_place_counts",
     "test_verification.Verification.test_only_a_push_may_reuse_a_verdict",
     "test_verification.Verification.test_proof_completion",
+    "test_verification.Verification.test_the_documented_counts_are_the_registered_ones",
     "test_verification.Verification.test_the_release_and_push_checks_run_their_whole_work",
     "test_verification.Verification.test_the_routine_check_runs_all_that_linux_can",
 }
