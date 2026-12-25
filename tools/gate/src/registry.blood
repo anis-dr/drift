@@ -110,6 +110,8 @@ pub fn native_suite() -> Suite {
         mac("drift.a rule that cannot be compared stops the run"),
         mac("drift.installed programs are never a cache of any kind"),
         mac("drift.an npx install is no project"),
+        mac("drift.an install is known only when npm can bring back the same one"),
+        any("drift.output of a project in the Trash stays there"),
         mac("drift.named jobs reserve their folders"),
         mac("drift.exclusions reach apps that no job names"),
         mac("drift.private or installed content keeps the whole app"),
