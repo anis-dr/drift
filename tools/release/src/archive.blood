@@ -1,0 +1,75 @@
+namespace release
+
+// The archive of a release: a gzipped tar file with the program alone. Without
+// times and owners, the same program gives the same archive. Like git archive,
+// it names its commit in the comment of a global header.
+
+priv const BLOCK: u64 = 512
+priv const COMMIT: str = "52 comment="
+
+priv fn octal(value: u64, digits: u64) -> str {
+    let text = ""
+    for i in 0..digits { text.push_byte('0' + ((value >> (3 * (digits - 1 - i))) & 7).to_u8()) }
+    text
+}
+
+priv fn block(name: str, mode: u64, size: u64, kind: u8) -> Vec<u8> {
+    let head: Vec<u8> = Vec.filled(BLOCK, 0u8)
+    // A checksum counts its own field as spaces.
+    for (at, text) in [(0u64, name.clone()), (100, octal(mode, 7)), (108, octal(0, 7)), (116, octal(0, 7)), (124, octal(size, 11)), (136, octal(0, 11)), (148, "        "), (257, "ustar"), (263, "00")] {
+        for i in 0..text.len() { head[at + i] = text.byte(i) }
+    }
+    head[156] = kind
+    let sum: u64 = 0
+    for b in head { sum += b.to_u64() }
+    let check = octal(sum, 6)
+    for i in 0..6 { head[148 + i] = check.byte(i) }
+    head[154] = 0
+    head
+}
+
+priv fn add(mut out: Vec<u8>, head: Vec<u8>, body: [u8]) {
+    out.append_copy(head)
+    for b in body { out.push(b) }
+    while out.len() % BLOCK != 0 { out.push(0) }
+}
+
+pub fn pack(program: [u8], commit: str) -> Vec<u8> requires commit.len() == 40 {
+    let out: Vec<u8> = []
+    let note = "$COMMIT$commit\n"
+    add(mut out, block("pax_global_header", 0o666, note.len(), 'g'), std.bytes.of_str(note))
+    add(mut out, block("drift", 0o755, program.len(), '0'), program)
+    // Two empty blocks end the archive, and tar fills up 20.
+    for _ in 0..2 * BLOCK { out.push(0) }
+    while out.len() % (20 * BLOCK) != 0 { out.push(0) }
+    std.compress.gzip.compress_level(out, 9)
+}
+
+// Whether this is one whole gzip stream.
+priv fn unpack(archive: [u8], mut out: Vec<u8>) -> bool {
+    let decoder = std.compress.gzip.Decoder.new()
+    try {
+        let _ = decoder.push_bounded(archive, 0, mut out)?
+        let _ = decoder.finish(mut out)?
+        true
+    } catch { std.compress.gzip.Error.BadMagic | std.compress.gzip.Error.Corrupt | std.compress.gzip.Error.Truncated | std.compress.gzip.Error.ChecksumMismatch | std.compress.gzip.Error.OutputTooLarge => false }
+}
+
+// The commit in an archive that pack made.
+pub fn commit_of(archive: [u8]) -> Option<str> {
+    let out: Vec<u8> = []
+    if !unpack(archive, mut out) { return .None }
+    if out.len() < 2 * BLOCK || out[156] != 'g' { return .None }
+    let note = std.text.from_utf8_slice(out[BLOCK..BLOCK + 52]) catch { std.Malformed { .. } => return .None }
+    if !note.starts_with(COMMIT) || !note.ends_with("\n") { return .None }
+    .Some(note[COMMIT.len()..51].clone())
+}
+
+pub fn sum(data: [u8]) -> str {
+    let hex = ""
+    for b in std.crypto.sha256(data) {
+        hex.push_byte(std.enc.hex_digit_lower((b >> 4).to_u64()) & 127)
+        hex.push_byte(std.enc.hex_digit_lower((b & 15).to_u64()) & 127)
+    }
+    hex
+}

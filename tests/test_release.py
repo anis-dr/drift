@@ -1,5 +1,6 @@
 """Run scripts/release in a small package, with a GitHub that is only a file."""
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -75,8 +77,18 @@ echo gate >> "$TMPDIR/gates"
 [ ! -e "$TMPDIR/broken" ] || exit 1
 [ ! -e "$TMPDIR/edits" ] || echo x >> src/main.blood
 printf '#!/bin/sh\\necho drift %s\\n' "$(cat "$TMPDIR/shown")" > drift
+# As large as many blocks of an archive, and not only zeros.
+{ echo exit; seq 40000; } >> drift
 chmod +x drift
 """
+
+
+def setUpModule():
+    """Compile the program once. Blood refuses one of two first runs at the same
+    time, and the gates run these cases in several processes."""
+    with open(ROOT / "tools/release/package.blood") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        subprocess.run([ROOT / "scripts/release", "check"], stdout=subprocess.DEVNULL, check=True)
 
 
 class Release(unittest.TestCase):
@@ -93,10 +105,17 @@ class Release(unittest.TestCase):
         self.shown.write_text("1.2.3")
         self.arch.write_text("arm64")
         for path, text in ((tools / "gh", GITHUB.format(python=sys.executable, place=str(self.hub))),
+                           (tools / "blood", f'#!/bin/sh\nexec {shutil.which("blood")} "$@"\n'),
                            (tools / "lipo", f'#!/bin/sh\n[ "$*" = "-archs drift" ] && cat {self.arch}\n'), (self.package / "scripts/verify-release", GATE)):
             path.write_text(text)
             path.chmod(0o755)
+        # The real launcher and program, compiled once for all cases.
         shutil.copy(ROOT / "scripts/release", self.package / "scripts/release")
+        (self.package / "tools").mkdir()
+        (self.package / "tools/release").symlink_to(ROOT / "tools/release")
+        # The toolchain of this login, if it is there. Everything else in this home is new.
+        if (toolchain := Path.home() / ".blood").is_dir():
+            (self.tmp / ".blood").symlink_to(toolchain)
         (self.package / ".gitignore").write_text("/drift\n")
         (self.package / "package.blood").write_text('Package {\n    name: "drift"\n    version: "1.2.3"\n}\n')
         (self.package / "src/main.blood").write_text('priv const VERSION: str = "1.2.3"\nput("Drift $VERSION")\n')
@@ -122,8 +141,8 @@ class Release(unittest.TestCase):
     def seen(self):
         return json.loads(self.hub.read_text())
 
-    def run_step(self, *args):
-        return subprocess.run([sys.executable, "-B", "scripts/release", *map(str, args)], cwd=self.package, env=self.env, text=True, capture_output=True)
+    def run_step(self, *args, cwd=None):
+        return subprocess.run([self.package / "scripts/release", *map(str, args)], cwd=cwd or self.package, env=self.env, text=True, capture_output=True)
 
     def passes(self, *args):
         run = self.run_step(*args)
@@ -149,6 +168,11 @@ class Release(unittest.TestCase):
                 self.refuses("does not belong to version 1.2.3", "publish", tag, self.files)
         self.github(ahead=1)
         self.refuses("main does not contain", "check", "v1.2.3")
+        # No answer is not a yes.
+        self.github(ahead=None)
+        self.refuses("no usable ahead_by", "check", "v1.2.3")
+        self.github(releases=[dict(id=1, tag_name="v1.2.3", html_url="x", assets=[])])
+        self.refuses("no usable draft", "check", "v1.2.3")
         self.github(releases=[dict(id=1, tag_name="v1.2.3", draft=False, html_url="x", assets=[])])
         self.refuses("already published", "check", "v1.2.3")
         for wrong in ([], ["build"], ["build", ""], ["publish", "v1.2.3"], ["publish", "v1.2.3", ""], ["check", "a", "b"], ["other"]):
@@ -156,20 +180,26 @@ class Release(unittest.TestCase):
         source = self.package / "src/main.blood"
         skill = self.package / "skills/drift/SKILL.md"
         good = {path: path.read_text() for path in (source, skill)}
-        for path, text, why in ((source, "", r"VERSION in src/ is \[\]"), (source, good[source].replace("1.2.3", "1.2.2"), r"VERSION in src/ is \['1.2.2'\]"),
-                                (source, good[source] * 2, r"VERSION in src/ is \['1.2.3', '1.2.3'\]"), (source, good[source] + 'put("Drift 1.2.3")', "src/main.blood writes Drift 1.2.3 itself"),
-                                (skill, good[skill].replace("1.2.3", "1.2.2"), r"SKILL.md is for \['1.2.2'\]"), (skill, "", r"SKILL.md is for \[\]")):
+        for path, text, why in ((source, "", r"VERSION in src/ is \[\]"), (source, good[source].replace("1.2.3", "1.2.2"), r"VERSION in src/ is \[1.2.2\]"),
+                                (source, good[source] * 2, r"VERSION in src/ is \[1.2.3, 1.2.3\]"), (source, good[source] + 'put("Drift 1.2.3")', "src/main.blood writes Drift 1.2.3 itself"),
+                                (source, good[source] + 'put("a DRIFT 10.20.30")', "src/main.blood writes DRIFT 10.20.30 itself"),
+                                (skill, good[skill].replace("1.2.3", "1.2.2"), r"SKILL.md is for \[1.2.2\]"), (skill, "", r"SKILL.md is for \[\]")):
             with self.subTest(why=why):
                 path.write_text(text)
                 self.refuses(why, "check")
                 path.write_text(good[path])
+        # Other words that only look like these.
+        source.write_text(good[source] + 'const VERSIONS: str = "9"\nconst VERSION_OF: str = "9"\nput("adrift 1.2.3, Drift 1.2 and VERSION = \\"9\\"")\n')
+        skill.write_text(good[skill] + "It differs from 1.2 and indiffers from 9.9.9.\n")
         self.passes("check")
+        source.write_text(good[source])
+        skill.write_text(good[skill])
         for number in ("1.2", "1.2.3-rc1", "01.2.3"):
             (self.package / "package.blood").write_text(f'Package {{\n    version: "{number}"\n}}\n')
             self.refuses("no single stable version", "check")
 
     def test_drift_has_one_version(self):
-        run = subprocess.run([sys.executable, "-B", ROOT / "scripts/release", "check"], text=True, capture_output=True)
+        run = subprocess.run([ROOT / "scripts/release", "check"], text=True, capture_output=True)
         self.assertEqual((run.returncode, run.stderr), (0, ""), run)
 
     def test_only_a_verified_program_is_packed(self):
@@ -181,7 +211,15 @@ class Release(unittest.TestCase):
         subprocess.run(["tar", "-xzf", "drift-1.2.3-macos-arm64.tar.gz"], cwd=self.files, check=True)
         self.assertEqual(subprocess.check_output([self.files / "drift"], text=True), "drift 1.2.3\n")
         self.assertEqual(sorted(path.name for path in self.files.iterdir()), ["SHA256SUMS", "drift", "drift-1.2.3-macos-arm64.tar.gz"])
+        with tarfile.open(self.files / "drift-1.2.3-macos-arm64.tar.gz") as archive:
+            self.assertEqual(archive.pax_headers, {"comment": self.commit})
+            self.assertEqual([(one.name, one.mode, one.mtime, one.uid, one.gid, one.uname, one.gname, one.isreg()) for one in archive],
+                             [("drift", 0o755, 0, 0, 0, "", "", True)])
+            self.assertEqual(archive.extractfile("drift").read(), (self.package / "drift").read_bytes())
         self.refuses("already exists", "build", self.files)
+        # A folder is meant from where the command was started.
+        run = self.run_step("build", "files", cwd=self.tmp)
+        self.assertRegex(run.stderr, f"^No release: {self.files} already exists")
         other = self.tmp / "other"
         self.passes("build", other)
         self.assertEqual((other / "drift-1.2.3-macos-arm64.tar.gz").read_bytes(), first)
@@ -234,7 +272,7 @@ class Release(unittest.TestCase):
         def release(draft, **assets):
             return dict(id=1, tag_name="v1.2.3", draft=draft, html_url="x", assets=[dict(name=name, state="uploaded", digest=digest) for name, digest in assets.items()])
         whole = self.digests()
-        for why, given in (("is bbbbbbb on GitHub", dict(tag="b" * 40)), ("HTTP 422", dict(tag="")), ("main does not contain", dict(ahead=3)),
+        for why, given in (("is b{40} on GitHub", dict(tag="b" * 40)), ("HTTP 422", dict(tag="")), ("main does not contain", dict(ahead=3)),
                            ("2 releases", dict(releases=[release(True), release(True)])), ("already published with other files", dict(releases=[release(False)])),
                            ("already published with other files", dict(releases=[release(False, **{**whole, archive: "sha256:0"})])),
                            ("another drift-1.2.3-macos-arm64.tar.gz. Nothing was replaced", dict(releases=[release(True, **{archive: "sha256:0"})])),
@@ -246,7 +284,7 @@ class Release(unittest.TestCase):
                 self.assertEqual((self.seen()["steps"], self.seen()["releases"]), (0, given.get("releases", [])))
         # Something changes after the first upload, or arrives damaged.
         for why, given, steps in (("does not hold the same files", dict(damage="x"), 3), ("does not hold the same files", dict(state="starter"), 3),
-                                  ("the draft changed", dict(edit=dict(tag_name="v1.2.4")), 3), ("is bbbbbbb on GitHub", dict(then=dict(tag="b" * 40)), 2)):
+                                  ("the draft changed", dict(edit=dict(tag_name="v1.2.4")), 3), ("is b{40} on GitHub", dict(then=dict(tag="b" * 40)), 2)):
             with self.subTest(why=why, given=given):
                 self.github(**given)
                 if "edit" in given:
@@ -266,10 +304,19 @@ class Release(unittest.TestCase):
         self.commit = self.save()
         self.github()
         self.refuses("was built from", "publish", "v1.2.3", self.files)
+        # An archive that something else made names no commit.
+        data = (self.files / archive).read_bytes()
+        with tarfile.open(self.files / archive, "w:gz") as other:
+            other.add(self.package / "drift", "drift")
+        sums = (self.files / "SHA256SUMS").read_text()
+        (self.files / "SHA256SUMS").write_text(subprocess.check_output(["shasum", "-a", "256", archive], cwd=self.files, text=True))
+        self.refuses("was built from an unknown commit", "publish", "v1.2.3", self.files)
+        (self.files / archive).write_bytes(data)
+        (self.files / "SHA256SUMS").write_text(sums)
         with open(self.files / archive, "ab") as out:
             out.write(b"x")
         self.refuses("does not match SHA256SUMS", "publish", "v1.2.3", self.files)
-        self.refuses("No such file", "publish", "v1.2.3", self.tmp / "missing")
+        self.refuses("missing: No such file", "publish", "v1.2.3", self.tmp / "missing")
         self.assertEqual(self.seen()["steps"], 0)
 
     def test_a_tag_alone_starts_no_machine_and_a_manual_run_publishes_nothing(self):
@@ -286,6 +333,15 @@ class Release(unittest.TestCase):
         self.assertEqual({job: line(job, "runs-on") for job in jobs}, dict(check=["ubuntu-latest"], build=["macos-latest"], publish=["ubuntu-latest"]))
         self.assertEqual([job for job in jobs if ": write" in jobs[job]], ["publish"])
         self.assertIn("\npermissions:\n  contents: read\n", text)
+        # The release program is written in Blood. Every job installs it first,
+        # and on Linux exactly as the check of a pull request does.
+        install = "      - name: Install Blood "
+        [linux] = re.findall(rf"^{install}.*?(?=^      - )", (ROOT / ".github/workflows/proofs.yml").read_text(), re.M | re.S)
+        for job, part in jobs.items():
+            with self.subTest(job=job):
+                self.assertEqual((part.count("scripts/release "), part.count(install)), (1, 1))
+                self.assertLess(part.index(install), part.index("scripts/release "))
+                self.assertEqual(linux in part, line(job, "runs-on") == ["ubuntu-latest"])
 
 
 if __name__ == "__main__":

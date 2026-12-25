@@ -1,0 +1,228 @@
+namespace release
+
+// Cut a release: check it, build and verify it, then publish it on GitHub.
+// scripts/release starts this program and lists its steps.
+//
+// A Mac and GitHub Actions use the same steps. Each one can be repeated: a
+// release that is published is never changed, and a draft only gets the files
+// that it lacks.
+
+pub struct Refused { why: str }
+
+priv const REPO: str = "repos/{owner}/{repo}" // gh fills this in.
+priv const SUMS: str = "SHA256SUMS"
+
+priv fn refused(why: str) -> Refused { Refused { why: why.clone() } }
+
+priv fn command(root: str, words: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(words[0])
+    cmd.args = words[1..words.len()].to_vec()
+    cmd.cwd = root.clone()
+    cmd
+}
+
+priv fn output(root: str, words: Vec<str>) -> str needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let end = std.sys.Process.run_status(command(root, words))?
+    if end.status != .Code(0) {
+        fail refused("${std.text.join(words[0..std.num.min(words.len(), 3)].to_vec(), " ")} failed: ${end.stderr.trim()}")
+    }
+    end.stdout.trim()
+}
+
+priv fn ask(root: str, args: Vec<str>) -> std.json.Value needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let words: Vec<str> = ["gh", "api"]
+    words.append_cloned(args)
+    std.json.Value.parse(output(root, words)?) catch { std.json.Bad { .. } => fail refused("GitHub gave no JSON"), e => fail e.clone() }
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    std.sys.Fs.read_text(path) catch { std.Malformed { .. } => fail refused("$path is not text"), e => fail e.clone() }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+priv fn sources(folder: str, mut found: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(folder)? {
+        let path = std.path.join(folder, entry.name)
+        if entry.kind is .Dir { sources(path, mut found)? } else if entry.name.ends_with(".blood") { found.push(path) }
+    }
+}
+
+// The version of the package, which its other two places must repeat.
+priv fn version(root: str) -> str needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let found = package_versions(read("$root/package.blood")?)
+    if found.len() != 1 || !stable(found[0]) { fail refused("package.blood has no single stable version: [${std.text.join(found, ", ")}]") }
+    let values: Vec<str> = []
+    let paths: Vec<str> = []
+    sources("$root/src", mut paths)?
+    for path in paths {
+        let text = read(path)?
+        values.append_move(constants(text))
+        if written_out(text) is .Some(shown) { fail refused("${path[root.len() + 1..path.len()]} writes $shown itself. Use VERSION") }
+    }
+    if values != found { fail refused("package.blood has ${found[0]}, but VERSION in src/ is [${std.text.join(values, ", ")}]") }
+    let skill = skill_versions(read("$root/skills/drift/SKILL.md")?)
+    if skill != found { fail refused("package.blood has ${found[0]}, but skills/drift/SKILL.md is for [${std.text.join(skill, ", ")}]") }
+    found[0].clone()
+}
+
+priv fn head(root: str) -> str needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let commit = output(root, ["git", "rev-parse", "HEAD"])?
+    // An archive has room for exactly this.
+    if commit.len() != 40 { fail refused("git calls the commit $commit") }
+    commit
+}
+
+// The commit that holds exactly these files.
+priv fn clean_head(root: str) -> str needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let changed = output(root, ["git", "status", "--porcelain"])?
+    if !changed.is_empty() { fail refused("these files are not committed:\n$changed") }
+    head(root)?
+}
+
+priv fn check_tag(root: str, tag: str) needs { std.sys.Process, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let number = version(root)?
+    if tag != "v$number" { fail refused("the tag $tag does not belong to version $number") }
+    let commit = head(root)?
+    if number_in(ask(root, ["$REPO/compare/main...$commit"])?, "ahead_by")? != 0 { fail refused("main does not contain $commit") }
+}
+
+priv fn check_remote_tag(root: str, tag: str, commit: str) needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let there = text_in(ask(root, ["$REPO/commits/tags/$tag"])?, "sha")?
+    if there != commit { fail refused("$tag is $there on GitHub, not $commit") }
+}
+
+// The release of a tag, also when it is still a draft.
+priv fn find(root: str, tag: str) -> Option<Published> needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let found: Vec<Published> = []
+    for page in list_of(ask(root, ["--paginate", "--slurp", "$REPO/releases?per_page=100"])?, "releases")? {
+        for one in list_of(page, "releases")? { if text_in(one, "tag_name")? == tag { found.push(release_in(one)?) } }
+    }
+    if found.len() > 1 { fail refused("GitHub has ${found.len()} releases for $tag. Delete the wrong drafts first") }
+    let one = found.pop() catch { NotFound { .. } => return .None }
+    .Some(one)
+}
+
+priv fn check(root: str, tag: str) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    check_tag(root, tag)?
+    if find(root, tag)? is .Some(release) && !release.draft { fail refused("$tag is already published at ${release.url}") }
+    say("$tag can be built from ${head(root)?}")?
+}
+
+priv fn archive_name(number: str) -> str { "drift-$number-macos-arm64.tar.gz" }
+
+priv fn save(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close(move file)?
+    std.sys.Fs.write_all(file, data)?
+}
+
+priv fn build(root: str, folder: str) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let (number, commit) = (version(root)?, clean_head(root)?)
+    if std.sys.Fs.exists(folder)? { fail refused("$folder already exists") }
+    let gate = command(root, ["$root/scripts/verify-release"])
+    gate.stdout = .Inherit
+    gate.stderr = .Inherit
+    match std.sys.Process.run_status(gate)?.status {
+        .Code { code } => if code != 0 { fail refused("the gate failed with $code") },
+        .Signal { number } => fail refused("the gate was ended by signal $number"),
+        .Unknown => fail refused("nobody knows how the gate ended"),
+    }
+    if clean_head(root)? != commit { fail refused("the checkout moved away from $commit during the gate") }
+    let shown = output(root, ["$root/drift", "--version"])?
+    if shown != "drift $number" { fail refused("the program calls itself $shown") }
+    let kind = output(root, ["lipo", "-archs", "drift"])?
+    if kind != "arm64" { fail refused("the program is for $kind") }
+    let (data, name) = (pack(std.sys.Fs.read("$root/drift")?, commit), archive_name(number))
+    std.sys.Fs.make_dir_all(folder)?
+    save("$folder/$name", data)?
+    save("$folder/$SUMS", "${sum(data)}  $name\n")?
+    say("Built $folder/$name from $commit")?
+}
+
+// The digests of the two files, if they are whole and of this commit.
+priv fn built(folder: str, number: str, commit: str) -> Vec<Asset> needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let name = archive_name(number)
+    let listing = std.sys.Fs.list_lossless(folder)?
+    let names = [entry.name.clone() for entry in listing.entries]
+    // In the order in which they are uploaded.
+    let wanted: Vec<str> = [SUMS.clone(), name.clone()]
+    if names != wanted || !listing.invalid.is_empty() { fail refused("$folder holds [${std.text.join(names, ", ")}] and ${listing.invalid.len()} unreadable names") }
+    let (data, sums) = (std.sys.Fs.read("$folder/$name")?, std.sys.Fs.read("$folder/$SUMS")?)
+    if sums != std.bytes.of_str("${sum(data)}  $name\n") { fail refused("$name does not match $SUMS") }
+    let source = commit_of(data) ?? "an unknown commit"
+    if source != commit { fail refused("$name was built from $source, not from $commit") }
+    [Asset { name: SUMS.clone(), digest: "sha256:${sum(sums)}" }, Asset { name, digest: "sha256:${sum(data)}" }]
+}
+
+priv fn publish(root: str, tag: str, folder: str) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    check_tag(root, tag)?
+    let commit = head(root)?
+    check_remote_tag(root, tag, commit)?
+    let files = built(folder, version(root)?, commit)?
+    let known = find(root, tag)?
+    if known is .Some(there) && !there.draft {
+        if !same(there.assets, files) { fail refused("$tag is already published with other files. It stays as it is") }
+        say("$tag was already published: ${there.url}")?
+        return
+    }
+    let release = match move known {
+        .Some(draft) => draft,
+        .None => release_in(ask(root, ["-X", "POST", "$REPO/releases", "-f", "tag_name=$tag", "-F", "draft=true", "-F", "generate_release_notes=true"])?)?,
+    }
+    for asset in release.assets {
+        if !files.contains(asset) { fail refused("the draft holds another ${asset.name}. Nothing was replaced. Look at the draft, and delete it to start again") }
+    }
+    for file in files {
+        if digest_in(release.assets, file.name).is_some() { continue }
+        check_remote_tag(root, tag, commit)?
+        // Without --clobber, gh refuses a name that appeared in the meantime.
+        let _ = output(root, ["gh", "release", "upload", tag.clone(), "$folder/${file.name}"])?
+    }
+    let place = "$REPO/releases/${release.id}"
+    let draft = release_in(ask(root, [place.clone()])?)?
+    if !draft.draft || draft.tag != tag || !same(draft.assets, files) {
+        fail refused("the draft changed, or does not hold the same files as this folder. It was not published")
+    }
+    // GitHub would create a missing tag.
+    check_remote_tag(root, tag, commit)?
+    // legacy: a fix for an older version does not become the latest release.
+    let _ = ask(root, ["-X", "PATCH", place.clone(), "-F", "draft=false", "-f", "make_latest=legacy"])?
+    // Only a published release has this address.
+    let last = release_in(ask(root, ["$REPO/releases/tags/$tag"])?)?
+    if last.id != release.id || last.tag != tag || !same(last.assets, files) {
+        fail refused("${last.url} is published, but is not what was checked. Look at it now")
+    }
+    check_remote_tag(root, tag, commit)?
+    say("Published ${last.url}")?
+}
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Usage: scripts/release check [TAG] | build FOLDER | publish TAG FOLDER")
+    1
+}
+
+// The launcher gives the root of the checkout and the folder of the caller.
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if args.len() < 3 { return usage() }
+    let (root, here, step) = (args[0].clone(), args[1].clone(), args[2].clone())
+    let given = args.len() - 3
+    if step == "check" && given == 0 {
+        say("The sources agree on version ${version(root)?}")?
+    } else if step == "check" && given == 1 {
+        check(root, args[3])?
+    } else if step == "build" && given == 1 && !args[3].is_empty() {
+        build(root, std.sys.Fs.resolve(std.path.join(here, args[3]))?)?
+    } else if step == "publish" && given == 2 && !args[4].is_empty() {
+        publish(root, args[3], std.sys.Fs.resolve(std.path.join(here, args[4]))?)?
+    } else { return usage() }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let why = try { return run(std.os.args())? } catch { Refused { why } => why, std.sys.IoError { path, kind } => "$path: $kind" }
+        std.sys.Stdio.eprintln("No release: $why")
+        1
+    }
+}

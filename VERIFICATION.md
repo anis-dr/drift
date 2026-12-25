@@ -334,6 +334,8 @@ modeled every relevant hazard. Review the model and adapter together.
 ### Cut a release
 
 Releases are made on an Apple silicon Mac with [`scripts/release`](scripts/release).
+It starts a small [Blood program](tools/release/src/main.blood), a package of its own
+without dependencies. Blood compiles it at the first start, which takes a few seconds.
 The version is in `package.blood`, in `VERSION` in
 [cli.blood](src/commands/cli.blood) and in the [Drift skill](skills/drift/SKILL.md).
 A test on every push and pull request compares them. Merge the pull request that
@@ -368,6 +370,9 @@ holds another file or a damaged upload, it stops. Look at that draft, delete it
 and run `publish` again. You can write a draft for the tag with your own notes
 before, and `publish` completes it.
 
+Every step treats an answer that is missing or unclear, from Git, GitHub or the
+gate, as a refusal. It then prints `No release:` with the reason and ends with status 1.
+
 The program is signed ad hoc, not notarized. macOS stops a copy that a browser
 downloaded, but not one from `gh` or `curl`.
 
@@ -389,9 +394,11 @@ When only the publication failed, `gh run rerun RUN --failed` repeats it without
 a Mac, from the files that passed. They are kept for 30 days. When the gate
 failed, nothing was published. Delete the tag, merge the fix and tag again.
 
-`python3 -m unittest discover -s tests -p test_release.py` runs the script
-against a stand-in for GitHub. It needs no network and stops a publication
-before and after each change. It cannot show that GitHub itself behaves like the stand-in.
+`python3 -m unittest discover -s tests -p test_release.py` runs the real launcher and
+program in a disposable package, against a stand-in for GitHub. It needs no network
+and stops a publication before and after each change. It reads the archive with
+Python, `tar` and `shasum`, not with the code that packed it. After a change in
+`tools/release`, run it and `blood check && blood lint src` in that folder. It cannot show that GitHub itself behaves like the stand-in.
 
 ## Coverage matrix
 
