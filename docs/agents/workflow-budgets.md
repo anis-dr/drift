@@ -33,8 +33,8 @@ out. After a change to it, run `blood check && blood test` in `tools/budgets`.
 
 | Case | State before the command |
 | --- | --- |
-| cold | A new clone after `mise run setup`. Blood has compiled and passed nothing. macOS may have files in its cache |
-| no change | The same command just passed |
+| cold | A new clone after `mise run setup`. Blood has compiled and passed nothing. It has no `origin/main` to compare with, so `test` has to run everything. macOS may have files in its cache |
+| no change | The same command just passed, and `origin/main` is the measured commit |
 | ordinary edit | A function of the Analyze ranking is rewritten. 9 of 166 proofs and native tests reach its file |
 | shared edit | A function of the cleanup decisions is rewritten too. 44 of 166 reach its file |
 | broken edit | Any reply counts as consent. For `check`, an unknown name instead |
@@ -55,13 +55,17 @@ there. Then measure both sides of a comparison again.
 ## Read the result
 
 - **Time** is wall time of the command alone.
+- **Tests run** and **Reused** count proofs and native tests. A faster command
+  that runs fewer of them shows it here. A push that failed does not say it and
+  shows 0.
 - **Waited before** is the time in the queue for this Mac. The benchmark takes
   the [lock of the program tests](../../VERIFICATION.md#before-a-merge) once for
   all cases of a command. An integration run takes it itself and has to say how
   long it waited, or its time is refused.
 - **Other work** is how many cores everything else used meanwhile. Above one
   core, a time over its budget says `busy Mac: repeat`. A time within its budget
-  stands, because other work only makes a command slower.
+  stands, because other work only makes a command slower. For a command of less
+  than a second the figure is rough.
 
 Take the lock for anything heavy while others work on this Mac, or their figures
 are wrong. Compare two commits only with runs of the same day and similar other
@@ -69,4 +73,28 @@ work.
 
 ## Current results
 
-RESULTS
+`main` at 855465c on 25 December 2026, macOS 27.0.1, Blood 0.0.22, one trial. Every
+outcome was right. Other work used 3 to 9 cores, so measure the misses again on a
+quiet Mac before you rely on their size.
+
+| Command | Case | Time | Target | Result | Tests run | Reused |
+| --- | --- | ---: | ---: | --- | ---: | ---: |
+| check | cold | 8.9 s | 2 s | 6.9 s over | | |
+| check | no change | 0.3 s | 2 s | met | | |
+| check | ordinary edit | 0.2 s | 2 s | met | | |
+| check | shared edit | 0.2 s | 2 s | met | | |
+| test | cold | 101.8 s | 45 s | 56.8 s over | 166 | 0 |
+| test | no change | 64.5 s | none | | 114 | 52 |
+| test | ordinary edit | 69.9 s | 15 s | 54.9 s over | 114 | 52 |
+| test | shared edit | 72.2 s | none | | 114 | 52 |
+| push | cold | 113.7 s | 30 s | 83.7 s over | 165 | 0 |
+| push | no change | 101.3 s | 30 s | 71.3 s over | 113 | 52 |
+| push | ordinary edit | 109.0 s | 30 s | 79.0 s over | 113 | 52 |
+| push | shared edit | 103.5 s | 30 s | 73.5 s over | 113 | 52 |
+
+Of a push, the tests of the gate itself took 24 to 30 s, the build 2 to 6 s and the
+proofs and native tests 69 to 79 s. These runs waited 20 to 28 minutes for their
+turn, which is not part of any time above.
+
+The integration run has no figure yet, because its tests are being rewritten.
+Measure a command again when a change to it is merged, and replace its rows.
