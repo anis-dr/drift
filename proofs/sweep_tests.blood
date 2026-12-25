@@ -155,7 +155,7 @@ impl CaseRule for MaintenanceCases {
 
 impl CaseDecision for MaintenanceCases {
     fn decide(i: u64, _broken: bool) -> i64 {
-        let prior = TaskCheck { id: "ds-store", label: "", state: .Ready, note: "", work: [ToolCall { program: "/usr/bin/defaults", args: ["write"] }],
+        let prior = TaskCheck { id: .DsStore, label: "", state: .Ready, note: "", work: [ToolCall { program: "/usr/bin/defaults", args: ["write"] }],
             evidence: ["1:2:3"], targets: ["/a"] }
         let fresh = prior.clone()
         if bit(i, 8) { fresh.state = .Unchanged }
@@ -167,7 +167,7 @@ impl CaseDecision for MaintenanceCases {
         if step_current(prior, fresh, prior.work[0]) != (i / 8 % 32 == 0) { return -2 }
         let run = i / 256
         let steps = StepRun { done: run % 3, count: 2, touched: bit(run / 3, 1), late: bit(run / 3, 2) }
-        let after = TaskCheck { id: "ds-store", label: "", state: .Unchanged, note: "" }
+        let after = TaskCheck { id: .DsStore, label: "", state: .Unchanged, note: "" }
         match run / 24 {
             0 => { after.state = .Ready },
             1 => { after.settled = ["/a"] },
