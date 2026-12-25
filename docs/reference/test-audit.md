@@ -4,10 +4,21 @@ These are the last results of the audit in
 [Which tests notice which mistake](../../VERIFICATION.md#which-tests-notice-which-mistake).
 Write them again after a new run.
 
-**This run is not finished.** It measured 31 of 149 mistakes on 25 December
-2026, on `main` at 2666ddf with the first tests of this audit. All 31 are
-[probes](../../tools/audit/src/probes.blood). The other probes and the 96
-mutants of the gate have not run yet, so nothing here speaks for them.
+**These results are provisional.** They come from the first version of the audit,
+which stopped after 31 of 149 mistakes on 25 December 2026, on `main` at 2666ddf.
+All 31 are [probes](../../tools/audit/src/probes.blood). The other probes and the
+96 mutants of the gate did not run, so nothing here speaks for them.
+
+That version had a fault. It ran a program test only for mistakes in functions
+that its profile showed, and 68 of 337 tests had no calls in theirs. Some of
+these start Drift: they build their own library or end Drift by force. They ran
+for no mistake. So a test that is missing in a list below may still notice the
+mistake, and "noticed by native tests only" and "no assertion failed" can be too
+high. The detections themselves stand, and the eight gaps below have evidence of
+their own.
+
+Many program tests have become native ones since then (#44). The
+corrected audit starts from the beginning with those.
 
 ## What ran
 
@@ -51,17 +62,19 @@ The other four make no difference that a user can meet:
 
 ## Noticed by program tests only
 
-Keep these assertions when a program test moves to a native one.
+Keep these assertions when a program test moves to a native one. The last three
+tests were moved or rewritten in #44. With the same mistakes, their successors
+pass on the unchanged source and fail with the mistake.
 
-| Mistake | Program tests |
+| Mistake | Tests |
 | --- | --- |
 | A cancelled scan is saved | `test_history.test_a_cancelled_scan_and_a_narrow_terminal` |
 | A size that rounds up to ten tenths loses them | `test_screens.test_every_screen_is_the_reviewed_one` |
 | A scan crosses into another volume | `test_bulk.test_apfs_and_per_entry_fallback`, `test_usage_workers.test_partial_oracle_across_lanes` |
 | A scan reads files that are only online | the same two |
-| An app that was read in part is complete | `test_apps.test_scope_state_cloud_and_symlinks` |
-| A worktree without its way back is linked | `test_worktrees.test_git_evidence_and_misleading_paths` |
-| Open files in build output do not matter | `test_storage.test_blocked_cleanup` |
+| An app that was read in part is complete | now native: apps in the cloud, in the state folder and behind links are not listed |
+| A worktree without its way back is linked | now native: checkouts are named by real Git metadata and never by their path |
+| Open files in build output do not matter | now `test_storage.test_a_file_that_another_program_holds_blocks_its_folder` |
 
 ## Tests to remove
 

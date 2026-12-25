@@ -1348,10 +1348,24 @@ cd tools/audit && blood test                    # what counts as a detection
 ```
 
 It is a Blood package of its own, so its tests are not registered and the
-program never contains it. `scripts/verify-mutations --list` gives it the
-mutants, and [case.py](tests/case.py) runs one program test, as for the gate.
+program never contains it. `scripts/verify-mutations` gives it the mutants with
+`--list` and the places of the critical cases with `--cases`. Program tests run
+four at once, as the live cases of the gate do, and those that the gate runs
+alone run alone here too.
 
-A detection is an assertion that fails twice at the same place. The report
+The folder for the results has to be new, empty or from an earlier audit, and
+outside the repository. The audit marks it with `.drift-audit`, adds to it and
+replaces only its own report. It refuses links and files that are not its own.
+All copies of the source are in a temporary folder. If the audit is killed, that
+folder can stay behind.
+
+An answer counts only for the same source, tests, rules of the audit, Blood,
+Python and compiler. Answers for other ones stay in the file and are not used.
+If a tool crashes, or a test gives no report, the mistake has no answer and the
+next start tries it again. Exit status 1 says that some are left.
+
+A detection is an assertion that fails twice at the same place, while the same
+test passes on the unchanged source under the same conditions. The report
 counts all other ends apart: a test that waited until its limit, an error that
 is no assertion, a broken contract, a time limit, an end that did not repeat and
 a changed source that does not build. A test that fails on the unchanged source
@@ -1362,6 +1376,13 @@ test and proof a digest of the code that it depends on. It leaves out C, so a
 mistake there runs all of them. A profiled build records which functions each
 program test calls. The compiler can merge a small function into its callers, so
 tests that call those count as well.
+
+A test runs for every mistake when its calls are not fully known: it has no
+profile or a damaged one, it never calls Drift, it failed in the profiled run,
+or it reads or compiles the source itself or starts a program without a profile.
+[watch.py](tools/audit/watch.py) notes what a test reads, compiles and starts. It is Python because only
+the process of the test can see them, list the tests as Python loads them, and
+end a test at its limit so that the test still cleans up.
 
 The audit decides nothing and replaces no check. A missed mistake is a question:
 the assertion may be weak, or the change may make no difference. Two tests that
