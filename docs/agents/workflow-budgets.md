@@ -58,8 +58,9 @@ there. Then measure both sides of a comparison again.
 ### What an integration run covers
 
 The benchmark runs `mise run integration --here` in the new clone. That tests the
-files of the clone: the checks before the lock, the release build, the scanner matrix
-and all critical cases. It leaves out what the command does without `--here`: getting
+files of the clone: the checks before the lock, the proofs and native tests that need a
+Mac, the release build, the scanner matrix and all critical cases. It leaves out what
+the command does without `--here`: getting
 `main` from GitHub, unpacking a clean copy of it and showing the result on GitHub. The
 clone and its setup are not part of the time either. There is one case, cold.
 

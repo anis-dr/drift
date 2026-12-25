@@ -1,0 +1,259 @@
+namespace drift
+
+// Caches and logs of apps that no job names, in a disposable home. Each case
+// asks a whole command, as in commands_tests.blood.
+
+priv const BY_HAND: str = "holds files that need a manual review"
+
+// Remove what Clean offers in this folder, one exact path after the other. Says what is gone
+// or different afterwards, so a case can compare the whole home.
+priv fn take_offered(home: str, folder: str = "") -> Vec<str> needs { Commands, std.test.Asserts } fails { std.sys.IoError, std.Malformed, NotRead } {
+    let before = everything(home)?
+    for row in offers(home)? {
+        if !row.ready || !row.name.starts_with(folder) { continue }
+        let (_, preview) = exact(home, row.name, .Cache)?
+        let (said, _) = exact(home, row.name, .Cache, .Some(preview.phrase.clone()))?
+        same("removal of ${row.name}, ${said.out}${said.err}", "${said.code}", "0")
+    }
+    changes(before, everything(home)?)
+}
+
+test "named jobs reserve their folders" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-reserved")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        // The same app under another name of its folder is still the named one.
+        for name in ["Library/Caches/LIMA/other/data", "Library/Logs/vlc/notes.txt", "Library/Application Support/slack/CachedData/x/data", "Library/Application Support/slack/Code Cache/js/index"] { make(home, name)? }
+        make(home, "Library/Logs/VLC/young.log", 10)?
+        std.sys.Fs.make_dir_all("$home/Library/Application Support/linked")?
+        let rows = offers(home)?
+        assert ready_names(rows) == ""
+        assert row_of(rows, "Library/Caches/LIMA").name == "no row for Library/Caches/LIMA"
+        // What the disk calls it decides, also through a link.
+        std.sys.Fs.remove_tree("$home/Library/Application Support/slack")?
+        make(home, "Library/Application Support/RealSlack/Code Cache/js/index")?
+        std.sys.Fs.symlink("RealSlack", "$home/Library/Application Support/Slack")?
+        rows = offers(home)?
+        assert ready_names(rows) == ""
+        assert row_of(rows, "Library/Application Support/RealSlack/Code Cache/js").reason == "protected"
+    }
+}
+
+test "exclusions reach apps that no job names" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-reached")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        let known_ = "Library/Caches/com.bohemiancoding.sketch3.extra"
+        let places: Vec<str> = ["Library/Caches/Caf\u{e9}", "Library/Logs/New App", "Library/Application Support/New App/Code Cache/js", "Library/Application Support/New App/Partitions/p/GraphiteDawnCache/data_0",
+            "Library/Caches/org.videolan.vlc/part.cache", known_.clone()]
+        for (at, inside) in [(0u64, "/data"), (1u64, "/data"), (2u64, "/index"), (3u64, ""), (4u64, ""), (5u64, "/data")] { make(home, "${places[at]}$inside")? }
+        assert ready_names(offers(home)?) == in_order(places)
+        let kept: Vec<(str, Vec<u64>)> = [("job:other-app-caches", [0, 5]), ("job:other-app-logs", [1]), ("job:other-app-web-caches", [2, 3]), ("job:vlc-cache", [4]), ("job:sketch-cache", [5]),
+            ("path:Library/Caches/CAFE\u{301}", [0]), ("path:Library/Application Support/new app", [2, 3]), ("path:Library/Caches", [0, 4, 5]), ("path:Library", [0, 1, 2, 3, 4, 5])]
+        for (rule, stay) in kept {
+            save_rules_of(home, [rule.clone()])?
+            let wanted: Vec<str> = []
+            for at in 0..places.len() { if !stay.contains(at) { wanted.push(places[at].clone()) } }
+            same(rule, ready_names(offers(home)?), in_order(wanted))
+            let (_, row) = exact(home, known_, .Cache)?
+            assert row.ready == !stay.contains(5)
+        }
+    }
+}
+
+test "private or installed content keeps the whole app" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-private")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        let names: Vec<str> = ["Preferences", "Profile 1/Secure Preferences", "Cookies", "Report.docx", "a/song.m4a", "sessions/one", "auth.json", "accounts/x", "a/model.gguf", "models/x", "Downloads/x", "outbox/1", "store.realm",
+            "pyvenv.cfg", "Drafts/x", "node_modules/x/index.js", ".git/HEAD", "Local Storage/leveldb/1.log"]
+        for i in 0..names.len() {
+            make(home, "Library/Caches/app$i/data")?
+            make(home, "Library/Caches/app$i/${names[i]}")?
+        }
+        make(home, "Library/Caches/tool/bin/run")?
+        assert commit_shell(home, "chmod 755 Library/Caches/tool/bin/run")?
+        make(home, "Library/Application Support/New App/Code Cache/js/index")?
+        make(home, "Library/Application Support/New App/Code Cache/Letter to Sam")?
+        make(home, "Library/Caches/plain/session.js")?
+        let rows = offers(home)?
+        // Each of them by name, so a rule that gets lost says which one it was.
+        for i in 0..names.len() { let row = row_of(rows, "Library/Caches/app$i"); same("an app with ${names[i]}", "${row.ready} ${row.reason}", "false $BY_HAND") }
+        assert ready_names(rows) == "Library/Application Support/New App/Code Cache/js\nLibrary/Caches/plain"
+        for row in rows { assert row.ready || row.reason == BY_HAND }
+        assert rows.len() == names.len() + 4
+        // The list for a person counts what it left out, with the reasons.
+        make(home, "Library/Caches/com.apple.Notes/data")?
+        let request = cleaning()
+        request.dry_run = true
+        request.output = Output { json: false }
+        let text = drift(home, .Clean { request: move request })?.out
+        for part in ["skipped 20 items: ", "$BY_HAND (19)", "protected (1)"] { assert text.contains(part) }
+        assert in_order(take_offered(home)?) == "Library/Application Support/New App/Code Cache/js\nLibrary/Application Support/New App/Code Cache/js/index\nLibrary/Caches/plain\nLibrary/Caches/plain/session.js"
+    }
+}
+
+test "databases of apps that no job names stay" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-stores")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        let stores: Vec<str> = ["customers.db", "drafts.sqlite", "records.sqlite3", "keychain.sqlite", "settings.sqlite", "offline.db", "Customers.DB-wal", "records.sqlite3-shm", "x.sqlite-journal",
+            "Events.storedata", "box.realm", "000005.ldb", "MANIFEST-000001", "customercache.db", "data.duckdb"]
+        let good: Vec<str> = ["Library/Caches/com.test.Good", "Library/Logs/com.test.Good", "Library/Caches/Cache.db"]
+        let held: Vec<(str, str)> = []
+        for i in 0..stores.len() {
+            let name = stores[i].clone()
+            for root in ["Library/Caches", "Library/Logs"] {
+                let app = "$root/com.test.MyTool$i"
+                // Beside a reply cache and ordinary files, at any depth.
+                for beside in ["Cache.db", "Cache.db-shm", "Cache.db-wal", "blob.bin", "run.log"] { make(home, "$app/$beside")? }
+                held.push(("$app/${if i % 2 == 1 { "inner/" } else { "" }}$name", app))
+                held.push(("$root/$name", "$root/$name"))
+            }
+            let app = "Library/Application Support/com.test.MyTool$i"
+            make(home, "$app/Code Cache/js/index")?
+            good.push("$app/Code Cache/js")
+            for folder in ["CachedData", "Code Cache", "Partitions/one/GPUCache", "Partitions/one/CachedData"] { held.push(("$app/$folder/$name", "$app/$folder/$name")) }
+            held.push(("$app/CachedData/0123abcd/$name", "$app/CachedData/0123abcd"))
+        }
+        for (file, _) in held { make(home, file, 120)? }
+        for root in ["Library/Caches", "Library/Logs"] {
+            for name in ["Cache.db", "Cache.db-shm", "Cache.db-wal", "inner/image_cache.sqlite", "inner/thumbnails.db", "blob", "run.log"] { make(home, "$root/com.test.Good/$name", 120)? }
+        }
+        make(home, "Library/Caches/Cache.db", 120)?
+        let rows = offers(home)?
+        assert ready_names(rows) == in_order(good)
+        for (file, place) in held {
+            let row = row_of(rows, place)
+            same("the place of $file, ${row.reason}", "${!row.ready && (row.reason == BY_HAND || row.reason == "protected")}", "true")
+        }
+        for name in ["Library/Caches/com.test.MyTool0", "Library/Logs/com.test.MyTool1", "Library/Application Support/com.test.MyTool2/CachedData/records.sqlite3", "Library/Caches/customers.db"] {
+            let (_, row) = exact(home, name, .Cache)?
+            assert !row.ready && row.phrase.is_empty()
+        }
+        let gone = take_offered(home, "Library/Caches")?
+        for name in gone { assert good.any { place => name == place || name.starts_with("$place/") } }
+        for place in good { assert gone.contains(place) == place.starts_with("Library/Caches") }
+    }
+}
+
+test "folders that cannot be read are unknown and those of macOS are not opened" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-shut")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = "${std.sys.Fs.resolve(tmp.path())?}/one"
+        make(home, "Library/Caches/com.example.New/data")?
+        make(home, "Library/Caches/shut/inner/data")?
+        assert commit_shell(home, "chmod 0 Library/Caches/shut/inner")?
+        let rows = offers(home, 2)?
+        assert commit_shell(home, "chmod 700 Library/Caches/shut/inner")?
+        let row = row_of(rows, "Library/Caches/shut")
+        assert row.unknown && !row.ready
+        assert ready_names(rows) == "Library/Caches/com.example.New"
+        // macOS refuses to list several of these without Full Disk Access.
+        let other = "${std.sys.Fs.resolve(tmp.path())?}/two"
+        for name in ["com.apple.TCC", "AddressBook", "Knowledge", "Slack", "New App"] { make(other, "Library/Application Support/$name/Code Cache/js/index")? }
+        assert commit_shell(other, "cd 'Library/Application Support' && chmod 0 com.apple.TCC AddressBook Knowledge Slack")?
+        rows = offers(other, 2)?
+        // Only the named job of Slack says that it could not look.
+        for item in rows { assert item.unknown == (item.job == "slack-cache") }
+        assert rows.any { item => item.unknown }
+        assert commit_shell(other, "chmod 700 'Library/Application Support/Slack'")?
+        rows = offers(other)?
+        assert commit_shell(other, "chmod 700 'Library/Application Support'/*")?
+        let rest = rows.filter { item => !item.name.contains("Slack") }
+        assert rest.len() == 1 && rest[0].name == "Library/Application Support/New App/Code Cache/js"
+    }
+}
+
+test "links never lead a cleanup anywhere else" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-links")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        make(home, "Documents/precious/data")?
+        make(home, "Library/Caches/com.example.New/data")?
+        std.sys.Fs.symlink("$home/Documents", "$home/Library/Caches/link")?
+        std.sys.Fs.symlink("$home/Documents/precious", "$home/Library/Caches/com.example.New/away")?
+        grow_old("$home/Library/Caches/com.example.New/away", 40)?
+        assert in_order(take_offered(home)?) == "Library/Caches/com.example.New\nLibrary/Caches/com.example.New/away\nLibrary/Caches/com.example.New/data"
+        // A log folder that was moved elsewhere is not looked at.
+        make(home, "Elsewhere/New App/data")?
+        std.sys.Fs.symlink("$home/Elsewhere", "$home/Library/Logs")?
+        assert ready_names(offers(home)?) == ""
+    }
+}
+
+test "the folder of Deno is kept wherever it is" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-deno")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        let root = "$home/Library/Caches/moved"
+        make(home, "Library/Caches/moved/gen/data")?
+        make(home, "Library/Caches/com.example.New/data")?
+        assert ready_names(offers(home)?) == "Library/Caches/com.example.New\nLibrary/Caches/moved"
+        std.sys.Fs.symlink(root, "$home/alias")?
+        for value in [root.clone(), "$root/gen", "$root/later", "$home/alias", "$home/Library/Caches/MOVED"] {
+            std.sys.Env.Test.set("DENO_DIR", value)
+            same(value, ready_names(offers(home)?), "Library/Caches/com.example.New")
+        }
+        // A relative value could be any folder, so nothing unknown may go.
+        make(home, "Library/Caches/org.videolan.vlc/part.cache")?
+        for value in ["moved", "~/deno"] {
+            std.sys.Env.Test.set("DENO_DIR", value)
+            same(value, ready_names(offers(home, 2)?), "Library/Caches/org.videolan.vlc/part.cache")
+        }
+    }
+}
+
+test "an unknown app is kept while one file is young and leaves by its exact path" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-exact")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        let path = "Library/Caches/com.example.New"
+        make(home, "$path/data")?
+        make(home, "$path/new", 0)?
+        let rows = offers(home)?
+        assert rows.len() == 1 && rows[0].reason == "recently used" && !rows[0].ready
+        grow_old("$home/$path/new", 40)?
+        make(home, "Library/Caches/com.apple.Notes/data")?
+        // The words for a person, which say no as well.
+        for (name, kind, word) in [("Library/Caches/com.apple.Notes", CleanupKind.Cache, "Blocked"), ("$path/data", CleanupKind.Cache, "not a supported cache location"), ("$path/data", CleanupKind.Junk, "Blocked"),
+            ("$path/data", CleanupKind.Personal, "Blocked")] {
+            let request = cleaning()
+            request.target = .Some(name.clone())
+            request.kind = .Some(kind)
+            request.output = Output { json: false }
+            let said = drift(home, .Clean { request: move request })?
+            same("$name, ${said.out}", "${said.out.contains(word)}", "true")
+        }
+        let (_, preview) = exact(home, path, .Cache)?
+        assert preview.ready && preview.job == "other-app-caches"
+        let (wrong, no) = exact(home, path, .Cache, .Some("${preview.phrase}0"))?
+        assert wrong.code == 1 && !no.accepted && std.sys.Fs.exists("$home/$path/data")?
+        let (done, yes) = exact(home, path, .Cache, .Some(preview.phrase.clone()))?
+        assert done.code == 0 && yes.accepted && !std.sys.Fs.exists("$home/$path")?
+    }
+}
