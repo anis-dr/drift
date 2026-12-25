@@ -3,6 +3,7 @@
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -31,6 +32,7 @@ class Terminal:
         # the same screen in the next one, or it may be half drawn. Only the
         # count of a running scan may differ, because it never rests.
         markers = (until,) if isinstance(until, str) else until
+        sys.audit("drift.session")
         if keys:
             subprocess.run([*self.tmux, "send-keys", "-H", *(f"{k:02x}" for k in keys)], check=True)
         before, deadline = None, time.monotonic() + 30

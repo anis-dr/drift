@@ -90,6 +90,8 @@ REQUIRED = {
     "test_verification.Verification.test_case_completion",
     "test_verification.Verification.test_cases_in_several_processes_each_count_once",
     "test_verification.Verification.test_the_cases_that_run_alone_or_in_parts_are_registered",
+    "test_verification.Verification.test_a_simulated_case_that_needs_a_real_answer_fails",
+    "test_verification.Verification.test_nothing_for_tests_can_be_in_the_program_that_ships",
     "test_verification.Verification.test_matrix_completion",
     "test_verification.Verification.test_only_a_fresh_failure_at_the_named_place_counts",
     "test_verification.Verification.test_only_a_changed_program_and_the_named_assertion_count",
@@ -265,8 +267,12 @@ def run_proofs(*options):
     subprocess.run([ROOT / "scripts/verify-proofs", *options], check=True)
 
 
-def build(*options):
-    subprocess.run(["blood", "build", "--release", *options], check=True)
+def build(entry=None, program="drift"):
+    """The program that ships, or another one with its own main. The name of the
+    clock that tests set tells them apart, so nothing for tests can ship."""
+    subprocess.run(["blood", "build", "--release", *([entry, "-o", program] if entry else [])], check=True)
+    if (b"TEST_CLOCK" in Path(program).read_bytes()) != bool(entry):
+        raise ValueError(f"{program} {'has nothing' if entry else 'has something'} of tests/native/simulated.blood in it")
 
 
 def matrix():
@@ -338,9 +344,7 @@ def main():
     with alone():
         run_proofs()
         build()
-        # Here every Drift asks macOS about all programs of the login. More than
-        # four at once keep each other from an answer.
-        run_cases(REQUIRED, beside=[matrix()], workers=4)
+        run_cases(REQUIRED, beside=[matrix()])
         run_mutants()
 
 

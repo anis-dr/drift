@@ -39,7 +39,7 @@ def run_here():
     with gate["alone"](), tempfile.TemporaryDirectory(prefix="drift-simulated-") as folder:
         started = time.monotonic()
         for label, step in (("build", gate["build"]),
-                            ("build with simulated programs", lambda: gate["build"]("drift.simulated.main", "-o", f"{folder}/drift")),
+                            ("build with simulated programs", lambda: gate["build"]("drift.simulated.main", f"{folder}/drift")),
                             (f"{len(fast)} cases with simulated programs, and what else needs a Mac",
                              lambda: gate["run_cases"](fast, program=f"{folder}/drift", workers=MORE, beside=[gate["mac_only"]()])),
                             (f"{len(live)} live cases and the scanner matrix",

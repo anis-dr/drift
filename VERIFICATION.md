@@ -86,7 +86,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
 | Native tests | 137 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 221 | [verify-release](scripts/verify-release) |
+| Critical cases | 223 | [verify-release](scripts/verify-release) |
 | Mutants | 96: 77 for proofs and native tests, 19 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### What runs when
@@ -182,8 +182,9 @@ status and the output still say it.
 #### Cases side by side
 
 The critical cases run in several processes under the one lock of the run
-([pool.py](tests/pool.py)), and the scanner matrix runs beside the live ones. The
-release gate uses four processes, since all of its cases ask macOS. Each case
+([pool.py](tests/pool.py)), and the scanner matrix runs beside the live ones. Live
+cases use four processes, after a merge as in the release gate, since each Drift asks
+macOS and too many at once get no answer. Simulated ones use twenty. Each case
 makes its own home and state folder, so they share no file. What they do share is
 the list of processes that Drift looks at, and the Mac itself. For new cases that
 means:
@@ -211,7 +212,7 @@ in a test. So after a merge the cases fall into two groups:
 
 | Group | Program | Cases |
 | --- | --- | --- |
-| Simulated | The same source with the layers below | The modules in `SIMULATED` of [pool.py](tests/pool.py), except the cases in `LIVE` |
+| Simulated | The same source with the layers below | The cases named in `SIMULATED` of [pool.py](tests/pool.py) |
 | Live | The release binary | All others and the scanner matrix |
 
 The first program has a `main` of its own in
@@ -225,7 +226,15 @@ place of the live ones:
 
 Everything else is the program as it ships: files, records, locks, signals, the
 terminal, `lsof`, and the kernel's refusal to remove an open file. The program that
-ships has no switch for this and contains none of it. A case checks that.
+ships has no switch for this and contains none of it. Every build of a gate checks
+that. The cases get the second program only from the run that names it, and nothing in
+the environment can.
+
+A case that is not named in `SIMULATED` is live, so a new one is too. Name it only when
+it needs no answer about other programs or their open files. The second program would
+hide exactly what such a case is about, and other checks of Drift can still let it pass.
+So a named case fails when it holds one of its files open, or has started another
+program, while Drift starts, gets a key or is waited for.
 
 A case about macOS stays live. These are the guards for processes and open files,
 APFS clones and allocation, bulk reading, the budgets of a scan, held and pasted

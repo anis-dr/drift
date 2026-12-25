@@ -12,6 +12,7 @@ import socket
 import sqlite3
 import stat
 import struct
+import sys
 import tempfile
 import termios
 import time
@@ -224,6 +225,7 @@ class Session:
 
     def send(self, keys):
         """All of these keys, as fast as the program takes them."""
+        sys.audit("drift.session")
         while keys:
             if select.select([], [self.fd], [], self.left())[1]:
                 keys = keys[os.write(self.fd, keys):]
@@ -302,6 +304,7 @@ class Session:
         return self
 
     def finish(self):
+        sys.audit("drift.session")
         while self.read(15):
             pass
         # A program can close its terminal and stay.

@@ -197,7 +197,11 @@ def prepare():
 class Small(unittest.TestCase):
     def test_a(self): note("a"); print("printed by a")
     def test_b(self): note("b")
-    def test_program(self): note(str(os.environ.get("TEST_PROGRAM")))
+    def test_program(self):
+        # What every real case starts, and whether it takes it for the simulated one.
+        sys.path.append({str(ROOT / "tests")!r})
+        import test_cli
+        note(f"{{test_cli.BINARY}} {{test_cli.SIMULATED}}")
     def test_shared(self):
         for number in mine(range(7)): note(f"shared {{number}} {{os.getpid()}}")
         for letter in mine("xyz"): note(f"shared {{letter}} {{os.getpid()}}")
@@ -261,9 +265,16 @@ if sys.argv[1] == "waits":
             self.assertRegex(said, r"(?m)^printed by a\ntest_small\.Small\.test_a \.\.\. ok \(\d+\.\d s, 0 starts of Drift\)$")
             self.assertRegex(said, r"(?m)^test_small\.Small\.test_shared \.\.\. ok \(\d+\.\d s in 3 parts, 0 starts of Drift\)$")
             # The release binary, unless the run names another program.
-            self.assertEqual(run("program")[3], ["None"])
-            self.assertEqual(run("program", program=folder / "other")[3], [str(folder / "other")])
-            self.assertEqual(run("program", program=folder / "other", alone={"test_small.Small.test_program"})[3], [str(folder / "other")])
+            # What this process inherited never names one, for no kind of worker.
+            shipped, other = f"{ROOT / 'drift'} False", folder / "other"
+            for inherited in ({}, dict(TEST_PROGRAM="/usr/bin/false")):
+                for options in ({}, dict(alone={"test_small.Small.test_program"})):
+                    with self.subTest(inherited=inherited, options=options), mock.patch.dict(os.environ, inherited):
+                        self.assertEqual(run("program", **options)[3], [shipped])
+                        self.assertEqual(run("program", program=other, **options)[3], [f"{other} True"])
+            by_hand = subprocess.check_output([sys.executable, "-B", "-c", "import test_cli; print(test_cli.BINARY, test_cli.SIMULATED)"],
+                                              cwd=ROOT / "tests", env=dict(os.environ, TEST_PROGRAM="/usr/bin/false"), text=True)
+            self.assertEqual(by_hand.strip(), shipped)
             # Whole, when nobody splits it.
             self.assertEqual(len([note for note in run("shared")[3]]), 10)
             for case, why, options in (("fails", "on purpose", {}), ("skips", "", {}), ("expected", "", {}), ("missing", "has no attribute", {}),
@@ -355,12 +366,94 @@ pool.run(set(sys.argv[1:]), beside=[([sys.executable, {str(folder / "beside.py")
         self.assertLessEqual(pool["ALONE"] | set(pool["PARTS"]), RELEASE["REQUIRED"])
         self.assertFalse(pool["ALONE"] & set(pool["PARTS"]))
         self.assertLessEqual({name for name in RELEASE["REQUIRED"] if name.startswith("test_performance.")}, pool["ALONE"])
-        # What is about macOS itself never gets a simulated answer.
-        simulated = pool["simulated"](RELEASE["REQUIRED"])
-        self.assertLessEqual(pool["LIVE"], RELEASE["REQUIRED"] - simulated)
-        self.assertEqual({name.split(".")[0] for name in simulated}, pool["SIMULATED"])
-        self.assertFalse(pool["SIMULATED"] & {"test_guards", "test_busy", "test_performance", "test_clean", "test_bulk", "test_clones", "test_allocation", "test_verification"})
+        # Only a case that is named gets simulated answers. A new one is live.
+        simulated = pool["simulated"](RELEASE["REQUIRED"] | {"test_sweep.Sweep.test_new"})
+        self.assertEqual(simulated, pool["SIMULATED"])
+        self.assertLessEqual(pool["NEIGHBOR"], simulated)
         self.assertFalse(simulated & pool["ALONE"])
+        # These are about what macOS says of other programs and their open files.
+        self.assertFalse({name.split(".")[0] for name in simulated} & {"test_guards", "test_busy", "test_performance", "test_clean", "test_bulk", "test_clones", "test_allocation", "test_verification"})
+        self.assertFalse(simulated & {
+            "test_other.Other.test_an_app_that_could_be_running_is_left_alone",
+            "test_other.Other.test_changes_after_the_review_are_seen",
+            "test_overlap.Overlap.test_what_changes_before_the_removal_stays_whole",
+            "test_overlap.Overlap.test_what_changes_during_the_removal_is_never_taken",
+            "test_sweep.Sweep.test_a_file_opened_after_removal_began_is_kept",
+            "test_sweep.Sweep.test_a_process_without_descriptors_does_not_block_the_check",
+            "test_sweep.Sweep.test_change_after_review_and_open_files_are_kept",
+            "test_sweep.Sweep.test_system_files_are_bound_to_their_reviewed_identity"})
+
+    def test_a_simulated_case_that_needs_a_real_answer_fails(self):
+        """The simulated program sees no open file and no other program, so a
+        case that has one would pass without its check."""
+        with tempfile.TemporaryDirectory() as name:
+            tests, drift = Path(name).resolve() / "copy/tests", Path(name).resolve() / "drift"
+            tests.mkdir(parents=True)
+            (tests / "pool.py").write_text((ROOT / "tests/pool.py").read_text())
+            shutil.copyfile("/bin/sleep", drift)
+            drift.chmod(0o755)
+            # macOS ends a copy of its own programs that still has their signature.
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", drift], check=True, capture_output=True)
+            (tests / "test_small.py").write_text(f"""import os, pty, subprocess, sys, tempfile, time, unittest
+DRIFT, OTHER = {str(drift)!r}, ["/bin/sleep", "60"]
+class Small(unittest.TestCase):
+    def setUp(self):
+        self.file = tempfile.NamedTemporaryFile()
+        self.addCleanup(self.file.close)
+    def start(self, *command):
+        child = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        return child
+    def test_plain(self):
+        # Its own files, a read between two steps and a program that has ended are fine.
+        subprocess.run(["/usr/bin/true"], check=True)
+        self.start(DRIFT, "60")
+        with open(self.file.name): pass
+        sys.audit("drift.session")
+    def test_held_before(self):
+        with open(self.file.name): self.start(DRIFT, "60")
+    def test_held_later(self):
+        self.start(DRIFT, "60")
+        with open(self.file.name): sys.audit("drift.session")
+    def test_held_beside(self):
+        self.start(DRIFT, "60")
+        with open(self.file.name), open(os.devnull): pass
+    def test_program(self):
+        self.start(*OTHER)
+        self.start(DRIFT, "60")
+    def test_program_later(self):
+        self.start(DRIFT, "60")
+        self.start(*OTHER)
+        sys.audit("drift.session")
+    def test_terminal(self):
+        self.start(*OTHER)
+        pid, fd = pty.fork()
+        if not pid: os.execv(DRIFT, ["drift", "0"])
+        os.waitpid(pid, 0)
+        os.close(fd)
+""")
+            pool = runpy.run_path(str(tests / "pool.py"), run_name="pool")
+            wrong = {"held_before": "held .* open", "held_later": "held .* open", "held_beside": "held .* open", "program": "ran /bin/sleep", "program_later": "ran /bin/sleep", "terminal": "ran /bin/sleep"}
+            names = {f"test_small.Small.test_{case}" for case in ("plain", *wrong)}
+            for program, passed in ((None, names), (drift, {"test_small.Small.test_plain"})):
+                with self.subTest(program=program), contextlib.redirect_stdout(io.StringIO()) as said:
+                    outcome = pool["run"](names, alone=set(), parts={}, program=program)
+                self.assertEqual(set(outcome.passed), passed, said.getvalue())
+            for case, why in wrong.items():
+                self.assertRegex(said.getvalue(), rf"test_{case} {why} beside a program that cannot see it")
+
+    def test_nothing_for_tests_can_be_in_the_program_that_ships(self):
+        source = (ROOT / "tests/native/simulated.blood").read_text()
+        self.assertIn('Env.var("TEST_CLOCK")', source)
+        with tempfile.TemporaryDirectory() as name, contextlib.chdir(name):
+            for given, inside, good in (((), b"drift", True), ((), b"a TEST_CLOCK b", False), (("drift.simulated.main", "other"), b"TEST_CLOCK", True), (("drift.simulated.main", "other"), b"drift", False)):
+                def blood(command, **_):
+                    self.assertEqual(command, ["blood", "build", "--release", *([given[0], "-o", given[1]] if given else [])])
+                    Path(given[1] if given else "drift").write_bytes(inside)
+                with self.subTest(given=given, inside=inside), mock.patch.object(subprocess, "run", blood), \
+                        contextlib.nullcontext() if good else self.assertRaisesRegex(ValueError, "simulated.blood"):
+                    RELEASE["build"](*given)
 
     def test_the_documented_counts_are_the_registered_ones(self):
         """The table is written by hand, so a check cannot disappear unnoticed."""
@@ -450,7 +543,7 @@ pool.run(set(sys.argv[1:]), beside=[([sys.executable, {str(folder / "beside.py")
         fakes["alone"] = lambda: contextlib.nullcontext(done.append(("alone",)))
         with mock.patch.dict(RELEASE["main"].__globals__, fakes), mock.patch.object(sys, "argv", ["verify-release"]):
             RELEASE["main"]()
-        self.assertEqual(done, [("prepare",), ("alone",), *((name, RELEASE["REQUIRED"], ("workers", 4)) if name == "run_cases" else (name,) for name in order[1:])])
+        self.assertEqual(done, [("prepare",), ("alone",), *((name, RELEASE["REQUIRED"]) if name == "run_cases" else (name,) for name in order[1:])])
         run_path = runpy.run_path
         beside = []
 
@@ -483,7 +576,7 @@ pool.run(set(sys.argv[1:]), beside=[([sys.executable, {str(folder / "beside.py")
         self.assertEqual({name.split(".")[0] for name in linux["GATE"]}, {"test_release", "test_verification"})
         start("verify-integration", "--here")
         fast = pool.simulated(RELEASE["REQUIRED"])
-        self.assertEqual(done, [("prepare",), ("alone",), ("build",), ("build", "drift.simulated.main", "-o", mock.ANY), ("run_cases", fast, ("program", mock.ANY), ("workers", pool.MORE)), ("mac_only",),
+        self.assertEqual(done, [("prepare",), ("alone",), ("build",), ("build", "drift.simulated.main", mock.ANY), ("run_cases", fast, ("program", mock.ANY), ("workers", pool.MORE)), ("mac_only",),
                                 ("run_cases", RELEASE["REQUIRED"] - fast), ("matrix",)])
         for step in ("run_cases", "build", "run_proofs", "mac_only", "matrix"):
             def fail(*_, **__):

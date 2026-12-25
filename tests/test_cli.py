@@ -8,11 +8,14 @@ import subprocess
 import tempfile
 import unittest
 
+import pool
+
 
 ROOT = Path(__file__).resolve().parents[1]
-# tests/pool.py sets it for cases with the program of tests/native/simulated.blood.
-SIMULATED = "TEST_PROGRAM" in os.environ
-BINARY = Path(os.environ.get("TEST_PROGRAM", ROOT / "drift"))
+# The release binary, unless a run of tests/pool.py names the program of
+# tests/native/simulated.blood for its cases.
+SIMULATED = pool.program is not None
+BINARY = Path(pool.program or ROOT / "drift")
 [VERSION] = re.findall(r'^    version: "([^"]*)"$', (ROOT / "package.blood").read_text(), re.M)
 MIB = 1024 * 1024
 
@@ -48,8 +51,6 @@ class DriftCLI(unittest.TestCase):
 
     def test_generated_help_version_and_completions(self):
         help_text = self.cli("--help")
-        # Nothing of tests/native/simulated.blood is in the program that ships.
-        self.assertNotIn(b"TEST_CLOCK", BINARY.read_bytes())
         for verb in ("receipts", "media", "apps", "duplicates", "files", "settings", "junk", "installers", "storage", "discover", "clean", "scan", "usage"):
             self.assertRegex(help_text, rf"(?m)^  {verb} +")
             page = self.cli(verb, "-h")

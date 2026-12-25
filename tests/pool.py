@@ -18,6 +18,9 @@ how many parts, and the case passes its inputs through mine(). Every part then
 runs its share. All parts together have to run each input exactly once, or the
 case fails. Without this file each case still runs whole."""
 import contextlib
+import ctypes
+import fcntl
+import functools
 import importlib
 import io
 import json
@@ -25,6 +28,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,7 +36,9 @@ import threading
 import time
 import unittest
 
-WORKERS = 12
+# Each Drift asks macOS about all programs of the login. With more at once they keep
+# each other from an answer, and Drift then refuses. The release gate has the same.
+WORKERS = 4
 # Cases with simulated programs mostly wait for a terminal.
 MORE = 20
 # Seconds in which an interrupted case has to clean up.
@@ -50,23 +56,103 @@ ALONE = {
 # What these need is made beside the other cases, by the process that runs them
 # after all others. They have a prepare() that measures nothing.
 PREPARED = {"test_performance"}
-# After a merge, the cases of these modules get the program of
-# tests/native/simulated.blood, in which no other program of the Mac runs. They are
-# about what Drift does with a home, a terminal or its records. All others ask macOS.
-SIMULATED = {"test_choice", "test_faults", "test_fuzz", "test_optimize", "test_other", "test_overlap", "test_places", "test_screens", "test_sweep"}
-# Except these. Real keys at real times, held and pasted ones, have to tell whether
-# somebody meant to answer, and files are opened while Drift already runs.
-LIVE = {
-    "test_other.Other.test_an_app_that_could_be_running_is_left_alone",
-    "test_choice.Consent.test_a_pasted_return_does_not_choose",
-    "test_choice.Consent.test_a_program_that_was_held_up_does_not_take_a_paste_for_a_key",
-    "test_choice.Consent.test_a_return_from_the_details_or_the_exclusions_does_not_choose",
-    "test_choice.Consent.test_a_return_held_from_the_launcher_never_chooses",
-    "test_choice.Consent.test_a_shell_in_between_starts_the_wait_again",
-    "test_choice.Consent.test_keys_from_before_the_question_do_not_answer_it",
-    "test_overlap.Overlap.test_what_changes_before_the_removal_stays_whole",
-    "test_sweep.Sweep.test_system_files_are_bound_to_their_reviewed_identity",
+# After a merge, these get the program of tests/native/simulated.blood, in which no
+# other program of the Mac runs and no file is open. They are about what Drift does
+# with a home, a terminal or its records. A case that is not named here asks macOS,
+# so a new one is live until somebody has looked at what it needs. Live are above
+# all the cases that hold a file open, start another program or press real keys at
+# real times. Watch fails a case that is named here and does one of the first two.
+SIMULATED = {
+    "test_choice.Choices.test_a_smaller_window_leaves_no_second_question",
+    "test_choice.Choices.test_an_exclusion_that_is_taken_back_brings_the_items_back",
+    "test_choice.Choices.test_clean_now_leaves_system_files_and_never_asks_macos",
+    "test_choice.Choices.test_leaving_the_password_prompt_starts_nothing",
+    "test_choice.Choices.test_system_files_are_named_counted_and_asked_for_once",
+    "test_choice.Choices.test_the_details_name_every_place_and_reason",
+    "test_choice.Choices.test_unchanged_exclusions_return_to_the_same_review",
+    "test_choice.Consent.test_no_terminal_no_question",
+    "test_choice.Docker.test_a_slow_docker_does_not_hold_up_the_question",
+    "test_choice.Docker.test_docker_is_never_started_and_programs_get_no_docker",
+    "test_choice.Docker.test_its_storage_is_shown_apart_and_only_read",
+    "test_choice.Docker.test_leaving_while_docker_is_asked_ends_it_too",
+    "test_choice.Docker.test_without_an_answer_only_the_disk_is_named",
+    "test_faults.CleanFaults.test_a_name_that_cannot_be_given_back_is_in_doubt_and_ends_the_run",
+    "test_faults.CleanFaults.test_a_record_that_cannot_be_saved_stops_what_follows",
+    "test_faults.CleanFaults.test_a_refused_removal_keeps_the_file_and_says_so",
+    "test_faults.CleanFaults.test_a_write_in_small_parts_is_the_same_write",
+    "test_faults.CleanFaults.test_an_end_at_every_step_loses_no_record_and_never_resumes",
+    "test_faults.CleanFaults.test_without_a_lock_nothing_starts",
+    "test_faults.ItemFaults.test_a_lock_with_a_second_name_is_not_written",
+    "test_faults.ItemFaults.test_an_agent_learns_what_is_gone_when_a_record_is_not_saved",
+    "test_faults.ItemFaults.test_an_end_at_every_step_of_one_item_leaves_its_exact_place",
+    "test_faults.ItemFaults.test_an_item_record_that_cannot_be_saved_stops_the_item",
+    "test_faults.ItemFaults.test_purge_says_first_that_its_record_is_behind",
+    "test_faults.SettingsFaults.test_a_rule_is_saved_whole_or_not_at_all",
+    "test_faults.SettingsFaults.test_every_command_that_saves_a_rule_names_the_lock",
+    "test_fuzz.Fuzz.test_a_path_is_taken_as_it_was_typed",
+    "test_fuzz.Fuzz.test_answers_from_the_corpus",
+    "test_fuzz.Fuzz.test_file_names_from_the_corpus",
+    "test_fuzz.Fuzz.test_only_a_return_by_itself_answers_the_question",
+    "test_fuzz.Fuzz.test_random_keys_on_every_screen_change_nothing",
+    "test_fuzz.Fuzz.test_words_close_to_the_confirmation_are_refused",
+    "test_fuzz.Limit.test_a_program_that_closes_its_terminal_and_stays",
+    "test_fuzz.Limit.test_a_program_that_never_reads_or_answers",
+    "test_fuzz.Limit.test_a_program_that_never_stops_drawing",
+    "test_optimize.Optimize.test_a_job_and_a_task_with_similar_names_stay_apart",
+    "test_optimize.Optimize.test_a_lock_or_a_record_that_fails_stops_the_rest",
+    "test_optimize.Optimize.test_a_refused_or_forgotten_change_is_a_failure",
+    "test_optimize.Optimize.test_a_task_can_be_excluded_by_name",
+    "test_optimize.Optimize.test_apply_verifies_records_and_withdraws_access",
+    "test_optimize.Optimize.test_change_after_review_is_skipped",
+    "test_optimize.Optimize.test_checks_report_without_changing",
+    "test_optimize.Optimize.test_evidence_lost_after_review_is_reported_as_unknown",
+    "test_optimize.Optimize.test_folders_that_cannot_be_read_are_never_healthy",
+    "test_optimize.Optimize.test_network_repair_and_unlisted_deletions_are_left_to_the_user",
+    "test_optimize.Optimize.test_refusals_and_signals_change_nothing",
+    "test_optimize.Optimize.test_rules_added_while_waiting_stop_each_task",
+    "test_optimize.Optimize.test_rules_cover_every_file_a_task_may_change",
+    "test_optimize.Optimize.test_rules_that_break_during_a_run_stop_the_rest",
+    "test_optimize.Optimize.test_uncertain_or_unsafe_state_is_never_ready",
+    "test_optimize.Optimize.test_without_administrator_access_the_rest_still_runs",
+    "test_other.Other.test_a_folder_that_cannot_be_read_ends_a_cleanup_as_partial",
+    "test_other.Other.test_a_script_of_another_project_can_have_the_name_of_an_app",
+    "test_other.Other.test_every_app_is_named_before_the_question",
+    "test_other.Other.test_exclusion_picker_keeps_one_app",
+    "test_other.Other.test_the_preview_says_what_it_takes_from_a_support_folder",
+    "test_other.Other.test_unknown_apps_are_cleaned_and_nothing_else",
+    "test_overlap.Overlap.test_a_new_file_under_the_old_name_is_not_the_reviewed_one",
+    "test_overlap.Overlap.test_a_place_protected_between_two_jobs_stays",
+    "test_overlap.Overlap.test_a_run_that_dies_hands_over_its_locks_and_its_record",
+    "test_overlap.Overlap.test_a_run_that_dies_while_it_waits_leaves_nothing",
+    "test_overlap.Overlap.test_two_confirmed_runs_remove_one_file_once",
+    "test_overlap.Overlap.test_two_rules_saved_at_once_are_both_kept",
+    "test_places.Places.test_a_late_exclusion_counts_under_another_spelling",
+    "test_places.Places.test_a_picked_file_stays_under_every_spelling",
+    "test_screens.Screens.test_every_screen_is_the_reviewed_one",
+    "test_screens.Screens.test_only_the_line_about_this_mac_is_replaced",
+    "test_screens.Screens.test_the_last_line_is_whole_at_every_width",
+    "test_sweep.Sweep.test_administrator_prompt_only_after_consent",
+    "test_sweep.Sweep.test_cancel_during_removal_stops_and_records",
+    "test_sweep.Sweep.test_every_refusal_changes_nothing",
+    "test_sweep.Sweep.test_exact_path_needs_its_current_phrase",
+    "test_sweep.Sweep.test_excluding_a_system_job_keeps_the_rest_of_the_plan",
+    "test_sweep.Sweep.test_excluding_the_only_system_job_ends_the_run",
+    "test_sweep.Sweep.test_exclusions_persist_and_apply_everywhere",
+    "test_sweep.Sweep.test_incomplete_checks_are_never_called_clean",
+    "test_sweep.Sweep.test_launcher_runs_clean_and_narrow_terminals_stay_readable",
+    "test_sweep.Sweep.test_links_and_clones_never_reach_other_data",
+    "test_sweep.Sweep.test_locked_and_half_removed_folders_are_reported",
+    "test_sweep.Sweep.test_only_a_confirmed_system_removal_is_counted",
+    "test_sweep.Sweep.test_personal_app_data_is_never_a_target",
+    "test_sweep.Sweep.test_plain_output_and_json_never_change_or_escape",
+    "test_sweep.Sweep.test_protection_added_while_the_question_is_open",
+    "test_sweep.Sweep.test_review_consent_and_honest_summary",
+    "test_sweep.Sweep.test_rules_broken_by_a_removal_stop_the_rest",
+    "test_sweep.Sweep.test_rules_changed_while_waiting_reach_system_files",
+    "test_sweep.Sweep.test_rules_that_break_late_stop_the_rest",
 }
+# Starts another program to show that the simulated one does not see it.
+NEIGHBOR = {"test_other.Other.test_a_script_of_another_project_can_have_the_name_of_an_app"}
 # The cases with the most parts begin first. One part means only that a case is
 # long and begins before the short ones.
 PARTS = {
@@ -102,6 +188,11 @@ PARTS = {
 }
 
 
+# The program that the cases of this process start in place of the release binary.
+# Only run() can name one. Nothing in the environment does.
+program = None
+
+
 class Share:
     """Which inputs of the running case belong to this part."""
     part, parts, seen, taken = 0, 1, 0, 0
@@ -109,7 +200,7 @@ class Share:
 
 def simulated(names):
     """Those of the cases that run with simulated answers about other programs."""
-    return frozenset(name for name in names if name.split(".")[0] in SIMULATED) - LIVE
+    return frozenset(names) & SIMULATED
 
 
 def mine(inputs):
@@ -130,6 +221,57 @@ class Evidence(unittest.TextTestResult):
     def addSuccess(self, test):
         super().addSuccess(test)
         self.passed.append(test.id())
+
+
+class Watch:
+    """The simulated program does not see a file that a case holds open or a
+    program that it started. A case that has one while Drift starts or gets a key
+    would pass without the check that it is about, so it fails here."""
+    on, found = False, set()
+
+    @classmethod
+    def look(cls, event, given):
+        starts = event == "os.forkpty" or event == "subprocess.Popen" and is_drift(given[1])
+        if not cls.on or not starts and event not in ("open", "drift.session"):
+            return
+        running = children()
+        if event == "open" and os.path.realpath(program) not in running:
+            return
+        # A child has the path of this process until it starts its own program.
+        cls.found |= {f"ran {path}" for path in running if path not in (os.path.realpath(program), own_path())}
+        cls.found |= {f"held {path} open" for path in held()}
+
+
+def is_drift(words):
+    return any(os.fsdecode(word).endswith("/drift") for word in words if not isinstance(word, int))
+
+
+def path_of(pid):
+    text = ctypes.create_string_buffer(4096)
+    return os.fsdecode(text.value) if ctypes.CDLL(None).proc_pidpath(pid, text, len(text)) > 0 else ""
+
+
+@functools.cache
+def own_path():
+    return path_of(os.getpid())
+
+
+def children():
+    """The programs that this process started and that still run."""
+    pids = (ctypes.c_int * 4096)()
+    count = ctypes.CDLL(None).proc_listchildpids(os.getpid(), pids, ctypes.sizeof(pids))
+    return {path_of(pid) for pid in pids[:max(count, 0)]} - {""}
+
+
+def held():
+    """The files of a case that this process has open for reading."""
+    here, tests = os.path.realpath(tempfile.gettempdir()) + "/", os.path.realpath(Path(__file__).parents[1]) + "/"
+    for number in map(int, os.listdir("/dev/fd")):
+        with contextlib.suppress(OSError):
+            if stat.S_ISREG(os.fstat(number).st_mode) and fcntl.fcntl(number, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY:
+                path = os.fsdecode(fcntl.fcntl(number, fcntl.F_GETPATH, bytes(1024)).split(b"\0")[0])
+                if path.startswith(here) and not path.startswith(tests):
+                    yield path
 
 
 class Leaving:
@@ -172,8 +314,9 @@ def work(end):
 
     def count(event, given):
         nonlocal started
-        if event == "os.forkpty" or event == "subprocess.Popen" and any(os.fsdecode(word).endswith("/drift") for word in given[1] if not isinstance(word, int)):
+        if event == "os.forkpty" or event == "subprocess.Popen" and is_drift(given[1]):
             started += 1
+        Watch.look(event, given)
     sys.addaudithook(count)
     for line in end.makefile():
         name, Share.part, Share.parts = json.loads(line)
@@ -184,6 +327,7 @@ def work(end):
             end.sendall(b"{}\n")
             continue
         Share.seen = Share.taken = started = 0
+        Watch.on, Watch.found = program is not None and name not in NEIGHBOR, set()
         said, begun = io.StringIO(), time.monotonic()
         with tempfile.TemporaryFile() as printed:
             kept = os.dup(1), os.dup(2)
@@ -192,6 +336,7 @@ def work(end):
             try:
                 result = unittest.TextTestRunner(stream=said, verbosity=0, resultclass=Evidence).run(unittest.defaultTestLoader.loadTestsFromName(name))
             finally:
+                Watch.on = False
                 sys.stdout.flush()
                 sys.stderr.flush()
                 for number, old in enumerate(kept, 1):
@@ -201,7 +346,9 @@ def work(end):
             text = printed.read().decode(errors="replace")
         if Leaving.begun:
             return
-        end.sendall(json.dumps(dict(name=name, good=result.wasSuccessful(), ran=result.testsRun, passed=result.passed, skipped=len(result.skipped), expected=len(result.expectedFailures),
+        for what in sorted(Watch.found):
+            said.write(f"{name} {what} beside a program that cannot see it. Take the case out of SIMULATED\n")
+        end.sendall(json.dumps(dict(name=name, good=result.wasSuccessful() and not Watch.found, ran=result.testsRun, passed=result.passed, skipped=len(result.skipped), expected=len(result.expectedFailures),
                        seen=Share.seen, taken=Share.taken, seconds=time.monotonic() - begun, started=started, printed=text, said=said.getvalue())).encode() + b"\n")
 
 
@@ -274,8 +421,8 @@ class Worker:
         self.busy, self.before = False, "no case"
         self.end, there = socket.socketpair()
         with there:
-            self.process = subprocess.Popen([sys.executable, "-B", __file__, "work", str(there.fileno()), str(os.getpid()), json.dumps(held)], stdin=subprocess.DEVNULL, pass_fds=(there.fileno(), *held),
-                                            env=dict(os.environ, **({"TEST_PROGRAM": str(program)} if program else {})))
+            self.process = subprocess.Popen([sys.executable, "-B", __file__, "work", str(there.fileno()), str(os.getpid()), json.dumps(held), *([str(program)] if program else [])],
+                                            stdin=subprocess.DEVNULL, pass_fds=(there.fileno(), *held))
             self.line = self.end.makefile("rw")
 
     def run(self, name, part, parts):
@@ -414,6 +561,7 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["work"]:
         for kept in json.loads(sys.argv[4]):
             os.set_inheritable(kept, False)
+        program = sys.argv[5] if sys.argv[5:] else None
         with socket.socket(fileno=int(sys.argv[2])) as end:
             end.set_inheritable(False)
             Leaving.watch(int(sys.argv[3]))
