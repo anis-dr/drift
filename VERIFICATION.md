@@ -41,8 +41,13 @@ No push, pull request or release relies on their answer.
 
 Run only one suite of a login at a time: one fixture is a program nobody can
 identify, which changes the process checks of every other test. Only
-[tests/pool.py](tests/pool.py) runs cases side by side, because it knows which
+[tests/pool.py](tests/pool.py) runs cases side by side, because a gate tells it which
 ones have to be [alone](#cases-side-by-side).
+
+The gates are one Blood program, the package [tools/gate](tools/gate/src/gates.blood).
+Each `scripts/verify-*` but the one for mutants only [compiles and starts it](tools/gate/start).
+After a change there, run `blood check && blood test` in `tools/gate`. Only
+`tests/pool.py`, which runs the Python cases, is in Python.
 
 [The release gate](scripts/verify-release), `scripts/verify-release`, is for
 releases only. It runs four mandatory stages.
@@ -70,9 +75,10 @@ releases only. It runs four mandatory stages.
    time and requires that the named test fails at the named place. See
    [Broken decisions](#broken-decisions).
 
-The gate accepts no report file or filter. Register new names with the
-corresponding script and update the [current counts](#current-counts), the
-bounds below and the gate regression tests in the same change. Keep independent specifications
+The gate accepts no report file or filter. Register a new proof,
+native test or test of a gate as one row in [registry.blood](tools/gate/src/registry.blood),
+and a Python case in [cases.blood](tools/gate/src/cases.blood). Then update the [current counts](#current-counts), the
+bounds below and the [tests of the gates](tools/gate/tests/gates_tests.blood) in the same change. Keep independent specifications
 separate from production decisions. Extend both the model and concrete
 fixtures when adding a new rule or changing a decision.
 
@@ -96,8 +102,8 @@ same commit. Every check of a push, a pull request and a release compares them.
 | --- | --- | --- |
 | While you work | `mise run test` | The proofs and native tests that your changes affect. It [never counts as verification](#tests-while-you-work) |
 | Before a push | [`scripts/verify-push`](scripts/verify-push) in the [pre-push hook](.githooks/pre-push), on a Mac | The tests of the gate itself, the release build, all native tests and all proofs but one. It never starts the program |
-| Pull request, and `main` after a merge | [`scripts/verify-linux`](scripts/verify-linux) in [GitHub Actions](.github/workflows/proofs.yml), on Linux | The source with `blood check`, every proof and native test outside its `MAC_ONLY`, uncached, the list of registered names and the tests of the gate itself |
-| After merges into `main` that change the program | [`scripts/verify-integration`](scripts/verify-integration), on a Mac | The proofs and native tests in `MAC_ONLY`, uncached, a new build of `main`, the scanner matrix and all critical cases, with the screens and the scan budgets. Cases that are not about macOS get [simulated programs and time](#simulated-programs-and-time) |
+| Pull request, and `main` after a merge | [`scripts/verify-linux`](scripts/verify-linux) in [GitHub Actions](.github/workflows/proofs.yml), on Linux | The source with `blood check`, every proof and native test that needs no Mac, uncached, the list of registered names and the tests of the gate itself |
+| After merges into `main` that change the program | [`scripts/verify-integration`](scripts/verify-integration), on a Mac | The proofs and native tests that need a Mac, uncached, a new build of `main`, the scanner matrix and all critical cases, with the screens and the scan budgets. Cases that are not about macOS get [simulated programs and time](#simulated-programs-and-time) |
 | For a release only | [`scripts/verify-release`](scripts/verify-release), on a Mac | Everything above in full, uncached, with nothing simulated, and the mutants |
 
 Every push runs `drift.exhaustive commits on real files obey consent access
@@ -106,7 +112,8 @@ to every rule, so it stays in the push check even though it takes time. The push
 check leaves out only `drift.exhaustive catalog changes never open a personal
 place`, which runs on Linux for every pull request.
 
-A new proof or native test has to pass on Linux too, or be named in `MAC_ONLY`.
+A new proof or native test has to pass on Linux too, or have a row
+with `mac` in [registry.blood](tools/gate/src/registry.blood).
 Those run after a merge instead, with `scripts/verify-proofs --mac`, beside the
 simulated cases. So the two checks of `main` together run every proof and native test.
 
@@ -191,11 +198,12 @@ the list of processes that Drift looks at, and the Mac itself. For new cases tha
 means:
 
 - A case that starts a program nobody can identify, or an interpreter that runs a
-  script named like a tool Drift knows, goes into `ALONE`. So does a case that
+  script named like a tool Drift knows, gets the row
+  `alone` in [cases.blood](tools/gate/src/cases.blood). So does a case that
   measures time or memory. Those run after all others and the matrix, one by one.
   The process that runs them can make their files earlier, see `PREPARED`.
 - A long case that repeats one check for many inputs may pass them through
-  `mine()` and get a number in `PARTS`. Each part runs its share in another
+  `mine()` and get a number of parts in its row. Each part runs its share in another
   process. The case passes only if all parts saw the same number of inputs and
   ran each exactly once. Started by hand, it runs whole.
 - Clean ignores a Return until its question has rested on the screen. With the
@@ -213,7 +221,7 @@ in a test. So after a merge the cases fall into two groups:
 
 | Group | Program | Cases |
 | --- | --- | --- |
-| Simulated | The same source with the layers below | The cases named in `SIMULATED` of [pool.py](tests/pool.py) |
+| Simulated | The same source with the layers below | The cases with `simulated` or `neighbor` in [cases.blood](tools/gate/src/cases.blood) |
 | Live | The release binary | All others and the scanner matrix |
 
 The first program has a `main` of its own in
@@ -233,10 +241,10 @@ has all five calls that ask macOS about other programs. The second program reads
 clock and has none of the calls. The cases get the second program only from the run that names it, and nothing in
 the environment can.
 
-A case that is not named in `SIMULATED` is live, so a new one is too. Name it only when
+Give a new case the row `live`. Make it `simulated` only when
 it needs no answer about other programs or their open files. The second program would
 hide exactly what such a case is about, and other checks of Drift can still let it pass.
-So a named case fails when it holds one of its files or folders open, however it
+So a simulated case fails when it holds one of its files or folders open, however it
 opened it, or when it works in one or has started another program, while Drift starts, gets a key or is waited for.
 Only the open files of the test tools themselves don't count.
 
@@ -278,7 +286,7 @@ merges continue meanwhile.
 - Until the integration tests ran, a program that builds and behaves wrongly in
   a way that the chosen tests do not show: a failed critical case, a screen, a
   scan budget or a difference between scanners. With a push that skipped the
-  hook, also whatever the tests in `MAC_ONLY` check.
+  hook, also whatever the tests that need a Mac check.
 - Until the next release, a mutant that no test catches any more.
 - With a push that skipped the hook, also a program that does not build, until the
   integration tests ran.
@@ -290,15 +298,15 @@ does this for a test that has no effects and no fibers, and only while the
 compiler, its settings, the time limit and all the code that the test reaches
 are the same. It never saves a failure. About a quarter of the native tests
 qualify, all of them short. Tests of files, processes or time and the exhaustive proofs always run.
-The proof of commits on real files is named in `FRESH` of
-[verify-proofs](scripts/verify-proofs) too, so a push that got an earlier pass for
+The proof of commits on real files has the row `fresh` in
+[registry.blood](tools/gate/src/registry.blood) too, so a push that got an earlier pass for
 it is refused.
 
 The push check gives both suites to one run of Blood, because a second one has to load
 the package and build its tests again. It still requires every registered name exactly once
 and reports each suite on its own. That report names no folder, so the push check and
-the check on Linux first compare the `test "..."` lines of `proofs/` and `tests/native/`
-with what is registered for each. Begin such a line at the first column, or the check
+the check on Linux first compare the `test "..."` lines of `proofs/`, `tests/native/` and
+`tools/gate/tests/` with what is registered for each. Begin such a line at the first column, or the check
 calls the test missing. The release gate and `--mac` run the suites one after the other.
 
 Blood also needs the package at the same place and its files with the same

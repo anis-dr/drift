@@ -11,11 +11,11 @@ Program tests see the real processes of this account. Use apps that are not
 running for positive cases, and pass process evidence through the production
 checks.
 
-After a merge, the cases named in `SIMULATED` of `tests/pool.py` run with the program of
+After a merge, the cases with `simulated` or `neighbor` in `tools/gate/src/cases.blood` run with the program of
 `tests/native/simulated.blood`, where no other program runs and the time between
 keys belongs to the test. Wait there with the clock of the session, never with
 `time.sleep()`. A case about running programs, open files or how macOS itself
-answers stays out of that list. Every case has to pass with the
+answers stays `live`. Every case has to pass with the
 release binary too. See
 [Simulated programs and time](../../VERIFICATION.md#simulated-programs-and-time).
 
@@ -24,7 +24,7 @@ system instead, as in `tests/native/effects_tests.blood`. Prefer that to a new P
 `LiveActivity` calls macOS. Never add a switch for tests to the program. See
 [Controlled effects](../../VERIFICATION.md#controlled-effects).
 
-Registered cases run side by side. Name a case in `ALONE` of `tests/pool.py` when
+Registered cases run side by side. Make a case `alone` in `tools/gate/src/cases.blood` when
 it starts a program that changes the answer for other homes, or when it measures
 time or memory. See [Cases side by side](../../VERIFICATION.md#cases-side-by-side).
 

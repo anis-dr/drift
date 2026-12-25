@@ -5,7 +5,7 @@ free. Every case makes its own home, so cases share no file. They still share
 one thing: Drift looks at every process of this login. A case that is alone starts
 a program that changes the answer for the others, or measures the Mac itself.
 Those run after all others, one by one. The whole run holds the lock that
-scripts/verify-release takes, so no second run changes that.
+tools/gate takes, so no second run changes that.
 
 tools/gate/src/cases.blood names every case and how it runs. A gate starts this
 file with `run` and its order as JSON, and reads the evidence from a file.
