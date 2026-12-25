@@ -1,0 +1,159 @@
+namespace gate
+
+// Before a push: the tests of the gates, the release build, all native tests and
+// all proofs but the late ones. Nothing here starts the program, so it never
+// disturbs an integration run on this Mac. Only here may Blood reuse a pass.
+pub fn push(start: Start) needs { Works } fails { Refused, std.sys.IoError } {
+    let begun = std.sys.Clock.now()
+    let setup = prepare(start, true)?
+    // The tests of the gates mostly wait for small programs, so they run beside
+    // the rest. A failure of one still waits for the others.
+    let failures: Vec<str> = scope {
+        let python = fork { try { python_of_gates(setup)?; "" } catch { Refused { why } => why, std.sys.IoError { path, kind } => broken(path, kind) } }
+        let blood = fork { try { run_own(setup, true)?; "" } catch { Refused { why } => why, std.sys.IoError { path, kind } => broken(path, kind) } }
+        let main = try { built_and_proved(setup)?; "" } catch { Refused { why } => why, std.sys.IoError { path, kind } => broken(path, kind) }
+        [main, std.tasks.Task.join_ok(move python), std.tasks.Task.join_ok(move blood)].to_vec()
+    }
+    failures.retain(|why| !why.is_empty())
+    if !failures.is_empty() { fail refused(std.text.join(failures, "\n")) }
+    say("PASS push check in ${spent(begun)}. The program itself was not run: scripts/verify-integration does that after the merge.")?
+}
+
+priv fn built_and_proved(setup: Setup) needs { Works } fails { Refused, std.sys.IoError } {
+    timed("build") { build(setup)? }?
+    timed("proofs and native tests") { run_proofs(setup, .Push)? }?
+}
+
+priv fn python_of_gates(setup: Setup) needs { Runs, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let _ = run_cases(setup, cases().filter(|one| one.place is .Gate))?
+}
+
+pub fn proofs(start: Start, mode: Mode) needs { Works } fails { Refused, std.sys.IoError } {
+    let setup = prepare(start, mode is .Push)?
+    run_proofs(setup, mode)?
+    run_own(setup, mode is .Push)?
+}
+
+// A pull request, on Linux. Drift is a program for macOS, so nothing here builds
+// or starts it. Linux can check all of its source, and run every proof and native
+// test that needs no code of macOS, each one uncached.
+pub fn linux(start: Start) needs { Works } fails { Refused, std.sys.IoError } {
+    let setup = prepare(start, false)?
+    python_of_gates(setup)?
+    run_own(setup, false)?
+    must(setup, ["blood", "check"])?
+    check_registry()?
+    check_places(start.root)?
+    let all: Vec<Test> = []
+    for suite in suites() { for one in suite.tests { all.push(one.clone()) } }
+    // Every test of the package is registered, on whatever machine it runs.
+    let words: Vec<str> = ["--list"]
+    for suite in suites() { words.push(suite.folder.clone()) }
+    words.push("--json")
+    let found = report_on_linux(setup, words)?.choices.map(|one| one.name.clone())
+    let (missing, more) = (without(named(all), found), without(found, named(all)))
+    if !missing.is_empty() || !more.is_empty() { fail refused("not registered ${listed(more)}, missing ${listed(missing)}") }
+    let part = all.filter(|one| !one.mac)
+    let asked = named(part)
+    for word in ["--engine", "native", "--timeout", LIMIT, "--json"] { asked.push(word.clone()) }
+    let report = report_on_linux(setup, asked)?
+    for one in report.refusals { std.sys.Stdio.eprintln("REFUSED ${one.name}: ${start_of(one.why, 300)}") }
+    for one in report.choices { if one.observation is .Some(seen) && seen.stop != "Complete" { std.sys.Stdio.eprintln("FAILED ${one.name}: ${start_of(seen.detail, 2000)}") } }
+    let _ = check_report(report, part, false) catch { Refused { why } => fail refused("$why\nA test that needs macOS belongs to mac() in tools/gate/src/registry.blood") }
+    say("PASS ${part.len()} proofs and native tests on Linux. ${all.len() - part.len()} need a Mac, like the program itself.")?
+}
+
+priv fn report_on_linux(setup: Setup, words: Vec<str>) -> Report needs { Runs } fails { Refused, std.sys.IoError } {
+    let end = ask_blood(setup, "", words)?
+    let .Some(report) = report_of(end.out) else { fail refused("Blood gave no report, ${how(end)}") }
+    report
+}
+
+priv fn start_of(text: str, most: u64) -> str { text[0..text.floor_char_boundary(std.num.min(most, text.len()))].clone() }
+
+// Only for a release, and everything afresh. Nothing here has a filter.
+pub fn release(start: Start) needs { Works } fails { Refused, std.sys.IoError } {
+    let setup = prepare(start, false)?
+    let held = lock(setup)?
+    run_proofs(setup, .Full)?
+    run_own(setup, false)?
+    build(setup)?
+    let told = run_cases(setup, cases(), FEW, .None, [matrix()], .Some(held))?
+    check_matrix(told[0])?
+    must(setup, ["scripts/verify-mutations"])?
+}
+
+priv fn mac_only() -> Side { Side { label: "proofs and native tests that need a Mac", command: ["scripts/verify-proofs", "--mac"], seconds: 600 } }
+
+// After a merge, the files as they are. The cases that are not about macOS get
+// simulated answers about the other programs of this Mac. All others, and the
+// matrix, use the program as it ships.
+pub fn here(start: Start) needs { Works } fails { Refused, std.sys.IoError } {
+    let setup = prepare(start, false)?
+    let held = lock(setup)?
+    let tmp = std.test.TempDir.new_in(setup.tmp, "drift-simulated")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let program = tmp.join("drift")?
+    let begun = std.sys.Clock.now()
+    let fast = cases().filter(|one| one.place is .Simulated | .Neighbor)
+    let live = cases().filter(|one| !(one.place is .Simulated | .Neighbor))
+    timed("build") { build(setup)? }?
+    timed("build with simulated programs") { build(setup, .Some(program.clone()))? }?
+    timed("${fast.len()} cases with simulated programs, and what else needs a Mac") { let _ = run_cases(setup, fast, MANY, .Some(program.clone()), [mac_only()], .Some(held))? }?
+    timed("${live.len()} live cases and the scanner matrix") { check_matrix(run_cases(setup, live, FEW, .None, [matrix()], .Some(held))?[0])? }?
+    say("total: ${spent(begun)}")?
+}
+
+// A clean copy of one commit, tested by its own gate, with the result on GitHub.
+pub fn integration(start: Start, name: Option<str>) needs { Works } fails { Refused, std.sys.IoError } {
+    let env: Vec<str> = []
+    for (key, value) in start.vars { env.push("$key=$value") }
+    let setup = Setup { root: start.root.clone(), tmp: tmp_of(start.vars), env }
+    let wanted = name.clone() ?? "FETCH_HEAD"
+    // What is on main now, not what this clone last saw of it.
+    if name.is_none() && !ok(Runs.run(job(setup, ["git", "fetch", "--quiet", "origin", "main"]))?) {
+        fail refused("Cannot get main from GitHub. Name a commit to test that one")
+    }
+    let found = Runs.run(Job { out: true, ..job(setup, ["git", "rev-parse", "--verify", "--end-of-options", "$wanted^{commit}"]) })?
+    if !ok(found) { fail refused("$wanted is no commit here") }
+    let commit = found.out.trim().clone()
+    if !ok(Runs.run(Job { out: true, err: true, ..job(setup, ["git", "cat-file", "-e", "$commit:scripts/verify-integration"]) })?) {
+        fail refused("$commit has no scripts/verify-integration. Merge a newer base first")
+    }
+    let begun = std.sys.Clock.now()
+    show(setup, commit, "pending", "Running or waiting for another run")?
+    let passed: Option<bool> = .None
+    let why = try { passed = .Some(ok(test_copy(setup, commit)?)); "" } catch { Refused { why } => why, std.sys.IoError { path, kind } => broken(path, kind) }
+    let (state, text) = match passed {
+        .Some(good) => if good { ("success", "Passed in ${spent(begun)}") } else { ("failure", "Failed after ${spent(begun)}") },
+        .None => ("error", "Stopped before the end"),
+    }
+    show(setup, commit, state, text)?
+    say("$text: integration tests of $commit")?
+    if passed != .Some(true) { fail refused(if why.is_empty() { "The integration tests failed" } else { why }) }
+}
+
+priv fn test_copy(setup: Setup, commit: str) -> Ended needs { Works } fails { Refused, std.sys.IoError } {
+    let tmp = std.test.TempDir.new_in(setup.tmp, "drift-integration")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let (packed, folder) = (tmp.join("commit.tar")?, tmp.join("drift")?)
+    std.sys.Fs.create_dir(folder)?
+    must(setup, ["git", "archive", "--format=tar", "--output=$packed", commit.clone()])?
+    must(setup, ["tar", "-xf", packed.clone(), "-C", folder.clone()])?
+    std.sys.Fs.remove(packed)?
+    let inner = Setup { root: folder.clone(), tmp: setup.tmp.clone(), env: setup.env.filter(|one| !one.starts_with("GIT_")) }
+    // Longer than the copy gives its own programs to clean up.
+    Runs.run(Job { leave: 45, ..job(inner, ["$folder/scripts/verify-integration", "--here"]) })?
+}
+
+// A result that GitHub does not take is still the result.
+priv fn show(setup: Setup, commit: str, state: str, text: str) needs { Runs, std.sys.Stdio } fails { std.sys.IoError } {
+    let words: Vec<str> = ["gh", "api", "repos/{owner}/{repo}/statuses/$commit", "-f", "state=$state", "-f", "context=Integration tests (Mac)", "-f", "description=$text"]
+    let why = try {
+        let end = Runs.run(Job { out: true, err: true, always: true, limit: .Some(60), ..job(setup, words) })?
+        if ok(end) { return }
+        let lines = end.err.trim().lines()
+        if lines.is_empty() || lines[0].is_empty() { how(end) } else { lines[0].clone() }
+    } catch { std.sys.IoError { path, .. } => "cannot run $path" }
+    std.sys.Stdio.eprintln("Not shown on GitHub: $why")
+}

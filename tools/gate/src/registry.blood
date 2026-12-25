@@ -1,0 +1,248 @@
+namespace gate
+
+// Every proof and native test of Drift, and every test of this package. A test
+// that is missing here, or that is only here, fails each gate.
+
+pub struct Test {
+    name: str
+    // It calls macOS or expects its answer. Linux refuses to link most of these.
+    mac: bool = false
+    // A push goes without it. The proof of commits on real files takes longer than
+    // most, but it holds the removal itself to every rule, so a push runs it.
+    late: bool = false
+    // An earlier pass never stands in for it, whatever Blood says.
+    fresh: bool = false
+}
+
+pub struct Suite {
+    // From the root of the repository, as Blood takes it.
+    folder: str
+    tests: Vec<Test>
+}
+
+// Seconds for one test. The largest works on thousands of real files, and a
+// busy Mac is no reason to fail. Reaching the limit still fails.
+pub const LIMIT: str = "180"
+
+priv fn any(name: str) -> Test { Test { name: name.clone() } }
+priv fn mac(name: str) -> Test { Test { name: name.clone(), mac: true } }
+priv fn late(name: str) -> Test { Test { name: name.clone(), late: true } }
+priv fn fresh(name: str) -> Test { Test { name: name.clone(), mac: true, fresh: true } }
+
+pub fn suites() -> Vec<Suite> { [proof_suite(), native_suite()] }
+
+pub fn proof_suite() -> Suite {
+    Suite { folder: "proofs/", tests: [
+        any("drift.exhaustive deferred checks bind discovery to the target keeper and app metadata"),
+        any("drift.exhaustive group summaries separate unchecked blocked and ready items"),
+        any("drift.exhaustive cleanup totals keep sparse mixed and missing allocations separate"),
+        any("drift.exhaustive cleanup marks require checked scope action and keeper"),
+        mac("drift.exhaustive inventory classification and package fingerprints survive worker order"),
+        mac("drift.inventory rejects package fingerprints in worker arrival order"),
+        mac("drift.exhaustive ordered inventory replay preserves depth coverage and hard link ownership"),
+        mac("drift.ordered inventory rejects lost depth gaps and misplaced hard link charges"),
+        any("drift.exhaustive scoped approval binds actions identities and expiry"),
+        any("drift.exhaustive parallel inventory charges or requests ordered replay"),
+        any("drift.exhaustive worker joins reject repeated directories"),
+        any("drift.exhaustive progressive ownership agrees at every completion prefix"),
+        any("drift.exhaustive storage allocation separates logical sizes sparse blocks and shared identities"),
+        any("drift.exhaustive folder attribution requires metadata and conserves charged bytes"),
+        any("drift.exhaustive group consent isolates volumes operations and all keepers"),
+        any("drift.exhaustive permanent scope partial outcomes and independent volume observations"),
+        any("drift.exhaustive duplicate pair requires independent live copies and an unselected keeper"),
+        any("drift.duplicate pair rejects an adapter that ignores the selected keeper"),
+        any("drift.exhaustive provider review requires all evidence before eviction"),
+        any("drift.provider review rejects an assumed upload"),
+        any("drift.exhaustive app removal requires exclusive disposable ownership"),
+        any("drift.exhaustive recognized personal collections and uncertain cloud contents stay restricted"),
+        any("drift.exhaustive application hints require complete scans and absence evidence"),
+        any("drift.exhaustive competing reviews serialize through crashes and rule changes"),
+        any("drift.exhaustive locked review rejects changed scope and interrupted confirmation"),
+        any("drift.exhaustive duplicate review preserves a verified independent copy"),
+        any("drift.duplicate review rejects a lost keeper"),
+        any("drift.exhaustive quiet group selection and cloud refusals"),
+        any("drift.exhaustive detector conflicts restrict and never authorize cleanup"),
+        any("drift.exhaustive locations preserve mounts and collapse aliases and children"),
+        any("drift.exhaustive accounting agrees across orders filters and marks"),
+        any("drift.exhaustive cleanup consent and live eligibility"),
+        any("drift.exhaustive cleanup policy agrees across every reachable journal edge"),
+        any("drift.exhaustive protection boundaries aliases and identities"),
+        any("drift.exhaustive selection excludes incomplete and overlapping marks"),
+        any("drift.exhaustive cache removal requires every live fact consent and an unchanged review"),
+        any("drift.exhaustive sweep outcomes never call a short or uncertain removal deleted"),
+        any("drift.exhaustive sweep plans reject overlaps unfit rows and stale phrases"),
+        any("drift.exhaustive maintenance needs consent the same check and an observed result"),
+        any("drift.exhaustive sweep records agree when locations finish in any order"),
+        any("drift.exhaustive system removals need a finished run that names the missing file"),
+        fresh("drift.exhaustive commits on real files obey consent access expiry rules and identity"),
+        late("drift.exhaustive catalog changes never open a personal place"),
+        any("drift.exhaustive other apps stay in their few shapes and behind every named job"),
+        any("drift.exhaustive exit statuses never report a short or uncertain removal as done"),
+        any("drift.exhaustive removal attempts keep what is open unchecked or in doubt"),
+        any("drift.exhaustive group reviews stop at a failure and never call it cancelled"),
+        any("drift.exhaustive leftovers are removed only with the recorded identity"),
+        any("drift.exhaustive saved exclusions reach every place of a job for every command"),
+        any("drift.exhaustive clean choices take only what they name after a deliberate return"),
+        any("drift.exhaustive returns count only alone and after a rest longer than a held key"),
+        any("drift.exhaustive rankings give each file to one location at every depth and time"),
+        any("drift.exhaustive periods include both ends and never a missing creation time"),
+        any("drift.exhaustive nested folders give each row its nearest project and never a home or dependency"),
+        any("drift.nested folders reject the closest recognized folder as the owner"),
+        any("drift.exhaustive listings rank projects before Git and Git before loose files"),
+        any("drift.exhaustive comparisons count what changed and nothing that one scan could not read"),
+        any("drift.exhaustive retention keeps the last scans and one for each day and week"),
+        any("drift.exhaustive references are the newest earlier scan that can be read"),
+    ] }
+}
+
+pub fn native_suite() -> Suite {
+    Suite { folder: "tests/native/", tests: [
+        any("drift.dev.a change runs what reaches it and every test when that is unknown"),
+        any("drift.dev.an answer of Git is used whole or not at all"),
+        any("drift.dev.changes since main include commits, edits, new and removed files"),
+        mac("drift.private content keeps the whole location of a named job"),
+        mac("drift.a container belongs to the app that macOS recorded"),
+        mac("drift.older kinds obey the same exclusions and age"),
+        mac("drift.settings that cannot be used stop Clean and stay as they are"),
+        mac("drift.a rule reaches what holds it, what it holds and every alias"),
+        mac("drift.an exact path needs the stored name"),
+        mac("drift.protected folders and the state of Drift are kept under another name"),
+        mac("drift.a rule that cannot be compared stops the run"),
+        mac("drift.installed programs are never a cache of any kind"),
+        mac("drift.an npx install is no project"),
+        mac("drift.named jobs reserve their folders"),
+        mac("drift.exclusions reach apps that no job names"),
+        mac("drift.private or installed content keeps the whole app"),
+        mac("drift.databases of apps that no job names stay"),
+        mac("drift.folders that cannot be read are unknown and those of macOS are not opened"),
+        mac("drift.links never lead a cleanup anywhere else"),
+        mac("drift.the folder of Deno is kept wherever it is"),
+        mac("drift.an unknown app is kept while one file is young and leaves by its exact path"),
+        mac("drift.every rule keeps exactly its own places and rules add up in any order"),
+        mac("drift.every home keeps its own records unless a test chooses the folder"),
+        mac("drift.every name of one place is the same rule"),
+        mac("drift.only the exact path of an offered place is accepted"),
+        mac("drift.a typed reply close to the words on the screen removes nothing"),
+        mac("drift.the middle third of typed replies to an older kind removes nothing"),
+        mac("drift.the last third of typed replies to an older kind removes nothing before the words"),
+        mac("drift.words close to the exact confirmation remove nothing"),
+        any("drift.generated settings that were damaged are read exactly or refused"),
+        any("drift.settings from the corpus and at the limits are read exactly or refused"),
+        mac("drift.any file name is shown safely and kept apart"),
+        any("drift.the documented jobs are exactly the jobs of clean"),
+        any("drift.journal makes room by evicting only entire earlier batches"),
+        any("drift.clone discounts require a valid matching data stream and file observation"),
+        any("drift.only the data fork is shared and different stream IDs remain independent"),
+        any("drift.an unknown allocation is never shown as zero"),
+        any("drift.findings of one size are listed by path whatever order they came in"),
+        mac("drift.app data has one row even for copies and conflicting name matches across roots"),
+        any("drift.system apps and incomplete scans never offer review paths"),
+        any("drift.app scope does not rediscover helpers, cloud placeholders or sandbox stores"),
+        any("drift.automatic scans take at most four workers and a fixed number up to eight"),
+        mac("drift.bulk batches preserve sorted no-follow metadata, links and clone measurements"),
+        mac("drift.catalog installer ZIPs require local directory evidence and never inspect cloud ZIPs"),
+        mac("drift.catalog roots and links are isolated and cancellation is explicit"),
+        mac("drift.catalog metadata distinguishes personal media, cloud uncertainty and cache locations"),
+        mac("drift.catalog packages count members once and nested cache roots keep their context"),
+        any("drift.provider preview cannot request eviction and missing evidence refuses"),
+        mac("drift.provider refuses malformed paths before accessing any provider"),
+        mac("drift.duplicate verification rejects digest collisions and stale snapshots"),
+        any("drift.duplicate review never marks the only independent copy"),
+        any("drift.an answer about running programs is idle, running or unknown and nothing else"),
+        any("drift.a snapshot answers for a quarter of a second and a file is asked about every time"),
+        mac("drift.a review names what runs and what could not be checked"),
+        mac("drift.a file that opens during a removal stops it at that file"),
+        mac("drift.an app that starts during a removal stops it at the next entry"),
+        any("drift.rules that the disk refuses to show are never an empty list"),
+        mac("drift.rules that become unreadable under the lock stop every later job"),
+        mac("drift.a rule saved after the review counts at the removal"),
+        mac("drift.a journal that cannot be written stops the run and hides nothing"),
+        mac("drift.only the recorded file of an interrupted save is removed"),
+        any("drift.a save never writes to a file of somebody else"),
+        any("drift.a lock file with a second name is never written"),
+        any("drift.every failed step of a save says what failed and leaves the old version"),
+        any("drift.a lock that cannot be taken is named and an error under it is not"),
+        any("drift.every line of keys fits at every width of its page"),
+        any("drift.the question of Clean fits every width and names what it takes"),
+        any("drift.an answer of Docker is used whole or not at all"),
+        any("drift.Docker without an answer is a size on disk or unknown and never empty"),
+        any("drift.the chosen tab is whole at every width and hidden ones are marked"),
+        mac("drift.a place that the disk refuses to show is never free"),
+        mac("drift.keeper requires complete equal data and live separate paths"),
+        mac("drift.keeper refuses ambiguous metadata resource forks and APFS clones"),
+        mac("drift.keeper refuses cloud partial and empty copies"),
+        mac("drift.keeper rechecks pinned names even when only an ancestor moved"),
+        mac("drift.folded names agree with the volume"),
+        mac("drift.a location is known by every name and by its identity"),
+        mac("drift.a location that cannot be looked at is never free"),
+        mac("drift.no command treats a folder of installed programs as a cache"),
+        any("drift.only waiting ages a review and it never becomes current again"),
+        mac("drift.a review that ends while waiting for the rules starts nothing"),
+        mac("drift.a review of single items also ends while waiting for the rules"),
+        mac("drift.rules that cannot be used stop reviewed items before the first removal"),
+        mac("drift.generated exclusions reach every name of a place and only grow"),
+        any("drift.generated settings are used whole or not at all"),
+        any("drift.generated trees charge every file and every shared block once"),
+        any("drift.generated locations add up to the files that they hold"),
+        any("drift.generated findings have one order and unknown sizes come last"),
+        any("drift.generated replies approve only the exact phrase of the live plan in time"),
+        any("drift.generated plans are ready only when no item holds another"),
+        mac("drift.generated interruptions remove a counted part and nothing beside it"),
+        any("drift.a generated failure names its seed its input and both answers"),
+        mac("drift.app removal checks the local bundle and separately tagged disposable cache"),
+        mac("drift.app removal refuses nested components, links, personal data and incomplete apps"),
+        any("drift.cache patterns match whole names and leave hidden files to exact rules"),
+        any("drift.a location belongs to the one job that lists it exactly"),
+        any("drift.jobs for other apps have four shapes and never a named app"),
+        any("drift.an unknown app loses only what its names allow"),
+        any("drift.the catalog lists exact owners and never any app"),
+        any("drift.no pattern may reach every app or a private part of a container"),
+        any("drift.personal content is recognized by name at any depth"),
+        any("drift.an engine cache holds only names that an engine writes"),
+        mac("drift.one rule decides exclusions for every command"),
+        mac("drift.an old review never reaches a removal"),
+        any("drift.settings that exist but cannot be read are not empty"),
+        any("drift.one exit status covers every removal"),
+        any("drift.saved rules have one format and name only what exists"),
+        any("drift.settings with anything unknown in them are refused whole and left alone"),
+        any("drift.sizes use decimal units and never round up a unit"),
+        any("drift.status reports carry one state and the program name"),
+        any("drift.a tunnel is ruled out only by complete evidence"),
+        mac("drift.system jobs and tasks never share a name"),
+        any("drift.open system files are known only from a complete answer"),
+        any("drift.a setting is off only when macOS says that it does not exist"),
+        any("drift.a review expires after five minutes and never comes from the future"),
+        any("drift.a system removal names exact files and treats wildcards as text"),
+        any("drift.generated folders give each file to one location at any depth"),
+        any("drift.a file without a creation time is counted and in no period of creation"),
+        any("drift.periods are whole numbers of a known unit within what a clock can hold"),
+        any("drift.a test matrix lists every combination once with the first field fastest"),
+        any("drift.the depth key reaches every level and returns to automatic"),
+        any("drift.folders of every supported kind are recognized with what was seen"),
+        any("drift.loose files of every known format give a hint in either case"),
+        any("drift.a listing in any order gives the same answer"),
+        any("drift.names alone and shared names stay unknown"),
+        any("drift.only verified metadata names a Git checkout or worktree"),
+        any("drift.a row belongs to the nearest project and dependencies open none"),
+        any("drift.a home folder never claims shared caches or documents for a project"),
+        any("drift.a single file is named by its format only"),
+        mac("drift.real checkouts, linked worktrees and broken metadata are told apart"),
+        any("drift.a folder without evidence costs no heap memory"),
+        any("drift.a row is named by the scanned folders around it"),
+        any("drift.the scanned folder itself can be the project"),
+        any("drift.text, details and JSON name a row alike"),
+        any("drift.a line gives up the name before the numbers and a warning"),
+        any("drift.generated histories add up and never claim more than what changed"),
+        any("drift.a scan without its own history is read back exactly and a damaged one never"),
+        any("drift.columns that are not one tree are refused with a correct checksum too"),
+        mac("drift.scans are kept by folder, thinned out and cleared without touching anything else"),
+        mac("drift.the oldest scans of any folder make room and the new one always stays"),
+        mac("drift.a folder that was replaced during the scan never gets the history of the other one"),
+    ] }
+}
+
+// The tests of this package. They run with the others in every gate.
+pub fn own() -> Suite {
+    Suite { folder: "tools/gate/", tests: [
+    ] }
+}

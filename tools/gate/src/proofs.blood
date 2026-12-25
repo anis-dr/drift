@@ -1,0 +1,140 @@
+namespace gate
+
+@derive(Copy)
+pub enum Mode {
+    // Everything, and nothing from an earlier pass.
+    Full
+    // Without the late ones. Blood may answer from an earlier pass when nothing
+    // that a test reaches has changed. It never does that for a test that touches
+    // files, processes or the clock.
+    Push
+    // Only what the check on Linux leaves out.
+    Mac
+}
+
+priv fn named(tests: Vec<Test>) -> Vec<str> {
+    let names = tests.map(|one| one.name.clone())
+    names.sort()
+    names
+}
+
+// In one run of Blood, a name of both suites would run once and count for both.
+pub fn check_registry() fails { Refused } {
+    let all: Vec<str> = []
+    for suite in suites() { all.append_move(named(suite.tests)) }
+    all.append_move(named(own().tests))
+    let seen: Set<str> = Set.new()
+    for name in all { if !seen.insert(name.clone()) { fail refused("registered twice: $name") } }
+}
+
+// Each folder declares exactly its own registered tests. A report of both suites
+// names no folder, and asking Blood for each one takes seconds. Whatever this
+// does not read as a declaration is missing, so it fails too.
+pub fn check_places(root: str) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    for suite in suites() {
+        let found: Vec<str> = []
+        for entry in std.fs_ops.walk_dir(std.path.join(root, suite.folder))? {
+            let path = std.path.join(std.path.join(root, suite.folder), entry.path)
+            if entry.path.ends_with(".blood") { found.append_move(declared(path, std.sys.Fs.read_text(path) catch { std.Malformed { .. } => fail refused("$path is no text"), e => fail e })) }
+        }
+        let names = named(suite.tests)
+        let (missing, more) = (without(names, found), without(found, names))
+        if !missing.is_empty() || !more.is_empty() {
+            fail refused("a test is not where it is registered: ${suite.folder} lacks ${listed(missing)}, declares unregistered ${listed(more)}, ${found.len()} in all")
+        }
+    }
+}
+
+priv fn declared(path: str, text: str) -> Vec<str> {
+    let space: Option<str> = .None
+    let found: Vec<str> = []
+    for line in text.split("\n") {
+        if space.is_none() && line.starts_with("namespace ") {
+            let name = line[10..line.len()]
+            if !name.is_empty() && plain(name) { space = .Some(name.clone()) }
+        }
+        if line.starts_with("test \"") {
+            let title = line[6..line.len()].clone().split("\"")
+            if title.len() > 1 { found.push(title[0].clone()) }
+        }
+    }
+    found.map(|title| "${space.clone() ?? path}.$title")
+}
+
+priv fn plain(name: str) -> bool {
+    for at in 0..name.len() {
+        let c = name.byte(at)
+        if !(c == 46 || c == 95 || c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122) { return false }
+    }
+    true
+}
+
+// The report of Blood, also when a test failed. The answer says how it ended.
+pub fn ask_blood(setup: Setup, folder: str, words: Vec<str>) -> Ended needs { Runs } fails { std.sys.IoError } {
+    let all: Vec<str> = ["blood", "test"]
+    for word in words { all.push(word.clone()) }
+    let asked = job(setup, all)
+    asked.out = true
+    if !folder.is_empty() { asked.cwd = std.path.join(setup.root, folder) }
+    Runs.run(asked)?
+}
+
+// One run of Blood for these suites. What it says about a failure goes to the
+// output as it is. names are what Blood gets instead of a whole folder.
+priv fn run_suites(setup: Setup, folder: str, chosen: Vec<Suite>, asked: Vec<str>, reuse: bool) needs { Runs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let what = std.text.join(chosen.map(|one| one.folder.clone()), " and ")
+    // Blood reuses nothing when an engine is named. Its own choice is the native
+    // one too, and the report has to say so for every test.
+    let words: Vec<str> = if reuse { [] } else { ["--engine", "native"] }
+    for word in ["--timeout", LIMIT, "--json"] { words.push(word.clone()) }
+    for name in asked { words.push(name.clone()) }
+    let end = ask_blood(setup, folder, words)?
+    if !ok(end) {
+        std.sys.Stdio.eprintln(end.out)
+        fail refused("Blood ended with ${how(end)} for $what")
+    }
+    let .Some(report) = report_of(end.out) else { fail refused("Blood gave no report for $what") }
+    let all: Vec<Test> = []
+    for suite in chosen { for one in suite.tests { all.push(one.clone()) } }
+    let _ = check_report(report, all, reuse) catch { Refused { why } => fail refused("check of $what failed: $why") }
+    let again: Set<str> = Set.new()
+    for one in report.choices { if one.cached { again.insert(one.name.clone()) } }
+    for suite in chosen {
+        let lines: Vec<str> = []
+        let cached = 0u64
+        for name in named(suite.tests) {
+            if again.contains(name) { cached += 1 }
+            lines.push("PASS (${if again.contains(name) { "reused" } else { "uncached" }}) $name")
+        }
+        // The benchmark of the workflow budgets reads this line.
+        if reuse { lines.push("${suite.folder} ${suite.tests.len() - cached} ran, $cached reused") }
+        say(std.text.join(lines, "\n"))?
+    }
+}
+
+pub fn run_own(setup: Setup, reuse: bool) needs { Runs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    run_suites(setup, own().folder, [own()], [], reuse)?
+}
+
+// Every proof and native test of Drift with a complete verdict of Blood.
+pub fn run_proofs(setup: Setup, mode: Mode) needs { Runs, std.sys.Fs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    check_registry()?
+    if mode is .Push {
+        check_places(setup.root)?
+        // One run takes both suites, because a second one has to load and compile
+        // the package again.
+        let chosen: Vec<Suite> = []
+        let asked: Vec<str> = []
+        for suite in suites() {
+            let part = suite.tests.filter(|one| !one.late)
+            if part.len() == suite.tests.len() { asked.push(suite.folder.clone()) } else { asked.append_move(named(part)) }
+            chosen.push(Suite { folder: suite.folder.clone(), tests: part })
+        }
+        return run_suites(setup, "", chosen, asked, true)?
+    }
+    for suite in suites() {
+        if mode is .Full { run_suites(setup, "", [suite.clone()], [suite.folder.clone()], false)?; continue }
+        let part = suite.tests.filter(|one| one.mac)
+        run_suites(setup, "", [Suite { folder: suite.folder.clone(), tests: part.clone() }], named(part), false)?
+    }
+}

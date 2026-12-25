@@ -1,0 +1,72 @@
+namespace gate
+
+// scripts/verify-* start this from the root of the repository. The first word is
+// the gate, and the others are what the user gave to the script.
+
+pub enum Task { Push, Proofs { mode: Mode }, Linux, Here, Integration { commit: Option<str> }, Release }
+
+pub fn task_of(words: Vec<str>) -> Task fails { Refused } {
+    let name = if words.is_empty() { "" } else { words[0].clone() }
+    let given = if words.is_empty() { [] } else { words[1..words.len()].to_vec() }
+    let first = if given.len() == 1 { given[0].clone() } else { "" }
+    match name {
+        "push" => { if given.is_empty() { return .Push }; fail refused("Usage: scripts/verify-push (no filters)") },
+        "linux" => { if given.is_empty() { return .Linux }; fail refused("Usage: scripts/verify-linux (no filters)") },
+        "release" => { if given.is_empty() { return .Release }; fail refused("Usage: scripts/verify-release (no filters)") },
+        "proofs" => {
+            if given.is_empty() { return .Proofs { mode: .Full } }
+            if first == "--push" { return .Proofs { mode: .Push } }
+            if first == "--mac" { return .Proofs { mode: .Mac } }
+            fail refused("Usage: scripts/verify-proofs [--push | --mac] (no filters)")
+        },
+        "integration" => {
+            if given.is_empty() { return .Integration { commit: .None } }
+            if first == "--here" { return .Here }
+            if !first.is_empty() && !first.starts_with("-") { return .Integration { commit: .Some(first) } }
+            fail refused("Usage: scripts/verify-integration [COMMIT | --here]")
+        },
+        _ => fail refused("Start a gate with its script, scripts/verify-*"),
+    }
+}
+
+priv fn run(words: Vec<str>, vars: Vec<(str, str)>) needs { Works } fails { Refused, std.sys.IoError } {
+    let task = task_of(words)?
+    let start = Start { root: std.sys.Fs.resolve(".")?, vars: vars.clone() }
+    match task {
+        .Push => push(start)?,
+        .Proofs { mode } => proofs(start, mode)?,
+        .Linux => linux(start)?,
+        .Here => here(start)?,
+        .Integration { commit } => integration(start, commit)?,
+        .Release => release(start)?,
+    }
+}
+
+priv fn told(words: Vec<str>, vars: Vec<(str, str)>, over: std.sync.WaitFlag) -> u8 needs { Works } {
+    defer over.notify_all()
+    let why = try { run(words, vars)?; "" } catch { Refused { why } => why, std.sys.IoError { path, kind } => broken(path, kind) }
+    if why.is_empty() { return 0 }
+    std.sys.Stdio.eprintln(why)
+    1
+}
+
+pub fn main() -> u8 {
+    let stop = std.sync.Shared.new(std.sync.Atomic.new(move false))
+    defer std.sync.Shared.release_atomic(move stop)
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, LiveRuns(stop) } {
+        // After a signal the running step ends and every file of the gate goes.
+        let watcher = std.sys.Signals.open([.Int, .Term, .Hup]) catch { _ => { std.sys.Stdio.eprintln("Cannot watch for signals"); return 1 } }
+        let (words, vars) = (std.os.args(), std.sys.Env.vars())
+        let over = std.sync.WaitFlag.new()
+        let code = scope {
+            let work = fork { told(words, vars, over) }
+            while !over.wait_timeout(LOOK) {
+                if (std.sys.Signals.try_recv(watcher) ?? .None).is_some() { stop.with { flag => flag.store(true, .SeqCst) } }
+            }
+            std.tasks.Task.join_ok(move work)
+        }
+        std.sync.WaitFlag.close(move over)
+        let _ = try std.sys.SignalWatcher.close(move watcher)
+        code
+    }
+}

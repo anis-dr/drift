@@ -1,0 +1,93 @@
+namespace gate
+
+// Every program that a gate starts goes through this service, so a test can see
+// all of them and give the answers.
+pub shareable service Runs {
+    fn run(job: Job) -> Ended fails { std.sys.IoError }
+}
+
+pub struct Job {
+    words: Vec<str>
+    cwd: str = ""
+    // KEY=VALUE, and nothing else.
+    env: Vec<str>
+    // Whether the answer holds what it wrote. Otherwise it goes where ours goes.
+    out: bool = false
+    err: bool = false
+    // It is killed after so many seconds, with all that it started.
+    limit: Option<u64> = .None
+    // An open file that this program inherits, and no other one does.
+    held: Option<i32> = .None
+    // Seconds to clean up when the gate is interrupted.
+    leave: u64 = 30
+    // Also after an interruption.
+    always: bool = false
+}
+
+pub struct Ended {
+    exit: std.sys.Exit
+    // It reached its limit. The exit is then the signal of the gate.
+    limited: bool = false
+    out: str = ""
+    err: str = ""
+}
+
+pub fn ok(end: Ended) -> bool { end.exit is .Code { code: 0 } }
+
+// "status 3", "signal 9" or "time limit".
+pub fn how(end: Ended) -> str {
+    if end.limited { return "time limit" }
+    match end.exit { .Code { code } => "status $code", .Signal { number } => "signal $number", .Unknown => "unknown end" }
+}
+
+priv const LOOK: u64 = 50000000
+priv const SECOND: u64 = 1000000000
+
+pub layer LiveRuns(stop: std.sync.Shared<std.sync.Atomic<bool>>): Runs needs { std.sys.Process, std.sys.Clock, std.os.Libc } {
+    fn run(job: Job) -> Ended fails { std.sys.IoError } {
+        if stopped(stop) && !job.always { fail interrupted(job) }
+        let child = start(job)?
+        let begun = std.sys.Clock.now()
+        let told: Option<u64> = .None
+        while true {
+            let end = std.sys.IoChild.wait_within(mut child, LOOK) catch { e => { std.sys.IoChild.abort(move child); fail e } }
+            if end.is_some() { break }
+            let now = std.sys.Clock.now()
+            if job.limit is .Some(seconds) && now - begun > seconds * SECOND {
+                std.sys.IoChild.abort(move child)
+                return Ended { exit: .Signal { number: 9 }, limited: true }
+            }
+            if job.always || !stopped(stop) { continue }
+            // A program with a limit has nothing to clean up. Any other one is asked
+            // first. Control-C reached it already, but a signal to the gate did not.
+            if told is .None && job.limit.is_none() {
+                told = .Some(now)
+                let _ = try std.sys.Process.kill(std.sys.IoChild.pid(child).to_u64(), 15)
+            }
+            if told is .Some(from) && now - from <= job.leave * SECOND { continue }
+            std.sys.IoChild.abort(move child)
+            fail interrupted(job)
+        }
+        let end = std.sys.IoChild.close(move child)?
+        if stopped(stop) && !job.always { fail interrupted(job) }
+        Ended { exit: end.status, out: end.stdout, err: end.stderr }
+    }
+}
+
+priv fn interrupted(job: Job) -> std.sys.IoError { std.sys.io_of(std.os.EINTR, job.words[0]) }
+
+priv fn stopped(stop: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { stop.with { flag => flag.load(.SeqCst) } }
+
+priv fn start(job: Job) -> std.sys.IoChild needs { std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    let cmd = std.sys.command(job.words[0])
+    cmd.args = job.words[1..job.words.len()].to_vec()
+    cmd.cwd = job.cwd.clone()
+    cmd.env = .Some(job.env.clone())
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: if job.out { .Capture } else { .Inherit }, stderr: if job.err { .Capture } else { .Inherit },
+        own_group: job.limit.is_some(), reset_sigpipe: false }
+    // F_SETFD, and 1 is FD_CLOEXEC.
+    if job.held is .Some(fd) { let _ = std.os.Libc.fcntl(fd, 2, 0) catch { _ => fail std.sys.io(.Invalid, "the lock of the run") } }
+    let child = try std.sys.spawn_io(cmd, options)
+    if job.held is .Some(fd) { let _ = try std.os.Libc.fcntl(fd, 2, 1) }
+    child?
+}

@@ -1,0 +1,7 @@
+// The checks before a push, on Linux, after a merge and for a release. A package
+// of its own, so a change of Drift never compiles it again.
+Package {
+    name: "gate"
+    entry: "gate.main"
+    ffi: Ffi {}
+}
