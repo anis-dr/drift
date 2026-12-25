@@ -1360,14 +1360,16 @@ All copies of the source are in a temporary folder. If the audit is killed, that
 folder can stay behind.
 
 An answer counts only for the same files and tools. Every copied file counts,
-except documents, the tests and benchmark of the tools, the text of the report
+documents too, because tests read some of them. Left out are only the page with
+the last results, the tests and benchmark of the tools, the text of the report
 and the lists of mistakes. `NO_INPUT` in [main.blood](tools/audit/src/main.blood)
 names them by their whole path. The tools are Blood, Python, Git, macOS, the SDK
 and each compiler, including the one in `BLOOD_CC`, and the settings that change
 what they make. Answers for other ones stay in the file and are not used.
 If a tool crashes, or any run of a test gives no report, nothing is kept of that
 mistake and the next start tries it again. On the unchanged source this stops
-the audit. A test that skips itself is no such case. It is counted apart. Exit status 1 says that some are left.
+the audit. A test that skips itself is no such case. It is counted apart. Exit
+status 1 says that some are left.
 
 A detection is an assertion that fails twice at the same place, while the same
 test passes on the unchanged source under the same conditions. The report

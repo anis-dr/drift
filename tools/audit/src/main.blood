@@ -210,8 +210,9 @@ pub fn copy_sources(from: str, work: str, name: str) needs { std.sys.Process, st
 // Settings besides those of Blood that change what a compiler makes.
 const TOOL_SETTINGS: [str; 7] = ["CC", "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH"]
 // Files of the copy that change no answer, by their whole path. Those of the
-// mistakes are here because the mistakes are compared one by one.
-const NO_INPUT: [str; 12] = ["docs/*", "README.md", "VERIFICATION.md", "AGENTS.md", ".blood/*", "tools/*/.blood/*", "tools/audit/tests/*", "tools/gate/tests/*", "tools/budgets/*",
+// mistakes are here because the mistakes are compared one by one. Tests read
+// documents too, so the only one here is the page about the results.
+const NO_INPUT: [str; 9] = ["docs/reference/test-audit.md", ".blood/*", "tools/*/.blood/*", "tools/audit/tests/*", "tools/gate/tests/*", "tools/budgets/*",
     "tools/audit/src/probes.blood", "tools/audit/src/report.blood", "tools/gate/src/mutants.blood"]
 
 // Answers count only for the same copy and the same tools. Every copied file

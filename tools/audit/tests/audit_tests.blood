@@ -528,9 +528,9 @@ test "results belong to one source, one set of rules and one Blood" {
             let after = rows_of(small)
             assert after.len() == before.len() + 1 && !before.any({ row => row.source == after[after.len() - 1].source })
         }
-        // Documents and the list of mistakes do not.
+        // The page about the results and the list of mistakes do not.
         let before = rows_of(small).len()
-        for path in ["docs/a.md", "tools/audit/src/probes.blood", "tools/gate/src/mutants.blood", "tools/audit/tests/a.blood"] { put("$root/$path", "new")? }
+        for path in ["docs/reference/test-audit.md", "tools/audit/src/probes.blood", "tools/gate/src/mutants.blood", "tools/audit/tests/a.blood"] { put("$root/$path", "new")? }
         assert go(small, ["bad"]) == "0" && rows_of(small).len() == before
         // Nor does a report say anything about a program that changed after a finished audit.
         assert go(small, ["bad"], true) == "0"
@@ -557,13 +557,13 @@ test "only files that change no answer are left out of the key" {
         put("$tools/other", "#!/bin/sh\necho same # but not the same program\n")?
         assert run(root, "/bin/chmod", ["+x", "$tools/cc", "$tools/other"], 5).code == 0
         let first = key_of(with(small, ["BLOOD_CC=$tools/cc"]))?
-        for path in ["docs/a.md", "README.md", "tools/audit/src/report.blood", "tools/audit/src/probes.blood", "tools/gate/src/mutants.blood", "tools/audit/tests/a.blood"] {
+        for path in ["docs/reference/test-audit.md", "tools/audit/src/report.blood", "tools/audit/src/probes.blood", "tools/gate/src/mutants.blood", "tools/audit/tests/a.blood"] {
             put("$root/$path", "new")?
             assert key_of(with(small, ["BLOOD_CC=$tools/cc"]))? == first
         }
         // Each of these is an input, also where its name is the one of a file above.
         let seen: Vec<str> = [first.clone()]
-        for path in ["src/apps/report.blood", "src/gravity/report.blood", "src/history/report.blood", "src/usage/report.blood", "src/probes.blood", "src/docs/a.blood", "src/README.md", "tests/native/mutants.blood", "tools/gate/src/report.blood", "tools/release/src/main.blood", ".github/workflows/release.yml", "skills/drift/SKILL.md", "new"] {
+        for path in ["src/apps/report.blood", "src/gravity/report.blood", "src/history/report.blood", "src/usage/report.blood", "src/probes.blood", "src/docs/a.blood", "src/README.md", "tests/native/mutants.blood", "tools/gate/src/report.blood", "tools/release/src/main.blood", ".github/workflows/release.yml", "skills/drift/SKILL.md", "docs/reference/clean-jobs.md", "docs/a.md", "README.md", "VERIFICATION.md", "AGENTS.md", "new"] {
             put("$root/$path", "new")?
             let now = key_of(with(small, ["BLOOD_CC=$tools/cc"]))?
             assert !seen.contains(now)
