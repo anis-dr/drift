@@ -3,7 +3,9 @@
 
 With --push, the proofs in SLOW wait for the whole gate, and Blood may answer from
 an earlier pass when nothing that the test reaches has changed. It never does
-that for a test that touches files, processes or the clock.
+that for a test that touches files, processes or the clock, and an answer from
+before is refused for those in FRESH. One run of Blood takes both suites, because
+a second one has to load and compile the package again.
 
 With --mac, only what the check on Linux leaves out runs, each one uncached."""
 
@@ -225,6 +227,10 @@ SUITES = {"proofs/": REQUIRED, "tests/native/": NATIVE}
 SLOW = {
     "drift.exhaustive catalog changes never open a personal place",
 }
+# An earlier pass never stands in for these, whatever Blood says.
+FRESH = {
+    "drift.exhaustive commits on real files obey consent access expiry rules and identity",
+}
 # Seconds for one test. The largest works on thousands of real files, and a
 # busy Mac is no reason to fail. Reaching the limit still fails.
 LIMIT = "180"
@@ -247,6 +253,8 @@ def check_report(report, required, reuse=False):
         raise ValueError("Blood did not complete the full suite")
     for case in choices:
         observed = case["observation"]
+        if case["cached"] and case["name"] in FRESH:
+            raise ValueError(f"{case['name']} has to run every time, not be reused")
         if (case["cached"] not in ((False, True) if reuse else (False,)) or case["refusal"] or case["cases"] != 1 or case["engine"] != "native"
                 or observed["engine"] != "native" or observed["stop"] != "Complete"
                 or observed["ran"] != 1 or observed["budget_reached"] is not False):
@@ -280,30 +288,34 @@ def main():
     # Blood reuses nothing when an engine is named. Its own choice is the
     # native one too, and the report has to say so for every test.
     engine = () if push else ("--engine", "native")
+    suites, named = dict(SUITES), {folder: [folder] for folder in SUITES}
     for folder, required in SUITES.items():
-        named = [folder]
         if push and required & SLOW:
-            required = required - SLOW
-            named = sorted(required)
+            suites[folder] = required - SLOW
+            named[folder] = sorted(suites[folder])
         if mac:
             # What the check on Linux leaves out, by the same list.
-            required = required & runpy.run_path(str(ROOT / "scripts/verify-linux"))["MAC_ONLY"]
-            named = sorted(required)
-        result = subprocess.run(["blood", "test", *engine, "--timeout", LIMIT, "--json", *named],
+            suites[folder] = required & runpy.run_path(str(ROOT / "scripts/verify-linux"))["MAC_ONLY"]
+            named[folder] = sorted(suites[folder])
+    for folders in [list(suites)] if push else [[folder] for folder in suites]:
+        required = set().union(*(suites[folder] for folder in folders))
+        result = subprocess.run(["blood", "test", *engine, "--timeout", LIMIT, "--json", *(name for folder in folders for name in named[folder])],
                                 text=True, stdout=subprocess.PIPE)
         if result.returncode:
             print(result.stdout, file=sys.stderr)
             sys.exit(result.returncode)
         try:
             report = json.loads(result.stdout)
-            cached = check_report(report, required, push)
+            check_report(report, required, push)
         except (KeyError, TypeError, ValueError) as error:
-            sys.exit(f"Check of {folder} failed: {error}")
+            sys.exit(f"Check of {' and '.join(folders)} failed: {error}")
         again = {case["name"] for case in report["choices"] if case["cached"]}
-        for name in sorted(required):
-            print(f"PASS ({'reused' if name in again else 'uncached'}) {name}")
-        if push:
-            print(f"{folder} {len(required) - cached} ran, {cached} reused")
+        for folder in folders:
+            for name in sorted(suites[folder]):
+                print(f"PASS ({'reused' if name in again else 'uncached'}) {name}")
+            if push:
+                cached = len(suites[folder] & again)
+                print(f"{folder} {len(suites[folder]) - cached} ran, {cached} reused")
 
 
 if __name__ == "__main__":

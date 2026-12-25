@@ -112,7 +112,7 @@ class Verification(unittest.TestCase):
                             "if sys.argv[1] == 'test': print(os.environ.get('BLOOD_NO_VERDICT_CACHE'), *sys.argv[1:], file=sys.stderr); sys.exit(3)\n")
             tool.chmod(0o755)
             env = {key: value for key, value in os.environ.items() if key != "BLOOD_NO_VERDICT_CACHE"}
-            for given, asked in (([], "1 test --engine native --timeout 180 --json proofs/"), (["--push"], "None test --timeout 180 --json " + " ".join(sorted(PROOFS["REQUIRED"] - PROOFS["SLOW"]))),
+            for given, asked in (([], "1 test --engine native --timeout 180 --json proofs/"), (["--push"], "None test --timeout 180 --json " + " ".join(sorted(PROOFS["REQUIRED"] - PROOFS["SLOW"])) + " tests/native/"),
                                  (["--mac"], "1 test --engine native --timeout 180 --json " + " ".join(sorted(PROOFS["REQUIRED"] & mac_only)))):
                 run = subprocess.run([sys.executable, "-B", ROOT / "scripts/verify-proofs", *given], text=True, capture_output=True,
                                      env={**env, "PATH": f"{tmp}:{env['PATH']}"})
@@ -135,6 +135,47 @@ class Verification(unittest.TestCase):
         self.assertEqual(PROOFS["SLOW"], {"drift.exhaustive catalog changes never open a personal place"})
         self.assertLess(PROOFS["SLOW"], PROOFS["REQUIRED"])
         self.assertIn("drift.exhaustive commits on real files obey consent access expiry rules and identity", PROOFS["REQUIRED"] - PROOFS["SLOW"])
+        self.check_push()
+
+    def check_push(self):
+        """One run of Blood for both suites, each still told on its own."""
+        native, real = PROOFS["NATIVE"], "drift.exhaustive commits on real files obey consent access expiry rules and identity"
+        proofs = PROOFS["REQUIRED"] - PROOFS["SLOW"]
+        self.assertEqual(PROOFS["FRESH"], {real})
+
+        def push(names, reused=()):
+            calls, said = [], io.StringIO()
+            choices = [dict(name=name, engine="native", cached=name in reused, refusal=None, cases=1,
+                            observation=dict(engine="native", stop="Complete", ran=1, budget_reached=False)) for name in names]
+            report = dict(ok=True, listing=False, requested_engine="auto", picked=len(names), executed=len(names) - len(reused), passed=len(names),
+                          cached=len(reused), failed=0, skipped=0, refused=0, omitted=0, exit_code=0, exclusions=[], refusals=[], choices=choices)
+
+            def blood(command, **_):
+                calls.append(command)
+                return SimpleNamespace(returncode=0, stdout=json.dumps(report))
+            with mock.patch.dict(PROOFS["main"].__globals__, prepare=lambda reuse: self.assertTrue(reuse)), mock.patch.object(subprocess, "run", blood), \
+                    mock.patch.object(sys, "argv", ["verify-proofs", "--push"]), contextlib.redirect_stdout(said):
+                try:
+                    PROOFS["main"]()
+                finally:
+                    self.assertEqual(len(calls), 1)
+            return said.getvalue().splitlines()
+        names = sorted(proofs | native)
+        proof, test = min(proofs - {real}), min(native)
+        told = push(names, {proof, test})
+        self.assertEqual(sorted(line for line in told if line.startswith("PASS")),
+                         sorted(f"PASS ({'reused' if name in (proof, test) else 'uncached'}) {name}" for name in names))
+        # The benchmark of the workflow budgets reads these two lines.
+        self.assertEqual([line for line in told if not line.startswith("PASS")],
+                         [f"proofs/ {len(proofs) - 1} ran, 1 reused", f"tests/native/ {len(native) - 1} ran, 1 reused"])
+        with self.assertRaisesRegex(SystemExit, "commits on real files .* has to run every time"):
+            push(names, {real})
+        for gone in (real, proof, test):
+            with self.subTest(gone=gone), self.assertRaisesRegex(SystemExit, "missing .*" + re.escape(gone)):
+                push([name for name in names if name != gone])
+        for more, why in (("drift.nobody registered this", "not registered .*nobody"), (min(PROOFS["SLOW"]), "not registered .*catalog"), (test, f"{len(names) + 1} in all")):
+            with self.subTest(more=more), self.assertRaisesRegex(SystemExit, why):
+                push([*names, more])
 
     def test_matrix_completion(self):
         report = dict(ok=True, seed=3300, trees=2048, ranked_trees=2048, ranked_rows=1706, commands=["scan", "usage", "analyze"],

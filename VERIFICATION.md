@@ -289,6 +289,14 @@ does this for a test that has no effects and no fibers, and only while the
 compiler, its settings, the time limit and all the code that the test reaches
 are the same. It never saves a failure. About a quarter of the native tests
 qualify, all of them short. Tests of files, processes or time and the exhaustive proofs always run.
+The proof of commits on real files is named in `FRESH` of
+[verify-proofs](scripts/verify-proofs) too, so a push that got an earlier pass for
+it is refused.
+
+The push check gives both suites to one run of Blood, because a second one has to load
+the package and build its tests again. It still requires every registered name exactly once
+and reports each suite on its own. The release gate and `--mac` run them one after
+the other.
 
 Blood also needs the package at the same place and its files with the same
 times. So the hook checks every commit in one folder, `drift-push` in the Git
