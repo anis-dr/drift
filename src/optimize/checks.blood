@@ -12,7 +12,7 @@ priv enum TaskState { Ready, Unchanged, Skipped, Unavailable, Attention, Unknown
 // settles means that a second check can see the result.
 @derive(std.Json)
 priv struct TaskCheck {
-    id: str
+    id: OptimizeTask
     label: str
     state: TaskState
     note: str
@@ -32,22 +32,46 @@ priv struct TaskContext {
     uid: u32
 }
 
-priv fn task_names() -> Vec<(str, str)> {
-    [("finder-cache", "Finder Cache Refresh"), ("app-state", "App State Cleanup"), ("preferences", "Preference Files"),
-     ("dns-cache", "Network Cache Refresh"), ("databases", "Database Optimization"), ("ds-store", "Prevent Finder .DS_Store"),
-     ("legacy-overrides", "Legacy Overrides"), ("network-stack", "Network Stack Refresh"), ("permissions", "Permission Repair"),
-     ("spotlight", "Spotlight Optimization"), ("periodic", "Periodic Maintenance"), ("shared-lists", "Shared File Lists"),
-     ("disk-health", "Disk Health"), ("login-items", "Login Items"), ("quarantine", "Quarantine Database Cleanup"),
-     ("launch-agents", "Launch Agents"), ("notifications", "Notifications"), ("usage-data", "Usage Data")]
+// Every task, in the order they are checked. JSON and saved rules name a task by
+// its variant in kebab case, so renaming one breaks the rules of users.
+@derive(std.Enum, std.Json, Copy, Eq)
+@std.Json(rename_all: "kebab-case")
+priv enum OptimizeTask {
+    FinderCache, AppState, Preferences, DnsCache, Databases, DsStore,
+    LegacyOverrides, NetworkStack, Permissions, Spotlight, Periodic, SharedLists,
+    DiskHealth, LoginItems, Quarantine, LaunchAgents, Notifications, UsageData,
+}
+
+priv fn task_id(task: OptimizeTask) -> str { std.Name.name(task).replace("_", "-") }
+
+priv fn task_label(task: OptimizeTask) -> str {
+    match task {
+        .FinderCache => "Finder Cache Refresh",
+        .AppState => "App State Cleanup",
+        .Preferences => "Preference Files",
+        .DnsCache => "Network Cache Refresh",
+        .Databases => "Database Optimization",
+        .DsStore => "Prevent Finder .DS_Store",
+        .LegacyOverrides => "Legacy Overrides",
+        .NetworkStack => "Network Stack Refresh",
+        .Permissions => "Permission Repair",
+        .Spotlight => "Spotlight Optimization",
+        .Periodic => "Periodic Maintenance",
+        .SharedLists => "Shared File Lists",
+        .DiskHealth => "Disk Health",
+        .LoginItems => "Login Items",
+        .Quarantine => "Quarantine Database Cleanup",
+        .LaunchAgents => "Launch Agents",
+        .Notifications => "Notifications",
+        .UsageData => "Usage Data",
+    }
 }
 
 priv fn call(program: str, args: Vec<str>) -> ToolCall { ToolCall { program: program.clone(), args: args.clone() } }
 priv fn admin_call(program: str, args: Vec<str>) -> ToolCall { ToolCall { program: program.clone(), args: args.clone(), admin: true } }
 
-priv fn found(ctx: TaskContext, id: str, state: TaskState, note: str) -> TaskCheck {
-    let label = ""
-    for (key, name) in task_names() { if key == id { label = name.clone() } }
-    TaskCheck { id: id.clone(), label, state, note: note.clone(), partial: state is .Failed | .Unknown }
+priv fn found(ctx: TaskContext, id: OptimizeTask, state: TaskState, note: str) -> TaskCheck {
+    TaskCheck { id, label: task_label(id), state, note: note.clone(), partial: state is .Failed | .Unknown }
 }
 
 priv const NO_READ: str = "no permission to read"
@@ -55,11 +79,11 @@ priv const NO_END: str = "check did not finish"
 priv const NO_TOOL: str = "not available on this version of macOS"
 
 priv fn check_finder(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
-    if !has_tool(ctx.place, "/usr/bin/qlmanage") { return found(ctx, "finder-cache", .Unavailable, NO_TOOL) }
+    if !has_tool(ctx.place, "/usr/bin/qlmanage") { return found(ctx, .FinderCache, .Unavailable, NO_TOOL) }
     let run = ask_tool(ctx.place, "/usr/bin/getconf", ["DARWIN_USER_CACHE_DIR"])
     let folder = run.text.trim().clone()
-    if !run.ok || !folder.starts_with("/") { return found(ctx, "finder-cache", .Unknown, "could not find the thumbnail cache") }
-    let task = found(ctx, "finder-cache", .Ready, "Refresh Quick Look thumbnails and previews")
+    if !run.ok || !folder.starts_with("/") { return found(ctx, .FinderCache, .Unknown, "could not find the thumbnail cache") }
+    let task = found(ctx, .FinderCache, .Ready, "Refresh Quick Look thumbnails and previews")
     task.targets = [std.path.join(folder, "com.apple.QuickLook.thumbnailcache"), "${ctx.cache.home}/Library/Caches/com.apple.QuickLook.thumbnailcache"]
     task.work = [call("/usr/bin/qlmanage", ["-r", "cache"]), call("/usr/bin/qlmanage", ["-r"])]
     task
@@ -122,7 +146,7 @@ priv fn plain_files(dir: str, ends: Vec<str>) -> Option<FileList> needs { std.sy
     .Some(out)
 }
 
-priv fn check_lint(ctx: TaskContext, id: str, files: Option<FileList>, noun: str, healthy: str) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
+priv fn check_lint(ctx: TaskContext, id: OptimizeTask, files: Option<FileList>, noun: str, healthy: str) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
     if !has_tool(ctx.place, "/usr/bin/plutil") { return found(ctx, id, .Unavailable, NO_TOOL) }
     let .Some(list) = files else { return found(ctx, id, .Unknown, NO_READ) }
     let .Some(lint) = damaged(ctx, list.rows) else { return found(ctx, id, .Unknown, NO_END) }
@@ -147,15 +171,15 @@ priv fn check_preferences(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std
     if files is .Some(list) {
         let own = list.rows.filter { path => !app_leaf(path).starts_with("com.apple.") && !app_leaf(path).starts_with(".GlobalPreferences") && app_leaf(path) != "loginwindow.plist" }
         let healthy = "All ${plural(own.len(), "preference file", "preference files")} valid"
-        return check_lint(ctx, "preferences", .Some(FileList { rows: own, unread: list.unread }), "Damaged preference files", healthy)
+        return check_lint(ctx, .Preferences, .Some(FileList { rows: own, unread: list.unread }), "Damaged preference files", healthy)
     }
-    check_lint(ctx, "preferences", .None, "", "")
+    check_lint(ctx, .Preferences, .None, "", "")
 }
 
 priv fn check_shared_lists(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
     let dir = "${ctx.cache.home}/Library/Application Support/com.apple.sharedfilelist"
-    if (try std.sys.Fs.exists(dir)) == Result.Ok(false) { return found(ctx, "shared-lists", .Unchanged, "No shared file lists") }
-    check_lint(ctx, "shared-lists", plain_files(dir, [".sfl2", ".sfl3", ".sfl4"]), "Damaged Finder lists", "Finder favorites and lists are healthy")
+    if (try std.sys.Fs.exists(dir)) == Result.Ok(false) { return found(ctx, .SharedLists, .Unchanged, "No shared file lists") }
+    check_lint(ctx, .SharedLists, plain_files(dir, [".sfl2", ".sfl3", ".sfl4"]), "Damaged Finder lists", "Finder favorites and lists are healthy")
 }
 
 priv fn tunnel(ctx: TaskContext) -> Tunnel needs { std.sys.Process } {
@@ -163,13 +187,13 @@ priv fn tunnel(ctx: TaskContext) -> Tunnel needs { std.sys.Process } {
 }
 
 priv fn check_dns(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
-    if !has_tool(ctx.place, "/usr/bin/dscacheutil") { return found(ctx, "dns-cache", .Unavailable, NO_TOOL) }
+    if !has_tool(ctx.place, "/usr/bin/dscacheutil") { return found(ctx, .DnsCache, .Unavailable, NO_TOOL) }
     match tunnel(ctx) {
-        .Active => return found(ctx, "dns-cache", .Skipped, "a VPN is connected"),
-        .Unknown => return found(ctx, "dns-cache", .Unknown, "could not rule out an active VPN"),
+        .Active => return found(ctx, .DnsCache, .Skipped, "a VPN is connected"),
+        .Unknown => return found(ctx, .DnsCache, .Unknown, "could not rule out an active VPN"),
         .None => (),
     }
-    let task = found(ctx, "dns-cache", .Ready, "Refresh the DNS cache")
+    let task = found(ctx, .DnsCache, .Ready, "Refresh the DNS cache")
     // The resolver only takes this signal from root or its own account, and
     // some macOS versions refuse it. The directory cache is flushed anyway.
     let signal = admin_call("/usr/bin/killall", ["-u", "_mdnsresponder", "-HUP", "mDNSResponder"])
@@ -181,23 +205,23 @@ priv fn check_dns(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Pro
 }
 
 priv fn check_network(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
-    if !has_tool(ctx.place, "/sbin/route") { return found(ctx, "network-stack", .Unavailable, NO_TOOL) }
+    if !has_tool(ctx.place, "/sbin/route") { return found(ctx, .NetworkStack, .Unavailable, NO_TOOL) }
     match tunnel(ctx) {
-        .Active => return found(ctx, "network-stack", .Skipped, "a VPN is connected"),
-        .Unknown => return found(ctx, "network-stack", .Unknown, "could not rule out an active VPN"),
+        .Active => return found(ctx, .NetworkStack, .Skipped, "a VPN is connected"),
+        .Unknown => return found(ctx, .NetworkStack, .Unknown, "could not rule out an active VPN"),
         .None => (),
     }
     let route = ask_tool(ctx.place, "/sbin/route", ["-n", "get", "default"])
     if !route.ok {
-        return if route.ran && !route.late && route.text.contains("not in table") { found(ctx, "network-stack", .Skipped, "this Mac is offline") }
-               else { found(ctx, "network-stack", .Unknown, "could not read the default route") }
+        return if route.ran && !route.late && route.text.contains("not in table") { found(ctx, .NetworkStack, .Skipped, "this Mac is offline") }
+               else { found(ctx, .NetworkStack, .Unknown, "could not read the default route") }
     }
     let names = ask_tool(ctx.place, "/usr/bin/dscacheutil", ["-q", "host", "-a", "name", "example.com"])
-    if !names.ran || names.late { return found(ctx, "network-stack", .Unknown, "name lookup did not finish") }
-    if names.ok && names.text.contains("address:") { return found(ctx, "network-stack", .Unchanged, "Network already works") }
+    if !names.ran || names.late { return found(ctx, .NetworkStack, .Unknown, "name lookup did not finish") }
+    if names.ok && names.text.contains("address:") { return found(ctx, .NetworkStack, .Unchanged, "Network already works") }
     // Flushing routes can drop the working default route with nothing to
     // restore it, so Drift never does that.
-    let task = found(ctx, "network-stack", .Attention, "Name lookups fail, network settings left in place")
+    let task = found(ctx, .NetworkStack, .Attention, "Name lookups fail, network settings left in place")
     task.detail = ["Renew the DHCP lease or restart the network service in System Settings > Network"]
     task
 }
@@ -221,39 +245,39 @@ priv fn settled(task: TaskCheck, targets: Vec<str>) -> TaskCheck {
 }
 
 priv fn check_ds_store(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
-    if !has_tool(ctx.place, "/usr/bin/defaults") { return found(ctx, "ds-store", .Unavailable, NO_TOOL) }
+    if !has_tool(ctx.place, "/usr/bin/defaults") { return found(ctx, .DsStore, .Unavailable, NO_TOOL) }
     let targets: Vec<str> = ["${ctx.cache.home}/Library/Preferences/com.apple.desktopservices.plist"]
-    let task = found(ctx, "ds-store", .Ready, "Stop writing .DS_Store on network and USB volumes")
+    let task = found(ctx, .DsStore, .Ready, "Stop writing .DS_Store on network and USB volumes")
     for key in ["DSDontWriteNetworkStores", "DSDontWriteUSBStores"] {
         let on = setting_on(ask_tool(ctx.place, "/usr/bin/defaults", ["read", "com.apple.desktopservices", key.clone()]))
-        if on is .Unknown { return found(ctx, "ds-store", .Unknown, NO_SETTING) }
+        if on is .Unknown { return found(ctx, .DsStore, .Unknown, NO_SETTING) }
         if on is .No {
             task.work.push(call("/usr/bin/defaults", ["write", "com.apple.desktopservices", key.clone(), "-bool", "true"]))
         }
     }
-    if task.work.is_empty() { return settled(found(ctx, "ds-store", .Unchanged, "Already off for network and USB volumes"), targets) }
+    if task.work.is_empty() { return settled(found(ctx, .DsStore, .Unchanged, "Already off for network and USB volumes"), targets) }
     task.settles = true
     task.targets = targets
     task
 }
 
 priv fn check_overrides(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
-    if !has_tool(ctx.place, "/usr/bin/defaults") { return found(ctx, "legacy-overrides", .Unavailable, NO_TOOL) }
-    let task = found(ctx, "legacy-overrides", .Ready, "Restore macOS defaults that an old tool changed")
+    if !has_tool(ctx.place, "/usr/bin/defaults") { return found(ctx, .LegacyOverrides, .Unavailable, NO_TOOL) }
+    let task = found(ctx, .LegacyOverrides, .Ready, "Restore macOS defaults that an old tool changed")
     let known: Vec<(str, str, str)> = [("-g", "NSAppSleepDisabled", "App Nap turned off for every app"),
         ("com.apple.frameworks.diskimages", "skip-verify", "Disk image checks turned off"),
         ("com.apple.frameworks.diskimages", "skip-verify-locked", "Locked disk image checks turned off"),
         ("com.apple.frameworks.diskimages", "skip-verify-remote", "Downloaded disk image checks turned off")]
     for (domain, key, text) in known {
         let on = setting_on(ask_tool(ctx.place, "/usr/bin/defaults", ["read", domain.clone(), key.clone()]))
-        if on is .Unknown { return found(ctx, "legacy-overrides", .Unknown, NO_SETTING) }
+        if on is .Unknown { return found(ctx, .LegacyOverrides, .Unknown, NO_SETTING) }
         if on is .No { continue }
         task.work.push(call("/usr/bin/defaults", ["delete", domain.clone(), key.clone()]))
         task.detail.push(text.clone())
     }
     let targets: Vec<str> = ["${ctx.cache.home}/Library/Preferences/.GlobalPreferences.plist",
         "${ctx.cache.home}/Library/Preferences/com.apple.frameworks.diskimages.plist"]
-    if task.work.is_empty() { return settled(found(ctx, "legacy-overrides", .Unchanged, "No App Nap or disk image overrides"), targets) }
+    if task.work.is_empty() { return settled(found(ctx, .LegacyOverrides, .Unchanged, "No App Nap or disk image overrides"), targets) }
     task.settles = true
     task.targets = targets
     task
@@ -274,11 +298,11 @@ priv fn check_permissions(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std
         }
     }
     if bad.is_empty() {
-        if unread > 0 { return found(ctx, "permissions", .Unknown, "could not check your home folder") }
-        return settled(found(ctx, "permissions", .Unchanged, "Home folder permissions are correct"), [ctx.cache.home.clone()])
+        if unread > 0 { return found(ctx, .Permissions, .Unknown, "could not check your home folder") }
+        return settled(found(ctx, .Permissions, .Unchanged, "Home folder permissions are correct"), [ctx.cache.home.clone()])
     }
-    if !has_tool(ctx.place, "/usr/sbin/diskutil") { return found(ctx, "permissions", .Unavailable, NO_TOOL) }
-    let task = found(ctx, "permissions", .Ready, "Reset permissions of your home folder")
+    if !has_tool(ctx.place, "/usr/sbin/diskutil") { return found(ctx, .Permissions, .Unavailable, NO_TOOL) }
+    let task = found(ctx, .Permissions, .Ready, "Reset permissions of your home folder")
     task.detail = bad
     task.partial = unread > 0
     // macOS resets the whole home folder, including anything protected in it.
@@ -291,22 +315,22 @@ priv fn check_permissions(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std
 }
 
 priv fn check_spotlight(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    if !has_tool(ctx.place, "/usr/bin/mdutil") || !has_tool(ctx.place, "/usr/bin/mdfind") { return found(ctx, "spotlight", .Unavailable, NO_TOOL) }
+    if !has_tool(ctx.place, "/usr/bin/mdutil") || !has_tool(ctx.place, "/usr/bin/mdfind") { return found(ctx, .Spotlight, .Unavailable, NO_TOOL) }
     let status = ask_tool(ctx.place, "/usr/bin/mdutil", ["-s", "/"])
-    if status.ok && status.text.contains("disabled") { return found(ctx, "spotlight", .Skipped, "indexing is turned off") }
-    if !status.ok || !status.text.contains("enabled") { return found(ctx, "spotlight", .Unknown, "could not read the index state") }
+    if status.ok && status.text.contains("disabled") { return found(ctx, .Spotlight, .Skipped, "indexing is turned off") }
+    if !status.ok || !status.text.contains("enabled") { return found(ctx, .Spotlight, .Unknown, "could not read the index state") }
     for _ in 0..2 {
         let start = std.sys.Clock.now()
         let probe = ask_tool(ctx.place, "/usr/bin/mdfind", ["kMDItemFSName == 'Applications'"])
-        if !probe.ran || (!probe.ok && !probe.late) { return found(ctx, "spotlight", .Unknown, "search check failed") }
-        if std.sys.Clock.now() - start < 3000000000 { return found(ctx, "spotlight", .Unchanged, "Search is fast, index kept") }
+        if !probe.ran || (!probe.ok && !probe.late) { return found(ctx, .Spotlight, .Unknown, "search check failed") }
+        if std.sys.Clock.now() - start < 3000000000 { return found(ctx, .Spotlight, .Unchanged, "Search is fast, index kept") }
     }
     let power = ask_tool(ctx.place, "/usr/bin/pmset", ["-g", "batt"])
-    if !power.ok { return found(ctx, "spotlight", .Unknown, "search is slow, could not check the power source") }
+    if !power.ok { return found(ctx, .Spotlight, .Unknown, "search is slow, could not check the power source") }
     if !power.text.contains("AC Power") {
-        return found(ctx, "spotlight", .Skipped, "search is slow, connect power to rebuild the index")
+        return found(ctx, .Spotlight, .Skipped, "search is slow, connect power to rebuild the index")
     }
-    let task = found(ctx, "spotlight", .Ready, "Search is slow. Rebuild the index, 1 to 2 hours in the background")
+    let task = found(ctx, .Spotlight, .Ready, "Search is slow. Rebuild the index, 1 to 2 hours in the background")
     task.work = [admin_call("/usr/bin/mdutil", ["-E", "/"])]
     task.targets = ["${ctx.place.prefix}/.Spotlight-V100"]
     task.admin = true
@@ -316,29 +340,29 @@ priv fn check_spotlight(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.s
 // These scripts delete old files from shared folders without listing them, so
 // no review could cover what they remove. macOS runs them on its own.
 priv fn check_periodic(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Clock } {
-    if !has_tool(ctx.place, "/usr/sbin/periodic") { return found(ctx, "periodic", .Unavailable, NO_TOOL) }
+    if !has_tool(ctx.place, "/usr/sbin/periodic") { return found(ctx, .Periodic, .Unavailable, NO_TOOL) }
     match (try std.sys.Fs.stat("${ctx.place.prefix}/private/var/log/daily.out")) {
-        .Ok(st) => found(ctx, "periodic", .Skipped, "left to macOS, last ran ${(std.sys.Clock.wall().ns - st.modified.ns) / DAY}d ago"),
-        .Err(e) => if e.kind is .NotFound { found(ctx, "periodic", .Skipped, "left to macOS, no earlier run found") }
-                   else { found(ctx, "periodic", .Unknown, "left to macOS, could not read its last run") },
+        .Ok(st) => found(ctx, .Periodic, .Skipped, "left to macOS, last ran ${(std.sys.Clock.wall().ns - st.modified.ns) / DAY}d ago"),
+        .Err(e) => if e.kind is .NotFound { found(ctx, .Periodic, .Skipped, "left to macOS, no earlier run found") }
+                   else { found(ctx, .Periodic, .Unknown, "left to macOS, could not read its last run") },
     }
 }
 
 priv fn check_disk(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
-    if !has_tool(ctx.place, "/usr/sbin/diskutil") { return found(ctx, "disk-health", .Unavailable, NO_TOOL) }
+    if !has_tool(ctx.place, "/usr/sbin/diskutil") { return found(ctx, .DiskHealth, .Unavailable, NO_TOOL) }
     let info = ask_tool(ctx.place, "/usr/sbin/diskutil", ["info", "/"])
-    if !info.ok { return found(ctx, "disk-health", .Unknown, "could not read the disk state") }
+    if !info.ok { return found(ctx, .DiskHealth, .Unknown, "could not read the disk state") }
     for line in info.text.split("\n") {
         let row = line.trim()
         if !row.starts_with("SMART Status:") { continue }
         let value = row[13..row.len()].trim().clone()
-        if value == "Verified" { return found(ctx, "disk-health", .Unchanged, "Drive reports no hardware fault") }
+        if value == "Verified" { return found(ctx, .DiskHealth, .Unchanged, "Drive reports no hardware fault") }
         if value.starts_with("Not") { break }
-        let task = found(ctx, "disk-health", .Attention, "Drive reports ${visible(value)}")
+        let task = found(ctx, .DiskHealth, .Attention, "Drive reports ${visible(value)}")
         task.detail = ["Back up now, then run First Aid in Disk Utility"]
         return task
     }
-    found(ctx, "disk-health", .Unavailable, "this drive reports no health state")
+    found(ctx, .DiskHealth, .Unavailable, "this drive reports no health state")
 }
 
 priv fn header_number(head: [u8], at: u64) -> u64 {
@@ -407,10 +431,10 @@ priv fn check_databases(ctx: TaskContext) -> TaskCheck needs { PathNames, std.os
     if ruled > 0 { kept.push("$ruled protected or excluded") }
     if unread > 0 { kept.push("$unread not readable") }
     let rest = if kept.is_empty() { "" } else { ", ${std.text.join(kept, ", ")}" }
-    let task = if !detail.is_empty() { found(ctx, "databases", .Skipped, "${compact(spare)} unused in ${plural(detail.len(), "database", "databases")}, left in place$rest") }
-        else if unread > 0 { found(ctx, "databases", .Unknown, "could not check Mail, Safari and Messages databases$rest") }
-        else if ruled > 0 { found(ctx, "databases", .Skipped, "$ruled protected or excluded") }
-        else { found(ctx, "databases", .Unchanged, if seen > 0 { "Mail, Safari and Messages databases are compact" } else { "No databases found" }) }
+    let task = if !detail.is_empty() { found(ctx, .Databases, .Skipped, "${compact(spare)} unused in ${plural(detail.len(), "database", "databases")}, left in place$rest") }
+        else if unread > 0 { found(ctx, .Databases, .Unknown, "could not check Mail, Safari and Messages databases$rest") }
+        else if ruled > 0 { found(ctx, .Databases, .Skipped, "$ruled protected or excluded") }
+        else { found(ctx, .Databases, .Unchanged, if seen > 0 { "Mail, Safari and Messages databases are compact" } else { "No databases found" }) }
     task.detail = detail
     task.partial = unread > 0
     task
@@ -420,10 +444,10 @@ priv fn check_databases(ctx: TaskContext) -> TaskCheck needs { PathNames, std.os
 // size, without reading a row.
 priv fn check_quarantine(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs } {
     match (try std.sys.Fs.lstat("${ctx.cache.home}/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2")) {
-        .Ok(st) => if st.kind is .File { found(ctx, "quarantine", .Skipped, "download history is ${compact(st.len.to_i64())}, left in place") }
-                   else { found(ctx, "quarantine", .Skipped, "not a regular file, left in place") },
-        .Err(e) => if e.kind is .NotFound { found(ctx, "quarantine", .Unchanged, "No download history") }
-                   else { found(ctx, "quarantine", .Unknown, NO_READ) },
+        .Ok(st) => if st.kind is .File { found(ctx, .Quarantine, .Skipped, "download history is ${compact(st.len.to_i64())}, left in place") }
+                   else { found(ctx, .Quarantine, .Skipped, "not a regular file, left in place") },
+        .Err(e) => if e.kind is .NotFound { found(ctx, .Quarantine, .Unchanged, "No download history") }
+                   else { found(ctx, .Quarantine, .Unknown, NO_READ) },
     }
 }
 
@@ -440,9 +464,9 @@ priv fn agent_program(ctx: TaskContext, path: str) -> Option<str> needs { std.sy
 }
 
 priv fn check_agents(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.Process } {
-    if !has_tool(ctx.place, "/usr/bin/plutil") { return found(ctx, "launch-agents", .Unavailable, NO_TOOL) }
-    let .Some(files) = plain_files("${ctx.cache.home}/Library/LaunchAgents", [".plist"]) else { return found(ctx, "launch-agents", .Unknown, NO_READ) }
-    let task = found(ctx, "launch-agents", .Attention, "")
+    if !has_tool(ctx.place, "/usr/bin/plutil") { return found(ctx, .LaunchAgents, .Unavailable, NO_TOOL) }
+    let .Some(files) = plain_files("${ctx.cache.home}/Library/LaunchAgents", [".plist"]) else { return found(ctx, .LaunchAgents, .Unknown, NO_READ) }
+    let task = found(ctx, .LaunchAgents, .Attention, "")
     let unread = files.unread
     for path in files.rows {
         let .Some(program) = agent_program(ctx, path) else { unread += 1; continue }
@@ -459,8 +483,8 @@ priv fn check_agents(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.
     }
     let rest = if unread > 0 { ", $unread not readable" } else { "" }
     if task.detail.is_empty() {
-        if unread > 0 { return found(ctx, "launch-agents", .Unknown, "could not check ${plural(unread, "agent", "agents")}") }
-        return found(ctx, "launch-agents", .Unchanged, if files.rows.is_empty() { "No launch agents" } else { "All ${plural(files.rows.len(), "agent", "agents")} healthy" })
+        if unread > 0 { return found(ctx, .LaunchAgents, .Unknown, "could not check ${plural(unread, "agent", "agents")}") }
+        return found(ctx, .LaunchAgents, .Unchanged, if files.rows.is_empty() { "No launch agents" } else { "All ${plural(files.rows.len(), "agent", "agents")} healthy" })
     }
     task.partial = unread > 0
     task.note = "${plural(task.detail.len(), "agent points", "agents point")} at a missing program, left in place$rest"
@@ -469,7 +493,7 @@ priv fn check_agents(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.sys.
 
 // These databases hold a record of what you did. Drift reports their size
 // and leaves the rows to macOS.
-priv fn check_size(ctx: TaskContext, id: str, relative: str, limit: i64, name: str) -> TaskCheck needs { std.sys.Fs } {
+priv fn check_size(ctx: TaskContext, id: OptimizeTask, relative: str, limit: i64, name: str) -> TaskCheck needs { std.sys.Fs } {
     let total: i64 = 0
     for tail in ["", "-wal"] {
         match (try std.sys.Fs.lstat("${ctx.cache.home}/$relative$tail")) {
@@ -488,7 +512,7 @@ priv fn check_app_state(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.s
     let dir = "${ctx.cache.home}/Library/Saved Application State"
     let names = match (try std.sys.Fs.list(dir)) {
         .Ok(found) => found,
-        .Err(e) => return if e.kind is .NotFound { found(ctx, "app-state", .Unchanged, "No saved window states") } else { found(ctx, "app-state", .Unknown, NO_READ) },
+        .Err(e) => return if e.kind is .NotFound { found(ctx, .AppState, .Unchanged, "No saved window states") } else { found(ctx, .AppState, .Unknown, NO_READ) },
     }
     let old: u64 = 0
     let unread: u64 = 0
@@ -499,9 +523,9 @@ priv fn check_app_state(ctx: TaskContext) -> TaskCheck needs { std.sys.Fs, std.s
             .Err(e) => { if !(e.kind is .NotFound) { unread += 1 } },
         }
     }
-    if unread > 0 { return found(ctx, "app-state", .Unknown, "$NO_READ ${plural(unread, "window state", "window states")}") }
-    if old == 0 { return found(ctx, "app-state", .Unchanged, "No window states older than 30 days") }
-    found(ctx, "app-state", .Skipped, "${plural(old, "window state", "window states")} older than 30 days, left in place")
+    if unread > 0 { return found(ctx, .AppState, .Unknown, "$NO_READ ${plural(unread, "window state", "window states")}") }
+    if old == 0 { return found(ctx, .AppState, .Unchanged, "No window states older than 30 days") }
+    found(ctx, .AppState, .Skipped, "${plural(old, "window state", "window states")} older than 30 days, left in place")
 }
 
 // The same protections and exclusions as Clean, for a path that may not
@@ -529,36 +553,36 @@ priv fn ruled_out(ctx: TaskContext, targets: Vec<str>) -> Refusal needs { PathNa
 
 // Every check, before and after consent, passes through here. Nothing is
 // ready while a rule covers the task or anything it may change.
-priv fn check_task(ctx: TaskContext, id: str) -> TaskCheck
+priv fn check_task(ctx: TaskContext, id: OptimizeTask) -> TaskCheck
     needs { PathNames, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
-    if ctx.cache.prefs.excluded.contains("task:$id") { return found(ctx, id, .Skipped, OWN_RULE) }
+    if ctx.cache.prefs.excluded.contains("task:${task_id(id)}") { return found(ctx, id, .Skipped, OWN_RULE) }
     let task = look_at_task(ctx, id)
     if !(task.state is .Ready) { return task }
     let rule = ruled_out(ctx, task.targets)
     if rule.reason.is_empty() { task } else { found(ctx, id, if rule.unknown { TaskState.Unknown } else { TaskState.Skipped }, rule.reason) }
 }
 
-priv fn look_at_task(ctx: TaskContext, id: str) -> TaskCheck
+priv fn look_at_task(ctx: TaskContext, id: OptimizeTask) -> TaskCheck
     needs { PathNames, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     match id {
-        "finder-cache" => check_finder(ctx),
-        "app-state" => check_app_state(ctx),
-        "preferences" => check_preferences(ctx),
-        "dns-cache" => check_dns(ctx),
-        "databases" => check_databases(ctx),
-        "ds-store" => check_ds_store(ctx),
-        "legacy-overrides" => check_overrides(ctx),
-        "network-stack" => check_network(ctx),
-        "permissions" => check_permissions(ctx),
-        "spotlight" => check_spotlight(ctx),
-        "periodic" => check_periodic(ctx),
-        "shared-lists" => check_shared_lists(ctx),
-        "disk-health" => check_disk(ctx),
+        .FinderCache => check_finder(ctx),
+        .AppState => check_app_state(ctx),
+        .Preferences => check_preferences(ctx),
+        .DnsCache => check_dns(ctx),
+        .Databases => check_databases(ctx),
+        .DsStore => check_ds_store(ctx),
+        .LegacyOverrides => check_overrides(ctx),
+        .NetworkStack => check_network(ctx),
+        .Permissions => check_permissions(ctx),
+        .Spotlight => check_spotlight(ctx),
+        .Periodic => check_periodic(ctx),
+        .SharedLists => check_shared_lists(ctx),
+        .DiskHealth => check_disk(ctx),
         // Reading the list makes macOS ask for control of System Events.
-        "login-items" => found(ctx, "login-items", .Skipped, "review in System Settings > General > Login Items"),
-        "quarantine" => check_quarantine(ctx),
-        "launch-agents" => check_agents(ctx),
-        "notifications" => check_size(ctx, "notifications", "Library/Group Containers/group.com.apple.usernoted/db2/db", 52428800, "Notification database"),
-        _ => check_size(ctx, "usage-data", "Library/Application Support/Knowledge/knowledgeC.db", 104857600, "Usage database"),
+        .LoginItems => found(ctx, .LoginItems, .Skipped, "review in System Settings > General > Login Items"),
+        .Quarantine => check_quarantine(ctx),
+        .LaunchAgents => check_agents(ctx),
+        .Notifications => check_size(ctx, .Notifications, "Library/Group Containers/group.com.apple.usernoted/db2/db", 52428800, "Notification database"),
+        .UsageData => check_size(ctx, .UsageData, "Library/Application Support/Knowledge/knowledgeC.db", 104857600, "Usage database"),
     }
 }

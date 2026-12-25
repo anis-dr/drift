@@ -52,20 +52,22 @@ priv fn step_current(prior: TaskCheck, fresh: TaskCheck, step: ToolCall) -> bool
     false
 }
 
-priv fn past_note(id: str, prior: TaskCheck) -> str {
+priv fn past_note(id: OptimizeTask, prior: TaskCheck) -> str {
     match id {
-        "finder-cache" => "Quick Look refresh requested, macOS reports no result",
-        "dns-cache" => "DNS cache flush requested, macOS reports no result",
-        "ds-store" => "No more .DS_Store files on network and USB volumes",
-        "legacy-overrides" => "Restored ${plural(prior.work.len(), "macOS default", "macOS defaults")}",
-        "permissions" => "Home folder permissions reset",
-        "spotlight" => "Index rebuild requested, it continues in the background",
-        _ => prior.note.clone(),
+        .FinderCache => "Quick Look refresh requested, macOS reports no result",
+        .DnsCache => "DNS cache flush requested, macOS reports no result",
+        .DsStore => "No more .DS_Store files on network and USB volumes",
+        .LegacyOverrides => "Restored ${plural(prior.work.len(), "macOS default", "macOS defaults")}",
+        .Permissions => "Home folder permissions reset",
+        .Spotlight => "Index rebuild requested, it continues in the background",
+        // These only report.
+        .AppState | .Preferences | .Databases | .NetworkStack | .Periodic | .SharedLists |
+        .DiskHealth | .LoginItems | .Quarantine | .LaunchAgents | .Notifications | .UsageData => prior.note.clone(),
     }
 }
 
 priv fn result_of(prior: TaskCheck, state: TaskState, note: str) -> TaskCheck {
-    TaskCheck { id: prior.id.clone(), label: prior.label.clone(), state, note: note.clone(), partial: state is .Failed | .Unknown | .Partial }
+    TaskCheck { id: prior.id, label: prior.label.clone(), state, note: note.clone(), partial: state is .Failed | .Unknown | .Partial }
 }
 
 // How one task ended, and why its record is behind.
