@@ -10,7 +10,7 @@ for them, and releases have no time goal.
 | `mise run test` | under 45 s | cold |
 | `mise run test` | under 15 s | after an ordinary edit |
 | Pre-push check | under 30 s | every case |
-| `mise run integration` | under 3 min | the whole run |
+| `mise run integration --here` | under 3 min | the whole run, without its wait |
 
 Nobody set a goal for `mise run test` without a change or after a shared edit.
 The benchmark reports those times without judging them.
@@ -55,17 +55,32 @@ its time means nothing. If an edit no longer fits the source, choose another one
 [mutant](../../VERIFICATION.md#broken-decisions) alone, or the push check stops
 there. Then measure both sides of a comparison again.
 
+### What an integration run covers
+
+The benchmark runs `mise run integration --here` in the new clone. That tests the
+files of the clone: the checks before the lock, the release build, the scanner matrix
+and all critical cases. It leaves out what the command does without `--here`: getting
+`main` from GitHub, unpacking a clean copy of it and showing the result on GitHub. The
+clone and its setup are not part of the time either. There is one case, cold.
+
 ## Read the result
 
-- **Time** is wall time of the command alone.
+- **Time** is wall time of the command alone, without its wait. With `--trials` it is
+  the median.
+- **Trials** is how many trials that median comes from. `2 of 3` means that one trial
+  stopped before this case or has no known time.
 - **Tests run** and **Reused** count proofs and native tests. A faster command
   that runs fewer of them shows it here. If the trials differ, it lists the count of
-  each in order, such as `114, 9, 114`. A push that failed does not say it and
-  shows 0.
+  each in order, such as `114, 9, 114`. `not reported` means that
+  the command gave no count, as with `check`, a failed push and an integration run. A
+  `0` is a real zero.
 - **Waited before** is the time in the queue for this Mac. The benchmark takes
   the [lock of the program tests](../../VERIFICATION.md#before-a-merge) once for
-  all cases of a command. An integration run takes it itself and has to say how
-  long it waited, or its time is refused.
+  all cases of a command. An integration run takes it itself, so its
+  output has to say when it waits (`Waiting for another run of the program tests`)
+  and for how long (`waited: 41 s`). That wait counts for neither the time limit of
+  30 minutes nor the other work. A commit that says only the first has an
+  `unknown` time and other work if it had to wait, and no result against its budget.
 - **Other work** is how many cores everything else used meanwhile. Above one
   core, a time over its budget says `busy Mac: repeat`. A time within its budget
   stands, because other work only makes a command slower. For a command of less

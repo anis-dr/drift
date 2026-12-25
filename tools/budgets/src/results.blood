@@ -5,8 +5,9 @@ priv struct Ended {
     code: Option<u8>
     output: str
     ms: i64
-    // Tenths of a core that everything else on this Mac used meanwhile.
-    others: i64
+    // Tenths of a core that everything else on this Mac used while it worked.
+    // None when nobody can tell its work from its wait.
+    others: Option<i64>
 }
 
 // Tests that ran, and tests that Blood answered from an earlier pass.
@@ -17,11 +18,13 @@ priv struct Tests { fresh: u64, reused: u64 }
 priv struct Row {
     task: Task
     case: str
-    ms: i64
+    // Milliseconds of work. None when nobody can tell it from the wait.
+    ms: Option<i64>
     // Milliseconds in the queue for this Mac, and none when nobody said it.
     queue: Option<i64>
-    others: i64
-    tests: Tests
+    others: Option<i64>
+    // None when the command did not report any.
+    tests: Option<Tests>
     // What is wrong with the outcome. Empty when it is right.
     wrong: str
 }
@@ -30,13 +33,15 @@ priv struct Row {
 priv struct Result {
     task: Task
     case: str
-    runs: u64
-    ms: i64
+    // How many trials the medians come from, and how many there were.
+    known: u64
+    trials: u64
+    ms: Option<i64>
     target: Option<i64>
     queue: Option<i64>
-    others: i64
+    others: Option<i64>
     // Of every run, in their order, because a run can choose other tests.
-    tests: Vec<Tests>
+    tests: Vec<Option<Tests>>
     wrong: str
 }
 
@@ -109,38 +114,52 @@ priv fn waited(output: str) -> Option<i64> {
     told
 }
 
-priv fn number(text: str) -> u64 { std.num.parse_u64(text) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 } }
+// Whether the last thing that a run said is that it waits for the lock. Only
+// whole lines count, because this is read while the run writes.
+priv fn waiting(output: str) -> bool {
+    let lines = output.split("\n")
+    lines.len() > 1 && lines[lines.len() - 2].starts_with("Waiting for another run of the program tests")
+}
+
+priv fn number(text: str) -> Option<u64> { .Some(std.num.parse_u64(text) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }) }
 
 // How many tests ran and how many Blood answered from an earlier pass. A faster
 // command that runs fewer tests has to show it. Blood says "executed=9 cached=2"
-// and the push check "9 ran, 2 reused" for each folder.
-priv fn ran(output: str) -> Tests {
+// and the push check "9 ran, 2 reused" for each folder. A command that says
+// neither did not report zero.
+priv fn ran(output: str) -> Option<Tests> {
+    let told = false
     let fresh: u64 = 0
     let reused: u64 = 0
     for line in output.lines() {
         let words = line.split(" ")
         if line.contains(" executed=") {
             for word in words {
-                if word.starts_with("executed=") { fresh += number(word[9..word.len()].clone()) }
-                if word.starts_with("cached=") { reused += number(word[7..word.len()].clone()) }
+                if word.starts_with("executed=") && number(word[9..word.len()].clone()) is .Some(count) { fresh += count; told = true }
+                // Blood leaves this one out when it is zero.
+                if word.starts_with("cached=") && number(word[7..word.len()].clone()) is .Some(count) { reused += count }
             }
-        } else if words.len() == 5 && words[2] == "ran," && words[4] == "reused" {
-            fresh += number(words[1])
-            reused += number(words[3])
+        } else if words.len() == 5 && words[2] == "ran," && words[4] == "reused" && number(words[1]) is .Some(first) && number(words[3]) is .Some(second) {
+            fresh += first
+            reused += second
+            told = true
         }
     }
-    Tests { fresh, reused }
+    if told { .Some(Tests { fresh, reused }) } else { .None }
 }
 
-priv fn median(values: Vec<i64>) -> i64 {
-    let sorted = values.clone()
+priv fn median(values: Vec<Option<i64>>) -> Option<i64> {
+    let sorted: Vec<i64> = []
+    for value in values { if value is .Some(known) { sorted.push(known) } }
+    if sorted.is_empty() { return .None }
     std.slice.sort(mut sorted)
     let half = sorted.len() / 2
-    if sorted.len() % 2 == 1 { sorted[half] } else { (sorted[half - 1] + sorted[half]) / 2 }
+    .Some(if sorted.len() % 2 == 1 { sorted[half] } else { (sorted[half - 1] + sorted[half]) / 2 })
 }
 
-// One result for each case: medians, the longest wait and the first mistake.
-priv fn summary(rows: Vec<Row>) -> Vec<Result> {
+// One result for each case: medians of the known figures, the longest wait and
+// the first mistake. A trial that ended before this case has no row here.
+priv fn summary(rows: Vec<Row>, trials: u64) -> Vec<Result> {
     let found: Vec<Result> = []
     for row in rows {
         if found.any(|seen| name_of(seen.task) == name_of(row.task) && seen.case == row.case) { continue }
@@ -151,7 +170,7 @@ priv fn summary(rows: Vec<Row>) -> Vec<Result> {
             queue = match (queue, one.queue) { (.Some(a), .Some(b)) => .Some(std.num.max(a, b)), _ => .None }
             if wrong.is_empty() { wrong = one.wrong.clone() }
         }
-        found.push(Result { task: row.task, case: row.case.clone(), runs: group.len(), ms: median(group.map(|one| one.ms)),
+        found.push(Result { task: row.task, case: row.case.clone(), known: group.filter(|one| one.ms.is_some()).len(), trials, ms: median(group.map(|one| one.ms)),
             target: target(row.task, row.case), queue, others: median(group.map(|one| one.others)), tests: group.map(|one| one.tests), wrong })
     }
     found
@@ -161,26 +180,32 @@ priv fn tenths(value: i64) -> str { "${value / 10}.${value % 10}" }
 priv fn seconds(ms: i64) -> str { "${tenths((ms + 50) / 100)} s" }
 
 // How a time compares with its budget, and whether to measure it again.
-priv fn standing(ms: i64, goal: Option<i64>, others: i64) -> str {
+priv fn standing(time: Option<i64>, goal: Option<i64>, others: Option<i64>) -> str {
     let .Some(most) = goal else { return "no target" }
+    let .Some(ms) = time else { return "unknown" }
     if ms < most { return "met" }
-    "${seconds(ms - most)} over${if others > QUIET { ", busy Mac: repeat" } else { "" }}"
+    "${seconds(ms - most)} over${if (others ?? 0) > QUIET { ", busy Mac: repeat" } else { "" }}"
 }
 
 // One count when all runs agree, and otherwise the count of each run in order.
-priv fn counts(values: Vec<u64>) -> str {
-    if values.all(|value| value == values[0]) { return "${values[0]}" }
-    std.text.join(values.map(|value| "$value"), ", ")
+priv fn counts(values: Vec<Option<u64>>) -> str {
+    let told = values.map(|value| if value is .Some(count) { "$count" } else { "not reported" })
+    if told.all(|one| one == told[0]) { told[0].clone() } else { std.text.join(told, ", ") }
 }
 
 priv fn table(found: Vec<Result>) -> str {
-    let lines: Vec<str> = ["| Command | Case | Time | Target | Result | Outcome | Tests run | Reused | Waited before | Other work |",
-        "| --- | --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: |"]
+    let lines: Vec<str> = ["| Command | Case | Time | Trials | Target | Result | Outcome | Tests run | Reused | Waited before | Other work |",
+        "| --- | --- | ---: | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: |"]
     for one in found {
         let goal = if one.target is .Some(most) { seconds(most) } else { "none" }
         let queue = if one.queue is .Some(ms) { seconds(ms) } else { "unknown" }
         let outcome = if one.wrong.is_empty() { "right" } else { "WRONG: ${one.wrong}" }
-        lines.push("| ${name_of(one.task)} | ${one.case} | ${seconds(one.ms)} | $goal | ${standing(one.ms, one.target, one.others)} | $outcome | ${counts(one.tests.map(|run| run.fresh))} | ${counts(one.tests.map(|run| run.reused))} | $queue | ${tenths(one.others)} cores |")
+        let time = if one.ms is .Some(ms) { seconds(ms) } else { "unknown" }
+        let load = if one.others is .Some(value) { "${tenths(value)} cores" } else { "unknown" }
+        let trials = if one.known == one.trials { "${one.trials}" } else { "${one.known} of ${one.trials}" }
+        let fresh = one.tests.map(|run| if run is .Some(told) { Option<u64>.Some(told.fresh) } else { Option<u64>.None })
+        let reused = one.tests.map(|run| if run is .Some(told) { Option<u64>.Some(told.reused) } else { Option<u64>.None })
+        lines.push("| ${name_of(one.task)} | ${one.case} | $time | $trials | $goal | ${standing(one.ms, one.target, one.others)} | $outcome | ${counts(fresh)} | ${counts(reused)} | $queue | $load |")
     }
     std.text.join(lines, "\n")
 }

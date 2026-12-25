@@ -5,13 +5,13 @@ namespace budgets
 // goes to an empty repository beside that clone, through the real hook, so
 // nothing leaves this Mac.
 
-priv extern service Mac {
+priv shareable extern service Mac {
     fn host() -> u32 = "mach_host_self";
     fn statistics(host: u32, kind: i32, @ptr mut ticks: [u32], mut count: u32) -> i32 = "host_statistics";
     fn used(who: i32, @ptr mut usage: [i64]) -> i32 = "getrusage";
 }
 
-// For one command. The slowest takes a few minutes on a busy Mac.
+// For the work of one command, without its wait. The slowest takes a few minutes on a busy Mac.
 priv const LIMIT: u64 = 1800000000000
 
 // The command gets a process group of its own, so that a limit or Control-C
@@ -42,27 +42,82 @@ priv struct Copy {
 
 priv fn failed(what: str) -> std.sys.IoError { std.sys.io(.Invalid, what) }
 
-// Milliseconds that the processors of this Mac worked, and those of them that
-// went to finished programs of this benchmark. macOS counts the first in
-// hundredths of a second, and each count starts again after 32 bits.
-priv fn work() -> (Vec<u32>, i64) needs { Mac } fails { std.sys.IoError } {
-    let ticks: [u32; 4] = [0; 4]
-    let count: u32 = 4
-    // Two times of a second and a microsecond part, then 14 other counts.
-    let usage: [i64; 18] = [0; 18]
-    if Mac.statistics(Mac.host(), 3, mut ticks, mut count) != 0 || Mac.used(-1, mut usage) != 0 { fail failed("the load of this Mac") }
-    // The microseconds are 32 bits wide. The rest of the field is padding.
-    let own = (usage[0] + usage[2]) * 1000 + ((usage[1] & 0xffffffff) + (usage[3] & 0xffffffff)) / 1000
-    ([ticks[0], ticks[1], ticks[3]], own)
+priv shareable service Load {
+    // Hundredths of a second that the processors of this Mac worked. Each count
+    // starts again after 32 bits.
+    fn ticks() -> Vec<u32> fails { std.sys.IoError };
+    // Milliseconds that finished programs of this benchmark worked.
+    fn own() -> i64 fails { std.sys.IoError };
 }
 
-priv fn others(before: (Vec<u32>, i64), after: (Vec<u32>, i64), ms: i64) -> i64 {
-    let busy: i64 = 0
-    for i in 0..before.0.len() { busy += ((after.0[i].to_i64() - before.0[i].to_i64()) & 0xffffffff) * 10 }
-    std.num.max(busy - (after.1 - before.1), 0) * 10 / std.num.max(ms, 1)
+priv layer ThisMac: Load needs { Mac } {
+    fn ticks() -> Vec<u32> fails { std.sys.IoError } {
+        let ticks: [u32; 4] = [0; 4]
+        let count: u32 = 4
+        if Mac.statistics(Mac.host(), 3, mut ticks, mut count) != 0 { fail failed("the load of this Mac") }
+        [ticks[0], ticks[1], ticks[3]]
+    }
+    fn own() -> i64 fails { std.sys.IoError } {
+        // Two times of a second and a microsecond part, then 14 other counts.
+        let usage: [i64; 18] = [0; 18]
+        if Mac.used(-1, mut usage) != 0 { fail failed("the load of this Mac") }
+        // The microseconds are 32 bits wide. The rest of the field is padding.
+        (usage[0] + usage[2]) * 1000 + ((usage[1] & 0xffffffff) + (usage[3] & 0xffffffff)) / 1000
+    }
 }
 
-priv fn timed(words: Vec<str>, copy: Copy, limit: u64) -> Ended needs { Mac, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+// Milliseconds of work between two of these counts.
+priv fn busy(before: Vec<u32>, after: Vec<u32>) -> i64 {
+    let sum: i64 = 0
+    for i in 0..before.len() { sum += ((after[i].to_i64() - before[i].to_i64()) & 0xffffffff) * 10 }
+    sum
+}
+
+// Tenths of a core that others used in some time.
+priv fn others(busy: i64, own: i64, ms: i64) -> i64 { std.num.max(busy - own, 0) * 10 / std.num.max(ms, 1) }
+
+// What a command spent in the queue, as far as its output shows it.
+@derive(Copy)
+priv struct Watched {
+    ms: i64
+    busy: i64
+    stopped: bool
+}
+
+// Stop a command that works longer than the limit. A command that takes the lock
+// itself says when it waits and when it goes on, and that time is no work: it
+// counts for neither the limit nor the load.
+priv fn watch(log: str, group: str, limit: u64, queues: bool, over: std.sync.WaitFlag) -> Watched
+    needs { Load, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let started = std.sys.Clock.now()
+    let seen = Watched { ms: 0, busy: 0, stopped: false }
+    let since: Option<(u64, Vec<u32>)> = .None
+    let settled = !queues
+    while true {
+        let last = over.wait_timeout(100000000)
+        if !settled {
+            // The file can end in half a character. The next look shows more.
+            let waits = try { waiting(std.sys.Fs.read_text(log)?) } catch { std.Malformed { .. } => since.is_some(), e => fail e.clone() }
+            if since is .None && waits { since = .Some((std.sys.Clock.now(), Load.ticks()?)) }
+            if since is .Some((from, before)) && (last || !waits) {
+                seen.ms = ((std.sys.Clock.now() - from) / 1000000).to_i64()
+                seen.busy = busy(before, Load.ticks()?)
+                settled = true
+            }
+        }
+        if last { break }
+        if (settled || since.is_none()) && std.sys.Clock.now() - started > limit + seen.ms.to_u64() * 1000000 {
+            seen.stopped = true
+            let stop = std.sys.command("/bin/sh")
+            stop.args = ["-c", r#"kill -KILL -$(cat "$0")"#, group.clone()]
+            let _ = std.sys.Process.run_status(stop)?
+        }
+    }
+    seen
+}
+
+priv fn timed(words: Vec<str>, copy: Copy, limit: u64, queues: bool) -> Ended
+    needs { Load, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
     let log = "${copy.folder}.log"
     let group = "${copy.folder}.group"
     let cmd = std.sys.command("/bin/sh")
@@ -72,22 +127,25 @@ priv fn timed(words: Vec<str>, copy: Copy, limit: u64) -> Ended needs { Mac, std
     cmd.env = .Some(copy.env.clone())
     cmd.stdout = .File { path: log.clone(), append: false }
     cmd.stderr = .MergeStdout
-    std.sys.timeout(mut cmd, limit)
-    let before = work()?
+    // What an earlier command left would look like the start of this one.
+    std.sys.write_text(log, "")?
+    let over = std.sync.WaitFlag.new()
+    defer std.sync.WaitFlag.close(move over)
+    let (before, spent) = (Load.ticks()?, Load.own()?)
     let started = std.sys.Clock.now()
-    let run = try std.sys.Process.run_status(cmd)
-    let ms = ((std.sys.Clock.now() - started) / 1000000).to_i64()
-    let code: Option<u8> = match run {
-        .Ok(end) => match end.status { .Code { code } => if end.timed_out { .None } else { .Some(code) }, _ => .None },
-        .Err(e) => if e.kind is .TimedOut { .None } else { fail e.clone() },
+    let (run, ms, seen) = scope {
+        let watcher = fork { watch(log, group, limit, queues, over)? }
+        let run = try std.sys.Process.run_status(cmd)
+        let ms = ((std.sys.Clock.now() - started) / 1000000).to_i64()
+        over.notify_all()
+        (run, ms, std.tasks.Task.join(move watcher)?)
     }
-    if code.is_none() {
-        let stop = std.sys.command("/bin/sh")
-        stop.args = ["-c", r#"kill -KILL -$(cat "$0")"#, group]
-        let _ = std.sys.Process.run_status(stop)?
-    }
+    let all = busy(before, Load.ticks()?)
+    let code: Option<u8> = match (run?).status { .Code { code } => if seen.stopped { .None } else { .Some(code) }, _ => .None }
     let output = std.sys.Fs.read_text(log) catch { std.Malformed { .. } => fail failed(log), e => fail e.clone() }
-    Ended { code, output, ms, others: others(before, work()?, ms) }
+    // Without the end of a wait, nobody knows which part of this was work.
+    let load: Option<i64> = if queues && waited(output).is_none() { .None } else { .Some(others(all - seen.busy, Load.own()? - spent, ms - seen.ms)) }
+    Ended { code, output, ms, others: load }
 }
 
 // One step of the preparation. It has to succeed.
@@ -145,13 +203,13 @@ priv fn change(folder: str, edit: Edit) needs { std.sys.Fs } fails { std.sys.IoE
 
 // One case, and what is wrong with its outcome.
 priv fn measure(task: Task, number: u64, case: Case, copy: Copy) -> (Ended, str)
-    needs { Mac, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { Load, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     if number == 1 { let _ = done(["git", "update-ref", MAIN, "HEAD"], copy.folder, copy.env)? }
     if case.edit is .Some(edit) { change(copy.folder, edit)? }
     if !(task is .Push) {
         let words: Vec<str> = ["mise", "run", name_of(task)]
         if task is .Integration { words.push("--here") }
-        let end = timed(words, copy, LIMIT)?
+        let end = timed(words, copy, LIMIT, task is .Integration)?
         let wrong = judge(case, end)
         return (end, wrong)
     }
@@ -162,7 +220,7 @@ priv fn measure(task: Task, number: u64, case: Case, copy: Copy) -> (Ended, str)
     }
     // Git asks the hook about a branch only when the remote has another commit.
     let branch = "refs/heads/case-$number"
-    let end = timed(["git", "push", "origin", "HEAD:$branch"], copy, LIMIT)?
+    let end = timed(["git", "push", "origin", "HEAD:$branch"], copy, LIMIT, false)?
     let head = done(["git", "rev-parse", "HEAD"], copy.folder, copy.env)?
     let arrived = done(["git", "ls-remote", copy.remote.clone()], copy.folder, copy.env)?.lines().contains("$head\t$branch")
     let wrong = judge_push(case, end, arrived)
@@ -172,16 +230,15 @@ priv fn measure(task: Task, number: u64, case: Case, copy: Copy) -> (Ended, str)
 // Every case of one command. An integration run takes the lock itself, so its
 // wait is part of the measured time and has to come off.
 priv fn sequence(task: Task, copy: Copy, queue: Option<i64>, save: str) -> Vec<Row>
-    needs { Mac, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { Load, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let rows: Vec<Row> = []
     let list = cases(task)
     for number in 0..list.len() {
         let (end, wrong) = measure(task, number, list[number], copy)?
         let own = queue.is_none()
         let wait = if own { waited(end.output) } else { queue }
-        if wait.is_none() && wrong.is_empty() { wrong = "waited for an unknown time" }
-        let ms = end.ms - (if own { wait ?? 0 } else { 0 })
-        std.sys.Stdio.eprintln("${name_of(task)}, ${list[number].name}: ${seconds(ms)}, ${if wrong.is_empty() { "right" } else { wrong }}")
+        let ms: Option<i64> = if own { if wait is .Some(part) { .Some(std.num.max(end.ms - part, 0)) } else { .None } } else { .Some(end.ms) }
+        std.sys.Stdio.eprintln("${name_of(task)}, ${list[number].name}: ${if ms is .Some(known) { seconds(known) } else { "unknown time" }}, ${if wrong.is_empty() { "right" } else { wrong }}")
         if !save.is_empty() { std.sys.write_text("$save/${name_of(task)}-$number-${std.sys.Clock.wall().ns}.log", end.output)? }
         // What follows builds on this case, so it would mean nothing.
         let stop = !wrong.is_empty() && (list[number].fault is .Nothing)
@@ -192,7 +249,7 @@ priv fn sequence(task: Task, copy: Copy, queue: Option<i64>, save: str) -> Vec<R
 }
 
 priv fn trial(root: str, tasks: Vec<Task>, commit: str, lock: str, save: str) -> Vec<Row>
-    needs { Mac, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { Load, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let tmp = std.test.TempDir.with_prefix("drift-budgets")?
     defer std.test.TempDir.close_quiet(move tmp)
     let base = std.sys.Fs.resolve(tmp.path())?
@@ -212,7 +269,7 @@ priv fn trial(root: str, tasks: Vec<Task>, commit: str, lock: str, save: str) ->
     rows
 }
 
-priv fn report(options: Options) -> u8 needs { Mac, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn report(options: Options) -> u8 needs { Load, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let tasks: Vec<Task> = if options.tasks.is_empty() { [.Check, .Test, .Push] } else { options.tasks.clone() }
     let env = settings(std.sys.Env.vars(), "")
     let root = done(["git", "rev-parse", "--show-toplevel"], "", env)?
@@ -226,14 +283,14 @@ priv fn report(options: Options) -> u8 needs { Mac, std.sys.Env, std.sys.Process
     std.sys.Stdio.write_out("Commit $commit, ${std.time.format_rfc3339(std.sys.Clock.wall())}, ${done(["blood", "--version"], root, env)?}, $trials trial(s)\n\n")?
     let rows: Vec<Row> = []
     for _ in 0..trials { rows.append_move(trial(root, tasks, commit, lock, save)?) }
-    let found = summary(rows)
+    let found = summary(rows, trials)
     std.sys.Stdio.write_out("${table(found)}\n")?
     if !save.is_empty() { std.sys.write_text("$save/results.json", std.json.encode(rows))? }
     if found.any(|one| !one.wrong.is_empty()) { 1 } else { 0 }
 }
 
 pub fn main() -> u8 {
-    provide { Mac, std.sys.Host } {
+    provide { Mac, ThisMac, std.sys.Host, std.tasks.PoolTasks } {
         cli.run<Options>() { options =>
             report(options) catch { e => { std.sys.Stdio.eprintln("budgets · ${e.path}"); 1 } }
         }
