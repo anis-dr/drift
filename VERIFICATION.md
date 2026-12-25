@@ -83,7 +83,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Registered | Count | Defined in |
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
-| Native tests | 132 | [verify-proofs](scripts/verify-proofs) |
+| Native tests | 133 | [verify-proofs](scripts/verify-proofs) |
 | Critical cases | 218 | [verify-release](scripts/verify-release) |
 | Mutants | 94: 75 for proofs and native tests, 19 for the program | [verify-mutations](scripts/verify-mutations) |
 
@@ -725,6 +725,14 @@ interrupted consent, stale rules, invalid keepers, missing upload and
 competing ownership, and for the closest recognized folder as the owner of a
 row. Failure to detect the modeled fault fails verification.
 No claim extends beyond these explicit domains.
+
+A proof can declare its inputs on a struct with
+[`@derive(TestMatrix)`](proofs/matrix_tests.blood). Blood then writes the
+combinations, and refuses a value that is malformed, repeated or missing. The
+expected results stay written by hand from the index, and the proof states the
+number of combinations itself, so an added or lost value fails until someone has
+reviewed both. A [native test](tests/native/matrix_tests.blood) compares the
+combinations of a small struct with a written list.
 
 ### Traversal and attribution
 
