@@ -3,7 +3,6 @@
 import contextlib
 import fcntl
 import io
-import json
 import os
 from pathlib import Path
 import re
@@ -132,7 +131,7 @@ class Verification(unittest.TestCase):
 
     def test_case_completion(self):
         names = sorted(RELEASE["REQUIRED"])
-        self.assertEqual(len(names), 215)
+        self.assertEqual(len(names), 214)
         result = dict(wasSuccessful=lambda: True, skipped=[], expectedFailures=[],
                       passed=names, testsRun=len(names))
         check = RELEASE["check_cases"]
@@ -148,55 +147,6 @@ class Verification(unittest.TestCase):
         for wanted in (names[:1], names[1:3], names[:3]):
             with self.subTest(wanted=wanted), self.assertRaises(ValueError):
                 check(SimpleNamespace(**part), set(wanted))
-
-    def test_only_a_verified_current_pull_request_may_be_merged(self):
-        ready = runpy.run_path(str(ROOT / "scripts/ready-to-merge"))
-        head = "a" * 40
-        pull = dict(state="OPEN", isDraft=False, headRefOid=head, baseRefName="docs/base")
-        run = dict(id=7, run_number=3, head_sha=head, status="completed", conclusion="success")
-        job = dict(name="Required checks", conclusion="success")
-
-        def ask(pull=pull, behind=0, runs=(run,), jobs=(dict(name="proofs", conclusion="success"), job), statuses=(), missing=(), refuse=""):
-            """What the program says when GitHub gives these answers."""
-            def gh(command, **_):
-                asked = " ".join(command)
-                if refuse and refuse in asked:
-                    return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 502")
-                answers = {"gh pr view 12": pull, f"compare/{head}...docs/base": dict(ahead_by=behind, files=missing),
-                           f"proofs.yml/runs?event=pull_request&head_sha={head}": dict(workflow_runs=runs), "actions/runs/7/jobs": dict(jobs=jobs), f"commits/{head}/status": dict(statuses=statuses)}
-                [answer] = [answer for part, answer in answers.items() if part in asked]
-                return SimpleNamespace(returncode=0, stdout=json.dumps(answer), stderr="")
-            with mock.patch.object(subprocess, "run", gh), mock.patch.object(sys, "argv", ["ready-to-merge", "12"]), contextlib.redirect_stdout(io.StringIO()) as said:
-                try:
-                    ready["main"]()
-                except SystemExit as end:
-                    self.assertEqual(said.getvalue(), "")
-                    return end.code
-            return said.getvalue()
-        self.assertIn(f"gh pr merge 12 --match-head-commit {head}", ask())
-        # In a stack, the base has the merge commit of the branch below.
-        self.assertIn(f"gh pr merge 12 --match-head-commit {head} --merge", ask(behind=1))
-        # The separate run is named. Only one that failed is a reason to wait.
-        shown = lambda state: dict(statuses=(dict(context="other", state="failure"), dict(context="Integration tests (Mac)", state=state)))
-        for given, state in (({}, "not run"), (shown("success"), "success"), (shown("pending"), "pending"), (shown("error"), "error")):
-            self.assertRegex(ask(**given), rf"Integration tests \(Mac\): {state}\n(.*\n)*gh pr merge 12")
-        self.assertIn("gh pr merge", ask(runs=(run, dict(run, run_number=2, id=6, conclusion="failure"))))
-        for fault, given, why in (
-                ("merged", dict(pull=dict(pull, state="MERGED")), "not open"), ("draft", dict(pull=dict(pull, isDraft=True)), "not open"),
-                ("behind", dict(behind=2, missing=(dict(filename="a"),)), "docs/base has changes .* in 2 commits"), ("no run", dict(runs=()), "nothing verified aaaaaaa"),
-                ("failed", dict(runs=(dict(run, conclusion="failure"),)), "is failure"), ("cancelled", dict(runs=(dict(run, conclusion="cancelled"),)), "is cancelled"),
-                ("running again", dict(runs=(dict(run, status="in_progress", conclusion=None),)), "is in_progress"),
-                ("a newer run", dict(runs=(run, dict(run, run_number=4, status="queued", conclusion=None))), "is queued"),
-                ("another commit", dict(runs=(dict(run, head_sha="b" * 40),)), "newest verification"),
-                ("no result", dict(jobs=(dict(name="proofs", conclusion="success"),)), "no passed job"), ("skipped", dict(jobs=(dict(job, conclusion="skipped"),)), "no passed job"),
-                ("integration", shown("failure"), "integration tests of aaaaaaa failed"),
-                *((f"no answer to {part}", dict(refuse=part), "GitHub did not answer: HTTP 502") for part in ("pr view", "compare", "proofs.yml", "/jobs", "/status")),
-                ("another shape", dict(pull={}), "headRefOid")):
-            with self.subTest(fault=fault):
-                self.assertRegex(ask(**given), f"^Do not merge #12: .*{why}")
-        for wrong in ([], ["x"], ["0"], ["12", "13"]):
-            with mock.patch.object(sys, "argv", ["ready-to-merge", *wrong]), self.assertRaisesRegex(SystemExit, "Usage"):
-                ready["main"]()
 
     def test_the_routine_check_runs_all_that_linux_can(self):
         linux = runpy.run_path(str(ROOT / "scripts/verify-linux"))

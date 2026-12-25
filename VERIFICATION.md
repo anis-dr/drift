@@ -82,7 +82,7 @@ this table. The gate requires exactly these numbers.
 | --- | ---: | --- |
 | Named proofs | 56: 50 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
 | Native tests | 96 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 215 | [verify-release](scripts/verify-release) |
+| Critical cases | 214 | [verify-release](scripts/verify-release) |
 | Mutants | 70: 56 for proofs and native tests, 14 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### Push and pull request checks
@@ -126,8 +126,9 @@ yourself:
 lockf -k "$TMPDIR/drift-program-tests.lock" python3 -m unittest discover -s tests -p test_clean.py
 ```
 
-Nothing requires this run or the full gate before a merge. Without them, these
-mistakes can reach `main`:
+GitHub requires only the `Required checks` job before a merge into `main`, and
+not that the branch is up to date. Without the integration tests and the full
+gate, these mistakes can reach `main`:
 
 - Without integration tests, a program that builds and behaves wrongly: a failed
   critical case, a screen, a scan budget or a difference between scanners.
@@ -153,29 +154,6 @@ folder of the clone. It replaces each file whose content differs, removes what
 the commit does not have and keeps `.blood`. One changed file is enough for Blood
 to run a test again when the test reaches it. Delete the folder to start fresh. A
 second push waits for the first, also from another worktree.
-
-#### Before you merge
-
-```bash
-scripts/ready-to-merge 12
-```
-
-[It](scripts/ready-to-merge) changes nothing. It prints the merge command only
-when pull request 12 is open, contains all content of its base branch, and the
-newest verification of its current commit passed with its `Required checks` job.
-In any other case, also when GitHub does not answer, it says why and exits 1. A branch
-that is behind its base has to be updated and verified again, because its run
-tested another merge. A merge commit without content does not count, so the
-pull requests of a stack can be merged from the bottom up. After each merge, set
-the base of the next one to `main` and ask again. Use `--merge` for a stack. A
-squash gives `main` new commits, which conflict with the branches above.
-It also names the result of the integration tests. If they failed for this
-commit, it says no. If they did not run, it says so and leaves the decision to
-you. It does not ask for the full gate.
-
-GitHub enforces this only with a rule for `main`, and there is none now. To add
-one, require a pull request, the status check `Required checks` and branches
-that are up to date.
 
 #### The hook
 
