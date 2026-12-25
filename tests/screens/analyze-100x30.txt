@@ -5,13 +5,13 @@ Growth  [Size]  Created  Modified  History  Browse                              
 3.1 MiB allocated · 3.1 MiB logical · 11 files                                      First scan saved
 
   LOCATION                                                        DEPTH                    ALLOCATED
-› Downloads/film.mp4                                                  2  ██████████████      2.9 MiB
-  Downloads/ · other files                                            1  ▉                   196 KiB
+› Downloads/film.mp4  Video                                           2  ██████████████      2.9 MiB
+  Downloads/ · other files  Contains disk images                      1  ▉                   196 KiB
   Everything else                                                        ▍                    72 KiB
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/Downloads/film.mp4
-91.6% · 2.9 MiB allocated · 2.9 MiB logical · file
+91.6% · 2.9 MiB allocated · 2.9 MiB logical · file · Video
 ↑↓ move  Enter open  Tab view  d depth  b browse  l locations  a size  r refresh  Esc back  q quit
 === d
 ≋ drift  Analyze  ~/files                                                                  Read only
@@ -20,12 +20,12 @@ Growth  [Size]  Created  Modified  History  Browse                              
 3.1 MiB allocated · 3.1 MiB logical · 11 files                                      First scan saved
 
   LOCATION                                                        DEPTH                    ALLOCATED
-› Downloads/                                                          1  ██████████████      3.1 MiB
+› Downloads/  Contains disk images                                    1  ██████████████      3.1 MiB
   Everything else                                                        ▍                    72 KiB
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/Downloads
-97.8% · 3.1 MiB allocated · 3.1 MiB logical · 2 files
+97.8% · 3.1 MiB allocated · 3.1 MiB logical · 2 files · Contains disk images
 ↑↓ move  Enter open  Tab view  d depth  b browse  l locations  a size  r refresh  Esc back  q quit
 === \r
 ≋ drift  Analyze  ~/files/Downloads                                                        Read only
@@ -34,12 +34,12 @@ Growth  [Size]  Created  Modified  History  Browse                              
 3.1 MiB allocated · 3.1 MiB logical · 2 files                                       First scan saved
 
   LOCATION                                                        DEPTH                    ALLOCATED
-› film.mp4                                                            1  ██████████████      2.9 MiB
+› film.mp4  Video                                                     1  ██████████████      2.9 MiB
   Everything else                                                        ▉                   196 KiB
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/Downloads/film.mp4
-93.7% · 2.9 MiB allocated · 2.9 MiB logical · file
+93.7% · 2.9 MiB allocated · 2.9 MiB logical · file · Video
 ↑↓ move  Enter open  Tab view  d depth  b browse  l locations  a size  r refresh  Esc back  q quit
 === \x1b
 ≋ drift  Analyze  ~/files                                                                  Read only
@@ -48,12 +48,12 @@ Growth  [Size]  Created  Modified  History  Browse                              
 3.1 MiB allocated · 3.1 MiB logical · 11 files                                      First scan saved
 
   LOCATION                                                        DEPTH                    ALLOCATED
-› Downloads/                                                          1  ██████████████      3.1 MiB
+› Downloads/  Contains disk images                                    1  ██████████████      3.1 MiB
   Everything else                                                        ▍                    72 KiB
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/Downloads
-97.8% · 3.1 MiB allocated · 3.1 MiB logical · 2 files
+97.8% · 3.1 MiB allocated · 3.1 MiB logical · 2 files · Contains disk images
 ↑↓ move  Enter open  Tab view  d depth  b browse  l locations  a size  r refresh  Esc back  q quit
 === \t
 ≋ drift  Analyze  ~/files                                                                  Read only
@@ -62,12 +62,12 @@ Growth  Size  [Created]  Modified  History  Browse                              
 Created in the last 24h · 16 KiB allocated · 4 files
 
   LOCATION                                                        DEPTH                    ALLOCATED
-› tool/                                                               1  ██████████████       12 KiB
-  site/                                                               1  ████▋                 4 KiB
+› tool/  Git checkout                                                 1  ██████████████       12 KiB
+  site/  JavaScript package                                           1  ████▋                 4 KiB
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/tool
-75.0% · 12 KiB allocated · 173 B logical · 3 files
+75.0% · 12 KiB allocated · 173 B logical · 3 files · Git checkout
 ↑↓ move  Enter open  Tab view  d depth  p period  b browse  r refresh  Esc back  q quit
 === pp
 ≋ drift  Analyze  ~/files                                                                  Read only
@@ -77,12 +77,12 @@ Created in the last 30d · 36 KiB allocated · 5 files
 
   LOCATION                                                        DEPTH                    ALLOCATED
   Documents/                                                          1  ██████████████       20 KiB
-› tool/                                                               1  ████████▍            12 KiB
-  site/                                                               1  ██▊                   4 KiB
+› tool/  Git checkout                                                 1  ████████▍            12 KiB
+  site/  JavaScript package                                           1  ██▊                   4 KiB
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/tool
-33.3% · 12 KiB allocated · 173 B logical · 3 files
+33.3% · 12 KiB allocated · 173 B logical · 3 files · Git checkout
 ↑↓ move  Enter open  Tab view  d depth  p period  b browse  r refresh  Esc back  q quit
 === \t
 ≋ drift  Analyze  ~/files                                                                  Read only
@@ -92,8 +92,8 @@ Modified in the last 30d · 36 KiB allocated · 5 files
 
   LOCATION                                                        DEPTH                    ALLOCATED
 › Documents/                                                          1  ██████████████       20 KiB
-  tool/                                                               1  ████████▍            12 KiB
-  site/                                                               1  ██▊                   4 KiB
+  tool/  Git checkout                                                 1  ████████▍            12 KiB
+  site/  JavaScript package                                           1  ██▊                   4 KiB
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/Documents
@@ -153,12 +153,12 @@ Growth  [Size]  Created  Modified  History  Browse                              
 3.1 MiB allocated · 3.1 MiB logical · 11 files                                      First scan saved
 
   LOCATION                                                        DEPTH                    ALLOCATED
-› Downloads/                                                          1  ██████████████      3.1 MiB
+› Downloads/  Contains disk images                                    1  ██████████████      3.1 MiB
   Everything else                                                        ▍                    72 KiB
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/Downloads
-97.8% · 3.1 MiB allocated · 3.1 MiB logical · 2 files
+97.8% · 3.1 MiB allocated · 3.1 MiB logical · 2 files · Contains disk images
 ↑↓ move  Enter open  Tab view  d depth  b browse  l locations  a size  r refresh  Esc back  q quit
 === q
 [exit 0]

@@ -50,6 +50,7 @@ File
 2.9 MiB before
 4.8 MiB now
 +1.9 MiB allocated
+Video
 Read only · which program cha…t is not known
 ↑↓ scroll  Enter back  q quit
 === \x1b

@@ -11,7 +11,7 @@ Grew 3.1 MiB · Shrank 196 KiB · 3.1 MiB → 6.1 MiB allocated
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/Downloads/film.mp4
-2.9 MiB → 4.8 MiB · +1.9 MiB allocated
+2.9 MiB → 4.8 MiB · +1.9 MiB allocated · Video
 ↑↓ move  Enter open  Tab view  d depth  h history  b browse  a size  r refresh  Esc back  q quit
 === d
 ≋ drift  Analyze  ~/files                                                                  Read only
@@ -25,7 +25,7 @@ Grew 3.1 MiB · Shrank 196 KiB · 3.1 MiB → 6.1 MiB allocated
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/Downloads
-3.1 MiB → 4.8 MiB · +1.7 MiB allocated
+3.1 MiB → 4.8 MiB · +1.7 MiB allocated · Contains videos
 ↑↓ move  Enter open  Tab view  d depth  h history  b browse  a size  r refresh  Esc back  q quit
 === \r
 ≋ drift  Analyze  ~/files/Downloads                                                        Read only
@@ -39,7 +39,7 @@ Grew 1.9 MiB · Shrank 196 KiB · 3.1 MiB → 4.8 MiB allocated
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/Downloads/film.mp4
-2.9 MiB → 4.8 MiB · +1.9 MiB allocated
+2.9 MiB → 4.8 MiB · +1.9 MiB allocated · Video
 ↑↓ move  Enter open  Tab view  d depth  h history  b browse  a size  r refresh  Esc back  q quit
 === \r
 ≋ drift  Analyze  ~/files
@@ -50,6 +50,7 @@ File
 2.9 MiB before
 4.8 MiB now
 +1.9 MiB allocated
+Video
 Read only · which program changed it is not known
 ↑↓ scroll  Enter back  q quit
 === \x1b
@@ -64,7 +65,7 @@ Grew 1.9 MiB · Shrank 196 KiB · 3.1 MiB → 4.8 MiB allocated
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/Downloads/film.mp4
-2.9 MiB → 4.8 MiB · +1.9 MiB allocated
+2.9 MiB → 4.8 MiB · +1.9 MiB allocated · Video
 ↑↓ move  Enter open  Tab view  d depth  h history  b browse  a size  r refresh  Esc back  q quit
 === \x1b
 ≋ drift  Analyze  ~/files                                                                  Read only
@@ -78,7 +79,7 @@ Grew 3.1 MiB · Shrank 196 KiB · 3.1 MiB → 6.1 MiB allocated
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/Downloads
-3.1 MiB → 4.8 MiB · +1.7 MiB allocated
+3.1 MiB → 4.8 MiB · +1.7 MiB allocated · Contains videos
 ↑↓ move  Enter open  Tab view  d depth  h history  b browse  a size  r refresh  Esc back  q quit
 === h
 ≋ drift  Analyze  ~/files                                                                  Read only
@@ -105,7 +106,7 @@ Grew 3.1 MiB · Shrank 196 KiB · 3.1 MiB → 6.1 MiB allocated
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ~/files/Downloads
-3.1 MiB → 4.8 MiB · +1.7 MiB allocated
+3.1 MiB → 4.8 MiB · +1.7 MiB allocated · Contains videos
 ↑↓ move  Enter open  Tab view  d depth  h history  b browse  a size  r refresh  Esc back  q quit
 === q
 [exit 0]

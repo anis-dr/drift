@@ -152,17 +152,12 @@ priv fn chosen_name(view: GravityView, tree: UsageTree, root: str) -> RowName {
     row_name(tree.core, root, scope_depth(view), std.path.join(view.scope, path), folder)
 }
 
-// The longest of these lines that fits, with as much of the name as fits.
+// The fullest of these lines that fits, and the name only in what is left.
 priv fn named_line(width: u64, lines: Vec<str>, name: RowName) -> str
     requires !lines.is_empty() {
-    if name.full.is_empty() { return fitting(width, lines) }
-    let all: Vec<str> = []
-    for line in lines {
-        all.push("$line · ${name.full}")
-        if !name.brief.is_empty() { all.push("$line · ${name.brief}") }
-    }
-    for line in lines { all.push(line.clone()) }
-    fitting(width, all)
+    let line = fitting(width, lines)
+    if name.full.is_empty() { return line }
+    fitting(width, ["$line · ${name.full}", if name.brief.is_empty() { line.clone() } else { "$line · ${name.brief}" }, line])
 }
 
 priv fn period_words(view: GravityView) -> str {

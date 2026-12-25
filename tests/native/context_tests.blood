@@ -478,8 +478,10 @@ test "a line gives up the name before the numbers" {
     let name = RowName { brief: "In Rust project", full: "In engine · Rust project", evidence: "Cargo.toml" }
     let lines: Vec<str> = ["12% · 5 MiB · file", "12%"]
     assert named_line(60, lines, name) == "12% · 5 MiB · file · In engine · Rust project"
-    assert named_line(38, lines, name) == "12% · 5 MiB · file · In Rust project"
-    assert named_line(30, lines, name) == "12% · In engine · Rust project"
+    assert named_line(36, lines, name) == "12% · 5 MiB · file · In Rust project"
+    assert named_line(35, lines, name) == "12% · 5 MiB · file"
+    assert named_line(30, lines, name) == "12% · 5 MiB · file"
+    assert named_line(38, lines, RowName { full: "In engine · Rust project" }) == "12% · 5 MiB · file"
     assert named_line(8, lines, name) == "12%"
     assert named_line(60, lines, RowName {}) == "12% · 5 MiB · file"
 }
