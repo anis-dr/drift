@@ -115,7 +115,7 @@ priv fn moment_scan(m: Moment, limit: u64) -> Snapshot {
 }
 
 priv fn growth_between(before: Snapshot, now: Snapshot) -> (Growth, i64) {
-    let spells = join_scans(before, now, true)
+    let spells = join_scans(before, now)
     let missed = missed_in(spells, 0).len().to_i64()
     (growth_in(spells, before, 0, false, .Some(0)), missed)
 }

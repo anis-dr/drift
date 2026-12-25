@@ -17,6 +17,7 @@ from pathlib import Path
 import random
 import re
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -253,8 +254,10 @@ def draw_keys(seed, number):
 
 def type_until_it_ends(run, shown, chunks):
     """These keys, and then ^C until the program is gone. The limit of the
-    session ends one that stays, also while it keeps drawing."""
+    session ends one that stays, also while it keeps drawing. Says whether a ^C
+    was sent."""
     run.expect(shown)
+    stopped = False
     for chunk in itertools.chain(chunks, itertools.repeat(b"\x03")):
         try:
             run.send(chunk)
@@ -262,11 +265,25 @@ def type_until_it_ends(run, shown, chunks):
             if error.errno != errno.EIO:
                 raise
             break
+        stopped = stopped or b"\x03" in chunk
         pause = time.monotonic() + .5
         while time.monotonic() < pause and select.select([run.fd], [], [], .02)[0]:
             if not run.read(1):
-                return run.finish()
-    return run.finish()
+                run.finish()
+                return stopped
+    run.finish()
+    return stopped
+
+
+def ended_well(code, raw, stopped):
+    """Whether a session ended by itself and left a terminal that works. If the
+    test sent a ^C, it can come after Drift has given the terminal back, while
+    the process is still going away. Then it ends it like any other program, and
+    only then does the terminal show ^C. Without one, SIGINT is a failure."""
+    back = all(raw.rfind(off) >= raw.rfind(on) for on, off in ((b"\x1b[?25l", b"\x1b[?25h"), (b"\x1b[?1049h", b"\x1b[?1049l")))
+    states = Session.STATUS.findall(raw)
+    idle = not states or not states[-1].startswith(b"working")
+    return back and idle and (code in (0, 1, 2, 130) or stopped and code == -signal.SIGINT and raw.endswith(b"^C"))
 
 
 @contextlib.contextmanager
@@ -511,8 +528,8 @@ class Fuzz(unittest.TestCase):
         env = machine.environment(**({} if screen == ("optimize",) else {"DRIFT_ROOT": str(machine.home)}))
         edges = Edges(case, env, rule("spawn", "/open", 0, "refuse", errno.ENOENT))
         run = Session(case, edges.env, BINARY, *screen, rows=30, cols=100, limit=LIMIT_RUN)
-        type_until_it_ends(run, shown, chunks)
-        self.assertIn(run.code, (0, 1, 2, 130), run.text[-2000:])
+        stopped = type_until_it_ends(run, shown, chunks)
+        self.assertTrue(ended_well(run.code, run.raw, stopped), (run.code, stopped, run.raw[-2000:]))
         self.untouched(machine, before)
         started = {path for _, path in edges.steps("spawn") if not path.startswith(str(machine.root))}
         # These only answer questions. Finder is refused above.
@@ -577,6 +594,14 @@ class Fuzz(unittest.TestCase):
         self.several("phrases", 40)
 
     def test_random_keys_on_every_screen_change_nothing(self):
+        opened, closed = b"\x1b[?1049h\x1b[?25l", b"\x1b[?25h\x1b[?1049l"
+        working = b"\x1b]7501;state=working:app=drift\x1b\\"
+        for code, raw, good in ((0, opened + closed, True), (130, b"", True), (-2, opened + closed + b"^C", True), (-2, opened + closed, False),
+                                (-2, opened + b"^C", False), (0, opened, False), (-2, b"\x1b[?25l^C", False), (-2, opened + b"\x1b[?25h^C", False),
+                                (-2, working + b"^C", False), (-6, opened + closed + b"^C", False), (-15, closed, False), (3, closed, False)):
+            self.assertEqual(ended_well(code, raw, True), good, (code, raw))
+            # Without a ^C from here, the same ending is only good without the signal.
+            self.assertEqual(ended_well(code, raw, False), good and code >= 0, (code, raw))
         self.several("keys", 40)
 
 

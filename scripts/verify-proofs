@@ -181,7 +181,7 @@ NATIVE = {
     "drift.columns that are not one tree are refused with a correct checksum too",
     "drift.scans are kept by folder, thinned out and cleared without touching anything else",
     "drift.the oldest scans of any folder make room and the new one always stays",
-    "drift.a volume without lasting file numbers is never compared by them",
+    "drift.a folder that was replaced during the scan never gets the history of the other one",
 }
 SUITES = {"proofs/": REQUIRED, "tests/native/": NATIVE}
 # A push goes without these. The proof of commits on real files takes longer, but

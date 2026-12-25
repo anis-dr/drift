@@ -75,21 +75,20 @@ priv fn by_inode(nodes: Vec<Node>) -> Map<u64, u64> {
 priv fn same_kind(a: PlaceKind, b: PlaceKind) -> bool { a == b && !(a is .Unread) }
 
 // For each location now, its place before. A folder or file that kept its
-// identity is the same one wherever it went. Otherwise the name in the same
-// folder decides.
-priv fn match_places(before: Vec<Node>, now: Vec<Node>, identities: bool) -> Vec<u64> {
+// identity is the same one wherever it went. Only volumes that never give an
+// identity to another file have scans. Otherwise the name in the same folder
+// decides.
+priv fn match_places(before: Vec<Node>, now: Vec<Node>) -> Vec<u64> {
     let found: Vec<u64> = Vec.filled(now.len(), NOWHERE)
     let taken: Vec<bool> = Vec.filled(before.len(), false)
     found[0] = 0
     taken[0] = true
-    if identities {
-        let old = by_inode(before)
-        let new = by_inode(now)
-        for i in 1..now.len() {
-            if now[i].kind is .Unread || now[i].inode == 0 || new.lookup(now[i].inode) != .Some(i) { continue }
-            let at = old.lookup(now[i].inode) ?? NOWHERE
-            if at != NOWHERE && same_kind(before[at].kind, now[i].kind) { found[i] = at; taken[at] = true }
-        }
+    let old = by_inode(before)
+    let new = by_inode(now)
+    for i in 1..now.len() {
+        if now[i].kind is .Unread || now[i].inode == 0 || new.lookup(now[i].inode) != .Some(i) { continue }
+        let at = old.lookup(now[i].inode) ?? NOWHERE
+        if at != NOWHERE && same_kind(before[at].kind, now[i].kind) { found[i] = at; taken[at] = true }
     }
     let named: Map<(u64, str), u64> = Map.new()
     for i in 1..before.len() { if !taken[i] { named.insert((before[i].up, before[i].name.clone()), i) } }
@@ -119,8 +118,8 @@ priv fn own_sizes(nodes: Vec<Node>) -> Vec<Tally> {
 // Both scans as one list of locations in which every folder comes before what
 // is in it. It has the shape of the later scan. What is gone hangs in the
 // folder that it was in.
-priv fn join_scans(before: Snapshot, now: Snapshot, identities: bool) -> Vec<Spell> {
-    let found = match_places(before.nodes, now.nodes, identities)
+priv fn join_scans(before: Snapshot, now: Snapshot) -> Vec<Spell> {
+    let found = match_places(before.nodes, now.nodes)
     let old = own_sizes(before.nodes)
     let new = own_sizes(now.nodes)
     let place: Vec<u64> = Vec.filled(before.nodes.len(), NOWHERE)

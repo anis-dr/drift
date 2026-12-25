@@ -131,7 +131,7 @@ priv fn disk_scan(c: HistoryCase, earlier: bool, limit: u64) -> Snapshot {
 }
 
 priv fn grown(before: Snapshot, now: Snapshot) -> Growth {
-    growth_in(join_scans(before, now, true), before, 0, false, .Some(0))
+    growth_in(join_scans(before, now), before, 0, false, .Some(0))
 }
 
 // Growth and loss of every file that both scans could have seen in the same
@@ -354,24 +354,40 @@ test "the oldest scans of any folder make room and the new one always stays" {
     }
 }
 
-priv fn scope_on(facts: u64) -> Option<ScanScope> { lasting_scope(1, 2, facts, 3) }
+priv fn folder_number(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.lstat(path)?.inode }
 
-test "a volume without lasting file numbers is never compared by them" {
-    assert scope_on(0) == .None && scope_on(2) == .None
-    assert scope_on(1) == .Some(ScanScope { first: 1, second: 2, inode: 3, identities: false })
-    assert scope_on(3) == .Some(ScanScope { first: 1, second: 2, inode: 3, identities: true })
-    // The film gets another name and its number. Only a number that lasts
-    // says that it is the same film.
-    let before = known_scan(1, 3000000)
-    let now = known_scan(2, 3000000)
-    now.nodes[2].name = "cut.mov"
-    let same = growth_in(join_scans(before, now, true), before, 0, false, .None)
-    assert (same.gained, same.lost) == (0, 0)
-    let other = growth_in(join_scans(before, now, false), before, 0, false, .None)
-    assert (other.gained, other.lost) == (3000000, 3000000)
-    // Without lasting numbers the path decides, whatever the number is.
-    now.nodes[2].name = "film.mov"
-    now.nodes[2].inode = 70
-    let kept = growth_in(join_scans(before, now, false), before, 0, false, .None)
-    assert (kept.gained, kept.lost) == (0, 0)
+priv fn finish_scan(plan: HistoryPlan, scanned: u64) -> ScanHistory needs { HistoryPlace, std.sys.Fs } {
+    let tree = empty_tree(plan.root)
+    tree.inode = scanned
+    finish_history(plan, mut tree, plan.started)
+}
+
+test "a folder that was replaced during the scan never gets the history of the other one" {
+    provide { std.sys.Host, HistoryPlace } {
+        let tmp = std.test.TempDir.with_prefix("drift-replaced")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        let root = "$base/home"
+        std.sys.Fs.make_dir_all(root)?
+        let plan = history_plan(root, "$base/state", GravityOptions {})?
+        plan.started = 20000 * DAY
+        let first = folder_number(root)?
+        let saved = finish_scan(plan, first)
+        assert !saved.saved.is_empty() && saved.reason.is_empty()
+        // Both folders exist, so their numbers are different ones.
+        std.sys.Fs.rename(root, "$base/old")?
+        assert finish_scan(plan, first).reason == REPLACED
+        std.sys.Fs.make_dir_all(root)?
+        let second = folder_number(root)?
+        for scanned in [first, second] {
+            let after = finish_scan(plan, scanned)
+            assert after.reason == REPLACED && after.saved.is_empty() && after.earlier.is_empty() && after.reference.is_none()
+        }
+        assert saved_scans(plan.state, plan.scope ?? ScanScope { first: 0, second: 0, inode: 0 })?.len() == 1
+        // The new folder starts a history of its own.
+        let own = history_plan(root, "$base/state", GravityOptions {})?
+        own.started = 20001 * DAY
+        let after = finish_scan(own, second)
+        assert !after.saved.is_empty() && after.earlier.is_empty() && after.reference.is_none()
+    }
 }
