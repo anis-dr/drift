@@ -1,6 +1,6 @@
 """What it costs to name folders, apart from the scan that reads them.
 
-A small program with the real files of src/context names generated listings in
+A small program with the real rules of src/context names generated listings in
 memory. It opens no folder, so its figures hold no disk or traversal time. The
 CPU time of a run that only loads the listings is taken away. The lowest of
 several runs counts, since a busy Mac can only add to it.
@@ -117,6 +117,8 @@ def build(folder):
     (folder / "src").mkdir()
     (folder / "package.blood").write_text('Package {\n    name: "drift"\n    entry: "drift.main"\n}\n')
     for file in sorted((ROOT / "src/context").glob("*.blood")):
+        if file.name == "rows.blood":  # It asks a finished scan, which this program has not.
+            continue
         (folder / "src" / file.name).write_text(file.read_text())
     (folder / "src/driver.blood").write_text(DRIVER)
     out = folder / "driver"
