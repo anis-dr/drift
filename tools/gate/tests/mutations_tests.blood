@@ -176,8 +176,8 @@ if [ "$1" = build ]; then
     exit 0
 fi
 [ "$1 $3 $4 $5 $6 $7" = "test --engine native --timeout 180 --json" ] || exit 9
-stop=Failed ok=false code=1 passed=0 failed=1 line=1 source=$value listing=false engine=native end=
-case $value in kept | survives | crashes) stop=Complete ok=true code=0 passed=1 failed=0 line= ;; caught*) line=2 ;; elsewhere) line=3 ;; esac
+stop=Failed ok=false code=1 passed=0 failed=1 line=1 source=$value listing=false engine=native cached=false end=
+case $value in kept* | survives | crashes) stop=Complete ok=true code=0 passed=1 failed=0 line= ;; caught*) line=2 ;; elsewhere) line=3 ;; esac
 detail=${line:+"blood failure: assert failed in drift:x (tests/rule_tests.blood:$line)"}
 case $value in
     slow) sleep 20 ;;
@@ -190,8 +190,9 @@ case $value in
     "caught quietly") end=0 ;;
     "caught listing") listing=true ;;
     "caught interp") engine=interp ;;
+    "kept from before") cached=true ;;
 esac
-choices="{\"name\":\"$2\",\"engine\":\"native\",\"cached\":false,\"refusal\":\"\",\"cases\":1,\"observation\":{\"engine\":\"native\",\"stop\":\"$stop\",\"ran\":1,\"budget_reached\":false,\"detail\":\"$detail\",\"seed\":null}}"
+choices="{\"name\":\"$2\",\"engine\":\"native\",\"cached\":$cached,\"refusal\":\"\",\"cases\":1,\"observation\":{\"engine\":\"native\",\"stop\":\"$stop\",\"ran\":1,\"budget_reached\":false,\"detail\":\"$detail\",\"seed\":null}}"
 picked=1 refused=0 refusals=
 case $value in empty) choices= picked=0 failed=0 ;; broken) choices= picked=0 failed=0 refused=1 code=2 source= refusals='{"name":"request","why":"did not compile"}' ;; esac
 echo "{\"route\":\"query-v2\",\"choices\":[$choices],\"refusals\":[$refusals],\"exclusions\":[],\"picked\":$picked,\"executed\":$picked,\"cached\":0,\"passed\":$passed,\"failed\":$failed,\"skipped\":0,\"refused\":$refused,\"omitted\":0,\"ok\":$ok,\"exit_code\":$code,\"listing\":$listing,\"requested_engine\":\"$engine\",\"evaluated\":\"$source\"}"
@@ -291,6 +292,9 @@ test "nothing counts when the unchanged copy already fails" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let (text, wrong) = ran("value: caught kept\n", [in_test("caught here")], 60)?
         assert wrong.starts_with("Mutation control failed: ended with status 1") && text == ""
+        // An old pass of the control is none, even when the total does not count it.
+        let (reused, old) = ran("value: kept from before\n", [in_test("caught")], 60)?
+        assert old == "Mutation control failed: incomplete or cached test drift.rule" && reused == ""
         let (later, other) = ran("value: skips kept\n", [in_program("caught")], 60)?
         assert other.starts_with("Mutation control failed: ") && later == ""
     }
