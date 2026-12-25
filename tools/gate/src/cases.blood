@@ -44,6 +44,8 @@ priv fn gate(name: str, parts: u64 = 0) -> Case { Case { name: name.clone(), pla
 pub fn cases() -> Vec<Case> {
     [
     live("test_cli.DriftCLI.test_unknown_kinds_list_the_choices_and_valid_kinds_still_match"),
+    live("test_cli.DriftCLI.test_filters_of_files_and_downloads_are_read_from_the_arguments"),
+    live("test_cli.DriftCLI.test_places_are_removed_and_listed_by_the_arguments"),
     live("test_clean.Clean.test_unchecked_same_length_replacement_requires_new_scan"),
     live("test_clean.Clean.test_project_review_measures_live_nested_blocks"),
     live("test_uninstall.Uninstall.test_unchecked_app_cannot_inherit_search_identity"),

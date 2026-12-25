@@ -19,10 +19,7 @@ priv fn written(path: str, body: str) needs { std.sys.Fs } fails { std.sys.IoErr
 
 // What another program says, for answers that Drift has no part in.
 priv fn shell_text(base: str, script: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command("/bin/sh")
-    cmd.args = ["-c", script.clone()]
-    cmd.cwd = base.clone()
-    let out = std.sys.run_bytes(cmd, 1048576)?
+    let out = std.sys.run_bytes(test_shell(base, script), 1048576)?
     if out.status != .Code(0) { fail std.sys.io(.Invalid, script) }
     std.text.from_utf8_lossy(out.stdout.view_of()).trim()
 }

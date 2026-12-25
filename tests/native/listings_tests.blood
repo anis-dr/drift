@@ -58,6 +58,19 @@ test "saved locations have no overlap and count a shared file once in total" {
         has(refused_with(home, finding())?, "Location changed")
         let _ = report_of(home, setting(first))?
         same("chosen again", says(report_of(home, finding())?, "root")?, first)
+        // Adding never saves both, but an edited file can hold a folder and one
+        // inside it, in either order. Each file is still scanned once.
+        std.sys.Fs.create_dir("$first/Inner")?
+        written("$first/Inner/note", "hello")?
+        for paths in [[first.clone(), "$first/Inner"], ["$first/Inner", first.clone()]] {
+            let rows: Vec<str> = []
+            for path in paths { let at = std.sys.Fs.lstat(path)?; rows.push("{\"path\":\"$path\",\"device\":${at.dev},\"inode\":${at.inode}}") }
+            save_settings(home, "{\"locations\":[${std.text.join(rows, ",")}]}")?
+            same("both are saved", table(report_of(home, setting(""))?, "locations", ["path"])?, std.text.join(paths.to_vec(), "\n"))
+            let whole = report_of(home, finding())?
+            assert entry(whole, "inventories")?.is_none()
+            same("one inventory", facts(whole, ["root", "logical_bytes"])?, "$first | 5")
+        }
     }
 }
 
@@ -431,7 +444,7 @@ test "uninstall offers an app with its own tagged cache unless another copy has 
         let _ = shell_text(home, "mv Applications/Copy.app gone; mkdir -p Applications/Broken.app/Contents; : > Applications/Broken.app/Contents/Info.plist")?
         let partial = report_of(home, move list, 2)?
         assert says(partial, "complete")? == "false"
-        lacks(table(partial, "entries", ["eligible"])?, "true")
+        same("after a partial scan", table(partial, "entries", ["kind", "path", "eligible"])?, "app | $home/Applications/Paint.app | false")
         assert !std.sys.Fs.exists("$home/state")?
     }
 }

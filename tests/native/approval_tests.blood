@@ -39,20 +39,21 @@ priv fn applied(home: str, path: str, kind: CleanupKind, words: str, keep: str =
     taken
 }
 
-// Types these words, or those on the screen, after the script has run.
-priv layer Meanwhile(folder: str, script: str, words: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Process } {
+// Types these words, or those on the screen, after the script has run. Empty
+// words are a Return alone.
+priv layer Meanwhile(folder: str, script: str, words: Option<str>): std.sys.Stdio needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Process } {
     fn read_in_max(mut into: std.bytes.Bytes, most: u64) -> u64 fails { std.sys.IoError } {
         let asked = asked_words(std.sys.Stdio.CaptureControl.stdout_text() catch { _ => fail std.sys.io(.Invalid, "question") })
         if asked.is_empty() { return 0 }
         if !script.is_empty() { let _ = shell_text(folder, script)? }
-        std.sys.Stdio.CaptureControl.feed_text("${if words.is_empty() { asked } else { words }}\n")
+        std.sys.Stdio.CaptureControl.feed_text("${words.clone() ?? asked}\n")
         std.sys.Stdio.read_in_max(mut into, most)?
     }
     ..
 }
 
 // The exit status of a question that somebody answers.
-priv fn typed(home: str, path: str, kind: CleanupKind, script: str = "", keep: str = "", words: str = "") -> u8 needs { Commands, std.test.Asserts } fails { std.Malformed } {
+priv fn typed(home: str, path: str, kind: CleanupKind, script: str = "", keep: str = "", words: Option<str> = .None) -> u8 needs { Commands, std.test.Asserts } fails { std.Malformed } {
     std.sys.Stdio.Capture.set_tty(true)
     defer std.sys.Stdio.Capture.set_tty(false)
     let request = one_path(path, kind, keep, false)
@@ -141,7 +142,7 @@ test "installed packages go with the words on the screen while nothing changed" 
         same("nobody at a terminal", "${drift(home, .Clean { request: request.clone() })?.code}", "1")
         request.target = .Some("../sample/$modules")
         same("a path that goes up", "${drift(home, .Clean { request: move request })?.code}", "1")
-        same("another answer", "${typed(home, modules, .Project, "", "", "no")?}", "1")
+        same("another answer", "${typed(home, modules, .Project, "", "", .Some("no"))?}", "1")
         assert !std.sys.Fs.exists("$home/state/activity.json")?
         same("an edit", "${typed(home, modules, .Project, "touch $PACKAGE")?}", "1")
         blocked(home, modules, .Project)?
@@ -316,7 +317,7 @@ test "an installer needs an installer inside and leaves a receipt" {
         let request = one_path(path, .Installer, "", false)
         request.apply = true
         same("nobody at a terminal", "${drift(home, .Clean { request: move request })?.code}", "1")
-        same("a Return", "${typed(home, path, .Installer, "", "", " ")?}", "1")
+        same("a Return", "${typed(home, path, .Installer, "", "", .Some(""))?}", "1")
         assert !std.sys.Fs.exists("$home/state/activity.json")? && std.sys.Fs.exists("$root/$path")?
         same("the words", "${typed(home, path, .Installer)?}", "0")
         assert !std.sys.Fs.exists("$root/$path")? && !std.sys.Fs.exists("$home/.Trash")?

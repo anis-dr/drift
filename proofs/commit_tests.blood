@@ -149,11 +149,18 @@ priv fn commit_change(home: str, c: CommitInput) needs { std.sys.Fs } fails { st
     }
 }
 
-priv fn commit_shell(base: str, script: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+// A shell for a test. It gets nothing from whoever runs the tests: the hooks,
+// templates and signing of their Git would change or stop what a test makes.
+priv fn test_shell(base: str, script: str) -> std.sys.Command {
     let cmd = std.sys.command("/bin/sh")
     cmd.args = ["-c", script.clone()]
     cmd.cwd = base.clone()
-    std.sys.run_bytes(cmd, 65536)?.status == .Code(0)
+    cmd.env = .Some(["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=$base", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"])
+    cmd
+}
+
+priv fn commit_shell(base: str, script: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    std.sys.run_bytes(test_shell(base, script), 65536)?.status == .Code(0)
 }
 
 priv fn commit_place(home: str, granted: bool) -> SystemScope needs { std.os.Libc } {
