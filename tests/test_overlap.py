@@ -11,6 +11,7 @@ import unittest
 
 from edges import PATIENCE, Edges, rule
 from machine import Machine, Session
+from pool import mine
 from test_cli import BINARY
 
 LIMA, REEF = "Library/Caches/lima/download/by-url-sha256/one", "Library/Caches/com.example.Reef"
@@ -89,7 +90,7 @@ class Overlap(unittest.TestCase):
         """Both were reviewed, confirmed and at the lock before either began."""
         for one in ("cache", "junk"):
             for two in ("cache", "junk"):
-                for step, path in (("lock", "activity.lock"), ("lock", "operations.lock"), ("claim", "run.log"), ("remove", "run.log"), ("release", "operations.lock")):
+                for step, path in mine((("lock", "activity.lock"), ("lock", "operations.lock"), ("claim", "run.log"), ("remove", "run.log"), ("release", "operations.lock"))):
                     with self.subTest(first=one, second=two, step=step, path=path):
                         self.fresh()
                         second, waiting = self.start(*self.confirmed(LOG, two), rules=[rule("lock", "activity.lock", 1, "pause", 1)])
@@ -216,7 +217,7 @@ class Overlap(unittest.TestCase):
     def test_what_changes_before_the_removal_stays_whole(self):
         """Until the review under the lock, any change keeps the whole item."""
         for name in ("rewrite", "replace", "arrive", "redirect", "share", "hold", "protect"):
-            for moment in ("answer", "activity.lock", "operations.lock"):
+            for moment in mine(("answer", "activity.lock", "operations.lock")):
                 with self.subTest(change=name, before=moment):
                     self.fresh()
                     command = self.confirmed()
@@ -239,7 +240,7 @@ class Overlap(unittest.TestCase):
         """a is gone by then. b is checked again when its turn comes, also when
         it changes after that check and right before Drift moves it aside."""
         for name in ("rewrite", "replace", "arrive", "redirect", "share", "hold"):
-            for step, path in (("claim", "/one/a"), ("remove", "/one/a"), ("claim", "/one/b")):
+            for step, path in mine((("claim", "/one/a"), ("remove", "/one/a"), ("claim", "/one/b"))):
                 with self.subTest(change=name, at=(step, path)):
                     self.fresh()
                     process, edges = self.start(*self.confirmed(), rules=[rule(step, path, 1, "pause", 1)])

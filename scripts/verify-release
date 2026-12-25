@@ -13,7 +13,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
-import unittest
+import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,6 +88,8 @@ REQUIRED = {
     "test_release.Release.test_only_a_verified_program_is_packed",
     "test_verification.Verification.test_proof_completion",
     "test_verification.Verification.test_case_completion",
+    "test_verification.Verification.test_cases_in_several_processes_each_count_once",
+    "test_verification.Verification.test_the_cases_that_run_alone_or_in_parts_are_registered",
     "test_verification.Verification.test_matrix_completion",
     "test_verification.Verification.test_only_a_fresh_failure_at_the_named_place_counts",
     "test_verification.Verification.test_only_a_changed_program_and_the_named_assertion_count",
@@ -193,6 +195,7 @@ REQUIRED = {
     "test_other.Other.test_exclusion_picker_keeps_one_app",
     "test_other.Other.test_a_folder_that_cannot_be_read_ends_a_cleanup_as_partial",
     "test_other.Other.test_an_app_that_could_be_running_is_left_alone",
+    "test_other.Other.test_a_script_of_another_project_can_have_the_name_of_an_app",
     "test_other.Other.test_changes_after_the_review_are_seen",
     "test_guards.Guards.test_rules_that_cannot_be_used_stop_every_command",
     "test_sweep.Sweep.test_rules_broken_by_a_removal_stop_the_rest",
@@ -252,16 +255,6 @@ def check_matrix(report):
             raise ValueError(f"no coverage for {key}")
 
 
-class Evidence(unittest.TextTestResult):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.passed = []
-
-    def addSuccess(self, test):
-        super().addSuccess(test)
-        self.passed.append(test.id())
-
-
 def check_cases(result, names=frozenset(REQUIRED)):
     if (not result.wasSuccessful() or result.skipped or result.expectedFailures or
             result.testsRun != len(names) or sorted(result.passed) != sorted(names)):
@@ -272,21 +265,36 @@ def run_proofs(*options):
     subprocess.run([ROOT / "scripts/verify-proofs", *options], check=True)
 
 
-def build():
-    subprocess.run(["blood", "build", "--release"], check=True)
+def build(*options):
+    subprocess.run(["blood", "build", "--release", *options], check=True)
 
 
-def run_matrix():
-    matrix = subprocess.check_output([sys.executable, "-B", "tests/differential.py", "--seed", "3300"],
-                                     text=True, timeout=300)
-    print(matrix, flush=True)
-    check_matrix(json.loads(matrix))
+def matrix():
+    """The command, its check and its limit in seconds, for run_cases."""
+    begun = time.monotonic()
+
+    def check(text):
+        print(text, flush=True)
+        check_matrix(json.loads(text))
+        print(f"scanner matrix: {time.monotonic() - begun:.0f} s", flush=True)
+    return [sys.executable, "-B", "tests/differential.py", "--seed", "3300"], check, 300
 
 
-def run_cases(names):
+def mac_only():
+    """The same for the proofs and native tests that the check on Linux leaves out."""
+    begun = time.monotonic()
+
+    def check(text):
+        print(f"{text}proofs and native tests that need a Mac: {time.monotonic() - begun:.0f} s", flush=True)
+    return [sys.executable, "-B", "scripts/verify-proofs", "--mac"], check, 600
+
+
+def run_cases(names, **options):
+    """Several at once. tests/pool.py says which ones run alone and why, and
+    what may run beside the others."""
     sys.path.insert(0, str(ROOT / "tests"))
-    suite = unittest.defaultTestLoader.loadTestsFromNames(sorted(names))
-    check_cases(unittest.TextTestRunner(verbosity=2, resultclass=Evidence).run(suite), names)
+    from pool import run
+    check_cases(run(frozenset(names), held=tuple(HELD), **options), names)
 
 
 def run_mutants():
@@ -300,6 +308,11 @@ def prepare(reuse=False):
     PROOFS["prepare"](reuse)
 
 
+# The open file of the lock. Every process of the run gets it, so the lock lasts
+# until all of them have ended, also when this one is killed.
+HELD = []
+
+
 @contextlib.contextmanager
 def alone():
     """Program tests see every process of this login. One run at a time."""
@@ -307,9 +320,15 @@ def alone():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            begun = time.monotonic()
             print("Waiting for another run of the program tests", file=sys.stderr, flush=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+            print(f"waited: {time.monotonic() - begun:.0f} s", flush=True)
+        HELD.append(lock.fileno())
+        try:
+            yield
+        finally:
+            HELD.clear()
 
 
 def main():
@@ -319,8 +338,9 @@ def main():
     with alone():
         run_proofs()
         build()
-        run_matrix()
-        run_cases(REQUIRED)
+        # Here every Drift asks macOS about all programs of the login. More than
+        # four at once keep each other from an answer.
+        run_cases(REQUIRED, beside=[matrix()], workers=4)
         run_mutants()
 
 

@@ -9,6 +9,7 @@ import time
 import unittest
 
 from machine import READY, Machine, Session
+from pool import mine
 from test_cli import BINARY
 
 # One listed job whose program is not running on a test machine.
@@ -69,13 +70,13 @@ class Sweep(unittest.TestCase):
 
     def test_every_refusal_changes_nothing(self):
         paths = self.caches()
-        for reply in (b"\x1b", b"q", b"\x04", b"yes\rq", b"yes\x1b", b"\r\r\x04"):
+        for reply in mine((b"\x1b", b"q", b"\x04", b"yes\rq", b"yes\x1b", b"\r\r\x04")):
             view = self.open()
             view.ask().send(reply)
             self.assertEqual(view.finish(), 0)
             self.assertIn("Nothing was removed", view.text)
             self.assertEqual(view.states[-1], "idle")
-        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        for number in mine((signal.SIGINT, signal.SIGTERM, signal.SIGHUP)):
             view = self.open()
             view.ask().signal(number)
             self.assertEqual(view.finish(), 128 + number)

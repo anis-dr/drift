@@ -10,8 +10,9 @@ import subprocess
 import tempfile
 import unittest
 
-from edges import Edges, rule
+from edges import Edges, hurried, rule
 from machine import Machine, Session
+from pool import mine
 from test_cli import BINARY
 import test_permanent
 import test_storage
@@ -62,7 +63,7 @@ class CleanFaults(unittest.TestCase):
         self.before = self.mac.everything()
 
     def run_clean(self, *rules):
-        edges = Edges(self, self.mac.environment(), *rules)
+        edges = Edges(self, hurried(self.mac.environment()), *rules)
         view = Session(self, edges.env, BINARY, "clean")
         view.choose()
         return view, view.finish(), edges
@@ -92,7 +93,7 @@ class CleanFaults(unittest.TestCase):
         steps = edges.steps()
         self.assertEqual([name for name, _ in steps].count("replace"), len(WRITES) - 1, steps)
         self.assertEqual([name for name, _ in steps].count("remove"), 5, steps)
-        for number in range(1, len(steps) + 1):
+        for number in mine(range(1, len(steps) + 1)):
             with self.subTest(step=number, call=steps[number - 1]):
                 self.fresh()
                 view, code, edges = self.run_clean(rule("*", "*", number, "kill"))
@@ -133,7 +134,7 @@ class CleanFaults(unittest.TestCase):
         self.assertLessEqual(offered, {LIMA, REEF})
         for name in after:
             self.assertFalse("Drift-review-" in name and name.startswith(tuple(offered) or "/"), name)
-        view = Session(self, env, BINARY, "clean")
+        view = Session(self, hurried(env), BINARY, "clean")
         if offered:
             view.choose()
         self.assertEqual(view.finish(), 0, view.text)
@@ -150,12 +151,12 @@ class CleanFaults(unittest.TestCase):
         lima, everything = {LIMA, f"{LIMA}/a", f"{LIMA}/b"}, {LIMA, f"{LIMA}/a", f"{LIMA}/b", REEF, f"{REEF}/data"}
         gone = (set(), set(), lima, lima, everything)
         for number in range(1, 6):
-            for how in ([rule("write", "*", number, "refuse", full)], [rule("write", "*", number, "refuse", errno.EDQUOT)],
+            for how in mine(([rule("write", "*", number, "refuse", full)], [rule("write", "*", number, "refuse", errno.EDQUOT)],
                         [rule("sync", "*", 2 * number - 1, "refuse", broken)], [rule("replace", "activity.json", number, "refuse", full)],
                         # Some of it fits. The next write finds the disk full.
                         [rule("write", "*", number, "short", 40), rule("write", "*", number + 1, "refuse", full)],
                         # The new record is in place, but not known to be durable.
-                        [rule("sync", "/state", number, "refuse", broken)]):
+                        [rule("sync", "/state", number, "refuse", broken)])):
                 with self.subTest(write=number, how=how):
                     self.fresh()
                     view, code, edges = self.run_clean(*how)
@@ -271,7 +272,7 @@ class ItemFaults(unittest.TestCase):
         steps = edges.steps()
         # The plan, the intent, one for each of three entries, and the result.
         self.assertEqual([name for name, _ in steps].count("replace"), 6, steps)
-        for number in range(1, len(steps) + 1):
+        for number in mine(range(1, len(steps) + 1)):
             with self.subTest(step=number, call=steps[number - 1]):
                 self.fresh()
                 code, edges = self.attempt(rule("*", "*", number, "kill"))
@@ -310,8 +311,8 @@ class ItemFaults(unittest.TestCase):
 
     def test_an_item_record_that_cannot_be_saved_stops_the_item(self):
         for number in range(1, 7):
-            for how in ([rule("write", "*", number, "refuse", errno.ENOSPC)], [rule("write", "*", number, "short", 30), rule("write", "*", number + 1, "refuse", errno.ENOSPC)],
-                        [rule("replace", "activity.json", number, "refuse", errno.EIO)]):
+            for how in mine(([rule("write", "*", number, "refuse", errno.ENOSPC)], [rule("write", "*", number, "short", 30), rule("write", "*", number + 1, "refuse", errno.ENOSPC)],
+                        [rule("replace", "activity.json", number, "refuse", errno.EIO)])):
                 with self.subTest(write=number, how=how):
                     self.fresh()
                     code, edges = self.attempt(*how)
@@ -335,7 +336,7 @@ class ItemFaults(unittest.TestCase):
         names = [["CACHEDIR.TAG", "one"], ["CACHEDIR.TAG", "one"], ["CACHEDIR.TAG", "one"], ["one"], [], None]
         ends = [None, ("not attempted", 0), ("not attempted", 0), ("partial", 1), ("partial", 2), ("deleted", 3)]
         for number in range(1, 7):
-            for how in (rule("replace", "activity.json", number, "refuse", errno.ENOSPC), rule("sync", "/state", number, "refuse", errno.EIO), rule("record", "activity.lock", number, "refuse", errno.EIO)):
+            for how in mine((rule("replace", "activity.json", number, "refuse", errno.ENOSPC), rule("sync", "/state", number, "refuse", errno.EIO), rule("record", "activity.lock", number, "refuse", errno.EIO))):
                 with self.subTest(write=number, how=how):
                     self.fresh()
                     code, result = self.agent(how)

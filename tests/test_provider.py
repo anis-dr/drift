@@ -7,8 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-
-ROOT = Path(__file__).resolve().parents[1]
+from libraries import ROOT, build_package, copy_package
 
 # Replace all provider and network entry points at compile time. No runtime
 # switch in Drift can enable the doubles. Keep real stat and thread policy.
@@ -168,8 +167,7 @@ class Provider(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             package = root / "package"
-            shutil.copytree(ROOT / "src", package / "src")
-            shutil.copyfile(ROOT / "package.lock", package / "package.lock")
+            copy_package(package)
             manifest = (ROOT / "package.blood").read_text().replace("src/cloud/provider.m", "src/cloud/double.m")
             (package / "package.blood").write_text(manifest)
             (package / "src/cloud/double.m").write_text(DOUBLE)
@@ -181,11 +179,9 @@ class Provider(unittest.TestCase):
             local.write_text("local")
             original = drive / "supported"
             original.write_text("synced")
-            subprocess.run(["blood", "pkg", "fetch"], cwd=package, check=True, timeout=90)
-            subprocess.run(["blood", "build"], cwd=package, check=True, timeout=150)
             env = dict(os.environ, DRIFT_FAKE_HOME=str(home), HOME=str(home), DRIFT_ROOT=str(home),
                        TERM="xterm", DRIFT_STATE_DIR=str(root / "state"))
-            binary = package / "drift"
+            binary = build_package(package)
             view = Terminal(self, env, binary, "review", rows=42)
             view(until="0 selected")
             view(b"\r", until="Space mark")

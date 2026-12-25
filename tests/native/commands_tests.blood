@@ -11,7 +11,7 @@ priv bundle Commands = { HistoryPlace, BulkInfo, PathNames, DuplicateIO, AppMeta
 
 priv layer TestMac = { HistoryPlace, BulkInfo, PathNames, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks,
     std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock.Live, std.sys.SystemProcess, std.os.Libc,
-    KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, CacheRemoval, TtySession, ProbeIO }
+    KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, CacheRemoval, LiveTty, TtyCalls, ProbeIO }
 
 
 // What one command said.

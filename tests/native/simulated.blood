@@ -1,0 +1,83 @@
+namespace drift
+
+// Drift for tests that are not about macOS. It is the same program, except that
+// no other program runs, no file is open anywhere else, and the time between two
+// keys only passes when the test says so. Nothing here is part of the program
+// that ships, which has its own main and no switch for tests.
+//
+// What Drift asks through lsof stays real, and so does the kernel's refusal to
+// remove an open file.
+
+priv layer NothingRuns: ActivityInfo needs { ActivityCalls, PathNames } {
+    fn refresh() -> i32 { 1 }
+    fn path(_path: str) -> i32 { 0 }
+    fn file(_device: u64, _inode: u64) -> i32 { 0 }
+    fn program(_name: str) -> i32 { 0 }
+    // A name that macOS cannot compare stays unknown.
+    fn related(app: str) -> i32 { if (folded(app) ?? "").is_empty() { -1 } else { 0 } }
+    fn own_home(home: str) -> i32 { ActivityCalls.own_home(home) }
+    fn container(metadata: str, id: str) -> i32 { ActivityCalls.container(metadata, id) }
+}
+
+// The moments that src/platform/tty.c keeps, in milliseconds.
+priv struct Moments {
+    entered: i64 = 0
+    asked: i64 = 0
+    typed: i64 = 0
+    rest: i64 = 0
+    shown: i64 = 0
+    apart: i64 = 0
+}
+
+// TEST_CLOCK names a file with the time. A test that gives none, like one with a
+// terminal of tmux, gets the real pauses.
+priv fn test_time() -> Option<i64> needs { std.sys.Env, std.sys.Fs } {
+    let file = std.sys.Env.var("TEST_CLOCK") ?? return .None
+    let text = try { std.sys.Fs.read_text(file)? } catch { _ => return .None }
+    try { .Some(std.num.parse_i64(text)?) } catch { _ => .None }
+}
+
+priv layer TestPauses(moments: std.sync.Shared<std.sync.Mutex<Moments>>): TtySession needs { TtySession, std.sys.Env, std.sys.Fs } {
+    fn begin(reporting: i32) -> i32 {
+        let at = test_time() ?? 0
+        moments.with_mutex { mut m => m = Moments { entered: at } }
+        TtySession.begin(reporting)
+    }
+    fn asked() {
+        let at = test_time() ?? 0
+        moments.with_mutex { mut m => m.asked = at }
+        TtySession.asked()
+    }
+    fn key(wait_ms: i32) -> i32 {
+        let key = TtySession.key(wait_ms)
+        if key >= 0 {
+            let at = test_time() ?? 0
+            moments.with_mutex { mut m =>
+                m.rest = at - m.entered
+                m.shown = at - m.asked
+                m.apart = at - m.typed
+                m.typed = at
+                if key == 13 || key == 10 { m.entered = at }
+            }
+        }
+        key
+    }
+    fn pause(which: i32) -> i32 {
+        let .Some(at) = test_time() else { return TtySession.pause(which) }
+        // Whether a key came by itself is a fact about the terminal.
+        if which == 5 { return TtySession.pause(which) }
+        let long = moments.with_mutex { mut m =>
+            match which { 0 => at - m.entered, 1 => at - m.asked, 2 => m.rest, 3 => m.shown, _ => m.apart }
+        }
+        std.num.min(long, 1000000000).to_i32()
+    }
+    ..
+}
+
+pub fn drift.simulated.main() -> u8 {
+    let moments = std.sync.Shared.new_mutex(Moments {})
+    defer std.sync.Shared.release_mutex(move moments)
+    provide { HistoryPlace, BulkInfo, PathNames, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, NothingRuns, ActivityCalls, CacheRemoval, LiveTty, TtyCalls, TestPauses(moments), ProbeIO } {
+        started()
+    }
+}

@@ -332,8 +332,11 @@ def ranking(binary, root, env, tree, clones, question, past, where):
     return result.stderr.strip(), len(actual["locations"]), named
 
 
-def verify(binary, root, probe, clones, partial, counts, names):
-    home = root.parent
+def verify(binary, root, probe, clones, partial):
+    """Every answer about one root, and what was covered. Nothing writes into
+    the root, so its reports and its rankings are asked for at the same time.
+    Only the rankings follow each other, because each one lists those before."""
+    home, counts, names = root.parent, Counter(), Counter()
     tree = snapshot(root)
     lengths = []
     for child in tree.children:
@@ -341,41 +344,47 @@ def verify(binary, root, probe, clones, partial, counts, names):
             payload, = [n for n in contents(child) if n.name in ("payload", "payload.ips")]
             lengths.append(payload.meta.st_size)
     expected = {"scan": inventory(root, tree), "usage": usage(root, tree, clones)}
-    env = dict(HOME=str(home), DRIFT_ROOT=str(root), DRIFT_STATE_DIR=str(home / "state"),
+    env = dict(HOME=str(home), DRIFT_ROOT=str(root), DRIFT_STATE_DIR=str(home / f"state-{root.name}"),
                PATH="/usr/bin:/bin", TMPDIR=str(home))
-    for command, report in expected.items():
-        status = 2 if partial else 0
-        require(bool(report["skipped"]) == partial, "unexpected fixture completeness")
+
+    def reports():
+        done = 0
+        for command, report in expected.items():
+            status = 2 if partial else 0
+            require(bool(report["skipped"]) == partial, "unexpected fixture completeness")
+            for mode in METADATA:
+                for workers in WORKERS:
+                    label = f"{root.name}/{command}/{mode}/{workers}"
+                    run_env = dict(env, DRIFT_WORKERS=str(workers), DYLD_INSERT_LIBRARIES=str(probe))
+                    if mode == "stat":
+                        run_env["DRIFT_METADATA"] = mode
+                    result = run_cli(binary, root, run_env, command)
+                    require(result.returncode == status, f"{label}: exit {result.returncode}, {result.stderr[:256]}")
+                    witness = "bulk=1 scalar=0" if mode == "bulk" else "bulk=0 scalar=1"
+                    require(result.stderr.strip() == witness, f"{label}: expected {witness}, got {result.stderr[:256]}")
+                    actual = json.loads(result.stdout)
+                    timestamp = actual.pop("timestamp" if command == "scan" else "measured")
+                    require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z", timestamp),
+                            f"{label}: invalid timestamp {timestamp!r}")
+                    compare(report, actual, label)
+                    done += 1
+        return done
+
+    def rankings():
+        done = 0
+        past = []
         for mode in METADATA:
+            witness = "bulk=1 scalar=0" if mode == "bulk" else "bulk=0 scalar=1"
             for workers in WORKERS:
-                label = f"{root.name}/{command}/{mode}/{workers}"
-                run_env = dict(env, DRIFT_WORKERS=str(workers), DYLD_INSERT_LIBRARIES=str(probe))
-                if mode == "stat":
-                    run_env["DRIFT_METADATA"] = mode
-                result = run_cli(binary, root, run_env, command)
-                require(result.returncode == status, f"{label}: exit {result.returncode}, {result.stderr[:256]}")
-                witness = "bulk=1 scalar=0" if mode == "bulk" else "bulk=0 scalar=1"
-                require(result.stderr.strip() == witness, f"{label}: expected {witness}, got {result.stderr[:256]}")
-                actual = json.loads(result.stdout)
-                timestamp = actual.pop("timestamp" if command == "scan" else "measured")
-                require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z", timestamp),
-                        f"{label}: invalid timestamp {timestamp!r}")
-                compare(report, actual, label)
-                counts["runs"] += 1
-                counts["partial_runs"] += int(partial)
-    past = []
-    for mode in METADATA:
-        witness = "bulk=1 scalar=0" if mode == "bulk" else "bulk=0 scalar=1"
-        for workers in WORKERS:
-            for question in RANKINGS:
-                label = f"{root.name}/analyze/{mode}/{workers}/{question}"
-                run_env = dict(env, DRIFT_USAGE_WORKERS=str(workers), DYLD_INSERT_LIBRARIES=str(probe))
-                if mode == "stat":
-                    run_env["DRIFT_METADATA"] = mode
-                seen, _, _ = ranking(binary, root, run_env, tree, clones, question, past, label)
-                require(seen == witness, f"{label}: expected {witness}, got {seen[:256]}")
-                counts["runs"] += 1
-                counts["partial_runs"] += int(partial)
+                for question in RANKINGS:
+                    label = f"{root.name}/analyze/{mode}/{workers}/{question}"
+                    run_env = dict(env, DRIFT_USAGE_WORKERS=str(workers), DYLD_INSERT_LIBRARIES=str(probe))
+                    if mode == "stat":
+                        run_env["DRIFT_METADATA"] = mode
+                    seen, _, _ = ranking(binary, root, run_env, tree, clones, question, past, label)
+                    require(seen == witness, f"{label}: expected {witness}, got {seen[:256]}")
+                    done += 1
+        return done
 
     # Every tree is also a root of its own. Links into its neighbours then
     # count in full, and its own few files make the rows.
@@ -386,7 +395,10 @@ def verify(binary, root, probe, clones, partial, counts, names):
         return ranking(binary, root / child.name, run_env, snapshot(root / child.name), clones, question, None, f"{root.name}/{child.name}/{question}")[1:]
 
     with ThreadPoolExecutor(4) as pool:
+        asked = [pool.submit(reports), pool.submit(rankings)]
         rows = list(pool.map(alone, [child for child in tree.children if child.name.startswith("case-")]))
+        counts["runs"] = sum(one.result() for one in asked)
+    counts["partial_runs"] = counts["runs"] * partial
     counts["ranked_trees"] += len(rows)
     counts["ranked_rows"] += sum(count for count, _ in rows)
     for _, named in rows:
@@ -403,7 +415,7 @@ def verify(binary, root, probe, clones, partial, counts, names):
         if not node.directory:
             counts["hard_link_paths"] += int(node.meta.st_nlink > 1)
             counts["sparse"] += int(node.allocated < node.meta.st_size)
-    return lengths
+    return lengths, counts, names
 
 
 def main():
@@ -431,16 +443,20 @@ def main():
         write(home / "outside" / "external.ips", 12345)
         locked = []
         lengths = []
-        support = set()
+        roots = []
         try:
             for partial in (False, True):
                 root = home / ("partial" if partial else "complete")
-                clones = populate(root, args.seed, partial, locked)
-                support.add(bool(clones))
-                lengths.extend(verify(binary, root, probe, clones, partial, counts, names))
+                roots.append((root, populate(root, args.seed, partial, locked), partial))
+            with ThreadPoolExecutor(len(roots)) as pool:
+                for payloads, covered, named in pool.map(lambda one: verify(binary, one[0], probe, *one[1:]), roots):
+                    lengths.extend(payloads)
+                    counts.update(covered)
+                    names.update(named)
         finally:
             for path in locked:
                 path.chmod(0o700)
+    support = {bool(clones) for _, clones, _ in roots}
     require(len(support) == 1, "inconsistent clone support")
     require(sorted(lengths) == list(range(1, 2 * BATCH + 1)), "missing or repeated tree payload")
     for key, value in dict(trees=2 * BATCH, ranked_trees=2 * BATCH, runs=96, partial_runs=48, previews=6, skipped=4, unreadable=3).items():

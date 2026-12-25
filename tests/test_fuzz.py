@@ -28,6 +28,7 @@ import unittest
 
 from edges import Edges, rule
 from machine import Machine, Session
+from pool import mine
 from test_cli import BINARY
 
 SEED = 2583
@@ -209,7 +210,7 @@ class Fuzz(unittest.TestCase):
                 if keys in (b"\r", b"\n"):
                     # A Return before this one delays it. After that long the
                     # question says again that it takes one.
-                    time.sleep(2.2)
+                    run.clock.wait(2.2)
                     run.ask()
                     self.assertEqual(run.choice, ROWS[row], turns)
                 run.send(keys).taken()
@@ -280,7 +281,7 @@ class Fuzz(unittest.TestCase):
     def several(self, name, count):
         """Every number up to count. Both kinds of answer must have come up."""
         kinds, held = set(), []
-        for number in range(count):
+        for number in mine(range(count)):
             with self.subTest(again=f"python3 tests/test_fuzz.py {name} {SEED} {number}"):
                 kinds.add(getattr(self, f"check_{name}")(SEED, number)[1])
             held.append(len(os.listdir("/dev/fd")))
@@ -314,7 +315,7 @@ class Fuzz(unittest.TestCase):
 
     def test_answers_from_the_corpus(self):
         machine = self.machine()
-        for row in CORPUS["answers"]:
+        for row in mine(CORPUS["answers"]):
             with self.subTest(row["why"]):
                 keys = row["keys"].encode("latin-1")
                 self.assertEqual(self.clean_answers(machine, [keys]), row["says"])

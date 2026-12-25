@@ -34,7 +34,7 @@ run = "blood run tests/affected.blood --"
 raw_args = true
 
 [tasks.integration]
-description = "Test main as it is on GitHub, or a named commit (Mac, 30 min)"
+description = "Test main as it is on GitHub, or a named commit (Mac, 4 min)"
 run = "scripts/verify-integration"
 raw_args = true
 

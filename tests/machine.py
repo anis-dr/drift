@@ -12,12 +12,15 @@ import socket
 import sqlite3
 import stat
 import struct
+import tempfile
 import termios
 import time
 
+from test_cli import SIMULATED
+
 DAY = 86400
 # The question of Clean says so once a Return counts.
-READY = "Enter choose"
+READY, WAIT = "Enter choose", "Enter in a moment"
 DOCKER = (("Images", "12", "18.4GB", "10.2GB (55%)"), ("Containers", "3", "120MB", "0B (0%)"), ("Local Volumes", "5", "2.1GB", "512.3MB (24%)"), ("Build Cache", "40", "3GB", "3GB"))
 CHOICES = ("Clean now", "Include system files", "Clean system files", "Customize cleanup", "Cancel")
 
@@ -147,6 +150,25 @@ esac''')
             link.symlink_to(f"/usr/bin/{name}")
 
 
+class Clock:
+    """The time between keys for one start of the program with this env. In the
+    one of tests/native/simulated.blood it only passes in wait()."""
+
+    def __init__(self, case, env):
+        self.at = 3600000
+        if SIMULATED:
+            self.file = tempfile.NamedTemporaryFile(prefix="drift-clock-", buffering=0)
+            case.addCleanup(self.file.close)
+            env["TEST_CLOCK"] = self.file.name
+            self.wait(0)
+
+    def wait(self, seconds):
+        if not SIMULATED:
+            return time.sleep(seconds)
+        self.at += int(seconds * 1000)
+        os.pwrite(self.file.fileno(), b"%015d" % self.at, 0)
+
+
 class Session:
     """One program on a real terminal, with every byte it wrote kept.
 
@@ -163,6 +185,8 @@ class Session:
         self.code = None
         self.limit = limit
         self.end = time.monotonic() + limit
+        env = dict(env)
+        self.clock = Clock(case, env)
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.execve(argv[0], [str(a) for a in argv], env)
@@ -223,6 +247,8 @@ class Session:
             # What it drew in answer to them is part of this session too.
             if select.select([self.fd], [], [], rest)[0] and not self.read(1):
                 break
+        if SIMULATED:
+            self.clock.wait(.05)
         return self
 
     def expect(self, text, keys=b""):
@@ -237,10 +263,19 @@ class Session:
     def ask(self):
         """Wait until the question of Clean takes a Return. It says so again
         after every list and every new review."""
-        while self.raw.rfind(READY.encode()) <= max(self.answered, self.raw.rfind(b"Enter in a moment")):
+        while True:
+            waits, ready = self.raw.rfind(WAIT.encode()), self.raw.rfind(READY.encode())
+            if ready > max(self.answered, waits):
+                # The first drawing of a question can say it a moment too early.
+                if waits > self.answered or not select.select([self.fd], [], [], .3)[0]:
+                    return self
+            elif SIMULATED and waits > max(self.answered, ready) and not select.select([self.fd], [], [], .1)[0]:
+                self.left()
+                # Not before every key was read and judged at the old time.
+                self.clock.wait(0 if self.waiting else 2)
+                continue
             if not self.read(15):
                 raise AssertionError(f"ended before the question\n{self.text}")
-        return self
 
     @property
     def choice(self):
@@ -283,5 +318,6 @@ class Session:
     @property
     def text(self):
         """The text a reader sees, with redrawn lines reduced to their last state."""
-        plain = self.CONTROL.sub(b"", self.raw).decode("utf8", "replace").replace("\r\n", "\n")
+        # A terminal whose buffer is full can begin the end of a line twice.
+        plain = re.sub(r"\r+\n", "\n", self.CONTROL.sub(b"", self.raw).decode("utf8", "replace"))
         return "\n".join(line.rsplit("\r", 1)[-1] for line in plain.split("\n"))

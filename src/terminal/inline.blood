@@ -2,7 +2,7 @@ namespace drift
 
 // Maintenance runs write to the main screen, so the result stays in
 // scrollback. Only the last line is ever redrawn.
-priv extern service TtySession {
+priv extern service TtyCalls {
     fn begin(reporting: i32) -> i32 = "drift_tty_begin"
     fn quiet(on: i32) -> i32 = "drift_tty_quiet"
     fn end() -> i32 = "drift_tty_end"
@@ -14,6 +14,34 @@ priv extern service TtySession {
     fn asked() = "drift_tty_asked"
     fn pause(which: i32) -> i32 = "drift_tty_pause"
     fn resumed() -> i32 = "drift_tty_resumed"
+}
+
+priv service TtySession {
+    fn begin(reporting: i32) -> i32
+    fn quiet(on: i32) -> i32
+    fn end() -> i32
+    fn stopped() -> i32
+    fn flush() -> i32
+    fn columns() -> i32
+    fn key(wait_ms: i32) -> i32
+    fn rows() -> i32
+    fn asked()
+    fn pause(which: i32) -> i32
+    fn resumed() -> i32
+}
+
+priv layer LiveTty: TtySession needs { TtyCalls } {
+    fn begin(reporting: i32) -> i32 { TtyCalls.begin(reporting) }
+    fn quiet(on: i32) -> i32 { TtyCalls.quiet(on) }
+    fn end() -> i32 { TtyCalls.end() }
+    fn stopped() -> i32 { TtyCalls.stopped() }
+    fn flush() -> i32 { TtyCalls.flush() }
+    fn columns() -> i32 { TtyCalls.columns() }
+    fn key(wait_ms: i32) -> i32 { TtyCalls.key(wait_ms) }
+    fn rows() -> i32 { TtyCalls.rows() }
+    fn asked() { TtyCalls.asked() }
+    fn pause(which: i32) -> i32 { TtyCalls.pause(which) }
+    fn resumed() -> i32 { TtyCalls.resumed() }
 }
 
 priv struct Inline {

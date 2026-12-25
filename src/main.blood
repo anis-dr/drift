@@ -130,15 +130,21 @@ priv fn run(options: Invocation) -> u8
     storage(command, root, state)?
 }
 
+// The whole program, for each main that provides what it needs.
+priv fn started() -> u8
+    needs { HistoryPlace, PathNames, BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, ActivityInfo, CacheRemoval, TtySession, ProbeIO } {
+    let invocation = read_command() catch { usage => {
+        // Exit 2 is reserved for a partial scan.
+        return if cli.report(move usage) == 0 { 0 } else { 1 }
+    } }
+    run(invocation) catch { e => {
+        std.sys.Stdio.eprintln("drift · ${visible(e.path)} · ${cause(e.kind)}")
+        1
+    } }
+}
+
 pub fn main() -> u8 {
-    provide { HistoryPlace, BulkInfo, PathNames, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, LiveActivity, ActivityCalls, CacheRemoval, TtySession, ProbeIO } {
-        let invocation = read_command() catch { usage => {
-            // Exit 2 is reserved for a partial scan.
-            return if cli.report(move usage) == 0 { 0 } else { 1 }
-        } }
-        run(invocation) catch { e => {
-            std.sys.Stdio.eprintln("drift · ${visible(e.path)} · ${cause(e.kind)}")
-            1
-        } }
+    provide { HistoryPlace, BulkInfo, PathNames, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks, std.sys.Host, terminal.HostSys, std.os.ExitCleanup, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, LiveActivity, ActivityCalls, CacheRemoval, LiveTty, TtyCalls, ProbeIO } {
+        started()
     }
 }

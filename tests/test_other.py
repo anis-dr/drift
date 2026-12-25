@@ -9,8 +9,9 @@ import unicodedata
 import unittest
 from pathlib import Path
 
+from edges import hurried
 from machine import Machine, Session
-from test_cli import BINARY
+from test_cli import BINARY, SIMULATED
 
 CACHES, LOGS, SUPPORT = "Library/Caches", "Library/Logs", "Library/Application Support"
 NEW = "com.example.New"
@@ -44,7 +45,7 @@ class Other(unittest.TestCase):
         path.write_text(json.dumps({"excluded": excluded}))
 
     def clean(self, status=0, choice="Clean now", **size):
-        view = Session(self, self.env, BINARY, "clean", **size)
+        view = Session(self, hurried(self.env), BINARY, "clean", **size)
         view.choose(choice)
         self.assertEqual(view.finish(), status, view.text)
         return view
@@ -113,7 +114,8 @@ class Other(unittest.TestCase):
 
     def test_the_preview_says_what_it_takes_from_a_support_folder(self):
         web, dump = "Code Cache/js/index", "Crashpad/completed/a.dmp"
-        apps = {"Web": [web], "Dump": [dump], "Mixed": [web, dump]}
+        # Plain words may be in the path of a program that runs on this Mac.
+        apps = {"Qxweb": [web], "Qxdump": [dump], "Qxmix": [web, dump]}
         # More than twelve, so that some are only named in the grouped line.
         apps.update({f"Small{number:02}": [web, dump] for number in range(14)})
         for app, names in apps.items():
@@ -123,14 +125,14 @@ class Other(unittest.TestCase):
         for cols in (48, 100):
             # The short list has every name behind the scope.
             text = " ".join(self.clean(choice="Cancel", cols=cols).text.split())
-            for scope, outside in (("web caches only: ", "Dump"), ("crash reports only: ", "Web")):
+            for scope, outside in (("web caches only: ", "Qxdump"), ("crash reports only: ", "Qxweb")):
                 named = text.split(scope)[1].split(" \u2713 ")[0].split(" \u27a4 ")[0].split(", ")
                 self.assertEqual(sorted(named), sorted(name for name in apps if name != outside))
             view = Session(self, self.env, BINARY, "clean", "--dry-run", cols=cols)
             self.assertEqual(view.finish(), 0)
             shown = view.text.split("Other app web caches", 1)[1].split("Review yourself")[0]
             caches, reports = shown.split("Other app crash reports")
-            for text, scope, inside, outside in ((caches, "web caches only", "Web", "Dump"), (reports, "crash reports only", "Dump", "Web")):
+            for text, scope, inside, outside in ((caches, "web caches only", "Qxweb", "Qxdump"), (reports, "crash reports only", "Qxdump", "Qxweb")):
                 rows = [line for line in text.splitlines() if "~/" in line]
                 self.assertEqual(len(rows), 12, text)
                 self.assertTrue(all(f"\u00b7 {scope} \u00b7" in line for line in rows), rows)
@@ -139,7 +141,7 @@ class Other(unittest.TestCase):
                 self.assertNotIn(f"/{outside} ", text)
                 self.assertIn(f"/{inside} ", text)
         # The picker has one row for an app and says all that it keeps.
-        for app, scope in (("Web", "web caches"), ("Dump", "crash reports"), ("Mixed", "web caches + crash reports")):
+        for app, scope in (("Qxweb", "web caches"), ("Qxdump", "crash reports"), ("Qxmix", "web caches + crash reports")):
             view = Session(self, self.env, BINARY, "clean")
             view.choose("Customize cleanup").expect("Exclusions", f"/{app}\r".encode()).expect(f"\u00b7 {scope}", b"q")
             view.choose("Cancel")
@@ -198,6 +200,18 @@ class Other(unittest.TestCase):
             rows = self.rows()
         self.assertEqual({name for name, row in rows.items() if row["eligible"]}, free)
         self.assertEqual({row["reason"] for row in rows.values() if not row["eligible"]}, {"app is running"})
+
+    def test_a_script_of_another_project_can_have_the_name_of_an_app(self):
+        """A server that ran from a folder called mixed once kept the app Mixed of
+        a test. Drift was right, and where no other program runs it cannot happen."""
+        name = f"{CACHES}/Qxserver"
+        self.mac.file(f"{name}/data")
+        script = self.home / "other/qxserver/main.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("import time; time.sleep(60)")
+        self.assertEqual(self.eligible(), {name})
+        self.spawn("/usr/bin/python3", str(script))
+        self.assertEqual(self.eligible(), {name} if SIMULATED else set())
 
     def test_changes_after_the_review_are_seen(self):
         for name in ("grown", "opened", "ruled", "swapped", "plain"):

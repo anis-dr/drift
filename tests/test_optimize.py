@@ -11,6 +11,7 @@ import unittest
 from contextlib import closing
 
 from machine import Machine, Session
+from pool import mine
 from test_cli import BINARY
 
 ASK = "to cancel: "
@@ -287,7 +288,7 @@ class Optimize(unittest.TestCase):
         ends = ("requested", "requested", "applied", "applied")
         cases = [("Could not save", rule("replace", "activity.json", number, "refuse", errno.ENOSPC), number // 2, number % 2 == 0) for number in range(1, 9)]
         cases += [("Could not lock", rule("lock", name, number, "refuse", errno.ENOLCK), number - 1, False) for name in ("activity.lock", "operations.lock") for number in (1, 4)]
-        for said, how, ran, behind in cases:
+        for said, how, ran, behind in mine(cases):
             with self.subTest(how=how):
                 self.setUp()
                 self.seed()

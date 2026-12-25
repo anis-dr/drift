@@ -4,6 +4,8 @@
 // this: every call that no rule names goes to macOS unchanged.
 //
 // EDGE_DIR holds the log and the pipes. EDGE_RULES holds one rule per line:
+// EDGE_CLOCK makes the clock that measures pauses between keys run that many
+// times faster, for tests that are not about these pauses.
 //   step or * <tab> end of the path or * <tab> which time, 0 for every time <tab> action <tab> value
 #include <errno.h>
 #include <fcntl.h>
@@ -26,6 +28,7 @@ enum { RULES = 8 };
 static struct { char step[16], end[512], action[16]; long nth, value; atomic_long seen; } rules[RULES];
 static int count, journal = -1;
 static char folder[MAXPATHLEN];
+static uint64_t hurry = 1, began;
 // The name that this thread moved aside last, since the next call only
 // carries the temporary one.
 static _Thread_local char claimed[MAXPATHLEN * 2];
@@ -40,6 +43,12 @@ __attribute__((constructor)) static void start(void) {
     // The programs that Drift starts run without this library. Apple's own
     // refuse it where the system protection is off.
     unsetenv("DYLD_INSERT_LIBRARIES");
+    const char *clock = getenv("EDGE_CLOCK");
+    if (clock) {
+        hurry = strtoull(clock, NULL, 10);
+        began = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        if (!hurry) broken("bad clock");
+    }
     if (!dir) return;
     char log[MAXPATHLEN + 8];
     strlcpy(folder, dir, sizeof folder);
@@ -236,10 +245,16 @@ static int edge_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int siz
     return proc_pidinfo(pid, flavor, arg, buffer, size);
 }
 
+// Only the terminal asks for this clock. No other one is changed.
+static uint64_t edge_clock(clockid_t which) {
+    uint64_t now = clock_gettime_nsec_np(which);
+    return which == CLOCK_MONOTONIC && hurry > 1 ? began + (now - began) * hurry : now;
+}
+
 #define HOOK(ours, theirs) { (void *)ours, (void *)theirs }
 __attribute__((used, section("__DATA,__interpose")))
 static const struct { void *replacement, *original; } hooks[] = {
     HOOK(edge_write, write), HOOK(edge_pwrite, pwrite), HOOK(edge_fsync, fsync), HOOK(edge_fcntl, fcntl), HOOK(edge_flock, flock),
     HOOK(edge_renameat, renameat), HOOK(edge_renameatx, renameatx_np), HOOK(edge_unlinkat, unlinkat),
-    HOOK(edge_spawn, posix_spawnp), HOOK(edge_pidinfo, proc_pidinfo)
+    HOOK(edge_spawn, posix_spawnp), HOOK(edge_pidinfo, proc_pidinfo), HOOK(edge_clock, clock_gettime_nsec_np)
 };

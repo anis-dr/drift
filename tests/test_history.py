@@ -14,6 +14,7 @@ import time
 import unittest
 
 from edges import Edges, rule
+from libraries import library
 from terminal_session import Terminal
 from test_cli import BINARY, MIB
 
@@ -309,14 +310,7 @@ class History(unittest.TestCase):
 
     def volume(self, says, **more):
         """The environment of a volume that answers like this."""
-        library = self.base / "volume.dylib"
-        if not library.exists():
-            build = dict(os.environ)
-            if not build.get("SDKROOT") and os.path.exists("/Library/Developer/CommandLineTools/usr/bin/clang"):
-                build.setdefault("DEVELOPER_DIR", "/Library/Developer/CommandLineTools")
-            subprocess.run(["/usr/bin/clang", "-Wall", "-Wextra", "-Werror", "-dynamiclib", "-x", "c", "-", "-o", library],
-                           input=VOLUME, env=build, text=True, check=True, timeout=60)
-        return dict(self.env, DYLD_INSERT_LIBRARIES=str(library), DRIFT_METADATA="stat", VOLUME_SAYS=says, **more)
+        return dict(self.env, DYLD_INSERT_LIBRARIES=str(library(VOLUME, "-Wall", "-Wextra", "-Werror")), DRIFT_METADATA="stat", VOLUME_SAYS=says, **more)
 
     def test_only_a_volume_that_never_reuses_a_number_has_history(self):
         self.home()

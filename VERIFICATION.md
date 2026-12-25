@@ -39,8 +39,10 @@ While you work, `blood check`, [`mise run test`](#tests-while-you-work) and the
 Python file of the command that you change answer soonest. They are for you only.
 No push, pull request or release relies on their answer.
 
-Run suites that share a login serially: one fixture is a program nobody can
-identify, which changes the process checks of every other test.
+Run only one suite of a login at a time: one fixture is a program nobody can
+identify, which changes the process checks of every other test. Only
+[tests/pool.py](tests/pool.py) runs cases side by side, because it knows which
+ones have to be [alone](#cases-side-by-side).
 
 [The release gate](scripts/verify-release), `scripts/verify-release`, is for
 releases only. It runs four mandatory stages.
@@ -84,7 +86,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
 | Native tests | 137 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 218 | [verify-release](scripts/verify-release) |
+| Critical cases | 221 | [verify-release](scripts/verify-release) |
 | Mutants | 96: 77 for proofs and native tests, 19 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### What runs when
@@ -94,8 +96,8 @@ same commit. Every check of a push, a pull request and a release compares them.
 | While you work | `mise run test` | The proofs and native tests that your changes affect. It [never counts as verification](#tests-while-you-work) |
 | Before a push | [`scripts/verify-push`](scripts/verify-push) in the [pre-push hook](.githooks/pre-push), on a Mac | The tests of the gate itself, the release build, all native tests and all proofs but one. It never starts the program |
 | Pull request, and `main` after a merge | [`scripts/verify-linux`](scripts/verify-linux) in [GitHub Actions](.github/workflows/proofs.yml), on Linux | The source with `blood check`, every proof and native test outside its `MAC_ONLY`, uncached, the list of registered names and the tests of the gate itself |
-| After merges into `main` that change the program | [`scripts/verify-integration`](scripts/verify-integration), on a Mac | The proofs and native tests in `MAC_ONLY`, uncached, a new build of `main`, the scanner matrix and all critical cases, with the screens and the scan budgets |
-| For a release only | [`scripts/verify-release`](scripts/verify-release), on a Mac | Everything above in full, uncached, and the mutants |
+| After merges into `main` that change the program | [`scripts/verify-integration`](scripts/verify-integration), on a Mac | The proofs and native tests in `MAC_ONLY`, uncached, a new build of `main`, the scanner matrix and all critical cases, with the screens and the scan budgets. Cases that are not about macOS get [simulated programs and time](#simulated-programs-and-time) |
+| For a release only | [`scripts/verify-release`](scripts/verify-release), on a Mac | Everything above in full, uncached, with nothing simulated, and the mutants |
 
 Every push runs `drift.exhaustive commits on real files obey consent access
 expiry rules and identity`. It is the slowest proof and holds the removal itself
@@ -104,8 +106,8 @@ check leaves out only `drift.exhaustive catalog changes never open a personal
 place`, which runs on Linux for every pull request.
 
 A new proof or native test has to pass on Linux too, or be named in `MAC_ONLY`.
-Those run after a merge instead, with `scripts/verify-proofs --mac`, so the two
-checks of `main` together run every proof and native test.
+Those run after a merge instead, with `scripts/verify-proofs --mac`, beside the
+simulated cases. So the two checks of `main` together run every proof and native test.
 
 #### Tests while you work
 
@@ -176,6 +178,74 @@ They test a clean copy of the commit, never the files beside it, and reuse
 nothing. GitHub shows the result as `Integration tests (Mac)` at the commit:
 running, passed or failed, with the time. Without an answer from GitHub, the exit
 status and the output still say it.
+
+#### Cases side by side
+
+The critical cases run in several processes under the one lock of the run
+([pool.py](tests/pool.py)), and the scanner matrix runs beside the live ones. The
+release gate uses four processes, since all of its cases ask macOS. Each case
+makes its own home and state folder, so they share no file. What they do share is
+the list of processes that Drift looks at, and the Mac itself. For new cases that
+means:
+
+- A case that starts a program nobody can identify, or an interpreter that runs a
+  script named like a tool Drift knows, goes into `ALONE`. So does a case that
+  measures time or memory. Those run after all others and the matrix, one by one.
+  The process that runs them can make their files earlier, see `PREPARED`.
+- A long case that repeats one check for many inputs may pass them through
+  `mine()` and get a number in `PARTS`. Each part runs its share in another
+  process. The case passes only if all parts saw the same number of inputs and
+  ran each exactly once. Started by hand, it runs whole.
+- Clean ignores a Return until its question has rested on the screen. With the
+  release binary, cases that do not test this pause use `hurried()` from
+  [edges.py](tests/edges.py), which makes the clock of the terminal run ten times as
+  fast. The tests of the question itself, `test_choice.py`, `test_sweep.py` and the
+  random answers in `test_fuzz.py`, keep the real clock there.
+
+#### Simulated programs and time
+
+Drift asks macOS about the open files of every program of the login. On a Mac with
+660 of them that is most of its work in a small home, many Drifts at once keep each
+other from an answer, and a program of another project can have the name of an app
+in a test. So after a merge the cases fall into two groups:
+
+| Group | Program | Cases |
+| --- | --- | --- |
+| Simulated | The same source with the layers below | The modules in `SIMULATED` of [pool.py](tests/pool.py), except the cases in `LIVE` |
+| Live | The release binary | All others and the scanner matrix |
+
+The first program has a `main` of its own in
+[simulated.blood](tests/native/simulated.blood), which provides two layers in
+place of the live ones:
+
+- `NothingRuns` answers `ActivityInfo`. No other program runs and no file is open.
+- `TestPauses` answers `TtySession` about the time between two keys. It passes
+  only when the case says so. Clean normally waits two seconds before a Return may
+  answer.
+
+Everything else is the program as it ships: files, records, locks, signals, the
+terminal, `lsof`, and the kernel's refusal to remove an open file. The program that
+ships has no switch for this and contains none of it. A case checks that.
+
+A case about macOS stays live. These are the guards for processes and open files,
+APFS clones and allocation, bulk reading, the budgets of a scan, held and pasted
+keys at their real times, and every file that is opened while Drift already runs.
+The release gate runs every case with the release binary, so each case has to pass
+both ways.
+
+What the simulated group leaves out after a merge: how those cases behave beside
+the real programs of this Mac, and how long Drift takes to look at them.
+
+A process that has no more cases ends by itself, so that it removes what it kept
+for all of them, such as compiled libraries. After an interrupted or killed run,
+the running case stops at its current input, cleans up and ends within 15
+seconds. The matrix is killed with every program that it started, and its files
+are removed. All these processes hold the lock of the run until they end, so
+the next run cannot meet them. Only one that crashes, is killed itself or needs
+longer can leave files or programs behind.
+
+The output names the time of each group, the time spent waiting for the lock, and
+the time and the starts of Drift of each case.
 
 #### When a run fails
 
