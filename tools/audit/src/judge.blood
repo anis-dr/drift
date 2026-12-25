@@ -100,17 +100,6 @@ fn last_part(text: str, limit: u64) -> str {
 // after it can hold a time, a path or the free space of the disk.
 priv fn place(answer: Answer) -> str { answer.said[0..(answer.said.find("\n") ?? answer.said.len())].clone() }
 
-// CLASS.TEST for each test in a Python file.
-fn tests_in(text: str) -> Vec<str> {
-    let found: Vec<str> = []
-    let group = ""
-    for line in text.split("\n") {
-        if line.starts_with("class ") { group = line[6..(line.find("(") ?? line.find(":") ?? line.len())].clone() }
-        if line.starts_with("    def test_") { found.push("$group.${line[8..(line.find("(") ?? line.len())].clone()}") }
-    }
-    found
-}
-
 fn both(first: Answer, again: Answer) -> Answer {
     let same = first.ending == again.ending && (first.ending != .Noticed || place(first) == place(again))
     if same { return first.clone() }

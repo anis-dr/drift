@@ -163,3 +163,7 @@ fn profile_in(text: str) -> Profile {
     }
     Profile { ran: [n.clone() for n in ran.items_view()], counted: [n.clone() for n in counted.items_view()] }
 }
+
+// A test runs unless its calls are known and none of them leads to the mistake.
+// When nobody can tell where the mistake is, every test runs.
+pub fn can_reach(case: Case, reach: Vec<str>) -> bool { case.unsure || reach.is_empty() || reach.any({ name => case.calls.contains(name) }) }

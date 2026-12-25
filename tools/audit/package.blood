@@ -1,4 +1,5 @@
 Package {
     name: "audit"
     entry: "audit.main"
+    ffi: Ffi {}
 }

@@ -282,7 +282,7 @@ test "a push tells what ran and never reuses the proof on real files" {
 
 test "words that a gate does not know start nothing" {
     let given: Vec<Vec<str>> = [["push", "x"], ["linux", "x"], ["release", "x"], ["proofs", "x"], ["proofs", "--push", "--mac"], ["integration", "--all"], ["integration", "HEAD", "x"], ["integration", ""],
-        ["mutations", "one"], ["mutations", "--list", "x"]]
+        ["mutations", "one"], ["mutations", "--list", "x"], ["mutations", "--cases", "x"]]
     for words in given { assert (try task_of(words)) is .Err(why) && why.why.starts_with("Usage: scripts/verify-${words[0]}") }
     let unknown: Vec<Vec<str>> = [[], ["x"]]
     for words in unknown { assert (try task_of(words)) is .Err(why) && why.why.starts_with("Start a gate with its script") }

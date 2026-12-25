@@ -4,7 +4,8 @@ namespace audit
 struct Native { name: str, cone: str }
 
 @derive(std.Json)
-struct Case { name: str, ms: u64, calls: Vec<str>, unsure: bool }
+// Alone when it may not have other tests beside it.
+struct Case { name: str, ms: u64, calls: Vec<str>, unsure: bool, alone: bool = false }
 
 // What the unchanged source says. A test that fails there says nothing.
 @derive(std.Json)
@@ -69,7 +70,7 @@ fn report(all: u64, facts: Facts, rows: Vec<Row>) -> str {
     let usable = [n.name.clone() for n in facts.native]
     let native = usable.len()
     for case in facts.cases { usable.push(case.name.clone()) }
-    let out = "# Which tests notice which mistake\n\n"
+    let out = "$TITLE\n"
     out.push("${rows.len()} of $all mistakes measured with $native native tests and proofs and ${facts.cases.len()} program tests. Source ${first_part(facts.source, 12)}.\n\n")
     table(mut out, ["Result", "Mistakes", "Meaning"], [
         ["noticed", "${count(rows, .Noticed)}", "An assertion of at least one test failed, twice at the same place"],

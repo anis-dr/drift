@@ -4,153 +4,210 @@ namespace audit
 // answer, so a stopped audit goes on where it was. See "Which tests notice
 // which mistake" in VERIFICATION.md.
 
-// Program tests at once. They mostly wait for Drift, for a key or for a clock.
-const LANES: u64 = 10
-// Those that failed are repeated with few others beside them.
-const CALM: u64 = 3
+pub bundle Works = { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.os.Libc, std.tasks.Tasks }
+
+// Program tests at once, as many as the gate allows for those that see the real
+// programs of the Mac. The unchanged program and each mistake get the same.
+const LANES: u64 = 4
 // Seconds of work until another run of program tests may have the Mac.
 const TURN: u64 = 240
+// Milliseconds that a test may take before anybody knows how long it needs.
+const FIRST: u64 = 400000
+// Mistakes in a row that a tool failed on before the audit stops.
+const FAILURES: u64 = 3
 const FOLDERS: [str; 2] = ["proofs/", "tests/native/"]
 
-struct Done { code: i64 = -1, out: str = "", err: str = "" }
-
-struct Places { root: str, out: str, control: str, lock: str }
+// Work is a new folder of this run, and env is for what is measured. Only copies are in it, and it goes with them.
+pub struct Places { root: str, work: str, control: str, lock: str, blood: str = "blood", env: Vec<str> = [], pause: i64 = 2 }
 
 // A program test, and the most milliseconds that it may take.
-struct Task { name: str, ms: u64 }
+pub struct Task { name: str, ms: u64, alone: bool = false }
 
 struct Ran { answer: Answer, ms: u64 }
 
-struct Broken { why: str }
+// A tool failed, so nothing is known about the tests. Never a result.
+pub struct Unfinished { why: str }
 
-priv fn run(folder: str, program: str, args: Vec<str>, seconds: u64) -> Done needs { std.sys.Process } {
+// Programs
+
+// The code is -1 when it did not end by itself.
+pub struct Done { code: i64, out: str = "", err: str = "", ms: u64 = 0, limited: bool = false }
+
+// What the gate leaves out too, so no setting of this login changes an answer.
+priv fn settings() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = ["BLOOD_NO_VERDICT_CACHE=1", "PYTHONDONTWRITEBYTECODE=1"]
+    let compiler = false
+    for (key, value) in std.sys.Env.vars() {
+        if key.starts_with("DRIFT_") || key == "BLOOD_DB" || key.starts_with("PYTHON") || key == "BLOOD_NO_VERDICT_CACHE" || key == "LLVM_PROFILE_FILE" { continue }
+        if key == "BLOOD_CC" { compiler = true }
+        env.push("$key=$value")
+    }
+    if !compiler { env.push("BLOOD_CC=/usr/bin/clang") }
+    env
+}
+
+// A program in a group of its own. At its limit exactly this group is killed.
+pub fn run(folder: str, program: str, args: Vec<str>, seconds: u64, env: Vec<str> = []) -> Done needs { std.sys.Process, std.sys.Clock } {
     let cmd = std.sys.command(program)
     cmd.args = args.clone()
     cmd.cwd = folder.clone()
-    std.sys.timeout(mut cmd, seconds * 1000000000)
-    let done = std.sys.run_bytes(cmd, 0) catch { std.sys.IoError { .. } => return Done { err: "$program did not end within $seconds s" } }
-    let code = match done.status { .Code(n) => n.to_i64(), _ => -1i64 }
-    Done { code: if done.spawn.is_some() || done.timed_out { -1 } else { code },
-           out: std.text.from_utf8_lossy(done.stdout), err: std.text.from_utf8_lossy(done.stderr) }
+    if !env.is_empty() { cmd.env = .Some(env.clone()) }
+    let begun = std.sys.Clock.now()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: false }) catch { std.sys.IoError { .. } => return Done { code: -1, err: "$program did not start" } }
+    let end = std.sys.IoChild.wait_within(mut child, seconds * 1000000000) catch { _ => { std.sys.IoChild.abort(move child); return Done { code: -1, err: "$program was lost" } } }
+    let ms = (std.sys.Clock.now() - begun) / 1000000
+    if end.is_none() {
+        std.sys.IoChild.abort(move child)
+        return Done { code: -1, err: "$program did not end within $seconds s", ms, limited: true }
+    }
+    let done = std.sys.IoChild.close(move child) catch { _ => return Done { code: -1, err: "$program was lost" } }
+    let code = match done.status { .Code { code } => code.to_i64(), _ => -1i64 }
+    Done { code, out: done.stdout, err: if code < 0 { "$program was killed" } else { done.stderr }, ms }
 }
 
-priv fn must(folder: str, program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Broken } {
+priv fn must(folder: str, program: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fails { Broken } {
     let done = run(folder, program, args, 600)
     if done.code != 0 { fail Broken { why: "$program: ${last_part(done.err, 600)}" } }
     done.out
 }
 
 // The Mac for one piece of work. Program tests see every process of this
-// login, so all runs of them share this lock. Whoever waits gets it next.
+// login, so all runs of them share this lock. Whoever waits gets it in the
+// pause. Each
+// program of this turn has the open file too, so the lock lasts until all of
+// them have ended, also when the audit is killed.
 @inline
-priv fn turn<R>(places: Places, work: || -> R from { work }) -> R needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    std.sys.Clock.sleep(std.time.seconds(2))
+pub fn turn<R>(places: Places, work: || -> R from { work } fails E) -> R needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError, E } {
+    std.sys.Clock.sleep(std.time.seconds(places.pause))
     let fd = std.sys.Fs.open(places.lock, .ReadWriteCreate)?
-    // Closing it gives the lock up.
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.lock(fd, .Exclusive)?
-    work()
+    // F_SETFD without FD_CLOEXEC.
+    let _ = std.os.Libc.fcntl(fd.borrow().raw_fd(), 2, 0) catch { std.os.Errno { code } => fail std.sys.io_of(code, places.lock) }
+    work()?
 }
 
 // Native tests and proofs
 
-priv fn blood_report(folder: str, args: Vec<str>) -> Option<BloodReport> needs { std.sys.Process } {
+// Blood ends with 0 or 1 and a report. Anything else says nothing about a test.
+priv fn blood_report(places: Places, folder: str, args: Vec<str>) -> BloodReport needs { std.sys.Process, std.sys.Clock } fails { Unfinished } {
     let all: Vec<str> = ["test"]
     for arg in args { all.push(arg.clone()) }
     all.push("--json")
-    let text = run(folder, "blood", all, 1800).out
-    try { .Some(std.json.decode<BloodReport>(text)?) } catch { std.json.Bad { .. } => .None }
+    let done = run(folder, places.blood, all, 1800, places.env)
+    if done.code != 0 && done.code != 1 { fail Unfinished { why: "blood test: ${last_part(done.err, 300)}" } }
+    std.json.decode<BloodReport>(done.out) catch { std.json.Bad { .. } => fail Unfinished { why: "blood test gave no report: ${last_part(done.err, 300)}" } }
 }
 
 // The digest of the code that each test depends on. None when it does not compile.
-priv fn digests(folder: str) -> Option<Vec<Native>> needs { std.sys.Process } {
-    let .Some(report) = blood_report(folder, ["--list", FOLDERS[0].clone(), FOLDERS[1].clone()]) else { return .None }
-    if report.choices.is_empty() || !report.refusals.is_empty() { return .None }
+pub fn digests(places: Places, folder: str) -> Option<Vec<Native>> needs { std.sys.Process, std.sys.Clock } fails { Unfinished } {
+    let report = blood_report(places, folder, ["--list", FOLDERS[0].clone(), FOLDERS[1].clone()])?
+    if !report.refusals.is_empty() { return .None }
+    if report.choices.is_empty() { fail Unfinished { why: "blood test listed no test" } }
     .Some([Native { name: c.name.clone(), cone: c.cone.clone() } for c in report.choices])
 }
 
-priv fn native_run(folder: str, names: Vec<str>) -> Vec<Answer> needs { std.sys.Process } {
+priv fn native_run(places: Places, folder: str, names: Vec<str>) -> Vec<Answer> needs { std.sys.Process, std.sys.Clock } fails { Unfinished } {
     if names.is_empty() { return [] }
     let args = names.clone()
     for arg in ["--engine", "native", "--timeout", "180"] { args.push(arg.clone()) }
-    let found: Vec<Answer> = []
-    if blood_report(folder, args) is .Some(report) { for choice in report.choices { found.push(native_answer(choice)) } }
-    [named(found, name) ?? Answer { name: name.clone(), ending: .NotRun, said: "no report" } for name in names]
+    let found = [native_answer(choice) for choice in blood_report(places, folder, args)?.choices]
+    [named(found, name) ?? Answer { name: name.clone(), ending: .NotRun, said: "not in the report" } for name in names]
+}
+
+// The digest of a new release build. Empty when Blood refuses to build it.
+pub fn build(places: Places, folder: str) -> str needs { std.sys.Process, std.sys.Clock } fails { Unfinished } {
+    let _ = run(folder, "/bin/rm", ["-f", "drift"], 10)
+    let done = run(folder, places.blood, ["build", "--release"], 600, places.env)
+    if done.code == 1 { return "" }
+    let digest = first_part(run(folder, "/usr/bin/shasum", ["-a", "256", "drift"], 10).out, 64)
+    if done.code != 0 || digest.is_empty() { fail Unfinished { why: "blood build: ${last_part(done.err, 300)}" } }
+    digest
 }
 
 // Program tests
 
-priv fn case_run(places: Places, folder: str, task: Task, profiles: str) -> Ran needs { std.sys.Process, std.sys.Fs } {
-    let report = "${places.out}/reports/${task.name}.json"
-    let _ = try std.sys.Fs.remove(report)
-    let args: Vec<str> = []
-    if !profiles.is_empty() { args.push("LLVM_PROFILE_FILE=$profiles/${task.name}/%p.profraw") }
-    for arg in ["python3", "-B", "case.py", task.name.clone(), report.clone()] { args.push(arg.clone()) }
-    let cmd = std.sys.command("/usr/bin/env")
-    cmd.args = args
-    cmd.cwd = "$folder/tests"
-    std.sys.timeout(mut cmd, task.ms * 1000000)
-    let done = std.sys.run_bytes(cmd, 0) catch { std.sys.IoError { .. } => return Ran { answer: Answer { name: task.name.clone(), ending: .TimeLimit }, ms: task.ms } }
-    if done.timed_out {
-        // What the test started outlives it, such as a terminal. All of it names this copy.
-        let _ = run(folder, "/usr/bin/pkill", ["-f", "$folder/drift"], 10)
-        return Ran { answer: Answer { name: task.name.clone(), ending: .TimeLimit }, ms: task.ms }
-    }
-    let errors = std.text.from_utf8_lossy(done.stderr)
-    let answer = try { program_answer(task.name, std.json.Value.parse(std.sys.Fs.read_text(report)?)?, errors) }
-        catch { _ => Answer { name: task.name.clone(), ending: .Broke, said: last_part(errors, 300) } }
-    Ran { answer, ms: done.elapsed_ms }
+// Python itself says which tests there are: a file can hold the text of another
+// test, and a class can inherit its tests. A file that cannot be loaded stops the audit.
+pub fn program_tests(watch: str, folder: str) -> Vec<str> needs { std.sys.Process, std.sys.Clock } fails { Broken, std.json.Bad } {
+    let lines = must(folder, "/usr/bin/env", ["python3", "-B", watch.clone(), "names"])?.trim().split("\n")
+    std.json.decode<Vec<str>>(lines[lines.len() - 1])?
 }
 
-// The longest first, in groups that fit one turn.
-priv fn cases_run(places: Places, folder: str, tasks: Vec<Task>, lanes: u64, profiles: str) -> Vec<Ran>
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
-    let left = tasks.clone()
-    left.sort_by { a, b => b.ms.cmp(a.ms) }
+priv fn notes_of(places: Places, name: str) -> str { "${places.work}/reports/$name.txt" }
+
+// watch.py ends the test at its limit, so that the test cleans up and nobody
+// else is touched. With %c the counts are in the file at once, so a program
+// that is killed leaves them too.
+pub fn case_run(places: Places, folder: str, task: Task, profiles: str = "") -> Ran needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let report = "${places.work}/reports/${task.name}.json"
+    let notes = notes_of(places, task.name)
+    for old in [report.clone(), notes.clone()] { let _ = try std.sys.Fs.remove(old) }
+    let limit = task.ms / 1000
+    let env = places.env.clone()
+    if !profiles.is_empty() { env.push("LLVM_PROFILE_FILE=$profiles/${task.name}/%c%p.profraw") }
+    let done = run("$folder/tests", "/usr/bin/env", ["python3", "-B", "$folder/tools/audit/watch.py", "case", task.name.clone(), report.clone(), notes.clone(), "$limit"], limit + 60, env)
+    let said = std.sys.Fs.read_text(notes) ?? ""
+    let answer = if said.split("\n").contains("limit") { Answer { name: task.name.clone(), ending: .TimeLimit } } else if done.code != 0 {
+        Answer { name: task.name.clone(), ending: .NotRun, said: last_part(done.err, 300) }
+    } else {
+        try { program_answer(task.name, std.json.Value.parse(std.sys.Fs.read_text(report)?)?, done.err) } catch { _ => Answer { name: task.name.clone(), ending: .NotRun, said: "no report: ${last_part(done.err, 300)}" } }
+    }
+    Ran { answer, ms: done.ms }
+}
+
+// The longest first, in groups that fit one turn. Then one by one those that
+// are alone, because they change the answers of others or need the whole Mac.
+pub fn cases_run(places: Places, folder: str, tasks: Vec<Task>, profiles: str = "") -> Vec<Ran> needs { Works } fails { std.sys.IoError } {
     let all: Vec<Ran> = []
-    let next: u64 = 0
-    for _ in 0..left.len() {
-        if next == left.len() { break }
-        let end = next
-        let sum: u64 = 0
-        // A limit is six times what the test took, or a minute.
-        for i in next..left.len() {
-            if i > next && sum + left[i].ms / 6 > lanes * TURN * 1000 / 3 { break }
-            sum = sum + left[i].ms / 6
-            end = i + 1
+    for alone in [false, true] {
+        let lanes = if alone { 1 } else { LANES }
+        let left = tasks.filter { t => t.alone == alone }
+        left.sort_by { a, b => b.ms.cmp(a.ms) }
+        let next: u64 = 0
+        for _ in 0..left.len() {
+            if next == left.len() { break }
+            let end = next
+            let sum: u64 = 0
+            // A limit is six times what the test took, or a minute.
+            for i in next..left.len() {
+                if i > next && sum + left[i].ms / 6 > lanes * TURN * 1000 / 3 { break }
+                sum = sum + left[i].ms / 6
+                end = i + 1
+            }
+            let first = next
+            let group = turn(places, { => std.tasks.for_n_bounded(end - first, lanes) { i => case_run(places, folder, left[first + i], profiles) } })?
+            for ran in move group { all.push(ran) }
+            next = end
         }
-        let first = next
-        let group = turn(places, { => std.tasks.for_n_bounded(end - first, lanes) { i => case_run(places, folder, left[first + i], profiles) } })?
-        for ran in move group { all.push(ran) }
-        next = end
     }
     all
 }
 
 priv fn named(answers: Vec<Answer>, name: str) -> Option<Answer> { answers.find { a => a.name == name } }
 
-priv fn task(name: str, ms: u64) -> Task { Task { name: name.clone(), ms: std.num.max(60000, ms * 6) } }
+priv fn task(case: Case) -> Task { Task { name: case.name.clone(), ms: std.num.max(60000, case.ms * 6), alone: case.alone } }
 
 // Copies of the source
 
-priv fn copy_sources(from: str, to: str) needs { std.sys.Process } fails { Broken } {
+// The copy replaces only what this run has in its own folder.
+pub fn copy_sources(from: str, work: str, name: str) needs { std.sys.Process, std.sys.Clock } fails { Broken } {
     // Some program tests read the documents and scripts too.
-    let _ = must(from, "/bin/sh", ["-c", "rm -rf \"$$0\" && mkdir -p \"$$0\" && for name in src proofs tests package.blood package.lock .blood tools docs scripts skills README.md VERIFICATION.md AGENTS.md mise.toml .github .githooks; do [ ! -e \"$$name\" ] || cp -Rc \"$$name\" \"$$0/$$name\" || exit 1; done", to.clone()])?
+    let _ = must(from, "/bin/sh", ["-c", "rm -rf \"$$0\" && mkdir -p \"$$0\" && for name in src proofs tests package.blood package.lock .blood tools docs scripts skills README.md VERIFICATION.md AGENTS.md mise.toml .github .githooks; do [ ! -e \"$$name\" ] || cp -Rc \"$$name\" \"$$0/$$name\" || exit 1; done", "$work/$name"])?
+    // A change or a build would go through a link to a file that is no copy.
+    if !must(work, "/usr/bin/find", [name.clone(), "-type", "l"])?.is_empty() { fail Broken { why: "The source holds a link" } }
 }
 
-// The digest of a new release build. Empty when there is none.
-priv fn build(folder: str) -> str needs { std.sys.Process } {
-    let _ = run(folder, "/bin/rm", ["-f", "drift"], 10)
-    if run(folder, "blood", ["build", "--release"], 600).code != 0 { return "" }
-    first_part(run(folder, "/usr/bin/shasum", ["-a", "256", "drift"], 10).out, 64)
+// Answers count only for the copied source, the tests, the rules of the audit
+// and the tools that gave them. The mistakes are compared one by one instead,
+// so a new one makes no answer old. Documents are left out.
+pub fn key_of(places: Places) -> str needs { std.sys.Process, std.sys.Clock } fails { Broken } {
+    let files = must(places.control, "/bin/sh", ["-c", "for name in src proofs tests scripts tools/audit tools/gate package.blood package.lock; do [ ! -e \"$$name\" ] || find \"$$name\" -type f ! -path '*/__pycache__/*' ! -path '*/.blood/*' ! -path 'tools/*/tests/*' ! -name probes.blood ! -name mutants.blood ! -name report.blood -print0; done | LC_ALL=C sort -z | xargs -0 shasum -a 256"])?
+    let tools: Vec<str> = [must(places.control, places.blood, ["--version"])?, must(places.control, "/usr/bin/env", ["python3", "--version"])?, must(places.control, "/usr/bin/clang", ["--version"])?]
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("$files\n${std.text.join(tools, "\n")}").view_of()))
 }
 
-// Answers count only for the source and tests that gave them.
-priv fn source_digest(root: str) -> str needs { std.sys.Process } fails { Broken } {
-    first_part(must(root, "/bin/sh", ["-c", "find package.blood package.lock src proofs tests -type f ! -path '*/__pycache__/*' ! -path '*/.blood/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256"])?, 64)
-}
-
-priv fn sources(folder: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs } fails { Broken, std.sys.IoError, Malformed } {
+priv fn sources(folder: str) -> Vec<str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Broken, std.sys.IoError, Malformed } {
     let found: Vec<str> = []
     for path in must(folder, "/usr/bin/find", ["src", "-name", "*.blood"])?.split("\n") {
         if !path.is_empty() { found.push(std.sys.Fs.read_text("$folder/$path")?) }
@@ -158,97 +215,120 @@ priv fn sources(folder: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs } f
     found
 }
 
-priv fn program_tests(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Malformed } {
-    let found: Vec<str> = []
-    for item in std.sys.Fs.list(folder)? {
-        if !item.name.starts_with("test_") || !item.name.ends_with(".py") { continue }
-        let module = item.name[0..item.name.len() - 3].clone()
-        for name in tests_in(std.sys.Fs.read_text("$folder/${item.name}")?) { found.push("$module.$name") }
-    }
-    found.sort()
-    found
+pub struct Seen { profile: Profile = Profile {}, whole: bool = false }
+
+// What the programs of one test called. Not whole when there is any doubt: no
+// file at all, one without content, one that cannot be read, or no call of Drift.
+pub fn calls_in(folder: str) -> Seen needs { std.sys.Process, std.sys.Clock } {
+    let done = run(folder, "/bin/sh", ["-c", "[ -z \"$$(find . -name '*.profraw' -size 0)\" ] && find . -name '*.profraw' -print0 | xargs -0 xcrun llvm-profdata merge -failure-mode=any -o all.profdata && xcrun llvm-profdata show --all-functions --counts all.profdata"], 120)
+    let profile = profile_in(done.out)
+    let whole = done.code == 0 && !profile.ran.is_empty()
+    Seen { profile, whole }
 }
 
 // The unchanged source
 
-priv fn control(places: Places, cases: Vec<str>, source: str) -> Facts
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Broken, std.sys.IoError } {
+// The program of the unchanged source, which has to be the one that was measured.
+priv fn build_control(places: Places) -> str needs { Works } fails { Broken, Unfinished, std.sys.IoError } {
+    let known = turn(places, { => digests(places, places.control)? })?
+    if known.is_none() { fail Broken { why: "The unchanged source does not compile" } }
+    let program = turn(places, { => build(places, places.control)? })?
+    if program.is_empty() { fail Broken { why: "The unchanged program does not build" } }
+    program
+}
+
+// separate names the tests that may not have others beside them.
+priv fn control(places: Places, key: str, separate: Vec<str>) -> Facts needs { Works } fails { Broken, Unfinished, std.sys.IoError, std.json.Bad } {
     let folder = places.control
-    copy_sources(places.root, folder)?
-    let known = turn(places, { => digests(folder) })?
-    let .Some(native) = known else { fail Broken { why: "The unchanged source does not compile" } }
+    let program = build_control(places)?
+    let native = turn(places, { => digests(places, folder)? })? ?? []
     let unusable: Vec<Answer> = []
-    for answer in turn(places, { => native_run(folder, [n.name.clone() for n in native]) })? {
+    for answer in turn(places, { => native_run(places, folder, [n.name.clone() for n in native])? })? {
         if answer.ending != .Passed { unusable.push(answer.clone()) }
     }
-    let program = turn(places, { => build(folder) })?
-    if program.is_empty() { fail Broken { why: "The unchanged program does not build" } }
 
-    // Whatever does not pass gets a second and a third chance with less beside it.
-    let times = Map.new<str, u64>()
-    let left = [task(name, 20000) for name in cases]
-    let failed: Vec<Answer> = []
-    for lanes in [LANES, CALM, 1u64] {
-        failed = []
-        for ran in cases_run(places, folder, left, lanes, "")? {
-            if ran.answer.ending == .Passed { times.insert(ran.answer.name.clone(), ran.ms) } else { failed.push(ran.answer.clone()) }
+    // Whatever fails beside others gets a second chance alone, and then always runs alone.
+    let sound: Vec<Case> = []
+    let left = [Task { name: name.clone(), ms: FIRST, alone: separate.contains(name) } for name in program_tests("$folder/tools/audit/watch.py", "$folder/tests")?]
+    for round in 0..2u64 {
+        let failed: Vec<Task> = []
+        for ran in cases_run(places, folder, left)? {
+            let alone = round == 1 || separate.contains(ran.answer.name)
+            if ran.answer.ending == .Passed { sound.push(Case { name: ran.answer.name.clone(), ms: ran.ms, calls: [], unsure: true, alone }) }
+            else if round == 1 { unusable.push(ran.answer.clone()) }
+            else { failed.push(Task { name: ran.answer.name.clone(), ms: FIRST, alone: true }) }
         }
-        left = [task(a.name, 20000) for a in failed]
+        left = failed
     }
-    for answer in failed { unusable.push(answer.clone()) }
 
     // The same tests once more with a program that counts its calls.
-    let counting = "${places.out}/counted"
-    let profiles = "${places.out}/profiles"
-    copy_sources(folder, counting)?
-    let _ = must(places.out, "/bin/rm", ["-rf", profiles.clone()])?
-    let built = turn(places, { => run(counting, "blood", ["build", "--release", "--pgo", "generate"], 600) })?
-    if built.code != 0 { fail Broken { why: "The profiled program does not build: ${last_part(built.err, 600)}" } }
-    let sound = [task(name, times.lookup(name) ?? 0) for name in cases if times.contains(name)]
+    let counting = "${places.work}/counted"
+    let profiles = "${places.work}/profiles"
+    copy_sources(folder, places.work, "counted")?
+    let built = turn(places, { => run(counting, places.blood, ["build", "--release", "--pgo", "generate"], 600, places.env) })?
+    if built.code != 0 { fail Unfinished { why: "The profiled program does not build: ${last_part(built.err, 600)}" } }
     for one in sound { std.sys.Fs.make_dir_all("$profiles/${one.name}")? }
-    let ran = cases_run(places, counting, sound, LANES, profiles)?
     let counted = Set.new<str>()
     let measured: Vec<Case> = []
-    for one in ran {
-        let name = one.answer.name
-        // A profile of a process that was killed is incomplete, and some are empty.
-        let text = run("$profiles/$name", "/bin/sh", ["-c", "find . -name '*.profraw' -size +0 -print0 | xargs -0 xcrun llvm-profdata merge -failure-mode=all -o all.profdata 2>/dev/null; [ ! -s all.profdata ] || xcrun llvm-profdata show --all-functions --counts all.profdata"], 120).out
-        let profile = profile_in(text)
-        for name in profile.counted { let _ = counted.insert(name.clone()) }
-        // A profiled test that failed may have stopped early, so it runs always.
-        measured.push(Case { name: name.clone(), ms: times.lookup(name) ?? 0, calls: profile.ran.clone(), unsure: one.answer.ending != .Passed })
+    for ran in cases_run(places, counting, [task(one) for one in sound], profiles)? {
+        let name = ran.answer.name
+        let seen = calls_in("$profiles/$name")
+        for name in seen.profile.counted { let _ = counted.insert(name.clone()) }
+        // A test runs for every mistake when it failed here and may have stopped
+        // early, or when watch.py saw that it depends on more than its profiles show.
+        let clear = (std.sys.Fs.read_text(notes_of(places, name)) ?? "unread").is_empty()
+        for one in sound { if one.name == name { measured.push(Case { calls: seen.profile.ran.clone(), unsure: !seen.whole || !clear || ran.answer.ending != .Passed, ..one.clone() }) } }
     }
-    let _ = must(places.out, "/bin/rm", ["-rf", profiles.clone(), counting.clone()])?
+    let _ = must(places.work, "/bin/rm", ["-rf", profiles.clone(), counting.clone()])?
     let usable = native.filter { n => !unusable.any({ a => a.name == n.name }) }
-    Facts { source: source.clone(), program, native: usable, cases: measured, counted: [n.clone() for n in counted.items_view()], unusable }
+    Facts { source: key.clone(), program, native: usable, cases: measured, counted: [n.clone() for n in counted.items_view()], unusable }
 }
 
 // One mistake
 
 struct Tried { trouble: str = "", program: str = "", answers: Vec<Answer> = [] }
 
+// The first answers against those of a second run, and a detection also against
+// the unchanged source, which has to pass now and under the same conditions.
+pub fn settle(first: Vec<Answer>, again: Vec<Answer>, unchanged: Vec<Answer>) -> Vec<Answer> {
+    [if named(again, a.name) is .Some(second) {
+        let end = both(a, second)
+        if end.ending != .Noticed { end } else if named(unchanged, a.name) is .Some(plain) && plain.ending == .Passed { end } else {
+            Answer { name: a.name.clone(), ending: .Unsteady, said: "it does not pass without the mistake now: ${a.said}" }
+        }
+    } else { a.clone() } for a in first]
+}
+
+priv fn bad(answers: Vec<Answer>, ending: Ending) -> Vec<str> { [a.name.clone() for a in answers if a.ending == ending] }
+
 // All that needs no program test, in one turn.
-priv fn compiled(folder: str, mistake: Mistake, facts: Facts) -> Tried needs { std.sys.Process } {
-    let .Some(now) = digests(folder) else { return Tried { trouble: "does not compile" } }
+priv fn compiled(places: Places, folder: str, mistake: Mistake, facts: Facts) -> Tried needs { std.sys.Process, std.sys.Clock } fails { Unfinished } {
+    let .Some(now) = digests(places, folder)? else {
+        if digests(places, places.control)?.is_none() { fail Unfinished { why: "the unchanged source does not compile now" } }
+        return Tried { trouble: "does not compile" }
+    }
     // Blood does not follow C, so a mistake there runs every native test.
     let in_c = !mistake.file.ends_with(".blood")
     let names = [n.name.clone() for n in facts.native if in_c || !now.any({ m => m.name == n.name && m.cone == n.cone })]
-    let answers = native_run(folder, names)
-    let again = native_run(folder, [a.name.clone() for a in answers if a.ending != .Passed])
-    let settled = [if named(again, a.name) is .Some(second) { both(a, second) } else { a.clone() } for a in answers]
-    let program = build(folder)
-    Tried { trouble: if program.is_empty() { "does not build" } else { "" }, program, answers: settled }
+    let first = native_run(places, folder, names)?
+    let again = native_run(places, folder, [a.name.clone() for a in first if a.ending != .Passed])?
+    let answers = settle(first, again, native_run(places, places.control, bad(again, .Noticed))?)
+    let program = build(places, folder)?
+    if program.is_empty() {
+        if build(places, places.control)? != facts.program { fail Unfinished { why: "the unchanged program does not build now" } }
+        return Tried { trouble: "does not build" }
+    }
+    Tried { program, answers }
 }
 
-priv fn measure(places: Places, mistake: Mistake, facts: Facts) -> Row
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Broken, std.sys.IoError, Malformed } {
+priv fn measure(places: Places, mistake: Mistake, facts: Facts) -> Row needs { Works } fails { Broken, Unfinished, std.sys.IoError, Malformed } {
     let row = Row { source: facts.source.clone(), mistake: mistake.clone() }
     let text = std.sys.Fs.read_text("${places.control}/${mistake.file}")?
     if text.split(mistake.old).len() != 2 { row.trouble = "the original text is not there once"; return row }
-    let folder = "${places.out}/changed"
-    copy_sources(places.control, folder)?
+    let folder = "${places.work}/changed"
+    copy_sources(places.control, places.work, "changed")?
     std.sys.write_text("$folder/${mistake.file}", text.replace(mistake.old, mistake.new))?
-    let tried = turn(places, { => compiled(folder, mistake, facts) })?
+    let tried = turn(places, { => compiled(places, folder, mistake, facts)? })?
     row.trouble = tried.trouble.clone()
     if !row.trouble.is_empty() { return row }
 
@@ -259,86 +339,113 @@ priv fn measure(places: Places, mistake: Mistake, facts: Facts) -> Row
     let called = Set.new<str>()
     for case in facts.cases { for name in case.calls { let _ = called.insert(name.clone()) } }
     let reach = visible_places(holders(text, mistake, bodies, functions), counted, called, functions)
-    let tasks: Vec<Task> = []
-    if tried.program != facts.program {
-        // When nobody can tell where it is, every test runs.
-        for case in facts.cases { if case.unsure || reach.is_empty() || reach.any({ name => case.calls.contains(name) }) { tasks.push(task(case.name, case.ms)) } }
-    }
+    // A test that uses the source itself can notice what no build shows.
+    let same = tried.program == facts.program
+    let tasks = [task(case) for case in facts.cases if (if same { case.unsure } else { can_reach(case, reach) })]
     row.native = tried.answers.len()
     row.program = tasks.len()
     row.answers = tried.answers.clone()
-    let first = [ran.answer.clone() for ran in cases_run(places, folder, tasks, LANES, "")?]
-    let again = [ran.answer.clone() for ran in cases_run(places, folder, tasks.filter { t => first.any({ a => a.name == t.name && a.ending != .Passed }) }, CALM, "")?]
-    for answer in first { row.answers.push(if named(again, answer.name) is .Some(second) { both(answer, second) } else { answer.clone() }) }
+    let first = [ran.answer.clone() for ran in cases_run(places, folder, tasks)?]
+    let again = [ran.answer.clone() for ran in cases_run(places, folder, tasks.filter { t => first.any({ a => a.name == t.name && a.ending != .Passed }) })?]
+    let detected = bad(again, .Noticed)
+    let unchanged = [ran.answer.clone() for ran in cases_run(places, places.control, tasks.filter { t => detected.contains(t.name) })?]
+    for answer in settle(first, again, unchanged) { row.answers.push(answer.clone()) }
+    for list in [row.answers.clone(), again, unchanged] {
+        if list.find({ a => a.ending == .NotRun }) is .Some(lost) { fail Unfinished { why: "${lost.name} gave no answer: ${lost.said}" } }
+    }
     for i in 0..row.answers.len() { row.answers[i].said = first_part(row.answers[i].said, 400) }
     row
 }
 
 // The whole audit
 
-priv fn read_rows(path: str, facts: Facts) -> Vec<Row> needs { std.sys.Fs } fails { std.sys.IoError, Malformed } {
-    if !std.sys.Fs.exists(path)? { return [] }
-    let rows: Vec<Row> = []
-    for line in std.sys.Fs.read_text(path)?.split("\n") {
-        // A line that a sudden end cut off is measured again.
-        let row = std.json.decode<Row>(line) catch { std.json.Bad { .. } => continue }
-        if row.source == facts.source { rows.push(row) }
-    }
-    rows
-}
-
 priv fn same(a: Mistake, b: Mistake) -> bool { a.name == b.name && a.file == b.file && a.old == b.old && a.new == b.new }
 
-priv fn audit(out: str, parts: Vec<str>, only_report: bool) -> str
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } fails { Broken, std.sys.IoError, Malformed, std.json.Bad } {
-    let root = must(".", "/usr/bin/git", ["rev-parse", "--show-toplevel"])?.trim()
-    let places = Places { root, out: out.clone(), control: "$out/control", lock: "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/drift-program-tests.lock" }
-    std.sys.Fs.make_dir_all("$out/reports")?
-    let mutants = std.json.decode<Vec<Mistake>>(must(places.root, "scripts/verify-mutations", ["--list"])?)?
-    let cases = program_tests("${places.root}/tests")?
-    // Those for the program first: a stopped audit has said the most by then.
-    let mistakes = probes()
-    for wanted in [true, false] { for mutant in mutants { if is_program(mutant.by) == wanted { mistakes.push(mutant.clone()) } } }
-
-    let source = source_digest(places.root)?
-    let saved = "$out/control.json"
-    let known: Option<Facts> = if std.sys.Fs.exists(saved)? { .Some(std.json.decode<Facts>(std.sys.Fs.read_text(saved)?)?) } else { .None }
-    let current = if known is .Some(facts) { facts.source == source } else { false }
-    if only_report && !current { fail Broken { why: "Nothing is measured yet for this source" } }
-    let facts = if current { known ?? control(places, cases, source)? } else { control(places, cases, source)? }
-    if !current {
-        std.sys.Fs.write_atomic(saved, std.json.encode(facts))?
+// Everything after the marker of the results. Answers how many mistakes have no answer because a tool failed.
+pub fn work_on(places: Places, results: std.os.DirFd, mistakes: Vec<Mistake>, separate: Vec<str>, parts: Vec<str>, only_report: bool) -> u64
+    needs { Works } fails { Broken, Unfinished, std.sys.IoError, Malformed, std.json.Bad } {
+    // The copy is what gets measured, also when somebody edits the source meanwhile.
+    copy_sources(places.root, places.work, "control")?
+    std.sys.Fs.make_dir_all("${places.work}/reports")?
+    let key = key_of(places)?
+    // Written once and whole for each key, so no other source, rule or run is ever mixed in.
+    let saved = "control-${first_part(key, 16)}.json"
+    let known: Option<Facts> = if read_file(results, saved)? is .Some(text) { .Some(std.json.decode<Facts>(text)?) } else { .None }
+    if known is .Some(facts) && facts.source != key { fail Broken { why: "$saved is about another source" } }
+    if only_report && known.is_none() { fail Broken { why: "Nothing is measured yet for this source" } }
+    let rows = read_rows(results, key)?
+    let left = mistakes.filter { m => !only_report && !rows.any({ row => same(row.mistake, m) }) && (parts.is_empty() || parts.any({ part => m.name.contains(part) })) }
+    let facts = if known is .Some(facts) { facts } else { control(places, key, separate)? }
+    if known.is_none() {
+        add_file(results, saved, std.json.encode(facts))?
         std.sys.Stdio.write_out("Control: ${facts.native.len()} native tests, ${facts.cases.len()} program tests, ${facts.unusable.len()} left out\n")?
-    }
-    let path = "$out/results.jsonl"
-    let rows = read_rows(path, facts)?
-    for mistake in mistakes {
-        if only_report || rows.any({ row => same(row.mistake, mistake) }) { continue }
-        if !parts.is_empty() && !parts.any({ part => mistake.name.contains(part) }) { continue }
+    } else if !left.is_empty() && build_control(places)? != facts.program { fail Broken { why: "The same source now builds another program" } }
+    let open: u64 = 0
+    let running: u64 = 0
+    for mistake in left {
         let begun = std.sys.Clock.now()
-        let row = measure(places, mistake, facts)?
+        let row = measure(places, mistake, facts) catch {
+            Unfinished { why } => {
+                std.sys.Stdio.write_out("no answer, so it is tried again next time · ${mistake.name} · $why\n")?
+                open += 1
+                running += 1
+                if running == FAILURES { break }
+                continue
+            },
+            e => fail e,
+        }
+        running = 0
         row.seconds = (std.sys.Clock.now() - begun) / 1000000000
         rows.push(row.clone())
-        std.sys.Fs.write_atomic(path, std.text.join([std.json.encode(r) for r in rows], "\n"))?
+        add_row(results, row)?
         let ends = if !row.trouble.is_empty() { row.trouble.clone() } else { "noticed by ${noticed(row).len()} of ${row.native} + ${row.program}" }
         std.sys.Stdio.write_out("$ends · ${mistake.name} · ${row.seconds} s\n")?
     }
     let ordered: Vec<Row> = []
     for mistake in mistakes { if (rows.find { row => same(row.mistake, mistake) }) is .Some(row) { ordered.push(row) } }
-    std.sys.Fs.write_atomic("$out/report.md", report(mistakes.len(), facts, ordered))?
-    "$out/report.md\n"
+    write_report(results, report(mistakes.len(), facts, ordered))?
+    open
 }
 
-const USAGE: str = "mise run audit OUT                 every mistake, or what is left of them\nmise run audit OUT PART [PART ..]  only mistakes with PART in their name\nmise run audit OUT --report        write OUT/report.md again\n\nOUT is a whole path. It needs a Mac."
+@derive(std.Json)
+struct Listed { name: str, place: str }
+
+priv fn audit(out: str, parts: Vec<str>, only_report: bool) -> u64 needs { Works } fails { Broken, Unfinished, std.sys.IoError, Malformed, std.json.Bad } {
+    let root = must(".", "/usr/bin/git", ["rev-parse", "--show-toplevel"])?.trim()
+    let results = open_results(out, root, !only_report)?
+    defer std.os.DirFd.close_quiet(move results)
+    // For the whole audit, so two of them never write to one folder.
+    let mark = hold_results(results)?
+    defer std.os.close_quiet(move mark)
+    check_results(results)?
+    let tmp = std.test.TempDir.with_prefix("drift-audit")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let work = tmp.path().clone()
+    let places = Places { root: root.clone(), work: work.clone(), control: "$work/control", lock: "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/drift-program-tests.lock", env: settings() }
+    let mutants = std.json.decode<Vec<Mistake>>(must(root, "scripts/verify-mutations", ["--list"])?)?
+    let cases = std.json.decode<Vec<Listed>>(must(root, "scripts/verify-mutations", ["--cases"])?)?
+    let separate = [c.name.clone() for c in cases if c.place == "Alone" || c.place == "Neighbor"]
+    // Those for the program first: a stopped audit has said the most by then.
+    let mistakes = probes()
+    for wanted in [true, false] { for mutant in mutants { if is_program(mutant.by) == wanted { mistakes.push(mutant.clone()) } } }
+    work_on(places, results, mistakes, separate, parts, only_report)?
+}
+
+const USAGE: str = "mise run audit OUT                 every mistake, or what is left of them\nmise run audit OUT PART [PART ..]  only mistakes with PART in their name\nmise run audit OUT --report        write OUT/report.md again\n\nOUT is a whole path to a new or an empty folder, or to one with results of an\naudit. It is outside the repository. It needs a Mac."
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.is_empty() || !args[0].starts_with("/") { std.sys.Stdio.eprintln(USAGE); return 2 }
         let parts = args.slice(1, args.len())
         let only_report = parts.contains("--report")
-        try { std.sys.Stdio.write_out(audit(args[0], parts, only_report)?)?; 0 } catch {
+        try {
+            let open = audit(args[0], parts, only_report)?
+            std.sys.Stdio.write_out("${folder_name(args[0])}/$REPORT\n")?
+            if open == 0 { 0 } else { std.sys.Stdio.eprintln("$open mistakes have no answer, because a tool failed. Start the audit again"); 1 }
+        } catch {
             Broken { why } => { std.sys.Stdio.eprintln(why); 1 },
+            Unfinished { why } => { std.sys.Stdio.eprintln("A tool failed: $why"); 1 },
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); 1 },
             Malformed { .. } => { std.sys.Stdio.eprintln("A file is not text"); 1 },
             std.json.Bad { .. } => { std.sys.Stdio.eprintln("A saved file cannot be read"); 1 },

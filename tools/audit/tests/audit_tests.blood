@@ -1,5 +1,9 @@
 namespace audit
 
+// Tests start in the folder of this package.
+priv fn watch() -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.resolve("watch.py")? }
+const REPO: str = "/no/repository"
+
 priv fn seen(stop: str, detail: str, ran: u64) -> Ending {
     native_answer(Choice { name: "drift.a", observation: .Some(Observation { ran, stop: stop.clone(), detail: detail.clone() }) }).ending
 }
@@ -47,9 +51,43 @@ test "a detection has to repeat at the same place" {
     assert both(native, Answer { said: native.said.replace(":3)", ":4)"), ..first.clone() }).ending == .Unsteady
 }
 
-test "the program tests are read from their files" {
-    let text = "class Base:\n    def helper(self):\nclass One(Base):\n    def test_a(self):\n        def test_inside():\n    def test_b(self, x=1):\ndef test_free():\nclass Two:\n    def test_a(self):\n"
-    assert tests_in(text) == ["One.test_a", "One.test_b", "Two.test_a"]
+test "Python says which program tests there are" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-names")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let text = "import unittest\nSMALL = \"\"\"\nclass Small(unittest.TestCase):\n    def test_in_a_text(self):\n        pass\n\"\"\"\nclass Base:\n    def test_inherited(self):\n        pass\nclass One(Base, unittest.TestCase):\n    def helper(self):\n        pass\n    async def test_other(self):\n        pass\n    def test_a(self, x=1):\n        def test_inside():\n            pass\ndef test_free():\n    pass\nprint('said while loading')\n"
+        std.sys.write_text("${tmp.path()}/test_one.py", text)?
+        assert program_tests(watch()?, tmp.path())? == ["test_one.One.test_a", "test_one.One.test_inherited", "test_one.One.test_other"]
+        // A test that Python cannot load must not be missed quietly.
+        std.sys.write_text("${tmp.path()}/test_two.py", "import no_such_module\n")?
+        let why = try { let _ = program_tests(watch()?, tmp.path())?; "" } catch { Broken { why } => why, _ => "other" }
+        assert why.contains("Not loaded: unittest.loader._FailedTest.test_two")
+    }
+}
+
+test "a test whose calls are in doubt runs for every mistake" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-calls")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        // Two real profiles of small programs, one that ends and one that is killed.
+        std.sys.write_text("$dir/a.c", "#include <signal.h>\nvoid scan(void) __asm__(\"_blood$$drift_drift.scan$$1\");\nvoid idle(void) __asm__(\"_blood$$drift_drift.idle$$1\");\nvoid scan(void) {}\nvoid idle(void) {}\nint main(int n, char **v) { if (n > 2) idle(); if (n > 1) scan(); if (n == 2) raise(SIGKILL); return 0; }\n")?
+        for name in ["none", "other", "killed", "empty", "damaged"] { std.sys.Fs.make_dir_all("$dir/$name")? }
+        assert run(dir, "/usr/bin/xcrun", ["clang", "-fprofile-generate", "a.c", "-o", "a"], 60).code == 0
+        for (folder, more) in [("other", ""), ("killed", "x"), ("empty", "x"), ("damaged", "x")] {
+            let args: Vec<str> = ["LLVM_PROFILE_FILE=$dir/$folder/%c%p.profraw", "$dir/a"]
+            if !more.is_empty() { args.push(more.clone()) }
+            let _ = run(dir, "/usr/bin/env", args, 10)
+        }
+        let known = calls_in("$dir/killed")
+        assert known.whole && known.profile.ran == ["scan"]
+        std.sys.write_text("$dir/empty/1.profraw", "")?
+        std.sys.write_text("$dir/damaged/1.profraw", "not a profile")?
+        for name in ["none", "other", "empty", "damaged"] { assert !calls_in("$dir/$name").whole }
+    }
+    let sure = Case { name: "t", ms: 1, calls: ["scan"], unsure: false }
+    assert can_reach(sure, ["scan"]) && can_reach(sure, []) && !can_reach(sure, ["draw"])
+    assert can_reach(Case { unsure: true, ..sure.clone() }, ["draw"]) && can_reach(Case { calls: [], unsure: true, ..sure.clone() }, ["draw"])
 }
 
 priv fn seen_places(name: str, counted: Vec<str>, functions: Vec<Function>, called: Vec<str> = []) -> Vec<str> {
@@ -122,6 +160,368 @@ test "every probe is one change of the current source" {
             assert probe.old != probe.new
             let text = std.sys.Fs.read_text("../../${probe.file}")?
             assert text.split(probe.old).len() == 2
+        }
+    }
+}
+
+// Everything below a folder with what it holds, to see that nothing changed.
+priv fn everything(folder: str) -> str needs { std.sys.Process, std.sys.Clock } {
+    run(folder, "/bin/sh", ["-c", "find . | sort; find . -type l -exec readlink {} \\; ; find . -type f | sort | xargs cat"], 10).out
+}
+
+priv fn refusal(out: str, create: bool = true, root: str = REPO) -> str needs { std.sys.Fs, std.os.Libc } {
+    try {
+        let dir = open_results(out, root, create)?
+        defer std.os.DirFd.close_quiet(move dir)
+        check_results(dir)?
+        ""
+    } catch { Broken { why } => why, std.sys.IoError { path, .. } => path }
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) catch { NotFound { .. } => "/" })?
+    std.sys.write_text(path, text)?
+}
+
+test "a folder that holds anything else is refused and stays as it is" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("drift-sentinel")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        for name in ["control/mine", "changed/mine", "counted/mine", "profiles/mine", "reports/mine", "control.json", "results.jsonl", "report.md"] {
+            let out = "$dir/${name.replace("/", "-")}"
+            put("$out/$name", "keep")?
+            let before = everything(out)
+            for create in [true, false] { assert refusal(out, create).contains("holds no results of an audit") }
+            assert everything(out) == before
+        }
+        // Links to a folder, also with a slash behind them, a link to nothing and a file.
+        std.sys.Fs.make_dir_all("$dir/empty")?
+        put("$dir/file", "keep")?
+        for (link, to) in [("to-empty", "empty"), ("to-nothing", "nothing")] { std.os.symlink(to, "$dir/$link")? }
+        for name in ["to-empty", "to-empty/", "to-empty//", "to-nothing", "file"] { assert !refusal("$dir/$name").is_empty() }
+        assert std.sys.Fs.list("$dir/empty")?.is_empty() && !std.sys.Fs.exists("$dir/nothing")? && std.sys.Fs.read_text("$dir/file")? == "keep"
+        // A report alone creates nothing.
+        assert !refusal("$dir/new", false).is_empty() && !std.sys.Fs.exists("$dir/new")?
+        // The marker of an audit has to be a file of its own.
+        std.sys.Fs.make_dir_all("$dir/linked")?
+        put("$dir/mark", "Results of the audit of Drift\n")?
+        std.os.symlink("$dir/mark", "$dir/linked/$MARKER")?
+        assert !refusal("$dir/linked").is_empty()
+    }
+}
+
+priv fn like_ours(name: str) -> str { if name == ROWS { "{\"source\":\"mine\"}\n" } else { TITLE } }
+
+test "results never go through a link or over a file of somebody else" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("drift-sentinel")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let out = "${tmp.path()}/results"
+        // They look like files of an audit, so only the kind of file can tell.
+        for name in [REPORT, ROWS] { put("${tmp.path()}/mine-$name", like_ours(name))? }
+        for (name, how) in [(REPORT, "link"), (ROWS, "link"), (REPORT, "name"), (ROWS, "name"), (REPORT, "text"), (ROWS, "text"), (REPORT, "folder"), (ROWS, "folder")] {
+            let folder = "$out-$how-$name"
+            let dir = open_results(folder, REPO, true)?
+            defer std.os.DirFd.close_quiet(move dir)
+            match how {
+                "link" => std.os.symlink("${tmp.path()}/mine-$name", "$folder/$name")?,
+                "name" => { assert run(folder, "/bin/ln", ["${tmp.path()}/mine-$name", name.clone()], 10).code == 0 },
+                "folder" => std.sys.Fs.make_dir_all("$folder/$name")?,
+                _ => put("$folder/$name", "keep")?,
+            }
+            let before = everything(tmp.path())
+            assert !refusal(folder).is_empty()
+            // It may also get there after the check at the start.
+            let said = try { if name == ROWS { add_row(dir, row("a", []))? } else { write_report(dir, "$TITLE\nnew")? }; "" } catch { Broken { why } => why, std.sys.IoError { path, .. } => path }
+            assert !said.is_empty() && everything(tmp.path()) == before
+        }
+        for name in [REPORT, ROWS] { assert std.sys.Fs.read_text("${tmp.path()}/mine-$name")? == like_ours(name) }
+    }
+}
+
+test "an audit goes on where it was and keeps every row" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("drift-resume")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let out = "${tmp.path()}/a/results"
+        for name in ["one", "two"] {
+            let dir = open_results("$out/", REPO, true)?
+            defer std.os.DirFd.close_quiet(move dir)
+            add_row(dir, row(name, []))?
+            add_row(dir, Row { source: "older", ..row(name, []) })?
+            write_report(dir, "$TITLE\n$name and more")?
+            write_report(dir, "$TITLE\n$name")?
+        }
+        // A sudden end cut this line off, and somebody keeps notes beside it.
+        let text = std.sys.Fs.read_text("$out/$ROWS")?
+        std.sys.write_text("$out/$ROWS", "$text{\"source\":\"s\",\"mis")?
+        put("$out/control/notes", "keep")?
+        let dir = open_results(out, REPO, true)?
+        defer std.os.DirFd.close_quiet(move dir)
+        check_results(dir)?
+        add_row(dir, row("three", []))?
+        assert [r.mistake.name.clone() for r in read_rows(dir, "s")?] == ["one", "two", "three"]
+        assert read_rows(dir, "older")?.len() == 2
+        assert std.sys.Fs.read_text("$out/$ROWS")?.starts_with(text) && std.sys.Fs.read_text("$out/$REPORT")? == "$TITLE\ntwo"
+        assert std.sys.Fs.read_text("$out/control/notes")? == "keep"
+        // The answers for one source are written once.
+        add_file(dir, "control-s.json", "first")?
+        let again = try { add_file(dir, "control-s.json", "second")?; "" } catch { Broken { why } => why, std.sys.IoError { path, .. } => path }
+        assert !again.is_empty() && read_file(dir, "control-s.json")? == .Some("first")
+    }
+}
+
+test "a copy with a link in it is never changed" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("drift-copy")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        put("$dir/from/src/a.blood", "a")?
+        put("$dir/work/control/old", "old")?
+        put("$dir/mine", "keep")?
+        copy_sources("$dir/from", "$dir/work", "control")?
+        assert std.sys.Fs.read_text("$dir/work/control/src/a.blood")? == "a" && !std.sys.Fs.exists("$dir/work/control/old")?
+        std.os.symlink("$dir/mine", "$dir/from/src/b.blood")?
+        let why = try { copy_sources("$dir/from", "$dir/work", "changed")?; "" } catch { Broken { why } => why }
+        assert why == "The source holds a link" && std.sys.Fs.read_text("$dir/mine")? == "keep"
+    }
+}
+
+test "results never lie in the repository" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("drift-inside")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$root/repo/docs")?
+        std.os.symlink("repo/docs", "$root/alias")?
+        for out in ["$root/repo", "$root/repo/docs/out", "$root/alias/out"] {
+            let why = try { std.os.DirFd.close_quiet(open_results(out, "$root/repo", true)?); "" } catch { Broken { why } => why, std.sys.IoError { path, .. } => path }
+            assert why.contains("is in the repository")
+        }
+        assert std.sys.Fs.list("$root/repo/docs")?.is_empty()
+        // Not even the folders on the way are created there.
+        assert !refusal("$root/repo/new/out", true, "$root/repo").is_empty()
+        assert !std.sys.Fs.exists("$root/repo/new")?
+        let dir = open_results("$root/repo-results", "$root/repo", true)?
+        defer std.os.DirFd.close_quiet(move dir)
+        // Two audits never write to one folder.
+        let second = open_results("$root/repo-results", "$root/repo", true)?
+        defer std.os.DirFd.close_quiet(move second)
+        let first = hold_results(dir)?
+        let taken = try { std.os.close_quiet(hold_results(second)?); "" } catch { Broken { why } => why }
+        assert taken == "Another audit writes to this folder"
+        std.os.close_quiet(move first)
+        std.os.close_quiet(hold_results(second)?)
+    }
+}
+
+test "a detection counts only while the unchanged source passes" {
+    let fails = answer("a", .Noticed)
+    assert [a.ending for a in settle([fails.clone()], [fails.clone()], [answer("a", .Passed)])] == [Ending.Noticed]
+    let others: Vec<Vec<Answer>> = [[fails.clone()], [answer("a", .TimeLimit)], []]
+    for unchanged in others { assert [a.ending for a in settle([fails.clone()], [fails.clone()], unchanged)] == [Ending.Unsteady] }
+    assert [a.ending for a in settle([fails.clone()], [answer("a", .Passed)], [])] == [Ending.Unsteady]
+    assert [a.ending for a in settle([answer("a", .TimeLimit), answer("b", .Passed)], [answer("a", .TimeLimit)], [])] == [Ending.TimeLimit, Ending.Passed]
+}
+
+// A repository of three files, with a Blood that only does what the audit asks.
+// The program tests read the word in src/a.blood, as Drift would act on it.
+const BLOOD: str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >> "$here/log"
+[ ! -e "$here/slow" ] || exec sleep 30
+case "$*" in
+--version) cat "$here/version"; exit ;;
+esac
+word=$(cat src/a.blood)
+if [ -e "$here/broken" ] && [ "$word" != "good" ]; then
+    case "$(cat "$here/broken") $*" in
+    "crash test --list"*|"later test drift"*) kill -9 $$ ;;
+    "after test drift"*) echo '{"choices":[{"name":"drift.a","observation":{"ran":1,"stop":"Complete","detail":""}}],"refusals":[]}'; kill -9 $$ ;;
+    "garbage test"*) echo "not a report"; exit 1 ;;
+    "build build"*) exit 7 ;;
+    esac
+fi
+case "$*" in
+*--list*) [ "$word" = "refused" ] && { echo '{"choices":[],"refusals":[{"why":"x"}]}'; exit 1; }
+    echo "{\"choices\":[{\"name\":\"drift.a\",\"cone\":\"$word\",\"observation\":null}],\"refusals\":[]}" ;;
+build*) [ "$word" = "unbuilt" ] && exit 1; cp src/a.blood drift ;;
+test*) if [ "$word" = "good" ]; then end='"Complete","detail":""'; else end='"Failed","detail":"blood failure: assert failed in drift:x (a:1)"'; fi
+    echo "{\"choices\":[{\"name\":\"drift.a\",\"observation\":{\"ran\":1,\"stop\":$end}}],\"refusals\":[]}" ;;
+esac
+"#
+const CASES: str = r#"import os, pathlib, subprocess, time, unittest
+word = pathlib.Path("../drift").read_text().strip()
+here = pathlib.Path(__file__).resolve().parent
+class A(unittest.TestCase):
+    def test_reads(self):
+        self.assertIn(word, ("good", "other"))
+    def test_alone(self):
+        # Fails beside any other test, also without a mistake.
+        time.sleep(.3)
+        self.assertEqual(len(list(here.parent.glob("busy-*"))), 0)
+    def test_beside(self):
+        file = here.parent / "busy-1"
+        file.write_text("")
+        try:
+            time.sleep(1.5)
+        finally:
+            file.unlink()
+"#
+
+struct Small { places: Places, results: str, tools: str }
+
+priv fn small(dir: str) -> Small needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Broken, Malformed } {
+    let root = "$dir/repo"
+    put("$root/src/a.blood", "good\n")?
+    put("$root/package.blood", "Package {}\n")?
+    put("$root/tests/test_a.py", CASES)?
+    put("$root/tests/case.py", std.sys.Fs.read_text("../../tests/case.py")?)?
+    put("$root/tools/audit/watch.py", std.sys.Fs.read_text("watch.py")?)?
+    put("$dir/tools/blood", BLOOD)?
+    put("$dir/tools/version", "blood 1\n")?
+    assert run(dir, "/bin/chmod", ["+x", "$dir/tools/blood"], 5).code == 0
+    Small { places: Places { root, work: "", control: "", lock: "$dir/lock", blood: "$dir/tools/blood", env: ["PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin", "HOME=$dir", "PYTHONDONTWRITEBYTECODE=1"], pause: 0 }, results: "$dir/results", tools: "$dir/tools" }
+}
+
+priv fn mistake(word: str) -> Mistake { Mistake { name: word.clone(), file: "src/a.blood", old: "good", new: word.clone() } }
+
+// One start of the audit, with a work folder of its own as in main.
+priv fn go(small: Small, words: Vec<str>) -> str needs { Works } {
+    try {
+        let dir = open_results(small.results, small.places.root, true)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let tmp = std.test.TempDir.with_prefix("drift-work")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let work = tmp.path().clone()
+        let places = Places { work: work.clone(), control: "$work/control", ..small.places.clone() }
+        "${work_on(places, dir, [mistake(word) for word in words], [], [], false)?}"
+    } catch { Broken { why } => why, Unfinished { why } => "unfinished: $why", std.sys.IoError { path, .. } => path, _ => "other" }
+}
+
+priv fn rows_of(small: Small) -> Vec<Row> needs { std.sys.Fs } {
+    let rows: Vec<Row> = []
+    for line in (std.sys.Fs.read_text("${small.results}/$ROWS") ?? "").split("\n") { if (try std.json.decode<Row>(line)) is .Ok(row) { rows.push(row) } }
+    rows
+}
+
+test "only answers of the tests are kept and the rest is tried again" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-tools")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let small = small(std.sys.Fs.resolve(tmp.path())?)?
+        for how in ["crash", "later", "after", "garbage", "build"] {
+            put("${small.tools}/broken", how)?
+            assert go(small, ["bad"]) == "1"
+            assert rows_of(small).is_empty()
+        }
+        std.sys.Fs.remove("${small.tools}/broken")?
+        assert go(small, ["bad", "refused", "unbuilt"]) == "0"
+        let rows = rows_of(small)
+        assert [r.trouble.clone() for r in rows] == ["", "does not compile", "does not build"]
+        // A test that passes only alone passed alone here too, so it noticed nothing.
+        assert noticed(rows[0]) == ["drift.a", "test_a.A.test_reads"]
+        assert rows[0].program == 3
+        assert rows[0].answers.any { a => a.name == "test_a.A.test_alone" && a.ending == .Passed }
+        // Nothing is measured twice.
+        assert go(small, ["bad", "refused", "unbuilt"]) == "0" && rows_of(small).len() == 3
+    }
+}
+
+test "results belong to one source, one set of rules and one Blood" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-keys")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let small = small(std.sys.Fs.resolve(tmp.path())?)?
+        let (root, results) = (small.places.root.clone(), small.results.clone())
+        put("$root/tests/test_a.py", CASES.split("    def test_alone")[0])?
+        assert go(small, ["bad"]) == "0"
+        let first = std.sys.Fs.read_text("$results/$ROWS")?
+        // Another source, stopped before its control was written.
+        put("$root/src/b.blood", "b")?
+        put("$root/tests/test_b.py", "import no_such_module\n")?
+        assert go(small, ["bad"]).contains("Not loaded")
+        assert std.sys.Fs.list(results)?.filter({ f => f.name.starts_with("control-") }).len() == 1
+        // Back to the first one: its rows count, and what is new runs on its files.
+        std.sys.Fs.remove("$root/tests/test_b.py")?
+        std.sys.Fs.remove("$root/src/b.blood")?
+        assert go(small, ["bad", "worse"]) == "0"
+        let rows = rows_of(small)
+        assert rows.len() == 2 && rows[0].source == rows[1].source && std.sys.Fs.read_text("$results/$ROWS")?.starts_with(first)
+        // Each of these makes the rows old, and none of them removes any.
+        for (path, text) in [("$root/src/b.blood", "c"), ("$root/tools/audit/src/judge.blood", "rule"), ("$root/tools/gate/src/cases.blood", "places"), ("${small.tools}/version", "blood 2\n")] {
+            let before = rows_of(small)
+            put(path, text)?
+            assert go(small, ["bad"]) == "0"
+            let after = rows_of(small)
+            assert after.len() == before.len() + 1 && !before.any({ row => row.source == after[after.len() - 1].source })
+        }
+        // Documents and the list of mistakes do not.
+        let before = rows_of(small).len()
+        for path in ["docs/a.md", "tools/audit/src/probes.blood", "tools/gate/src/mutants.blood", "tools/audit/tests/a.blood"] { put("$root/$path", "new")? }
+        assert go(small, ["bad"]) == "0" && rows_of(small).len() == before
+    }
+}
+
+test "a time limit ends one test and lets it clean up" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-limit")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let small = small(dir)?
+        let root = small.places.root.clone()
+        std.sys.Fs.make_dir_all("$dir/work/reports")?
+        put("$root/drift", "#!/bin/sh\nexec /bin/sleep $$1\n")?
+        assert run(root, "/bin/chmod", ["+x", "drift"], 5).code == 0
+        put("$root/tests/test_a.py", "import pathlib, subprocess, time, unittest\nclass A(unittest.TestCase):\n    def start(self, seconds):\n        child = subprocess.Popen([\"../drift\", seconds])\n        self.addCleanup(lambda: (child.kill(), child.wait(), pathlib.Path(self.id()).write_text(\"clean\")))\n        return child\n    def test_hangs(self):\n        self.start(\"60\").wait()\n    def test_healthy(self):\n        self.assertEqual(self.start(\"4\").wait(), 0)\n")?
+        let places = Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }
+        let tasks: Vec<Task> = [Task { name: "test_a.A.test_hangs", ms: 2000 }, Task { name: "test_a.A.test_healthy", ms: 60000 }]
+        let ends = [(ran.answer.name.clone(), ran.answer.ending) for ran in cases_run(places, root, tasks)?]
+        assert ends.contains(("test_a.A.test_hangs", .TimeLimit)) && ends.contains(("test_a.A.test_healthy", .Passed))
+        for name in ["hangs", "healthy"] { assert std.sys.Fs.read_text("$root/tests/test_a.A.test_$name")? == "clean" }
+    }
+}
+
+test "a program at its limit ends with all that it started and nothing else" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-group")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path().clone()
+        let _ = run(dir, "/bin/sh", ["-c", "(sleep 3; echo > neighbor) >/dev/null 2>&1 &"], 10)
+        assert run(dir, "/bin/sh", ["-c", "(sleep 2; echo > child) >/dev/null 2>&1 & sleep 30"], 1).limited
+        std.sys.Clock.sleep(std.time.seconds(4))
+        assert std.sys.Fs.exists("$dir/neighbor")? && !std.sys.Fs.exists("$dir/child")?
+    }
+}
+
+test "the lock of a turn lasts until its programs have ended" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("drift-lock")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path().clone()
+        let places = Places { root: "", work: "", control: "", lock: "$dir/lock", pause: 0 }
+        // The program goes on alone, as one does after the audit was killed.
+        turn(places, { => { let _ = run(dir, "/bin/sh", ["-c", "sleep 3 >/dev/null 2>&1 & echo"], 10); } })?
+        assert run(dir, "/usr/bin/lockf", ["-k", "-s", "-t", "0", "$dir/lock", "/usr/bin/true"], 10).code == 75
+        assert run(dir, "/usr/bin/lockf", ["-k", "-s", "-t", "20", "$dir/lock", "/usr/bin/true"], 30).code == 0
+    }
+}
+
+test "a test that depends on more than its profiles show is noted" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-notes")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let small = small(dir)?
+        let root = small.places.root.clone()
+        std.sys.Fs.make_dir_all("$dir/work/reports")?
+        put("$root/tests/test_a.py", "import ctypes, os, pathlib, shutil, subprocess, sys, unittest\nROOT = pathlib.Path(__file__).resolve().parents[1]\nclass A(unittest.TestCase):\n    def test_plain(self):\n        subprocess.run([\"/bin/echo\", \"src\"], check=True)\n        pathlib.Path(\"case.py\").read_text()\n    def test_reads(self):\n        (ROOT / \"src/a.blood\").read_text()\n    def test_compiles(self):\n        subprocess.run([\"/usr/bin/true\", \"-I\", ROOT / \"src/platform\", \"-\"], check=True)\n    def test_joined(self):\n        subprocess.run([\"/usr/bin/true\", \"-I../src\"], check=True)\n    def test_copies(self):\n        shutil.copytree(\"../src\", ROOT / \"copy\")\n    def test_own_settings(self):\n        subprocess.run([\"/usr/bin/true\"], env={\"HOME\": \"/\"}, check=True)\n    def test_python(self):\n        subprocess.run([sys.executable, \"-c\", \"\"], check=True)\n    def test_forks(self):\n        pid = os.fork()\n        if not pid:\n            os.execve(\"/usr/bin/true\", [\"true\"], {})\n        os.waitpid(pid, 0)\n")?
+        let places = Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }
+        for (name, noted) in [("plain", false), ("reads", true), ("compiles", true), ("joined", true), ("copies", true), ("own_settings", true), ("python", true), ("forks", true)] {
+            let ran = case_run(places, root, Task { name: "test_a.A.test_$name", ms: 60000 }, "$dir/profiles")
+            assert ran.answer.ending == .Passed
+            assert !std.sys.Fs.read_text("$dir/work/reports/test_a.A.test_$name.txt")?.is_empty() == noted
         }
     }
 }

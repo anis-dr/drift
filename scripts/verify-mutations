@@ -1,4 +1,4 @@
 #!/bin/sh
 # Break one decision at a time and require that the named test notices. --list
-# prints the mutants as JSON. It takes no lock itself. See tools/gate.
+# prints the mutants as JSON, and --cases the critical cases. It takes no lock itself. See tools/gate.
 exec "$(dirname "$0")/../tools/gate/start" mutations "$@"
