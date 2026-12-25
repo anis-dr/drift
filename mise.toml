@@ -66,3 +66,8 @@ description = "Time check, test and push against their budgets (Mac, waits its t
 dir = "tools/budgets"
 run = "blood run --release --"
 raw_args = true
+
+[tasks.context-cost]
+description = "Measure what naming folders costs, apart from the scan (Mac)"
+run = "blood run --release drift.context_cost.main --"
+raw_args = true
