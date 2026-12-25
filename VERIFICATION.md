@@ -1365,8 +1365,9 @@ and the lists of mistakes. `NO_INPUT` in [main.blood](tools/audit/src/main.blood
 names them by their whole path. The tools are Blood, Python, Git, macOS, the SDK
 and each compiler, including the one in `BLOOD_CC`, and the settings that change
 what they make. Answers for other ones stay in the file and are not used.
-If a tool crashes, or a test gives no report, the mistake has no answer and the
-next start tries it again. Exit status 1 says that some are left.
+If a tool crashes, or any run of a test gives no report, nothing is kept of that
+mistake and the next start tries it again. On the unchanged source this stops
+the audit. A test that skips itself is no such case. It is counted apart. Exit status 1 says that some are left.
 
 A detection is an assertion that fails twice at the same place, while the same
 test passes on the unchanged source under the same conditions. The report
@@ -1380,6 +1381,11 @@ test and proof a digest of the code that it depends on. It leaves out C, so a
 mistake there runs all of them. A profiled build records which functions each
 program test calls. The compiler can merge a small function into its callers, so
 tests that call those count as well.
+
+Every program test runs when the way to a mistake is not certain: a layer calls
+the code, another C file does, the mistake is in no function, or a caller cannot
+be found. The same happens when the test that the gate names for a mutant is not
+among the chosen ones.
 
 A test runs for every mistake when its calls are not fully known: it has no
 profile or a damaged one, it never calls Drift, it failed in the profiled run,

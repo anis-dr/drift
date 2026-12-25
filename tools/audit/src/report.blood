@@ -56,7 +56,7 @@ priv fn table(mut out: str, head: Vec<str>, rows: Vec<Vec<str>>) {
 // How often each ending that is no detection occurred.
 priv fn other_ends(row: Row) -> str {
     let parts: Vec<str> = []
-    for ending in [Ending.Waited, Ending.Broke, Ending.Contract, Ending.TimeLimit, Ending.NotRun, Ending.Unsteady] {
+    for ending in [Ending.Waited, Ending.Broke, Ending.Contract, Ending.TimeLimit, Ending.Skipped, Ending.Unsteady] {
         let count = row.answers.filter { a => a.ending == ending }.len()
         if count > 0 { parts.push("$count ${told(ending)}") }
     }

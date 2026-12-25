@@ -14,7 +14,8 @@ that its profile showed, and 68 of 337 tests had no calls in theirs. Some of
 these start Drift: they build their own library or end Drift by force. They ran
 for no mistake. So a test that is missing in a list below may still notice the
 mistake, and "noticed by native tests only" and "no assertion failed" can be too
-high. The detections themselves stand, and the eight gaps below have evidence of
+high. It also gave three mutants of the gate to the wrong functions, but none of those
+had run. The detections themselves stand, and the eight gaps below have evidence of
 their own.
 
 Many program tests have become native ones since then (#44). The

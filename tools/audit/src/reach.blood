@@ -6,6 +6,10 @@ namespace audit
 
 struct Function { name: str, body: str }
 
+// The source in functions, and rest is all that is in none: layers, services,
+// constants and types. Nobody follows a call from there.
+struct Parts { functions: Vec<Function> = [], rest: str = "" }
+
 // Lines of a function that the compiler may merge into its callers.
 const SMALL: u64 = 10
 
@@ -34,16 +38,19 @@ priv fn opened(line: str) -> str {
     name[0..(name.find("<") ?? name.len())].trim().clone()
 }
 
-fn functions_in(text: str) -> Vec<Function> {
-    let found: Vec<Function> = []
+// A function goes from its line to the closing brace at the start of a line.
+fn parts_in(text: str) -> Parts {
+    let found = Parts {}
+    let inside = false
     for line in text.split("\n") {
         let name = opened(line)
-        if !name.is_empty() { found.push(Function { name, body: "" }) }
-        if !found.is_empty() {
-            let last = found.len() - 1
-            found[last].body.push(line)
-            found[last].body.push("\n")
-        }
+        if !name.is_empty() { inside = true; found.functions.push(Function { name: name.clone(), body: "" }) }
+        if inside {
+            let last = found.functions.len() - 1
+            found.functions[last].body.push(line)
+            found.functions[last].body.push("\n")
+            if line.starts_with("}") || (!name.is_empty() && line.ends_with("}")) { inside = false }
+        } else if !line.trim().starts_with("//") { found.rest.push(line); found.rest.push("\n") }
     }
     found
 }
@@ -52,6 +59,18 @@ fn functions_in(text: str) -> Vec<Function> {
 priv fn called(name: str) -> str {
     let parts = name.split(".")
     parts[parts.len() - 1].clone()
+}
+
+// Every name before a bracket in a line that starts a definition of C.
+priv fn c_functions(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for line in text.split("\n") {
+        let end = line.find("(") ?? 0
+        if end == 0 || !is_word(line.byte(0)) || line.starts_with("static ") || line.starts_with("extern ") || line.trim().ends_with(";") { continue }
+        let start = loop (i: u64 = end) { if i == 0 || !is_word(line.byte(i - 1)) { break i }; continue(i - 1) }
+        if start < end { found.push(line[start..end].clone()) }
+    }
+    found
 }
 
 priv fn inside(body: str) -> str { body[(body.find("\n") ?? 0)..body.len()].clone() }
@@ -79,11 +98,15 @@ priv fn services_that_call(text: str, sources: Vec<str>) -> Vec<str> {
 }
 
 // The functions that hold a mistake. A constant is in all that name it, and a
-// C file in all that call one of its functions. Empty when nobody can tell.
-fn holders(text: str, mistake: Mistake, sources: Vec<str>, functions: Vec<Function>) -> Vec<str> {
+// C file in all that call one of its functions. Empty when nobody can tell,
+// also when only a part of them is known.
+fn holders(text: str, mistake: Mistake, sources: Vec<str>, parts: Parts, more_c: Vec<str> = []) -> Vec<str> {
     if !mistake.file.ends_with(".blood") {
+        // Another C file, or a layer in between, can call it too.
+        if c_functions(text).any({ name => more_c.any({ other => mentions(other, name, true) }) }) { return [] }
         let calls = services_that_call(text, sources)
-        return [f.name.clone() for f in functions if calls.any({ call => mentions(f.body, call, true) })]
+        if calls.any({ call => mentions(parts.rest, call, false) || !parts.functions.any({ f => mentions(f.body, call, true) }) }) { return [] }
+        return [f.name.clone() for f in parts.functions if calls.any({ call => mentions(f.body, call, true) })]
     }
     let at = text.find(mistake.old) ?? 0
     let start = loop (i: u64 = at) { if i == 0 || text.byte(i - 1) == 10 { break i }; continue(i - 1) }
@@ -91,19 +114,20 @@ fn holders(text: str, mistake: Mistake, sources: Vec<str>, functions: Vec<Functi
     for word in ["const ", "pub const ", "priv const "] {
         if line.starts_with(word) {
             let name = line[word.len()..(line.find(":") ?? line.len())].trim().clone()
-            return [f.name.clone() for f in functions if mentions(f.body, name, false)]
+            if text.split(line).len() != 2 || mentions(parts.rest.replace(line, ""), name, false) { return [] }
+            return [f.name.clone() for f in parts.functions if mentions(f.body, name, false)]
         }
     }
-    // The opening line of a function belongs to it as well.
-    let end = text.find_from("\n", at) ?? text.len()
-    let before = functions_in(text[0..end])
-    if before.is_empty() { [] } else { [before[before.len() - 1].name.clone()] }
+    // The whole mistake has to be in one function.
+    let around = parts_in(text).functions.filter { f => f.body.contains(mistake.old) }
+    if around.len() == 1 { [around[0].name.clone()] } else { [] }
 }
 
 // The functions to look for in a profile. counted holds all that a profile can
 // show, and ran what some test called. Every caller is followed until one of
-// them can be seen.
-fn visible_places(holders: Vec<str>, counted: Set<str>, ran: Set<str>, functions: Vec<Function>) -> Vec<str> {
+// them can be seen. Empty when one of the ways ends where nobody can see it.
+fn visible_places(holders: Vec<str>, counted: Set<str>, ran: Set<str>, parts: Parts) -> Vec<str> {
+    let functions = parts.functions
     let found = Set.new<str>()
     let seen = Set.new<str>()
     let left = holders.clone()
@@ -117,9 +141,12 @@ fn visible_places(holders: Vec<str>, counted: Set<str>, ran: Set<str>, functions
             let _ = found.insert(name.clone())
             if (functions.any({ f => f.name == name && f.body.lines().len() > SMALL })) { continue() }
         }
-        let callers = functions.filter { f => f.name != name && mentions(inside(f.body), called(name), true) }
+        // Any mention counts, because a function can also be handed over as a value.
+        let callers = functions.filter { f => f.name != name && mentions(inside(f.body), called(name), false) }
         // One that ran by its own name was not merged into its only caller.
-        if counts && ran.contains(name) && callers.len() == 1 { continue() }
+        let outside = mentions(parts.rest, called(name), false)
+        if counts && ran.contains(name) && callers.len() == 1 && !outside { continue() }
+        if outside || (!counts && callers.is_empty()) { return [] }
         for f in callers {
             if seen.contains(f.name) { continue }
             let _ = seen.insert(f.name.clone())
@@ -166,4 +193,11 @@ fn profile_in(text: str) -> Profile {
 
 // A test runs unless its calls are known and none of them leads to the mistake.
 // When nobody can tell where the mistake is, every test runs.
-pub fn can_reach(case: Case, reach: Vec<str>) -> bool { case.unsure || reach.is_empty() || reach.any({ name => case.calls.contains(name) }) }
+fn can_reach(case: Case, reach: Vec<str>) -> bool { case.unsure || reach.is_empty() || reach.any({ name => case.calls.contains(name) }) }
+
+// The program tests for one mistake. When the test that the gate names for it
+// is not among them, the way to the mistake is wrong, so every test runs.
+fn chosen(cases: Vec<Case>, reach: Vec<str>, by: str) -> Vec<Case> {
+    let found = cases.filter { case => can_reach(case, reach) }
+    if is_program(by) && cases.any({ case => case.name == by }) && !found.any({ case => case.name == by }) { cases.clone() } else { found }
+}

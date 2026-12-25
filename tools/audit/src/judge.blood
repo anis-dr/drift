@@ -19,6 +19,9 @@ enum Ending {
     // A runtime contract of Drift stopped it.
     Contract,
     TimeLimit,
+    // The test itself decided not to run here.
+    Skipped,
+    // No answer at all, because a tool failed. Never kept as a result.
     NotRun,
     // It ended differently when it was repeated.
     Unsteady,
@@ -45,7 +48,8 @@ fn told(ending: Ending) -> str {
         .Broke => "stopped with another error",
         .Contract => "stopped at a contract",
         .TimeLimit => "reached the time limit",
-        .NotRun => "did not run",
+        .Skipped => "was skipped",
+        .NotRun => "gave no answer",
         .Unsteady => "did not end the same way twice",
     }
 }
@@ -71,7 +75,9 @@ priv fn count_in(report: std.json.Value, key: str) -> u64 {
 // The report of tests/case.py about one program test. The clearest of its failures
 // counts. errors is what Python printed, for a run without an assertion.
 fn program_answer(name: str, report: std.json.Value, errors: str) -> Answer {
-    if count_in(report, "ran") != 1 || count_in(report, "skipped") > 0 { return Answer { name: name.clone(), ending: .NotRun, said: "skipped" } }
+    if count_in(report, "skipped") > 0 { return Answer { name: name.clone(), ending: .Skipped } }
+    // An error before the test, as in setUpClass, runs none and is an answer.
+    if count_in(report, "ran") != 1 && count_in(report, "errors") == 0 { return Answer { name: name.clone(), ending: .NotRun, said: "the report names no test" } }
     let waited = ""
     if report.get_view("failed") is .Some(failed) {
         for i in 0..failed.len() {

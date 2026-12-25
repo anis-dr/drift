@@ -36,7 +36,8 @@ test "only an assertion of a program test is a detection" {
     assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[{"evidence":"a\nKeyError","asserted":false}]}"#, "") == .Broke
     // One clear failure is enough, whatever else went wrong.
     assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[{"evidence":"a\nno output for 15s","asserted":true},{"evidence":"b\n1 != 2","asserted":true}]}"#, "KeyError") == .Noticed
-    assert case(r#"{"ran":1,"errors":0,"skipped":1,"failed":[]}"#, "") == .NotRun
+    assert case(r#"{"ran":1,"errors":0,"skipped":1,"failed":[]}"#, "") == .Skipped
+    assert case(r#"{"ran":0,"errors":1,"skipped":0,"failed":[]}"#, "setUpClass") == .Broke
     assert case(r#"{"ran":0,"errors":0,"skipped":0,"failed":[]}"#, "") == .NotRun
 }
 
@@ -90,32 +91,38 @@ test "a test whose calls are in doubt runs for every mistake" {
     assert can_reach(Case { unsure: true, ..sure.clone() }, ["draw"]) && can_reach(Case { calls: [], unsure: true, ..sure.clone() }, ["draw"])
 }
 
-priv fn seen_places(name: str, counted: Vec<str>, functions: Vec<Function>, called: Vec<str> = []) -> Vec<str> {
+priv fn seen_places(name: str, counted: Vec<str>, parts: Parts, called: Vec<str> = []) -> Vec<str> {
     let set = Set.new<str>()
     for one in counted { let _ = set.insert(one.clone()) }
     let ran = Set.new<str>()
     for one in called { let _ = ran.insert(one.clone()) }
-    let found = visible_places([name.clone()], set, ran, functions)
+    let found = visible_places([name.clone()], set, ran, parts)
     found.sort()
     found
 }
 
 test "a merged function counts for its callers" {
     let text = "fn small() { 1 }\nfn long() {\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n}\nfn by_small() {\n    small()\n}\nfn by_long() {\n    long()\n}\nfn far() {\n    by_small()\n}\nfn unsmall() {\n    very_small()\n}\n"
-    let functions = functions_in(text)
-    assert functions.len() == 6
+    let functions = parts_in(text)
+    assert functions.functions.len() == 6
     assert seen_places("small", ["small", "by_small", "far"], functions) == ["by_small", "small"]
     assert seen_places("small", ["far", "unsmall"], functions) == ["far"]
     // It ran by its own name, so its only caller has no copy of it.
     assert seen_places("small", ["small", "by_small", "far"], functions, ["small"]) == ["small"]
-    let shared = functions_in("$text\nfn also() {\n    small()\n}\n")
+    let shared = parts_in("$text\nfn also() {\n    small()\n}\n")
     assert seen_places("small", ["small", "by_small", "also"], shared, ["small"]) == ["also", "by_small", "small"]
     assert seen_places("long", ["long", "by_long"], functions) == ["long"]
     assert seen_places("long", ["by_long"], functions) == ["by_long"]
+    // A way that ends unseen, or that leaves the functions, can lead to any test.
+    assert seen_places("small", ["by_small"], shared).is_empty()
+    let layer = parts_in("$text\nlayer Live: Work {\n    fn go() { small() }\n}\nfn next() {\n    1\n}\n")
+    assert seen_places("small", ["small", "by_small", "far"], layer).is_empty()
+    let handed = parts_in("$text\nfn also() {\n    each(small)\n}\n")
+    assert seen_places("small", ["small", "by_small", "also"], handed) == ["also", "by_small", "small"]
 }
 
 priv fn held(text: str, old: str) -> Vec<str> {
-    holders(text, Mistake { name: "m", file: "src/x.blood", old: old.clone(), new: "" }, [], functions_in(text))
+    holders(text, Mistake { name: "m", file: "src/x.blood", old: old.clone(), new: "" }, [], parts_in(text))
 }
 
 test "a mistake is placed where it runs" {
@@ -126,8 +133,34 @@ test "a mistake is placed where it runs" {
 
     let source = "priv extern service Walk {\n    fn step(a: i32) -> i32 = \"drift_step\"\n}\nfn walk() {\n    Walk.step(1)\n}\nfn idle() {\n    other()\n}\n"
     let c = Mistake { name: "m", file: "src/platform/x.c", old: "1", new: "2" }
-    assert holders("int drift_step(int a) { return 1; }", c, [source.clone()], functions_in(source)) == ["walk"]
-    assert holders("extern int drift_step(int);\nint other(void) { return 1; }", c, [source.clone()], functions_in(source)).is_empty()
+    assert holders("int drift_step(int a) { return 1; }", c, [source.clone()], parts_in(source)) == ["walk"]
+    assert holders("extern int drift_step(int);\nint other(void) { return 1; }", c, [source.clone()], parts_in(source)).is_empty()
+    // Another C file calls it too, so the functions of Blood are not all.
+    assert holders("int drift_step(int a) { return 1; }", c, [source.clone()], parts_in(source), ["int other(void) { return drift_step(2); }"]).is_empty()
+}
+
+test "a mistake that no function holds can reach every test" {
+    // As in inline.blood and policy.blood: a layer calls C, in a file after another one.
+    let before = "fn divider() {\n    1\n}\n"
+    let calls = "priv extern service Calls {\n    fn key(a: i32) -> i32 = \"drift_key\"\n}\npriv layer Live: Keys needs { Calls } {\n    fn key(a: i32) -> i32 { Calls.key(a) }\n}\nfn ask() {\n    Keys.key(1)\n}\n"
+    let c = Mistake { name: "m", file: "src/platform/x.c", old: "1", new: "2" }
+    let parts = parts_in("$before\n$calls")
+    assert [f.name.clone() for f in parts.functions] == ["divider", "ask"]
+    assert holders("int drift_key(int a) { return 1; }", c, [before.clone(), calls.clone()], parts).is_empty()
+    // Also when one more call is in a function.
+    let both = "$calls\nfn direct() {\n    Calls.key(2)\n}\n"
+    assert holders("int drift_key(int a) { return 1; }", c, [both.clone()], parts_in(both)).is_empty()
+    assert held("$before\n$calls", "{ Calls.key(a) }").is_empty()
+    assert held("$before\nconst A: u64 = 1\nconst B: u64 = A + 1\n", "= 1").is_empty()
+
+    let known = Case { name: "test_a.A.test_known", ms: 1, calls: ["divider"], unsure: false }
+    let detector = Case { name: "test_a.A.test_detector", ms: 1, calls: ["ask"], unsure: false }
+    let cases: Vec<Case> = [known.clone(), detector.clone()]
+    assert [c.name.clone() for c in chosen(cases, [], "")] == [known.name.clone(), detector.name.clone()]
+    assert [c.name.clone() for c in chosen(cases, ["divider"], "")] == [known.name.clone()]
+    assert [c.name.clone() for c in chosen(cases, ["divider"], known.name)] == [known.name.clone()]
+    // The gate says who notices it. Without that test the way was wrong.
+    assert chosen(cases, ["divider"], detector.name).len() == 2
 }
 
 test "a profile names the functions that ran" {
@@ -160,6 +193,17 @@ test "every probe is one change of the current source" {
             assert probe.old != probe.new
             let text = std.sys.Fs.read_text("../../${probe.file}")?
             assert text.split(probe.old).len() == 2
+        }
+    }
+}
+
+test "the C calls of the layers of Drift are not given to other functions" {
+    provide { std.sys.Host } {
+        let sources = [std.sys.Fs.read_text("../../src/$file")? for file in ["terminal/inline.blood", "clean/policy.blood"]]
+        let parts = parts_in(std.text.join(sources, "\n"))
+        for file in ["src/platform/tty.c", "src/platform/activity.c"] {
+            let c = Mistake { name: "m", file: file.clone(), old: "", new: "" }
+            assert holders(std.sys.Fs.read_text("../../$file")?, c, sources, parts).is_empty()
         }
     }
 }
@@ -351,8 +395,13 @@ test*) if [ "$word" = "good" ]; then end='"Complete","detail":""'; else end='"Fa
     echo "{\"choices\":[{\"name\":\"drift.a\",\"observation\":{\"ran\":1,\"stop\":$end}}],\"refusals\":[]}" ;;
 esac
 "#
-const CASES: str = r#"import os, pathlib, subprocess, time, unittest
+const CASES: str = r#"import os, pathlib, subprocess, sys, time, unittest
 word = pathlib.Path("../drift").read_text().strip()
+# The process of a test ends without a report, once for each word in the file.
+lost = pathlib.Path(os.environ["HOME"]) / "lost"
+if lost.exists() and word in lost.read_text().split() and "test_reads" in " ".join(sys.argv):
+    lost.unlink()
+    os.kill(os.getpid(), 9)
 here = pathlib.Path(__file__).resolve().parent
 class A(unittest.TestCase):
     def test_reads(self):
@@ -426,6 +475,28 @@ test "only answers of the tests are kept and the rest is tried again" {
         assert rows[0].answers.any { a => a.name == "test_a.A.test_alone" && a.ending == .Passed }
         // Nothing is measured twice.
         assert go(small, ["bad", "refused", "unbuilt"]) == "0" && rows_of(small).len() == 3
+    }
+}
+
+test "a test that gave no answer is never kept as a result" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-lost")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let small = small(dir)?
+        put("${small.places.root}/tests/test_a.py", CASES.split("    def test_alone")[0])?
+        // On the unchanged source it would leave the test out of every later run.
+        put("$dir/lost", "good")?
+        assert go(small, ["bad"]).contains("test_a.A.test_reads gave no answer")
+        assert !std.sys.Fs.exists("$dir/lost")? && rows_of(small).is_empty()
+        assert !std.sys.Fs.list(small.results)?.any({ f => f.name.starts_with("control-") })
+        // With the mistake a second run would only look unsteady.
+        put("$dir/lost", "bad")?
+        assert go(small, ["bad"]) == "1"
+        assert !std.sys.Fs.exists("$dir/lost")? && rows_of(small).is_empty()
+        assert go(small, ["bad"]) == "0"
+        let rows = rows_of(small)
+        assert rows.len() == 1 && noticed(rows[0]) == ["drift.a", "test_a.A.test_reads"]
     }
 }
 
