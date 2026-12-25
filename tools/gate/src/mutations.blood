@@ -1,0 +1,318 @@
+namespace gate
+
+// Breaks one decision about removal at a time and requires that a test notices.
+//
+// Every mutant is one replacement in a disposable copy of the sources. It counts
+// only when the named test ran afresh on the changed source and failed at the
+// named assertion or counterexample. No build, no run, a time limit, an old
+// result or a failure anywhere else ends the gate.
+
+// This run says nothing about the mutant, or the test did not notice it.
+priv struct Missed { why: str }
+
+priv fn cut(text: str, most: u64) -> str {
+    if text.len() <= most { text.clone() } else { text[0..text.floor_char_boundary(most)].clone() }
+}
+
+// Whether a process ended by itself, with a report and in a way that fits one.
+// Every verdict and every control starts here.
+priv fn check_end(end: End, reported: bool, exits: Vec<u8>, refusals: str) fails { Missed } {
+    let told = match end {
+        .Limit => fail Missed { why: "no verdict within the time limit" },
+        .Code(code) => "exit $code",
+        .Signal(number) => "signal $number",
+    }
+    if !reported { fail Missed { why: "no report, $told" } }
+    if end is .Code(code) && exits.contains(code) { return }
+    fail Missed { why: "ended with $told: ${cut(refusals, 300)}" }
+}
+
+priv fn check_evidence(mutant: Mutant, evidence: str) fails { Missed } {
+    if !mutant.at.all(|mark| evidence.contains(mark)) { fail Missed { why: "failed somewhere else: ${cut(evidence, 600)}" } }
+}
+
+priv fn in_path(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '/' || c == '.' || c == '-' }
+
+// The first place in the text, written as "(tests/a_tests.blood:7)".
+priv fn place_in(text: str) -> Option<(str, u64)> {
+    for part in text.split("(") {
+        let end = part.find(")") catch { std.NotFound { .. } => continue }
+        let words = part[0..end].clone().split(":")
+        if words.len() != 2 || !words[0].ends_with(".blood") { continue }
+        if words[0].find_byte_from(0, |c| !in_path(c)).is_some() { continue }
+        let line = std.num.parse_u64(words[1]) catch { _ => continue }
+        return .Some((words[0].clone(), line))
+    }
+    .None
+}
+
+// Accepts only a fresh failure of the one named test at the named place, and
+// answers its evidence. control is the digest of the unchanged source. line_at
+// reads one line of the changed one.
+priv fn judge_blood(mutant: Mutant, end: End, told: Option<Report>, control: str, line_at: |str, u64| -> str) -> str fails { Missed } {
+    let refusals = if told is .Some(found) { std.text.join(found.refusals.map(|one| one.why.clone()), "\n") } else { "" }
+    check_end(end, told.is_some(), [0, 1], refusals)?
+    let .Some(report) = told else { fail Missed { why: "no report" } }
+    let code: i64 = if end is .Code(1) { 1 } else { 0 }
+    if report.exit_code != code || report.ok != (code == 0) { fail Missed { why: "the report does not fit the exit status" } }
+    if report.choices.len() != 1 || report.choices[0].name != mutant.by || report.picked != 1 {
+        fail Missed { why: "ran ${std.text.join(report.choices.map(|one| one.name.clone()), ", ")} instead of its test" }
+    }
+    let case = report.choices[0]
+    let .Some(seen) = case.observation else { fail Missed { why: "listed, refused or run by another engine" } }
+    if report.listing || !report.refusals.is_empty() || report.refused != 0 || !case.refusal.is_empty()
+        || report.requested_engine != "native" || case.engine != "native" || seen.engine != "native" {
+        fail Missed { why: "listed, refused or run by another engine" }
+    }
+    if report.evaluated.is_empty() || report.evaluated == control || report.cached != 0 || case.cached {
+        fail Missed { why: "an old result, or the source without the change" }
+    }
+    if report.skipped != 0 || report.omitted != 0 || !report.exclusions.is_empty() || report.executed != 1 || case.cases != 1 || seen.ran != 1 {
+        fail Missed { why: "the test did not run completely" }
+    }
+    if code == 0 && report.passed == 1 && report.failed == 0 && seen.stop == "Complete" { fail Missed { why: "survived, the test still passes" } }
+    if code != 1 || report.passed != 0 || report.failed != 1 || seen.stop != "Failed" || seen.budget_reached { fail Missed { why: "no verdict: ${seen.stop}" } }
+    if !seen.detail.starts_with("blood failure: assert failed in ") { fail Missed { why: "stopped before its assertion: ${cut(seen.detail, 300)}" } }
+    let evidence = seen.detail.clone()
+    if place_in(seen.detail) is .Some((file, line)) { evidence.push(line_at(file, line)) }
+    check_evidence(mutant, evidence)?
+    evidence
+}
+
+// What tests/case.py says about one case of the built program.
+@derive(std.Json)
+priv struct CaseReport { ran: u64, errors: u64, skipped: u64, expected: u64, failed: Vec<Failure> }
+@derive(std.Json)
+priv struct Failure { evidence: str, asserted: bool }
+
+// built and control are digests of the changed and of the unchanged program.
+priv fn judge_program(mutant: Mutant, end: End, told: Option<CaseReport>, built: str, control: str) -> str fails { Missed } {
+    if built.is_empty() || built == control { fail Missed { why: "did not compile, or built the program without the change" } }
+    check_end(end, told.is_some(), [0], "")?
+    let .Some(report) = told else { fail Missed { why: "no report" } }
+    if report.ran != 1 || report.errors != 0 || report.skipped != 0 || report.expected != 0 {
+        fail Missed { why: "the test did not run completely: ${std.json.encode(report)}" }
+    }
+    if report.failed.is_empty() { fail Missed { why: "survived, the test still passes" } }
+    for one in report.failed {
+        if !one.asserted { fail Missed { why: "failed somewhere else: ${cut(one.evidence, 600)}" } }
+        check_evidence(mutant, one.evidence)?
+    }
+    report.failed[0].evidence.clone()
+}
+
+// Each one is a change of production code that can be told apart.
+priv fn check_mutants(mutants: Vec<Mutant>) fails { Missed } {
+    if mutants.is_empty() { fail Missed { why: "no mutants" } }
+    let names: Set<str> = Set.new()
+    let changes: Set<str> = Set.new()
+    for one in mutants {
+        if !names.insert(one.name.clone()) { fail Missed { why: "two mutants are named ${one.name}" } }
+        let change: Vec<str> = [one.file.clone(), one.old.clone(), one.new.clone(), one.by.clone()]
+        if !changes.insert(std.json.encode(change)) { fail Missed { why: "the same mutant twice: ${one.name}" } }
+        if !one.file.starts_with("src/") || one.old == one.new || one.at.is_empty() || one.at.any(|mark| mark.is_empty()) {
+            fail Missed { why: "not a change of production code with a named place: ${one.name}" }
+        }
+    }
+}
+
+// Where the work happens, and with what. Only tests choose anything else than main.
+priv struct Bench {
+    root: str
+    // The folder that holds all copies in one of its own.
+    tmp: str
+    blood: str
+    env: Vec<str>
+    // Nanoseconds for one compile and test.
+    limit: u64
+    // Mutants of proofs and native tests at a time.
+    width: u64
+}
+
+priv const SOURCES: [str; 6] = ["src", "proofs", "tests", "package.blood", "package.lock", ".blood"]
+
+priv fn command(bench: Bench, folder: str, words: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(words[0])
+    cmd.args = words[1..words.len()].to_vec()
+    cmd.cwd = folder.clone()
+    cmd.env = .Some(bench.env.clone())
+    cmd.timeout_ns = bench.limit
+    cmd
+}
+
+priv fn blood_test(bench: Bench, folder: str, names: Vec<str>) -> std.sys.Command {
+    let words: Vec<str> = [bench.blood.clone(), "test"]
+    words.append_cloned(names)
+    for word in ["--engine", "native", "--timeout", "180", "--json"] { words.push(word.clone()) }
+    command(bench, folder, words)
+}
+
+priv fn report_of(output: std.sys.Output) -> Option<Report> {
+    .Some(std.json.decode<Report>(output.stdout) catch { std.json.Bad { .. } => return .None })
+}
+
+// The sources and what Blood already compiled. APFS shares the blocks.
+priv fn copies(bench: Bench, source: str, targets: Vec<str>) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let work: Vec<std.sys.Command> = []
+    for target in targets {
+        std.sys.Fs.create_dir(target)?
+        let words: Vec<str> = ["/bin/cp", "-Rc"]
+        for name in SOURCES { words.push("$source/$name") }
+        words.push("$target/")
+        work.push(command(bench, source, words))
+    }
+    let ends = std.sys.run_batch(work, bench.width)?
+    for i in 0..ends.len() {
+        if !(ends[i].status is .Code { code: 0 }) { fail std.sys.io(.Invalid, "could not copy to ${targets[i]}: ${ends[i].stderr}") }
+    }
+}
+
+priv fn change(folder: str, mutant: Mutant) needs { std.sys.Fs } fails { Missed, std.sys.IoError } {
+    let path = "$folder/${mutant.file}"
+    let body = std.sys.Fs.read_text(path) catch { std.Malformed { .. } => fail Missed { why: "${mutant.file} is no text" }, std.sys.IoError { kind, path } => fail std.sys.io(kind, path) }
+    let times = body.count(mutant.old)
+    if times != 1 { fail Missed { why: "${mutant.file} holds the original text $times times, not once" } }
+    std.sys.write_text(path, body.replace(mutant.old, mutant.new))?
+}
+
+// The digest of a new program, and nothing when there is none.
+priv fn build(bench: Bench, folder: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let program = "$folder/drift"
+    if std.sys.Fs.exists(program)? { std.sys.Fs.remove(program)? }
+    let run = std.sys.run_batch([command(bench, folder, [bench.blood.clone(), "build", "--release"])], 1)?
+    if !(run[0].status is .Code { code: 0 }) || run[0].timed_out || !std.sys.Fs.exists(program)? { return "" }
+    "${std.hash.xxh64(std.sys.Fs.read(program)?, 0)}"
+}
+
+// One case of the built program in a folder. A report from before never counts.
+priv fn run_case(bench: Bench, folder: str, name: str) -> (End, Option<CaseReport>) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let out = "$folder/case.json"
+    if std.sys.Fs.exists(out)? { std.sys.Fs.remove(out)? }
+    let run = std.sys.run_batch([command(bench, "$folder/tests", ["python3", "-B", "case.py", name.clone(), out.clone()])], 1)?
+    let text = std.sys.Fs.read_text(out) catch { _ => "" }
+    (end_of(run[0]), .Some(std.json.decode<CaseReport>(text) catch { std.json.Bad { .. } => return (end_of(run[0]), .None) }))
+}
+
+// The tests of some mutants, each name once.
+priv fn named(mutants: Vec<Mutant>, program: bool) -> Vec<str> {
+    let names: Vec<str> = []
+    for one in mutants { if is_program(one) == program && !names.contains(one.by) { names.push(one.by.clone()) } }
+    names
+}
+
+// Every test passes on the unchanged copy, so a failure is the change. Answers
+// the digests of its source and of its program.
+priv fn controls(bench: Bench, folder: str, mutants: Vec<Mutant>) -> (str, str) needs { std.sys.Process, std.sys.Fs } fails { Missed, std.sys.IoError } {
+    let names = named(mutants, false)
+    let run = std.sys.run_batch([blood_test(bench, folder, names)], 1)?
+    let told = report_of(run[0])
+    let refusals = if told is .Some(found) { std.text.join(found.refusals.map(|one| one.why.clone()), "\n") } else { "" }
+    check_end(end_of(run[0]), told.is_some(), [0], refusals)?
+    let .Some(report) = told else { fail Missed { why: "no report" } }
+    let wrong = check_report(report, names, false)
+    if !wrong.is_empty() { fail Missed { why: wrong } }
+    if report.evaluated.is_empty() { fail Missed { why: "Blood did not say which source it ran" } }
+    let program = build(bench, folder)?
+    if program.is_empty() { fail Missed { why: "the unchanged copy did not build" } }
+    for name in named(mutants, true) {
+        let (end, seen) = run_case(bench, folder, name)?
+        check_end(end, seen.is_some(), [0], "")?
+        if !(seen is .Some(CaseReport { ran: 1, errors: 0, skipped: 0, expected: 0, failed }) && failed.is_empty()) {
+            fail Missed { why: "$name does not pass on the unchanged copy" }
+        }
+    }
+    (report.evaluated.clone(), program)
+}
+
+priv fn line_in(folder: str, file: str, line: u64) -> str needs { std.sys.Fs } {
+    let lines = (std.sys.Fs.read_text("$folder/$file") catch { _ => return "" }).lines()
+    if line == 0 || line > lines.len() { "" } else { "\n${lines[line - 1].trim()}" }
+}
+
+// Says what became of one mutant, and answers whether it was caught.
+priv fn say(mutant: Mutant, verdict: Result<str, Missed>) -> bool needs { std.sys.Stdio } {
+    let (word, why) = match verdict { .Ok(evidence) => ("CAUGHT", evidence.clone()), .Err(missed) => ("MISSED", missed.why.clone()) }
+    let line = "$word ${mutant.name}: ${cut(std.text.join(why.split("\n"), " · "), 600)}\n"
+    let _ = try std.sys.Stdio.write_out(line)
+    verdict.is_ok()
+}
+
+// The proofs and native tests share nothing, so some run side by side.
+priv fn try_tests(bench: Bench, base: str, mutants: Vec<Mutant>, source: str) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let folders: Vec<str> = []
+    for i in 0..mutants.len() { folders.push("$base/test-$i") }
+    copies(bench, "$base/control", folders)?
+    let caught: u64 = 0
+    let ready: Vec<u64> = []
+    let work: Vec<std.sys.Command> = []
+    for i in 0..mutants.len() {
+        try { change(folders[i], mutants[i])? } catch {
+            Missed { why } => { let _ = say(mutants[i], .Err(Missed { why })); continue }
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, path)
+        }
+        ready.push(i)
+        work.push(blood_test(bench, folders[i], [mutants[i].by.clone()]))
+    }
+    let ends: Vec<std.sys.Output> = []
+    let progress = std.sys.batch_progress()
+    let failed = std.sys.run_batch_each(work, bench.width, mut ends, mut progress) { (at: std.sys.BatchProgress, output: std.sys.Output) -> bool =>
+        let i = ready[at.last_index]
+        let verdict = try judge_blood(mutants[i], end_of(output), report_of(output), source, |file, line| line_in(folders[i], file, line))
+        if say(mutants[i], verdict) { caught += 1 }
+        true
+    }
+    if failed is .Some(error) { fail error.clone() }
+    caught
+}
+
+// The program tests look at every process of this login, so they run alone.
+priv fn try_program(bench: Bench, base: str, mutants: Vec<Mutant>, control: str) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let caught: u64 = 0
+    for i in 0..mutants.len() {
+        let folder = "$base/program-$i"
+        copies(bench, "$base/control", [folder.clone()])?
+        let verdict: Result<str, Missed> = try {
+            change(folder, mutants[i])?
+            let built = build(bench, folder)?
+            let (end, told) = if built.is_empty() { (End.Limit, Option<CaseReport>.None) } else { run_case(bench, folder, mutants[i].by)? }
+            .Ok(judge_program(mutants[i], end, told, built, control)?)
+        } catch {
+            Missed { why } => .Err(Missed { why })
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, path)
+        }
+        if say(mutants[i], verdict) { caught += 1 }
+    }
+    caught
+}
+
+// What is wrong, or nothing when every mutant was caught.
+priv fn run_in(bench: Bench, base: str, mutants: Vec<Mutant>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let started = std.sys.Clock.now()
+    try { check_mutants(mutants)? } catch { Missed { why } => return why }
+    copies(bench, bench.root, ["$base/control"])?
+    let (source, program) = try { controls(bench, "$base/control", mutants)? } catch {
+        Missed { why } => return "Mutation control failed: $why"
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path)
+    }
+    std.sys.Stdio.write_out("PASS controls in ${(std.sys.Clock.now() - started) / 1000000000} s\n")?
+    let caught = try_tests(bench, base, mutants.filter(|one| !is_program(one)), source)?
+        + try_program(bench, base, mutants.filter(|one| is_program(one)), program)?
+    if caught != mutants.len() { return "${mutants.len() - caught} of ${mutants.len()} mutants were not caught" }
+    std.sys.Stdio.write_out("PASS $caught mutants caught in ${(std.sys.Clock.now() - started) / 1000000000} s\n")?
+    ""
+}
+
+// The copies go when this process ends, whatever ends it: the input of the
+// shell that removes them ends with it.
+priv const CLEAN_UP: str = r#"trap "" INT TERM HUP; cat >/dev/null; rm -rf "$0""#
+
+priv fn run_mutants(bench: Bench, mutants: Vec<Mutant>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let tmp = std.r#test.TempDir.new_in(bench.tmp, "drift-mutations")?
+    let base = std.sys.Fs.resolve(std.r#test.TempDir.keep(move tmp))?
+    let clean = std.sys.command("/bin/sh")
+    clean.args = ["-c", CLEAN_UP, base.clone()]
+    let cleaner = std.sys.spawn_stdin(clean)?
+    let wrong = try run_in(bench, base, mutants)
+    let _ = std.sys.PipeChild.close(move cleaner)?
+    wrong?
+}
