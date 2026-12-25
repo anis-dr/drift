@@ -1,0 +1,102 @@
+namespace gate
+
+// Why a gate refuses. Whoever asks for more says so in front of it.
+@derive(std.Show, std.Eq)
+pub struct Refused { why: str }
+
+pub fn refused(why: str) -> Refused { Refused { why: why.clone() } }
+
+// The report of `blood test --json`, as far as a gate relies on it. A field that
+// is missing or of another type makes it no report at all.
+@derive(std.Json)
+pub struct Report {
+    ok: bool
+    exit_code: i64
+    listing: bool
+    requested_engine: str
+    // The digest of the source that ran. Empty when nothing did.
+    evaluated: str
+    picked: u64
+    executed: u64
+    cached: u64
+    passed: u64
+    failed: u64
+    skipped: u64
+    refused: u64
+    omitted: u64
+    exclusions: Vec<std.json.Value>
+    refusals: Vec<Refusal>
+    choices: Vec<Choice>
+}
+
+@derive(std.Json)
+pub struct Refusal { name: str, why: str }
+
+@derive(std.Json)
+pub struct Choice {
+    name: str
+    engine: str
+    cached: bool
+    refusal: Option<str>
+    cases: u64
+    observation: Option<Observation>
+}
+
+@derive(std.Json)
+pub struct Observation {
+    engine: str
+    stop: str
+    ran: u64
+    budget_reached: bool
+    detail: str
+}
+
+pub fn report_of(text: str) -> Option<Report> { .Some(std.json.decode<Report>(text) catch { std.json.Bad { .. } => return .None }) }
+
+priv fn same(what: str, got: u64, wanted: u64) fails { Refused } {
+    if got != wanted { fail refused("expected $what=$wanted, received $got") }
+}
+
+// The names in one list and not in the other, each as often as it is too many.
+priv fn without(names: Vec<str>, others: Vec<str>) -> Vec<str> {
+    let left: Map<str, u64> = Map.new()
+    for name in others { left.insert(name.clone(), (left.get(name) ?? 0) + 1) }
+    let found: Vec<str> = []
+    for name in names {
+        let count = left.get(name) ?? 0
+        if count == 0 { found.push(name.clone()) } else { left.insert(name.clone(), count - 1) }
+    }
+    found.sort()
+    found
+}
+
+priv fn listed(names: Vec<str>) -> str { "[${std.text.join(names, "; ")}]" }
+
+// Exactly these tests, each once and completely. A status of zero can mean that
+// only one test matched. Only a push may reuse a pass, and never one of these
+// that have to run every time. Answers how many were reused.
+pub fn check_report(report: Report, wanted: Vec<Test>, reuse: bool) -> u64 fails { Refused } {
+    let names = report.choices.map(|one| one.name.clone())
+    let required = wanted.map(|one| one.name.clone())
+    let (missing, more) = (without(required, names), without(names, required))
+    if !missing.is_empty() || !more.is_empty() { fail refused("missing ${listed(missing)}, not registered ${listed(more)}, ${names.len()} in all") }
+    if !reuse { for one in report.choices { if one.cached { fail refused("${one.name} was reused, and has to run") } } }
+    // Counted from the rows, so the totals have to agree with them.
+    let cached = report.choices.filter(|one| one.cached).len()
+    let all = required.len()
+    same("picked", report.picked, all)?
+    same("executed", report.executed, all - cached)?
+    same("passed", report.passed, all)?
+    same("cached", report.cached, cached)?
+    for (what, count) in [("failed", report.failed), ("skipped", report.skipped), ("refused", report.refused), ("omitted", report.omitted)] { same(what, count, 0)? }
+    if report.exit_code != 0 { fail refused("expected exit_code=0, received ${report.exit_code}") }
+    if !report.ok || report.listing || report.requested_engine != (if reuse { "auto" } else { "native" }) || !report.exclusions.is_empty() || !report.refusals.is_empty() {
+        fail refused("Blood did not complete the full suite")
+    }
+    for one in report.choices {
+        if one.cached && wanted.any(|own| own.fresh && own.name == one.name) { fail refused("${one.name} has to run every time, not be reused") }
+        let complete = if one.observation is .Some(seen) { seen.engine == "native" && seen.stop == "Complete" && seen.ran == 1 && !seen.budget_reached } else { false }
+        if !complete || one.engine != "native" || one.cases != 1 || !(one.refusal.clone() ?? "").is_empty() { fail refused("incomplete or cached test ${one.name}") }
+    }
+    cached
+}

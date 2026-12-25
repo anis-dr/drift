@@ -3,8 +3,8 @@
 # or when the source of the refspec is not HEAD.
 set -eu
 # One folder for all worktrees of this clone. Blood reuses what it compiled and
-# passed only for a package at the same place, so its store stays here and
-# everything else is replaced. It is safe to delete.
+# passed only for a package at the same place, so its stores stay here, also those
+# of the packages in tools/, and everything else is replaced. It is safe to delete.
 folder="$(cd "$(git rev-parse --git-common-dir)" && pwd)/drift-push"
 checked=""
 while read -r source oid destination previous; do
@@ -33,7 +33,7 @@ while read -r source oid destination previous; do
         tar -xf "$folder.tar" -C "$folder.new"
         # Blood also compares file times. So a file with the same content is
         # left alone, and every other one gets the time of now.
-        rsync -rlpc --delete --exclude=/.blood "$folder.new/" "$folder/"
+        rsync -rlpc --delete --exclude=/.blood --exclude='/tools/*/.blood' "$folder.new/" "$folder/"
         rm -rf "$folder.new" "$folder.tar"
         unset $(git rev-parse --local-env-vars)
         "$folder/scripts/verify-push" 9>&-

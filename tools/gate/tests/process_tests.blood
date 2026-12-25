@@ -1,0 +1,103 @@
+namespace gate
+
+// The real service on small programs. The folder says what they did.
+
+priv fn shell(folder: str, script: str) -> Job { Job { words: ["/bin/sh", "-c", script.clone()], cwd: folder.clone(), env: ["PATH=/usr/bin:/bin"] } }
+
+priv fn waited(path: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let begun = std.sys.Clock.now()
+    while !std.sys.Fs.exists(path)? { assert std.sys.Clock.now() - begun < 20 * SECOND; std.sys.Clock.sleep(std.time.millis(10)) }
+}
+
+// Stops the gate as soon as the program has begun, and answers how that ended.
+priv fn stopped_after(stop: std.sync.Shared<std.sync.Atomic<bool>>, job: Job) -> str needs { Runs, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let work = fork { try { how(Runs.run(job)?) } catch { std.sys.IoError { path, kind } => broken(path, kind) } }
+        let begun = try waited("${job.cwd}/begun")
+        stop.with { flag => flag.store(true, .SeqCst) }
+        let end = std.tasks.Task.join_ok(move work)
+        assert begun is .Ok(_)
+        end
+    }
+}
+
+test "a program ends with its own status and output" {
+    let stop = std.sync.Shared.new(std.sync.Atomic.new(move false))
+    defer std.sync.Shared.release_atomic(move stop)
+    provide { std.sys.Host, std.os.Libc, LiveRuns(stop) } {
+        let end = Runs.run(Job { out: true, err: true, ..shell("/", "echo $$PWD $$GIVEN; echo wrong >&2; exit 3") })?
+        assert how(end) == "status 3" && end.out == "/\n" && end.err == "wrong\n" && !ok(end) && !end.limited
+        assert Runs.run(Job { out: true, env: ["GIVEN=x"], ..shell("/", "echo $$GIVEN") })?.out == "x\n"
+        assert how(Runs.run(shell("/", "kill -9 $$$$"))?) == "signal 9"
+        assert (try Runs.run(Job { words: ["/gone/program"], ..shell("/", "") })) is .Err(_)
+    }
+}
+
+test "a program at its limit is killed with all that it started" {
+    let stop = std.sync.Shared.new(std.sync.Atomic.new(move false))
+    defer std.sync.Shared.release_atomic(move stop)
+    provide { std.sys.Host, std.os.Libc, LiveRuns(stop) } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-runs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let end = Runs.run(Job { limit: .Some(1), ..shell(tmp.path(), "(sleep 3; touch late) & touch begun; wait") })?
+        assert end.limited && how(end) == "time limit" && std.sys.Fs.exists(tmp.join("begun")?)?
+        std.sys.Clock.sleep(std.time.millis(3000))
+        assert !std.sys.Fs.exists(tmp.join("late")?)?
+    }
+}
+
+test "an interrupted gate lets a program clean up and starts no other one" {
+    let stop = std.sync.Shared.new(std.sync.Atomic.new(move false))
+    defer std.sync.Shared.release_atomic(move stop)
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, LiveRuns(stop) } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-runs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let job = shell(tmp.path(), "trap 'touch cleaned; exit 0' TERM; touch begun; while :; do sleep 0.05; done")
+        assert stopped_after(stop, job) == "Stopped before the end"
+        assert std.sys.Fs.exists(tmp.join("cleaned")?)?
+        assert (try Runs.run(shell(tmp.path(), "touch next"))) is .Err(why) && why.kind.is_interrupted()
+        assert !std.sys.Fs.exists(tmp.join("next")?)?
+        // Only what has to be said at the end still runs.
+        assert ok(Runs.run(Job { always: true, ..shell(tmp.path(), "touch last") })?) && std.sys.Fs.exists(tmp.join("last")?)?
+    }
+}
+
+test "a program that does not listen is killed after its time" {
+    let stop = std.sync.Shared.new(std.sync.Atomic.new(move false))
+    defer std.sync.Shared.release_atomic(move stop)
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, LiveRuns(stop) } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-runs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let begun = std.sys.Clock.now()
+        assert stopped_after(stop, Job { leave: 1, ..shell(tmp.path(), "trap '' TERM; touch begun; while :; do sleep 0.05; done") }) == "Stopped before the end"
+        assert std.sys.Clock.now() - begun >= SECOND && std.sys.Clock.now() - begun < 20 * SECOND
+    }
+}
+
+// The lock of macOS. Linux runs no program tests.
+test "only the program that is meant to keeps the lock" {
+    let stop = std.sync.Shared.new(std.sync.Atomic.new(move false))
+    defer std.sync.Shared.release_atomic(move stop)
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, LiveRuns(stop) } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-lock")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let setup = Setup { root: tmp.path(), tmp: tmp.path(), env: ["PATH=/usr/bin:/bin"] }
+        let fd = lock(setup)?
+        let taken = shell(tmp.path(), "lockf -s -t 0 -k drift-program-tests.lock true")
+        assert how(Runs.run(taken)?) == "status 75"
+        assert ok(Runs.run(Job { held: .Some(fd), ..shell(tmp.path(), "(sleep 1; touch ended) >/dev/null 2>&1 &") })?)
+        assert ok(Runs.run(shell(tmp.path(), "[ ! -e /dev/fd/$fd ]"))?)
+        // The gate is gone, and what it started still keeps the lock.
+        std.os.close_quiet(std.os.from_raw(fd))
+        assert how(Runs.run(taken)?) == "status 75" && !std.sys.Fs.exists(tmp.join("ended")?)?
+        // The next run waits for that, and then has it.
+        let next = provide { std.sys.Stdio.Capture } {
+            let next = lock(setup)?
+            assert std.sys.Stdio.Capture.stdout_text()?.starts_with("waited: ")
+            next
+        }
+        assert std.sys.Fs.exists(tmp.join("ended")?)? && how(Runs.run(taken)?) == "status 75"
+        std.os.close_quiet(std.os.from_raw(next))
+        assert ok(Runs.run(taken)?)
+    }
+}

@@ -1,0 +1,217 @@
+namespace gate
+
+// What the gates have in common. Each gate puts these steps in its own order.
+
+pub bundle Works = { Runs, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.os.Libc }
+
+// Where a gate starts. Only main asks the system for it.
+pub struct Start {
+    // The package of Drift, as an absolute path.
+    root: str
+    vars: Vec<(str, str)>
+}
+
+pub struct Setup {
+    root: str
+    // The folder for files that nobody keeps.
+    tmp: str
+    env: Vec<str>
+}
+
+pub fn tmp_of(vars: Vec<(str, str)>) -> str {
+    for (key, value) in vars { if key == "TMPDIR" && !value.is_empty() { return value.clone() } }
+    "/tmp"
+}
+
+pub fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+priv fn spent(begun: u64) -> str needs { std.sys.Clock } { "${(std.sys.Clock.now() - begun + 500000000) / 1000000000} s" }
+
+// Clean settings, the right compiler and the locked packages. Only a push may
+// let Blood answer from an earlier pass.
+pub fn prepare(start: Start, reuse: bool) -> Setup needs { Works } fails { Refused, std.sys.IoError } {
+    let tools = "/Library/Developer/CommandLineTools"
+    let with_tools = std.sys.Fs.exists("$tools/usr/bin/clang")?
+    let env = settings(start.vars, reuse, if with_tools { tools } else { "" })
+    let version = Runs.run(Job { words: ["blood", "--version"], cwd: start.root.clone(), env: env.clone(), out: true })?
+    if !ok(version) || !version.out.starts_with("blood 0.0.22 ") && version.out.trim() != "blood 0.0.22" { fail refused("The gates require Blood 0.0.22") }
+    let setup = Setup { root: start.root.clone(), tmp: tmp_of(start.vars), env }
+    must(setup, ["blood", "pkg", "fetch"])?
+    setup
+}
+
+priv fn settings(vars: Vec<(str, str)>, reuse: bool, tools: str) -> Vec<str> {
+    let env: Vec<str> = []
+    let given: Set<str> = Set.new()
+    for (key, value) in vars {
+        if key.starts_with("DRIFT_") || key == "BLOOD_DB" || key == "PYTHONOPTIMIZE" || key == "PYTHONDONTWRITEBYTECODE" { continue }
+        if key == "BLOOD_NO_VERDICT_CACHE" && !reuse { continue }
+        given.insert(key.clone())
+        env.push("$key=$value")
+    }
+    if !reuse { env.push("BLOOD_NO_VERDICT_CACHE=1") }
+    env.push("PYTHONDONTWRITEBYTECODE=1")
+    if !given.contains("BLOOD_CC") { env.push("BLOOD_CC=/usr/bin/clang") }
+    if !given.contains("DEVELOPER_DIR") && !tools.is_empty() { env.push("DEVELOPER_DIR=$tools") }
+    env
+}
+
+priv fn job(setup: Setup, words: Vec<str>) -> Job { Job { words: words.clone(), cwd: setup.root.clone(), env: setup.env.clone() } }
+
+// A step that has to succeed and says itself why it did not.
+pub fn must(setup: Setup, words: Vec<str>) needs { Runs } fails { Refused, std.sys.IoError } {
+    let end = Runs.run(job(setup, words))?
+    if !ok(end) { fail refused("${std.text.join(words, " ")} ended with ${how(end)}") }
+}
+
+pub fn timed(label: str, step: || -> () from { step } fails E) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, E } {
+    let begun = std.sys.Clock.now()
+    step()?
+    say("$label: ${spent(begun)}")?
+}
+
+// What stopped a step that could not even run.
+pub fn broken(path: str, kind: std.sys.IoKind) -> str { if kind.is_interrupted() { "Stopped before the end" } else { "$path: ${std.sys.IoKind.message(kind)}" } }
+
+pub const SIMULATED: str = "drift.simulated.main"
+priv const CALLS: [str; 5] = ["drift_activity_refresh", "drift_activity_path", "drift_activity_file", "drift_activity_program", "drift_activity_related"]
+
+// The program that ships, or the one of tests/native/simulated.blood. Each of
+// its two layers alone would be found: one reads the clock of a test, and with
+// the other nothing calls macOS about programs, so the linker leaves that out.
+pub fn build(setup: Setup, simulated: Option<str> = .None) needs { Runs, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let words: Vec<str> = ["blood", "build", "--release"]
+    let program = "${setup.root}/drift"
+    if simulated is .Some(path) { words.append_move([SIMULATED.clone(), "-o", path.clone()]); program = path.clone() }
+    must(setup, words)?
+    check_program(program, std.sys.Fs.read(program)?, simulated.is_some())?
+}
+
+priv fn holds(inside: [u8], text: str) -> bool { std.bytes.find(inside, 0, inside.len, std.bytes.of_str(text)) < inside.len }
+
+priv fn check_program(program: str, inside: [u8], simulated: bool) fails { Refused } {
+    if holds(inside, "TEST_CLOCK") != simulated { fail refused("$program ${if simulated { "does not read" } else { "reads" }} the clock of a test") }
+    let called: Vec<str> = []
+    for name in CALLS { if holds(inside, name) { called.push(name.clone()) } }
+    if called.len() != (if simulated { 0 } else { CALLS.len }) { fail refused("$program asks macOS about other programs only with ${listed(called)}") }
+}
+
+// A command that runs beside the cases, and its limit in seconds.
+@derive(std.Json)
+pub struct Side { label: str, command: Vec<str>, seconds: u64 }
+
+// What tests/pool.py is asked to do, and what it saw.
+@derive(std.Json)
+priv struct Turn { name: str, alone: bool, parts: u64 }
+@derive(std.Json)
+priv struct Order {
+    cases: Vec<Turn>
+    workers: u64
+    // What the cases start in place of the release binary.
+    program: Option<str>
+    neighbors: Vec<str>
+    prepared: Vec<str>
+    beside: Vec<Side>
+    // The lock of the run. Every process keeps it until it ends.
+    held: Vec<i32>
+    // Where the evidence goes.
+    out: str
+}
+@derive(std.Json)
+pub struct Evidence {
+    ran: u64
+    passed: Vec<str>
+    failed: Vec<str>
+    skipped: Vec<str>
+    expected: Vec<str>
+    // What each command beside the cases wrote, in their order.
+    beside: Vec<str>
+}
+
+// Each Drift asks macOS about all programs of the login. With more at once they
+// keep each other from an answer, and Drift then refuses. Cases with simulated
+// programs mostly wait for a terminal.
+pub const FEW: u64 = 4
+pub const MANY: u64 = 20
+
+// Several cases at once, and what may run beside them. Answers what that wrote.
+pub fn run_cases(setup: Setup, chosen: Vec<Case>, workers: u64 = FEW, program: Option<str> = .None, beside: Vec<Side> = [], held: Option<i32> = .None) -> Vec<str>
+    needs { Runs, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let tmp = std.test.TempDir.new_in(setup.tmp, "drift-cases")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let out = tmp.join("evidence.json")?
+    let order = Order { cases: chosen.map(|one| Turn { name: one.name.clone(), alone: one.place is .Alone, parts: one.parts }), workers, program: program.clone(),
+        neighbors: chosen.filter(|one| one.place is .Neighbor).map(|one| one.name.clone()), prepared: [PREPARED.clone()], beside: beside.clone(),
+        held: if held is .Some(fd) { [fd] } else { [] }, out: out.clone() }
+    let end = Runs.run(Job { held, ..job(setup, ["python3", "-B", "tests/pool.py", "run", std.json.encode(order)]) })?
+    if !ok(end) { fail refused("the critical cases ended with ${how(end)}") }
+    let text = std.sys.Fs.read_text(out) catch { std.Malformed { .. } => fail refused("the evidence of the cases is no text"), e => fail e }
+    let seen = std.json.decode<Evidence>(text) catch { std.json.Bad { .. } => fail refused("the critical cases gave no evidence") }
+    check_cases(seen, chosen)?
+    if seen.beside.len() != beside.len() { fail refused("not every command beside the cases gave its answer") }
+    seen.beside
+}
+
+pub fn check_cases(seen: Evidence, chosen: Vec<Case>) fails { Refused } {
+    let names = chosen.map(|one| one.name.clone())
+    let (missing, more) = (without(names, seen.passed), without(seen.passed, names))
+    if !missing.is_empty() || !more.is_empty() || seen.ran != names.len() || !seen.failed.is_empty() || !seen.skipped.is_empty() || !seen.expected.is_empty() {
+        fail refused("critical cases missing or unsuccessful: ${listed(missing)}, not asked for: ${listed(more)}, ${seen.ran} ran")
+    }
+}
+
+// The independent scanner on 2,048 trees, and the coverage that it has to reach.
+pub fn matrix() -> Side { Side { label: "scanner matrix", command: ["python3", "-B", "tests/differential.py", "--seed", "3300"], seconds: 300 } }
+
+@derive(std.Json)
+priv struct Matrix {
+    ok: bool
+    seed: u64
+    trees: u64
+    ranked_trees: u64
+    ranked_rows: u64
+    commands: Vec<str>
+    metadata: Vec<str>
+    workers: Vec<u64>
+    runs: u64
+    partial_runs: u64
+    previews: u64
+    skipped: u64
+    unreadable: u64
+    clones: bool
+    findings: u64
+    fingerprints: u64
+    symlinks: u64
+    hard_link_paths: u64
+    sparse: u64
+}
+
+pub fn check_matrix(text: str) fails { Refused } {
+    let seen = std.json.decode<Matrix>(text) catch { std.json.Bad { .. } => fail refused("the scanner matrix gave no whole report") }
+    if !seen.ok || !seen.clones { fail refused("the scanner matrix failed or had no clones") }
+    for (what, got, wanted) in [("seed", seen.seed, 3300u64), ("trees", seen.trees, 2048), ("ranked_trees", seen.ranked_trees, 2048), ("runs", seen.runs, 96),
+        ("partial_runs", seen.partial_runs, 48), ("previews", seen.previews, 6), ("skipped", seen.skipped, 4), ("unreadable", seen.unreadable, 3)] { same(what, got, wanted)? }
+    if seen.commands != ["scan", "usage", "analyze"] || seen.metadata != ["bulk", "stat"] || seen.workers != [1, 2, 4, 8] { fail refused("the scanner matrix left out a command, a way to read or a number of workers") }
+    for (what, count) in [("ranked_rows", seen.ranked_rows), ("findings", seen.findings), ("fingerprints", seen.fingerprints), ("symlinks", seen.symlinks),
+        ("hard_link_paths", seen.hard_link_paths), ("sparse", seen.sparse)] { if count == 0 { fail refused("no coverage for $what") } }
+}
+
+// Program tests see every process of this login, so one run at a time. The answer
+// is the open file of the lock. Every process of the run gets it, so the lock
+// lasts until all of them have ended, also when this one is killed.
+pub fn lock(setup: Setup) -> i32 needs { Works } fails { Refused, std.sys.IoError } {
+    let path = std.path.join(setup.tmp, "drift-program-tests.lock")
+    // O_RDWR, O_CREAT and O_CLOEXEC of macOS.
+    let fd = std.os.Libc.open(path, 0x1000202, 0x1b6u32) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+    // lockf locks the file that it shares with this process, and can be stopped while it waits.
+    let first = Runs.run(Job { held: .Some(fd), ..job(setup, ["lockf", "-s", "-t", "0", "$fd"]) })?
+    if ok(first) { return fd }
+    // EX_TEMPFAIL: somebody else has it.
+    if !(first.exit is .Code { code: 75 }) { fail refused("lockf ended with ${how(first)}") }
+    let begun = std.sys.Clock.now()
+    std.sys.Stdio.eprintln("Waiting for another run of the program tests")
+    let second = Runs.run(Job { held: .Some(fd), ..job(setup, ["lockf", "$fd"]) })?
+    if !ok(second) { fail refused("lockf ended with ${how(second)}") }
+    say("waited: ${spent(begun)}")?
+    fd
+}

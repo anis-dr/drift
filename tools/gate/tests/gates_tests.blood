@@ -1,0 +1,401 @@
+namespace gate
+
+// Every gate as a whole. Scripted takes the place of Blood, Python, Git's
+// neighbors and the lock, writes down what it is asked and gives good answers,
+// except for the one step that a test breaks.
+
+priv const REPO: str = "../.."
+priv const REAL: str = "drift.exhaustive commits on real files obey consent access expiry rules and identity"
+priv const PERSONAL: str = "drift.exhaustive catalog changes never open a personal place"
+priv const MATRIX: str = r#"{"ok":true,"seed":3300,"trees":2048,"ranked_trees":2048,"ranked_rows":1,"commands":["scan","usage","analyze"],"metadata":["bulk","stat"],"workers":[1,2,4,8],"runs":96,"partial_runs":48,"previews":6,"skipped":4,"unreadable":3,"clones":true,"findings":1,"fingerprints":1,"symlinks":1,"hard_link_paths":1,"sparse":1}"#
+
+// What goes wrong. Only the fields that a test sets do.
+priv struct Fault {
+    // A step whose line begins like this ends with status 3.
+    step: str = ""
+    // A name that Blood does not know, one more that it runs, and those that it reuses.
+    lost: str = ""
+    more: str = ""
+    reused: Vec<str> = []
+    // This test fails.
+    fails: str = ""
+    // A step that ends well and leaves something wrong behind: "shipped",
+    // "simulated", "case", "evidence", "beside" or "matrix".
+    leaves: str = ""
+}
+
+priv fn all_names() -> Vec<str> {
+    let names: Vec<str> = []
+    for suite in suites() { names.append_move(named(suite.tests)) }
+    names
+}
+
+priv fn answer(words: Vec<str>, cwd: str, fault: Fault) -> str {
+    let names: Vec<str> = []
+    if cwd.ends_with("/tools/gate") && !words.any(|word| word.starts_with("gate.")) { names = named(own().tests) }
+    for word in words {
+        if word.starts_with("gate.") || word.starts_with("drift.") { names.push(word.clone()) }
+        for suite in suites() { if suite.folder == word { names.append_move(named(suite.tests)) } }
+    }
+    let ours = cwd.ends_with("/tools/gate")
+    names.retain(|name| name != fault.lost)
+    if !fault.more.is_empty() && !ours { names.push(fault.more.clone()) }
+    let list = names.map(|name| {
+        let good = name != fault.fails
+        let seen = Observation { engine: "native", stop: if good { "Complete" } else { "Failed" }, ran: 1, budget_reached: false, detail: if good { "" } else { "assert kept" } }
+        Choice { name: name.clone(), engine: "native", cached: fault.reused.contains(name), refusal: .None, cases: 1, observation: .Some(seen) }
+    })
+    let (count, cached, bad) = (list.len(), list.filter(|one| one.cached).len(), names.filter(|name| name == fault.fails).len())
+    std.json.encode(Report { ok: bad == 0, exit_code: if bad == 0 { 0 } else { 1 }, listing: words.contains("--list"), requested_engine: if words.contains("--engine") { "native" } else { "auto" },
+        evaluated: "x", picked: count, executed: count - cached, cached, passed: count - bad, failed: bad, skipped: 0, refused: 0, omitted: 0, exclusions: [], refusals: [], choices: list })
+}
+
+// One line for each program. A folder that a gate made for itself is TMP.
+priv fn line_of(job: Job) -> str {
+    let words = job.words.clone()
+    if words.contains("tests/pool.py") {
+        let order = std.json.decode<Order>(words[words.len() - 1]) catch { _ => return "no order" }
+        let held = if order.held.is_empty() { "" } else { " locked" }
+        let sides = std.text.join(order.beside.map(|one| " beside ${std.text.join(one.command, " ")}"), "")
+        return "cases ${order.cases.len()} by ${order.workers}${if order.program.is_some() { " simulated" } else { "" }}$held$sides"
+    }
+    if words[0] == "lockf" { return "lock" }
+    let text = std.text.join(words.map(|word| if word.starts_with("/") && word.ends_with("/drift") { "TMP" } else { word.clone() }), " ")
+    let own = if job.cwd.ends_with("/tools/gate") { "own: " } else { "" }
+    "$own$text${if job.held.is_some() { " locked" } else { "" }}"
+}
+
+priv layer Scripted(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>, fault: Fault): Runs needs { std.sys.Fs } {
+    fn run(job: Job) -> Ended fails { std.sys.IoError } {
+        let line = line_of(job)
+        std.sync.Shared.with_mutex(log) { mut all => all.push(line.clone()) }
+        if !fault.step.is_empty() && line.starts_with(fault.step) { return Ended { exit: .Code { code: 3 } } }
+        let words = job.words.clone()
+        let good = Ended { exit: .Code { code: 0 } }
+        if line == "blood --version" { return Ended { out: "blood 0.0.22 (stand-in)\n", ..good } }
+        if words[0] == "blood" && words[1] == "test" {
+            let text = answer(words, job.cwd, fault)
+            return Ended { exit: .Code { code: if text.contains("\"exit_code\":0") { 0 } else { 1 } }, out: text }
+        }
+        if words[0] == "blood" && words[1] == "build" {
+            let simulated = words.contains("-o")
+            let (shipped, other) = (std.text.join(CALLS.to_vec(), " "), "TEST_CLOCK")
+            let inside = if simulated != (fault.leaves == (if simulated { "simulated" } else { "shipped" })) { other } else { shipped }
+            std.sys.write_text(if simulated { words[words.len() - 1] } else { "${job.cwd}/drift" }, inside)?
+        }
+        if words.contains("tests/pool.py") {
+            let order = std.json.decode<Order>(words[words.len() - 1]) catch { _ => return Ended { exit: .Code { code: 9 } } }
+            let names = order.cases.map(|one| one.name.clone())
+            let passed = if fault.leaves == "case" { names[1..names.len()].to_vec() } else { names.clone() }
+            let matrix = if fault.leaves == "matrix" { MATRIX.replace("\"trees\":2048", "\"trees\":2047") } else { MATRIX.clone() }
+            let beside: Vec<str> = if fault.leaves == "beside" { [] } else { order.beside.map(|one| if one.label == "scanner matrix" { matrix.clone() } else { "" }) }
+            let evidence = std.json.encode(Evidence { ran: names.len(), passed, failed: [], skipped: [], expected: [], beside })
+            std.sys.write_text(order.out, if fault.leaves == "evidence" { "{}" } else { evidence })?
+        }
+        good
+    }
+}
+
+priv struct Seen { did: Vec<str>, said: str, wrong: str }
+
+// The folders with the tests, as they are, in a place of their own.
+priv fn copied(base: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    for folder in ["proofs", "tests/native", "tools/gate/tests"] {
+        std.sys.Fs.make_dir_all("$base/$folder")?
+        let cmd = std.sys.command("cp")
+        cmd.args = ["-R", "$REPO/$folder/.", "$base/$folder"]
+        let _ = std.sys.Process.run_status(cmd)?
+    }
+}
+
+// tmp holds the copied folders. A run needs no copy of its own.
+priv fn played(tmp: std.r#test.TempDir, words: Vec<str>, fault: Fault) -> Seen needs { std.sys.Host, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let log = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move log)
+    let start = Start { root: tmp.path(), vars: [("TMPDIR", tmp.path()), ("PATH", "/usr/bin:/bin")] }
+    provide { std.sys.Stdio.Capture, Scripted(log, fault) } {
+        let wrong = try { play(task_of(words)?, start)?; "" } catch { Refused { why } => why, std.sys.IoError { path, kind } => broken(path, kind) }
+        let did = std.sync.Shared.with_mutex(log) { mut all => all.clone() }
+        // Whatever happened, a gate leaves only the lock and the program behind.
+        let left = std.sys.Fs.list(tmp.path())?.map(|one| one.name.clone()).filter(|name| name.starts_with("drift-") && name != "drift-program-tests.lock")
+        assert left == []
+        Seen { did, said: std.sys.Stdio.Capture.stdout_text()?, wrong }
+    }
+}
+
+priv fn count(places: Vec<Place>) -> u64 { cases().filter(|one| places.contains(one.place)).len() }
+priv const MATRIX_RUN: str = " beside python3 -B tests/differential.py --seed 3300"
+
+test "a release does everything afresh and in one order" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-gate-test")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        copied(tmp.path())?
+        let seen = played(tmp, ["release"], Fault {})?
+        assert seen.wrong == ""
+        assert seen.did == ["blood --version", "blood pkg fetch", "lock", "blood test --engine native --timeout 180 --json proofs/", "blood test --engine native --timeout 180 --json tests/native/",
+            "own: blood test --engine native --timeout 180 --json", "blood build --release", "cases ${cases().len()} by 4 locked$MATRIX_RUN", "scripts/verify-mutations locked"]
+        assert seen.said.count("PASS (uncached) ") == all_names().len() + own().tests.len() && !seen.said.contains("reused")
+    }
+}
+
+test "a push does everything but start the program" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-gate-test")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        copied(tmp.path())?
+        let seen = played(tmp, ["push"], Fault {})?
+        assert seen.wrong == ""
+        let did = seen.did.clone()
+        did.sort()
+        let wanted = ["blood --version", "blood pkg fetch", "blood build --release", "cases ${count([.Gate])} by 4", "own: blood test --timeout 180 --json", asked_by_push()]
+        wanted.sort()
+        assert did == wanted
+        // The user wants the proof of real removals before every push.
+        assert asked_by_push().contains(REAL) && !asked_by_push().contains(PERSONAL)
+        assert cases().filter(|one| one.place is .Gate).all(|one| one.name.starts_with("test_release.") || one.name.starts_with("test_verification."))
+    }
+}
+
+priv fn asked_by_push() -> str {
+    "blood test --timeout 180 --json ${std.text.join(named(proof_suite().tests.filter(|one| !one.late)), " ")} tests/native/"
+}
+
+test "after a merge no case is left out" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-gate-test")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        copied(tmp.path())?
+        let seen = played(tmp, ["integration", "--here"], Fault {})?
+        let fast = count([.Simulated, .Neighbor])
+        assert seen.wrong == ""
+        assert seen.did == ["blood --version", "blood pkg fetch", "lock", "blood build --release", "blood build --release drift.simulated.main -o TMP",
+            "cases $fast by 20 simulated locked beside scripts/verify-proofs --mac", "cases ${cases().len() - fast} by 4 locked$MATRIX_RUN"]
+    }
+}
+
+test "linux runs all that needs no Mac" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-gate-test")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        copied(tmp.path())?
+        let seen = played(tmp, ["linux"], Fault {})?
+        assert seen.wrong == ""
+        let part: Vec<str> = []
+        for suite in suites() { part.append_move(suite.tests.filter(|one| !one.mac).map(|one| one.name.clone())) }
+        part.sort()
+        let ours = named(own().tests.filter(|one| !one.mac))
+        assert seen.did[6] == "blood test ${std.text.join(part, " ")} --engine native --timeout 180 --json"
+        assert seen.did[0..6].to_vec() == ["blood --version", "blood pkg fetch", "cases ${count([.Gate])} by 4", "own: blood test --engine native --timeout 180 --json ${std.text.join(ours, " ")}",
+            "blood check", "blood test --list proofs/ tests/native/ --json"]
+        assert seen.said.contains("\nPASS ${part.len()} proofs and native tests on Linux. ${all_names().len() - part.len()} need a Mac")
+        assert part.len() > 0 && part.len() < all_names().len()
+        let faults: Vec<(Fault, str)> = [
+            (Fault { more: "drift.new" }, "not registered [drift.new], missing []"), (Fault { lost: part[0].clone() }, "missing [${part[0]}]"),
+            (Fault { fails: part[0].clone() }, "expected passed="), (Fault { reused: [part[0].clone()] }, "${part[0]} was reused, and has to run"),
+        ]
+        for (fault, why) in faults { assert played(tmp, ["linux"], fault)?.wrong.contains(why) }
+        // The one job of the workflow is the result that a merge asks for.
+        let text = std.sys.Fs.read_text("$REPO/.github/workflows/proofs.yml")?
+        for line in ["  pull_request:\n", "    branches: [main]\n", "    name: Required checks\n", "        run: scripts/verify-linux\n"] { assert text.contains(line) }
+        for word in ["macos", "continue-on-error", "paths", " if:"] { assert !text.contains(word) }
+    }
+}
+
+test "what Linux leaves out runs on the Mac" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-gate-test")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        copied(tmp.path())?
+        let seen = played(tmp, ["proofs", "--mac"], Fault {})?
+        assert seen.wrong == ""
+        let left: Vec<str> = []
+        for suite in suites() { left.push("blood test --engine native --timeout 180 --json ${std.text.join(named(suite.tests.filter(|one| one.mac)), " ")}") }
+        assert seen.did[2..4].to_vec() == left
+    }
+}
+
+test "every gate fails with each of its steps" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-gate-test")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        copied(tmp.path())?
+        let steps: Vec<(Vec<str>, Vec<str>)> = [
+            (["push"], ["blood --version", "blood pkg", "blood build", "blood test", "own:", "cases"]),
+            (["proofs"], ["blood --version", "blood pkg", "blood test", "own:"]),
+            (["linux"], ["blood --version", "blood pkg", "cases", "own:", "blood check", "blood test --list", "blood test drift."]),
+            (["integration", "--here"], ["blood --version", "blood pkg", "lock", "blood build --release", "blood build --release drift.simulated.main", "cases ${count([.Simulated, .Neighbor])}", "cases ${cases().len() - count([.Simulated, .Neighbor])}"]),
+            (["release"], ["blood --version", "blood pkg", "lock", "blood test --engine native --timeout 180 --json proofs/", "blood test --engine native --timeout 180 --json tests/native/", "own:", "blood build", "cases", "scripts/verify-mutations"]),
+        ]
+        for (words, list) in steps {
+            for step in list { std.r#test.assert_eq("${words[0]} without $step", played(tmp, words, Fault { step: step.clone() })?.wrong.is_empty(), false) }
+        }
+        // A step can also end well and leave something wrong. Each gate looks.
+        let left: Vec<(Vec<str>, Vec<str>)> = [(["push"], ["shipped", "case", "evidence"]), (["linux"], ["case", "evidence"]),
+            (["integration", "--here"], ["shipped", "simulated", "case", "evidence", "beside", "matrix"]), (["release"], ["shipped", "case", "evidence", "beside", "matrix"])]
+        for (words, list) in left {
+            for leaves in list {
+                let why = match leaves {
+                    "shipped" => "/drift reads the clock of a test", "simulated" => "/drift does not read the clock of a test", "case" => "critical cases missing or unsuccessful: [test_",
+                    "evidence" => "the critical cases gave no evidence", "beside" => "not every command beside the cases gave its answer", _ => "expected trees=2048, received 2047",
+                }
+                std.r#test.assert_eq("${words[0]} with a wrong $leaves", played(tmp, words, Fault { leaves: leaves.clone() })?.wrong.contains(why), true)
+            }
+        }
+        // Both checks before a merge stop at a misplaced test, before Blood runs any of them.
+        let moved = tmp.join("proofs/moved_tests.blood")?
+        std.sys.write_text(moved, "namespace drift\n\ntest \"nobody registered this\" {}\n")?
+        for gate in ["push", "linux"] {
+            let seen = played(tmp, [gate.clone()], Fault {})?
+            assert seen.wrong.contains("a test is not where it is registered: proofs/ lacks [], declares unregistered [drift.nobody registered this]")
+            assert !seen.did.any(|line| line.starts_with("blood test"))
+        }
+        std.sys.Fs.remove(moved)?
+        // One step that fails does not hide another one that runs beside it.
+        assert played(tmp, ["push"], Fault { fails: named(own().tests)[0].clone() })?.wrong.contains("tools/gate/tests/")
+    }
+}
+
+test "a push tells what ran and never reuses the proof on real files" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-gate-test")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        copied(tmp.path())?
+        let proofs = proof_suite().tests.filter(|one| !one.late).len()
+        let native = native_suite().tests.len()
+        let (proof, unit) = (named(proof_suite().tests.filter(|one| !one.late && !one.fresh))[0].clone(), named(native_suite().tests)[0].clone())
+        let seen = played(tmp, ["push"], Fault { reused: [proof.clone(), unit.clone()] })?
+        assert seen.wrong == "" && seen.said.count("PASS (reused) ") == 2
+        assert seen.said.contains("PASS (reused) $proof\n") && seen.said.contains("PASS (reused) $unit\n") && seen.said.contains("PASS (uncached) $REAL\n")
+        // The benchmark of the workflow budgets reads these two lines.
+        assert seen.said.contains("\nproofs/ ${proofs - 1} ran, 1 reused\n") && seen.said.contains("\ntests/native/ ${native - 1} ran, 1 reused\n")
+        let faults: Vec<(Fault, str)> = [
+            (Fault { reused: [REAL.clone()] }, "$REAL has to run every time"), (Fault { lost: REAL.clone() }, "missing [$REAL]"), (Fault { lost: proof.clone() }, "missing [$proof]"),
+            (Fault { lost: unit.clone() }, "missing [$unit]"), (Fault { more: "drift.nobody registered this" }, "not registered [drift.nobody registered this]"),
+            (Fault { more: PERSONAL.clone() }, "not registered [$PERSONAL]"), (Fault { more: unit.clone() }, "not registered [$unit], ${proofs + native + 1} in all"),
+        ]
+        for (fault, why) in faults { assert played(tmp, ["push"], fault)?.wrong.contains(why) }
+        assert proof_suite().tests.filter(|one| one.late).map(|one| one.name.clone()) == [PERSONAL.clone()]
+        assert proof_suite().tests.filter(|one| one.fresh).map(|one| one.name.clone()) == [REAL.clone()]
+    }
+}
+
+test "words that a gate does not know start nothing" {
+    let given: Vec<Vec<str>> = [["push", "x"], ["linux", "x"], ["release", "x"], ["proofs", "x"], ["proofs", "--push", "--mac"], ["integration", "--all"], ["integration", "HEAD", "x"], ["integration", ""]]
+    for words in given { assert (try task_of(words)) is .Err(why) && why.why.starts_with("Usage: scripts/verify-${words[0]}") }
+    let unknown: Vec<Vec<str>> = [[], ["x"]]
+    for words in unknown { assert (try task_of(words)) is .Err(why) && why.why.starts_with("Start a gate with its script") }
+    // Each script starts the gate of its name, and hands on every word.
+    provide { std.sys.Host } {
+        for name in ["push", "proofs", "linux", "integration", "release"] {
+            assert std.sys.Fs.read_text("$REPO/scripts/verify-$name")?.ends_with("\nexec \"$$(dirname \"$$0\")/../tools/gate/start\" $name \"$$@\"\n")
+        }
+    }
+}
+
+// Moves like those of a refactoring, in a copy of the folders.
+test "a test in another folder or without a row is found" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-places")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        copied(tmp.path())?
+        check_places(tmp.path())?
+        for (name, other) in [(REAL, "tests/native"), (PERSONAL, "tests/native"), (named(native_suite().tests)[0].clone(), "proofs"), ("drift.dev.an answer of Git is used whole or not at all", "proofs"),
+            (named(own().tests)[0].clone(), "proofs")] {
+            let space = if name.starts_with("drift.dev.") { "drift.dev" } else if name.starts_with("gate.") { "gate" } else { "drift" }
+            let line = "\ntest \"${name[space.len() + 1..name.len()]}\""
+            let files: Vec<str> = []
+            for folder in ["proofs", "tests/native", "tools/gate/tests"] {
+                for entry in std.fs_ops.walk_dir("${tmp.path()}/$folder")? {
+                    let file = entry.path.clone()
+                    if file.ends_with(".blood") {
+                        let text = std.sys.Fs.read_text(file)?
+                        if text.contains("namespace $space\n") && text.contains(line) { files.push(file) }
+                    }
+                }
+            }
+            assert files.len() == 1
+            let (path, moved) = (files[0].clone(), "${tmp.path()}/$other/moved_tests.blood")
+            let text = std.sys.Fs.read_text(path)?
+            let gone = text.replace(line, "\n// moved")
+            let changes: Vec<(str, str, str)> = [
+                (gone.clone(), "namespace $space\n$line {}\n", ""), (gone, "", "lacks [$name]"), (text.clone(), "namespace $space\n$line {}\n", "declares unregistered [$name]"),
+                // The same title in another namespace is another test.
+                (text.replace("namespace $space\n", "namespace drift.other\n"), "", name.clone()), ("$text$line {}\n", "", "declares unregistered [$name]"),
+            ]
+            for (source, extra, why) in changes {
+                std.sys.write_text(path, source)?
+                std.sys.write_text(moved, extra)?
+                let told = try { check_places(tmp.path())?; "nothing" } catch { Refused { why } => why, std.sys.IoError { path, .. } => path }
+                assert told.contains(why)
+            }
+            std.sys.write_text(path, text)?
+            std.sys.Fs.remove(moved)?
+        }
+        check_places(tmp.path())?
+    }
+}
+
+test "a name is registered once" {
+    check_registry()?
+    assert (try once(["b", "a", "b"])) is .Err(why) && why.why == "registered twice: b"
+}
+
+test "nothing for tests can be in the program that ships" {
+    provide { std.sys.Host } { assert std.sys.Fs.read_text("$REPO/tests/native/simulated.blood")?.contains("Env.var(\"TEST_CLOCK\")") }
+    let every = std.text.join(CALLS.to_vec(), " ")
+    check_program("x", std.bytes.of_str(every), false)?
+    check_program("x", std.bytes.of_str("a TEST_CLOCK b"), true)?
+    let faults: Vec<(str, bool, str)> = [("$every TEST_CLOCK", false, "x reads the clock"), ("drift", false, "only with []"), ("drift", true, "x does not read the clock")]
+    for call in CALLS { faults.push((every.replace(call, ""), false, "only with")); faults.push(("TEST_CLOCK $call", true, "only with [$call]")) }
+    for (inside, simulated, why) in faults { assert (try check_program("x", std.bytes.of_str(inside), simulated)) is .Err(wrong) && wrong.why.contains(why) }
+}
+
+test "only a push keeps old verdicts and no gate keeps settings of tests" {
+    let vars: Vec<(str, str)> = [("DRIFT_STATE_DIR", "x"), ("BLOOD_DB", "x"), ("PYTHONOPTIMIZE", "1"), ("BLOOD_NO_VERDICT_CACHE", "0"), ("HOME", "/h")]
+    assert settings(vars, false, "/tools") == ["HOME=/h", "BLOOD_NO_VERDICT_CACHE=1", "PYTHONDONTWRITEBYTECODE=1", "BLOOD_CC=/usr/bin/clang", "DEVELOPER_DIR=/tools"]
+    assert settings([("BLOOD_CC", "cc"), ("DEVELOPER_DIR", "/own")], true, "/tools") == ["BLOOD_CC=cc", "DEVELOPER_DIR=/own", "PYTHONDONTWRITEBYTECODE=1"]
+}
+
+test "the cases that are alone in parts or simulated are the right ones" {
+    let all = cases()
+    let names = all.map(|one| one.name.clone())
+    names.sort()
+    for at in 1..names.len() { assert names[at] != names[at - 1] }
+    assert all.filter(|one| one.place is .Alone).all(|one| one.parts == 0)
+    assert all.filter(|one| one.name.starts_with("test_performance.")).all(|one| one.place is .Alone)
+    // These are about what macOS says of other programs and their open files.
+    let real: Vec<str> = ["test_guards", "test_busy", "test_performance", "test_clean", "test_bulk", "test_clones", "test_allocation", "test_verification",
+        "test_other.Other.test_an_app_that_could_be_running_is_left_alone", "test_other.Other.test_changes_after_the_review_are_seen",
+        "test_overlap.Overlap.test_what_changes_before_the_removal_stays_whole", "test_overlap.Overlap.test_what_changes_during_the_removal_is_never_taken",
+        "test_sweep.Sweep.test_a_file_opened_after_removal_began_is_kept", "test_sweep.Sweep.test_a_process_without_descriptors_does_not_block_the_check",
+        "test_sweep.Sweep.test_change_after_review_and_open_files_are_kept", "test_sweep.Sweep.test_system_files_are_bound_to_their_reviewed_identity"]
+    for one in all { if one.place is .Simulated | .Neighbor { assert !real.contains(one.name) && !real.contains(one.name.split(".")[0]) } }
+}
+
+// The table is written by hand, so a check cannot disappear unnoticed. A case
+// that was renamed or removed must not wait for a release.
+test "the documented counts are the registered ones and every case exists" {
+    provide { std.sys.Host } {
+        let proofs = proof_suite().tests.len()
+        let positive = proof_suite().tests.filter(|one| one.name.starts_with("drift.exhaustive ")).len()
+        let text = std.sys.Fs.read_text("$REPO/VERIFICATION.md")?
+        for row in ["| Named proofs | $proofs: $positive positive graphs and ${proofs - positive} required counterexamples | ", "| Native tests | ${native_suite().tests.len()} | ",
+            "| Critical cases | ${cases().len()} | ", "| Tests of the gates | ${own().tests.len()} | "] { std.r#test.assert_eq(row, text.count("\n$row"), 1) }
+        let defined: Set<str> = Set.new()
+        for entry in std.sys.Fs.list("$REPO/tests")? {
+            if !entry.name.starts_with("test_") || !entry.name.ends_with(".py") { continue }
+            let group = ""
+            // A test may hold the text of another one, in three quotes.
+            let quoted = false
+            for line in std.sys.Fs.read_text("$REPO/tests/${entry.name}")?.lines() {
+                let before = quoted
+                if line.count("\"\"\"") % 2 == 1 { quoted = !quoted }
+                if before { continue }
+                if line.starts_with("class ") { group = line[6..line.len()].clone().split("(")[0].split(":")[0].clone() }
+                if line.starts_with("    def test_") { defined.insert("${entry.name[0..entry.name.len() - 3]}.$group.${line[8..line.len()].clone().split("(")[0]}") }
+            }
+        }
+        assert std.text.join(cases().map(|one| one.name.clone()).filter(|name| !defined.contains(name)), "\n") == ""
+    }
+}

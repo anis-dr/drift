@@ -1,0 +1,12 @@
+#!/bin/sh
+# Compile the gates and become the one that is named. Each scripts/verify-* starts
+# this. A process of its own in between would not hand on a signal.
+set -eu
+cd "$(dirname "$0")"
+unset BLOOD_DB
+export BLOOD_CC="${BLOOD_CC:-/usr/bin/clang}"
+tools=/Library/Developer/CommandLineTools
+[ ! -x "$tools/usr/bin/clang" ] || export DEVELOPER_DIR="${DEVELOPER_DIR:-$tools}"
+blood build --dev -o .blood/gate gate.main >/dev/null
+cd ../..
+exec tools/gate/.blood/gate "$@"
