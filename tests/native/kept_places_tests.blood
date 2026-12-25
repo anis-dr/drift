@@ -1,0 +1,361 @@
+namespace drift
+
+// What every kind of cleanup leaves alone: containers of another app, what a
+// person excluded or protected under any name, installed programs, and
+// everything when the settings cannot be used. Each case asks whole commands,
+// as in commands_tests.blood.
+
+// Which app a container belongs to is read from its real metadata here.
+priv layer RecordedOwners: ActivityInfo needs { ActivityInfo, ActivityCalls } {
+    fn container(metadata: str, id: str) -> i32 { ActivityCalls.container(metadata, id) }
+    ..
+}
+
+priv fn record_owner(home: str, folder: str, owner: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    make(home, "Library/Containers/$folder/.com.apple.containermanagerd.metadata.plist", 40, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>MCMMetadataIdentifier</key><string>$owner</string></dict></plist>")?
+}
+
+priv const VLC_FILE: str = "Library/Caches/org.videolan.vlc/part.cache"
+priv const CHROME_FILE: str = "Library/Caches/Google/Chrome/Default/Cache/Cache_Data/f_000001"
+
+test "private content keeps the whole location of a named job" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-held")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        let names: Vec<str> = ["Report.docx", "a/b/Cookies", "Local Storage/x", "a/song.m4a", "key4.db", "deep/.git/HEAD", "Drafts/one", "Budget.xlsx", "mail.emlx"]
+        for i in 0..names.len() {
+            make(home, "$LIMA/item$i/data")?
+            make(home, "$LIMA/item$i/${names[i]}")?
+        }
+        // An engine folder may hold only names that the engine writes.
+        make(home, "Library/Application Support/Postman/Cache/Cache_Data/Letter to Sam")?
+        let rows = offers(home)?
+        for i in 0..names.len() { let row = row_of(rows, "$LIMA/item$i"); same("a location with ${names[i]}", "${row.ready} ${row.reason}", "false $BY_HAND") }
+        assert rows.len() == names.len() + 1
+        for row in rows { assert !row.ready && row.reason == BY_HAND }
+    }
+}
+
+test "a container belongs to the app that macOS recorded" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, ActivityCalls, LaterClock(world), RecordedOwners, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-owner")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        let data = "Library/Containers/com.microsoft.Word/Data/Library/Caches/com.microsoft.Word/fsCachedData/0123456789abcdef"
+        make(home, data)?
+        assert ready_names(offers(home, 2)?) == ""
+        record_owner(home, "com.microsoft.Word", "com.spotify.client")?
+        assert ready_names(offers(home)?) == ""
+        let (_, other) = exact(home, data, .Cache)?
+        assert !other.ready && other.reason.contains("belongs to another app")
+        record_owner(home, "com.microsoft.Word", "com.microsoft.Word")?
+        assert ready_names(offers(home)?) == data
+        // Containers named by a UUID say nothing, so they are never listed.
+        let name = "8F14E45F-CEEA-467F-A8E6-C3D2C1B0A999"
+        record_owner(home, name, "com.spotify.client")?
+        make(home, "Library/Containers/$name/Data/Library/Caches/com.spotify.client/fsCachedData/0123456789abcdef")?
+        assert ready_names(offers(home)?) == data
+    }
+}
+
+// --kind junk once ignored saved exclusions and removed both files.
+test "older kinds obey the same exclusions and age" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-older")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = plain_home(tmp.path())?
+        defer drop_home(home)
+        let phrases: Vec<str> = []
+        for name in [VLC_FILE, CHROME_FILE] {
+            make(home, name, 120)?
+            let (_, preview) = exact(home, name, .Junk)?
+            // Chrome may be open on this Mac. The exclusion decides first.
+            assert preview.ready || name == CHROME_FILE
+            phrases.push(if preview.ready { preview.phrase } else { "DELETE ${std.sys.Clock.wall().ns} ${std.text.repeat("0", 64)}" })
+        }
+        let before = everything(home)?
+        for rules in [["job:vlc-cache", "job:chrome-cache"], ["path:$VLC_FILE", "path:$CHROME_FILE"], ["path:Library/Caches", "path:Library/Caches"],
+            ["path:${std.text.ascii_upper_str(VLC_FILE)}", "path:library/caches/google"]] {
+            save_rules_of(home, rules.to_vec())?
+            for i in 0..2 {
+                let name = [VLC_FILE, CHROME_FILE][i]
+                // Clean lists the folder of a Chrome entry, not the entry.
+                for (kind, reason) in [(CleanupKind.Junk, "Excluded by you"), (CleanupKind.Cache, if i == 0 { "excluded by you" } else { "not a supported cache location" })] {
+                    let (_, preview) = exact(home, name, kind)?
+                    same("$name under ${rules[i]}", "${preview.ready} ${preview.phrase}${preview.reason}", "false $reason")
+                    let (said, answer) = exact(home, name, kind, .Some(phrases[i].clone()))?
+                    assert said.code == 1 && !answer.accepted
+                }
+            }
+        }
+        assert in_order(changes(before, everything(home)?)) == "" && !std.sys.Fs.exists("$home/state")?
+        save_rules_of(home, [])?
+        grow_old("$home/$VLC_FILE", 0)?
+        let (_, young) = exact(home, VLC_FILE, .Junk)?
+        assert !young.ready && young.reason.contains("recently used")
+        // A person's own file has the same exclusions.
+        make(home, "Downloads/film.mov")?
+        let (_, film) = exact(home, "Downloads/film.mov", .Personal)?
+        assert film.ready
+        save_rules_of(home, ["path:downloads"])?
+        let (_, kept) = exact(home, "Downloads/film.mov", .Personal)?
+        assert !kept.ready && kept.reason == "Excluded by you"
+    }
+}
+
+test "settings that cannot be used stop Clean and stay as they are" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-unusable")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        make(home, "$LIMA/one/data")?
+        make(home, ".npm/_npx/0a1b/data", 400)?
+        save_rules_of(home, [])?
+        let before = everything(home)?
+        let file = "$home/.config/drift/rules.json"
+        for damage in ["dangling", "text", "folder"] {
+            std.sys.Fs.remove(file)?
+            match damage { "dangling" => { std.sys.Fs.symlink("$home/nowhere", file)? }, "text" => { std.sys.write_text(file, "{")? }, _ => { std.sys.Fs.make_dir_all(file)? } }
+            for turn in 0..3 {
+                let request = cleaning()
+                if turn == 1 { request.output = Output { json: false } }
+                if turn == 2 { request.target = .Some("$LIMA/one"); request.kind = .Some(.Cache) }
+                let said = drift(home, .Clean { request: move request })?
+                same("$damage, ${said.out}", "${said.code != 0 && !said.out.contains("\"eligible\":true")}", "true")
+            }
+        }
+        assert commit_shell(home, "rmdir .config/drift/rules.json")?
+        // Every spelling that an earlier release read, or that somebody could
+        // type by mistake, stops Clean and names itself.
+        for rule in ["lima-download-cache", "user-app-cache", "job:user-app-cache", "job:app-support-cache", "job:yarn-cache", "job:gone", "job:databases", "job:LIMA-download-cache", "databases", "task:npm-cache",
+            LIMA, "path:~/$LIMA", "path:", "path:../x", "path:/", "Path:Downloads", "", "job:"] {
+            save_rules_of(home, ["job:npm-cache", rule.clone()])?
+            let saved = std.sys.Fs.read_text(file)?
+            let said = drift(home, .Clean { request: cleaning() })?
+            assert said.code == 1 && said.out == ""
+            same("${said.err} for $rule", "${said.err.contains("1 saved exclusion is not valid: \"$rule\". Edit $file.")}", "true")
+            assert std.sys.Fs.read_text(file)? == saved
+        }
+        for key in ["exclude", "muted"] {
+            save_settings(home, "{\"excluded\":[],\"$key\":[]}")?
+            let said = drift(home, .Clean { request: cleaning() })?
+            assert said.code == 1 && said.err.contains("\"$key\"")
+        }
+        assert in_order(changes(before, everything(home)?)) == ""
+        // The same three kinds of rule in the one format. A job for system
+        // files is valid also where Clean cannot reach them.
+        let current: Vec<str> = ["job:lima-download-cache", "job:system-crash-reports", "job:other-app-logs", "task:databases", "path:$VLC_FILE", "path:/Library/Logs"]
+        save_rules_of(home, current)?
+        let request = cleaning()
+        request.exclusions = true
+        let said = drift(home, .Clean { request: move request })?
+        let shown = items_of(.Some(read_whole(said.out)?))?
+        assert said.code == 0 && shown.len() == current.len()
+        for i in 0..current.len() { assert text_of(.Some(shown[i].clone()))? == current[i] }
+        assert ready_names(offers(home)?) == ""
+    }
+}
+
+test "a rule reaches what holds it, what it holds and every alias" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-aliases")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        let folder = "$LIMA/\u{c9}t\u{e9}"
+        let split = "$LIMA/E\u{301}te\u{301}"
+        let other = "$LIMA/other"
+        make(home, "$folder/D\u{e9}j\u{e0}/data")?
+        make(home, "$other/data")?
+        std.sys.Fs.symlink("$home/$folder", "$home/shortcut")?
+        std.sys.Fs.symlink("loop", "$home/loop")?
+        for rule in ["path:$split", "path:$split/de\u{301}ja\u{300}/DATA", "path:LIBRARY/CACHES/LIMA/DOWNLOAD/BY-URL-SHA256/\u{c9}T\u{c9}/later/file", "path:shortcut/d\u{e9}j\u{c0}", "path:SHORTCUT"] {
+            save_rules_of(home, [rule.clone()])?
+            same(rule, ready_names(offers(home)?), other)
+            none_offers(home, folder, "excluded by you")?
+            none_offers(home, "$folder/D\u{e9}j\u{e0}/data")?
+        }
+        for rule in ["path:${std.text.ascii_upper_str(LIMA)}", "path:library", "job:lima-download-cache", "path:library/caches"] {
+            save_rules_of(home, [rule.clone()])?
+            same(rule, ready_names(offers(home)?), "")
+            none_offers(home, folder, "excluded by you")?
+        }
+        // A longer name and a missing accent are other places.
+        save_rules_of(home, ["path:${folder}s", "path:$LIMA/Ete", "path:elsewhere"])?
+        assert ready_names(offers(home)?) == in_order([folder.clone(), other.clone()])
+        save_rules_of(home, ["path:shortcut/d\u{e9}j\u{c0}"])?
+        assert in_order(take_offered(home)?) == "$other\n$other/data"
+    }
+}
+
+test "an exact path needs the stored name" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-stored")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = plain_home(tmp.path())?
+        defer drop_home(home)
+        let name = "$LIMA/\u{c9}t\u{e9}"
+        let film = "Downloads/\u{c9}t\u{e9}.mov"
+        make(home, "$name/data")?
+        make(home, film)?
+        for other in ["$LIMA/E\u{301}te\u{301}", "library/caches/lima/download/by-url-sha256/\u{e9}t\u{e9}", "LIBRARY/CACHES/LIMA/DOWNLOAD/BY-URL-SHA256/\u{c9}T\u{c9}"] {
+            // The volume agrees that it is the same folder.
+            assert std.sys.Fs.stat("$home/$other")?.inode == std.sys.Fs.stat("$home/$name")?.inode
+            none_offers(home, other)?
+        }
+        for other in ["Downloads/\u{e9}t\u{c9}.mov", "Downloads/E\u{301}te\u{301}.mov", "downloads/\u{c9}t\u{e9}.mov"] {
+            let (_, row) = exact(home, other, .Personal)?
+            assert !row.ready && row.reason.contains("exact name")
+        }
+        let (_, row) = exact(home, film, .Personal)?
+        assert row.ready
+        save_rules_of(home, ["path:downloads/E\u{301}te\u{301}.MOV"])?
+        let (_, kept) = exact(home, film, .Personal)?
+        assert !kept.ready && kept.reason == "Excluded by you"
+        let (_, preview) = exact(home, name, .Cache)?
+        // A rule that arrives after the preview counts under another name.
+        save_rules_of(home, ["path:library/caches/LIMA/download/by-url-sha256/e\u{301}te\u{301}"])?
+        let (late, no) = exact(home, name, .Cache, .Some(preview.phrase.clone()))?
+        assert late.code == 1 && !no.accepted && std.sys.Fs.exists("$home/$name/data")?
+        save_rules_of(home, [])?
+        let (done, yes) = exact(home, name, .Cache, .Some(preview.phrase.clone()))?
+        assert done.code == 0 && yes.accepted && !std.sys.Fs.exists("$home/$name")? && std.sys.Fs.exists("$home/$film")?
+    }
+}
+
+test "protected folders and the state of Drift are kept under another name" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-protected")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        let name = "$LIMA/\u{c9}t\u{e9}"
+        make(home, "$name/inner/data")?
+        make(home, "$LIMA/other/data")?
+        let inner = std.sys.Fs.stat("$home/$name/inner")?
+        for (path, inode) in [("$home/$LIMA/E\u{301}te\u{301}/INNER", 1u64), ("$home/moved", inner.inode), ("$home/library/caches/lima/download/by-url-sha256/\u{e9}t\u{e9}/inner", 1u64)] {
+            save_settings(home, "{\"protected\":[{\"path\":\"$path\",\"device\":${inner.dev},\"inode\":$inode}]}")?
+            same(path, ready_names(offers(home)?), "$LIMA/other")
+            none_offers(home, name)?
+        }
+        save_settings(home, "{}")?
+        assert ready_names(offers(home)?) == in_order([name.clone(), "$LIMA/other"])
+        std.sys.Env.Test.set("DRIFT_STATE_DIR", "$home/$LIMA/E\u{301}te\u{301}/INNER/later")
+        assert ready_names(offers(home)?) == "$LIMA/other"
+        none_offers(home, name)?
+    }
+}
+
+test "a rule that cannot be compared stops the run" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-compare")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        make(home, "$LIMA/one/data")?
+        std.sys.Fs.make_dir_all("$home/locked/inside")?
+        save_rules_of(home, ["path:locked/inside/link"])?
+        assert ready_names(offers(home)?) == "$LIMA/one"
+        let before = everything(home)?
+        assert commit_shell(home, "chmod 0 locked")?
+        let rows = offers(home, 2)?
+        let (cache, row) = exact(home, "$LIMA/one", .Cache)?
+        let (_, junk) = exact(home, "$LIMA/one/data", .Junk)?
+        let request = cleaning()
+        request.output = Output { json: false }
+        let text = drift(home, .Clean { request: move request })?
+        assert commit_shell(home, "chmod 755 locked")?
+        assert rows.len() == 1 && !rows[0].ready && rows[0].unknown && rows[0].reason == "could not check exclusions"
+        assert cache.code == 2 && row.unknown && !row.ready
+        assert !junk.ready && junk.phrase.is_empty()
+        assert text.code == 2 && !text.out.contains("Permanently remove")
+        assert in_order(changes(before, everything(home)?)) == ""
+    }
+}
+
+test "installed programs are never a cache of any kind" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-programs")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        let program = ".npm/_npx/0a1b2c3d4e5f6071"
+        let memory = "$program/node_modules/@modelcontextprotocol/server-memory/dist/memory.jsonl"
+        let folders: Vec<str> = [program.clone(), "Library/Caches/Yarn/v6/npm-left-pad-1.0.0-0123/node_modules/left-pad", ".bun/install/cache/left-pad@1.0.0", ".cache/node/corepack/v1/pnpm/9.0.0",
+            "Library/Caches/typescript/5.9/node_modules/@types/node", ".cache/typescript/5.9"]
+        make(home, memory, 400)?
+        for folder in folders { make(home, "$folder/index.js", 400)? }
+        // A listed cache that holds an installed package is refused whole.
+        for name in ["$LIMA/one/node_modules/tool/data", "$LIMA/two/data", ".npm/_cacache/index-v5/ab/data", ".npm/_logs/a.log", ".npm/_prebuilds/a.tgz"] { make(home, name, 400)? }
+        let rows = offers(home)?
+        assert ready_names(rows) == in_order([".npm/_cacache/index-v5", ".npm/_logs/a.log", ".npm/_prebuilds/a.tgz", "$LIMA/two"])
+        assert rows.len() == 5 && row_of(rows, "$LIMA/one").reason == BY_HAND
+        let never: Vec<str> = [".npm/_npx", memory.clone(), "$program/node_modules"]
+        for folder in folders { never.push(folder.clone()) }
+        for name in never {
+            none_offers(home, name)?
+            for kind in [CleanupKind.Personal, CleanupKind.Project] { let (_, row) = exact(home, name, kind)?; assert !row.ready }
+        }
+        assert in_order(take_offered(home)?) == in_order([".npm/_cacache/index-v5", ".npm/_cacache/index-v5/ab", ".npm/_cacache/index-v5/ab/data", ".npm/_logs/a.log", ".npm/_prebuilds/a.tgz", "$LIMA/two", "$LIMA/two/data"])
+        save_rules_of(home, ["job:npm-cache"])?
+        make(home, ".npm/_cacache/index-v5/ab/data", 400)?
+        for row in offers(home)? { assert !row.name.starts_with(".npm") }
+        for name in [memory.clone(), ".npm/_cacache/index-v5"] { none_offers(home, name)? }
+        // The rule covers the job's own places. The programs need no rule.
+        let (_, row) = exact(home, program, .Personal)?
+        assert row.reason == "Holds installed programs. Remove them with the tool that installed them."
+    }
+}
+
+// The same tree with the same records, as somebody's project, as one that npx
+// marked and as one where npx installs.
+test "an npx install is no project" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-npx")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = plain_home(tmp.path())?
+        defer drop_home(home)
+        let package = "{\"version\":\"1.0.0\",\"resolved\":\"https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz\",\"integrity\":\"sha512-${std.text.repeat("A", 86)}==\"}"
+        for (folder, more) in [("work/app", ""), ("work/npx", ",\"_npx\":{\"packages\":[\"pkg\"]}"), (".npm/_npx/0a1b2c3d4e5f6071", "")] {
+            // npm writes its record last, and nothing may have changed since.
+            std.sys.Fs.make_dir_all("$home/$folder/node_modules/pkg")?
+            let about = "\"name\":\"app\",\"dependencies\":{\"pkg\":\"1.0.0\"}"
+            std.sys.write_text("$home/$folder/package.json", "{$about$more}")?
+            std.sys.write_text("$home/$folder/node_modules/pkg/package.json", "{\"name\":\"pkg\",\"version\":\"1.0.0\"}")?
+            std.sys.write_text("$home/$folder/package-lock.json", "{\"name\":\"app\",\"lockfileVersion\":3,\"packages\":{\"\":{$about},\"node_modules/pkg\":$package}}")?
+            std.sys.write_text("$home/record", "{\"name\":\"app\",\"lockfileVersion\":3,\"packages\":{\"node_modules/pkg\":$package}}")?
+            std.sys.write_text("$home/$folder/.gitignore", "node_modules/\n")?
+            assert commit_shell(home, "/usr/bin/git init -q '$folder' && cat record > '$folder/node_modules/.package-lock.json'")?
+        }
+        let (_, app) = exact(home, "work/app/node_modules", .Project)?
+        let (_, marked) = exact(home, "work/npx/node_modules", .Project)?
+        let (_, npx) = exact(home, ".npm/_npx/0a1b2c3d4e5f6071/node_modules", .Project)?
+        same("a project, ${app.reason}", "${app.ready}", "true")
+        same("a project that npx marked", "${marked.ready}", "false")
+        assert !npx.ready && npx.reason == "Holds installed programs. Remove them with the tool that installed them."
+        let said = drift(home, .Purge { output: Output { json: true } })?
+        let ready: Vec<str> = []
+        for row in items_of(.Some(read_whole(said.out)?))? {
+            let .Some(plan) = entry(row, "plan")? else { continue }
+            if seen(plan)?.ready { ready.push(text_of(entry(plan, "target")?)?) }
+        }
+        assert said.code == 0 && in_order(ready) == "$home/work/app/node_modules"
+    }
+}

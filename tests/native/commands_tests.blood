@@ -1,0 +1,420 @@
+namespace drift
+
+// Whole commands, run here as main runs them. The parsed command goes in, and
+// the exit status, the output and the files come out. Only what macOS would
+// say about processes, the clock, the environment and the terminal are
+// replaced. Reading the arguments, the real terminal and the real processes
+// stay with the Python tests of the release binary.
+priv bundle Commands = { HistoryPlace, BulkInfo, PathNames, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks,
+    std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc,
+    KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, ActivityInfo, CacheRemoval, TtySession, ProbeIO }
+
+priv layer TestMac = { HistoryPlace, BulkInfo, PathNames, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.PoolTasks,
+    std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock.Live, std.sys.SystemProcess, std.os.Libc,
+    KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, CacheRemoval, TtySession, ProbeIO }
+
+
+// What one command said.
+@derive(std.Show, std.Eq)
+priv struct Said {
+    code: u8 = 0
+    out: str = ""
+    err: str = ""
+}
+
+// A disposable home that Drift is told is the home of this account.
+priv fn drift(home: str, move action: Action) -> Said needs { Commands } fails { std.Malformed } {
+    for (name, value) in [("HOME", home.clone()), ("DRIFT_STATE_DIR", "$home/state"), ("DRIFT_SYSTEM_ROOT", "$home/machine"), ("TERM", "xterm-256color")] {
+        if name != "DRIFT_STATE_DIR" || std.sys.Env.var(name).is_none() { std.sys.Env.Test.set(name, value) }
+    }
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+    // The same last step as in main.
+    let code = run(Invocation { root: .None, action: move action }) catch { e => {
+        std.sys.Stdio.eprintln("drift · ${visible(e.path)} · ${cause(e.kind)}")
+        1u8
+    } }
+    Said { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+}
+
+// Personal files and projects are never offered below a hidden folder, and
+// TempDir makes one. This name beside it is as unique and not hidden.
+priv fn plain_home(tmp: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hidden_ = std.sys.Fs.resolve(tmp)?
+    let home = "${std.path.parent(hidden_) ?? ""}/${(std.path.file_name(hidden_) ?? "").replace(".", "")}"
+    std.sys.Fs.create_dir(home)?
+    home
+}
+
+priv fn drop_home(home: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(home) }
+
+// A file under this home that was last changed so many days ago.
+priv fn make(home: str, path: str, days: i64 = 40, body: str = "cache") needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent("$home/$path") ?? home)?
+    std.sys.write_text("$home/$path", body)?
+    grow_old("$home/$path", days)?
+}
+
+priv fn grow_old(path: str, days: i64) needs { std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let at = std.os.Timespec { sec: (std.sys.Clock.wall().ns - days * DAY) / 1000000000, nsec: 0 }
+    std.os.utimens(path, std.os.FileTimes { access: at, modified: at }, std.os.AT_SYMLINK_NOFOLLOW) catch { _ => fail std.sys.io(.Invalid, path) }
+}
+
+// Every name under this home with what identifies it, for a whole comparison
+// before and after. State and settings have their own checks.
+priv fn everything(home: str) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rows: Map<str, str> = Map.new()
+    let next: Vec<str> = [""]
+    while !next.is_empty() {
+        let folder = next.pop() ?? ""
+        for item in std.sys.Fs.list("$home/$folder")? {
+            let path = if folder.is_empty() { item.name.clone() } else { "$folder/${item.name}" }
+            if path == "state" || path == ".config" { continue }
+            let facts = std.sys.Fs.lstat("$home/$path")?
+            let body = if facts.kind is .File { "${facts.modified.ns} ${std.text.from_utf8_lossy(std.sys.Fs.read("$home/$path")?)}" } else { "" }
+            rows.insert(path.clone(), "${facts.inode} ${facts.mode} $body")
+            if facts.kind is .Dir { next.push(path) }
+        }
+    }
+    rows
+}
+
+// Equal, or a failure that shows the case with both answers.
+priv fn same(what: str, got: str, wanted: str) needs { std.test.Asserts } { assert "$what: $got" == "$what: $wanted" }
+
+// What is gone, or is there now and was not or was different before.
+priv fn changes(before: Map<str, str>, after: Map<str, str>) -> Vec<str> {
+    let rows: Vec<str> = []
+    for name in before.keys() {
+        let now = after.get(name) ?? ""
+        if now.is_empty() { rows.push(name.clone()) } else if now != (before.get(name) ?? "") { rows.push("changed $name") }
+    }
+    for name in after.keys() { if (before.get(name) ?? "").is_empty() { rows.push("new $name") } }
+    rows
+}
+
+priv fn in_order(names: Vec<str>) -> str {
+    let rows = names.clone()
+    rows.sort()
+    std.text.join(rows, "\n")
+}
+
+priv fn save_rules_of(home: str, rules: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rows: Vec<str> = []
+    for rule in rules { rows.push("\"$rule\"") }
+    save_settings(home, "{\"excluded\":[${std.text.join(rows, ",")}]}")?
+}
+
+priv fn save_settings(home: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$home/.config/drift")?
+    std.sys.write_text("$home/.config/drift/rules.json", body)?
+}
+
+// One location in the JSON of Clean or of an exact path, read by the reader
+// of settings_tests.blood.
+@derive(std.Show)
+priv struct Seen {
+    name: str = ""
+    job: str = ""
+    ready: bool = false
+    unknown: bool = false
+    reason: str = ""
+    phrase: str = ""
+    accepted: bool = false
+}
+
+priv fn seen(row: Read) -> Seen fails { NotRead } {
+    let s = Seen {}
+    for (name, turn) in [("relative", 0u64), ("job", 1u64), ("eligible", 2u64), ("unknown", 3u64), ("reason", 4u64), ("confirmation", 5u64), ("accepted", 6u64)] {
+        let value = entry(row, name)?
+        match value {
+            .Some(.Text { s: text }) => { match turn { 0 => { s.name = text.clone() }, 1 => { s.job = text.clone() }, 4 => { s.reason = text.clone() }, 5 => { s.phrase = text.clone() }, _ => () } },
+            .Some(.Flag { on }) => { match turn { 2 => { s.ready = on }, 3 => { s.unknown = on }, 6 => { s.accepted = on }, _ => () } },
+            _ => (),
+        }
+    }
+    s
+}
+
+priv fn cleaning() -> Cleanup {
+    Cleanup { target: .None, kind: .None, keep: .None, dry_run: false, exclusions: false, apply: false, confirm: .None, output: Output { json: true } }
+}
+
+// drift clean --json, with the exit status that it has to have.
+priv fn offers(home: str, code: u8 = 0) -> Vec<Seen> needs { Commands, std.test.Asserts } fails { std.Malformed, NotRead } {
+    let said = drift(home, .Clean { request: cleaning() })?
+    same("exit status, after ${said.err}", "${said.code}", "$code")
+    let rows: Vec<Seen> = []
+    let body = read_whole(said.out)?
+    for item in items_of(entry(body, "entries")?)? { rows.push(seen(item)?) }
+    let complete = entry(body, "complete")?
+    assert if complete is .Some(.Flag { on }) { on == (code == 0) } else { false }
+    rows
+}
+
+priv fn ready_names(rows: Vec<Seen>) -> str {
+    let names: Vec<str> = []
+    for row in rows { if row.ready { names.push(row.name.clone()) } }
+    in_order(names)
+}
+
+priv fn row_of(rows: Vec<Seen>, name: str) -> Seen {
+    for row in rows { if row.name == name { return row.clone() } }
+    Seen { name: "no row for $name" }
+}
+
+// drift clean PATH --kind KIND --json, with --apply --confirm for an answer.
+priv fn exact(home: str, path: str, kind: CleanupKind, answer: Option<str> = .None) -> (Said, Seen) needs { Commands } fails { std.Malformed, NotRead } {
+    let request = cleaning()
+    request.target = .Some(path.clone())
+    request.kind = .Some(kind)
+    request.apply = answer.is_some()
+    request.confirm = answer.clone()
+    let said = drift(home, .Clean { request: move request })?
+    let row = seen(read_whole(said.out)?)?
+    (said, row)
+}
+
+// No kind of cleanup offers this name, and none accepts an answer for it.
+priv fn none_offers(home: str, name: str, reason: str = "") needs { Commands, std.test.Asserts } fails { std.Malformed, NotRead } {
+    for kind in [CleanupKind.Cache, CleanupKind.Junk] {
+        let (said, row) = exact(home, name, kind)?
+        assert !row.ready && row.phrase.is_empty()
+        if !std.text.ascii_lower_str(row.reason).contains(reason) { same("why $name is kept", row.reason, reason) }
+        assert said.out.len() > 0
+        let (tried, answer) = exact(home, name, kind, .Some("DELETE ${std.sys.Clock.wall().ns} ${std.text.repeat("0", 64)}"))?
+        assert tried.code == 1 && !answer.accepted
+    }
+}
+
+priv const LIMA: str = "Library/Caches/lima/download/by-url-sha256"
+
+// What Clean offers without a rule, and a file that makes each one of them.
+priv const OFFERED: [(str, str); 8] = [("Library/Caches/Marigold", "/leaf/data"), ("Library/Caches/Marigold-2", "/a"), ("Library/Caches/MarigoldExtra", "/b"), ("Library/Caches/Cub\u{e9}tic", "/part.cache"),
+    ("Library/Caches/lima/download/by-url-sha256/aaaa", "/data"), ("Library/Logs/Lantern.log", ""), ("Library/Application Support/Parasol/Code Cache/js", "/index"), ("Library/Application Support/Parasol/Crashpad/completed/d.dmp", "")]
+
+// What each rule keeps, by the place in the list above. Written by hand and
+// not asked from Drift.
+priv fn kept_by() -> Vec<(str, Vec<u64>)> {
+    [("path:Library/Caches/Marigold", [0]), ("path:Library/Caches/Marigold/leaf/data", [0]), ("path:Library/Caches/Marigold-2/a", [1]), ("path:Library/Caches/Cub\u{e9}tic", [3]),
+        ("path:Library/Logs/Lantern.log", [5]), ("path:Library/Logs", [5]), ("path:Library/Application Support/Parasol", [6, 7]), ("path:Library/Caches", [0, 1, 2, 3, 4]), ("path:Projects", []),
+        ("job:lima-download-cache", [4]), ("job:other-app-caches", [0, 1, 2, 3]), ("job:other-app-logs", [5]), ("job:other-app-web-caches", [6]), ("job:other-app-crash-reports", [7]),
+        ("job:vlc-cache", []), ("task:databases", [])]
+}
+
+priv fn offered_home(home: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    for (item, inside) in OFFERED { make(home, "$item$inside")? }
+    // Never offered, whatever the rules say.
+    for path in ["Documents/notes.txt", "Library/Caches/Safe/Report.docx", "Library/Application Support/Parasol/Cookies"] { make(home, path)? }
+    std.sys.Fs.symlink("Library/Caches/Marigold", "$home/shelf")?
+}
+
+// One digit for each place, 1 when it is offered.
+priv fn offered_bits(rows: Vec<Seen>) -> str {
+    let bits = ""
+    let count: u64 = 0
+    for row in rows { if row.ready { count += 1 } }
+    for (item, _) in OFFERED { if row_of(rows, item).ready { bits.push("1"); count -= 1 } else { bits.push("0") } }
+    if count == 0 { bits } else { "$bits and $count others" }
+}
+
+priv fn bits_without(rules: Vec<u64>) -> str {
+    let bits = ""
+    for at in 0..OFFERED.len() {
+        let kept = false
+        for rule in rules { let (_, places) = kept_by()[rule]; if places.contains(at) { kept = true } }
+        bits.push(if kept { "0" } else { "1" })
+    }
+    bits
+}
+
+@derive(std.Show)
+priv struct RuleCase { rules: Vec<u64> = [], again: Vec<u64> = [], more: u64 = 0 }
+
+priv fn draw_rules(mut t: std.Tape) -> RuleCase {
+    let count = kept_by().len()
+    let c = RuleCase { more: t.pick(count) }
+    for _ in 0..t.uint_span(1, 5) { c.rules.push(t.pick(count)) }
+    // The same rules from another start, in the other direction, some twice.
+    let start = t.pick(c.rules.len())
+    for i in 0..c.rules.len() + t.pick(3) { c.again.push(c.rules[(start + 6 * c.rules.len() - i) % c.rules.len()]) }
+    c
+}
+
+test "every rule keeps exactly its own places and rules add up in any order" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-rules")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        offered_home(home)?
+        let before = everything(home)?
+        assert offered_bits(offers(home)?) == "11111111"
+        for i in 0..kept_by().len() {
+            let (rule, _) = kept_by()[i]
+            save_rules_of(home, [rule.clone()])?
+            same(rule, offered_bits(offers(home)?), bits_without([i]))
+        }
+        verify.compare(.{ name: "rules", seed: 2583, trials: 15 }, draw_rules, { c =>
+            let answers: Vec<str> = []
+            let more = c.rules.clone()
+            more.push(c.more)
+            for picked in [c.rules.clone(), c.again.clone(), more] {
+                let rules: Vec<str> = []
+                for i in picked { let (rule, _) = kept_by()[i]; rules.push(rule.clone()) }
+                answers.push(try { save_rules_of(home, rules)?; offered_bits(offers(home)?) } catch { std.sys.IoError { path, .. } => "disk: $path", std.Malformed { .. } => "not text", NotRead { at } => "not JSON at $at" })
+            }
+            answers
+        }) { c =>
+            let more = c.rules.clone()
+            more.push(c.more)
+            let answers: Vec<str> = [bits_without(c.rules), bits_without(c.rules), bits_without(more)]
+            answers
+        }
+        // No preview may change a file.
+        assert in_order(changes(before, everything(home)?)) == ""
+    }
+}
+
+test "every name of one place is the same rule" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-names")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        offered_home(home)?
+        for name in ["Library/Caches/Marigold", "LIBRARY/CACHES/MARIGOLD", "library/caches/marigold", "$home/Library/Caches/Marigold", "Library/Caches/Marigold/leaf", "Library/Caches/Marigold/later", "shelf", "SHELF/leaf"] {
+            save_rules_of(home, ["path:$name"])?
+            same(name, offered_bits(offers(home)?), "01111111")
+        }
+        for name in ["Library/Caches/Cub\u{e9}tic", "Library/Caches/Cube\u{301}tic", "LIBRARY/CACHES/CUB\u{c9}TIC", "library/caches/cube\u{301}tic", "$home/Library/Caches/Cube\u{301}tic"] {
+            save_rules_of(home, ["path:$name"])?
+            same(name, offered_bits(offers(home)?), "11101111")
+        }
+    }
+}
+
+// Kind 1 is --kind junk. It asks the real lsof about a file that it would
+// offer, which takes longer than all the rest, and the standard library lets no
+// stand-in answer for a program. So generated cases ask for it less often.
+@derive(std.Show)
+priv struct PathCase { path: str, kind: u64 }
+
+priv const VLC_LOG: str = "Library/Logs/VLC/run.log"
+
+priv fn with_part(parts: Vec<str>, at: u64, part: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..parts.len() { if i == at { out.push(part.clone()) }; out.push(parts[i].clone()) }
+    if at == parts.len() { out.push(part.clone()) }
+    out
+}
+
+priv fn without_part(parts: Vec<str>, at: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..parts.len() { if i != at { out.push(parts[i].clone()) } }
+    out
+}
+
+// A real place, and then up to three changes to its name.
+priv fn draw_path(mut t: std.Tape) -> PathCase {
+    let start = ["Library/Caches/one", "Library/Caches/one two", VLC_LOG, "link/one", "Documents/note.txt", "HOME/Library/Caches/one"][t.pick(6)]
+    let parts: Vec<str> = []
+    for i in 0..start.len() { parts.push(start[i..i + 1].clone()) }
+    let pieces: Vec<str> = ["/", "//", "/.", "/..", "../", "./", "~", "*", " ", "\n", "\u{1b}[2J", "\u{202e}", "\u{301}", "Documents", "/one", "\u{7f}", "-"]
+    for _ in 0..[0u64, 0, 1, 1, 2, 3][t.pick(6)] {
+        let at = t.pick(parts.len() + 1)
+        let piece = pieces[t.pick(pieces.len())].clone()
+        match t.pick(5) {
+            0 => { parts = with_part(parts, at, piece) },
+            1 => { if at < parts.len() { parts = without_part(parts, at) } },
+            2 => { parts.push(piece) },
+            3 => { parts = with_part(parts, 0, piece) },
+            _ => { for part in mut parts { part = if std.text.ascii_upper_str(part) == part { std.text.ascii_lower_str(part) } else { std.text.ascii_upper_str(part) } } },
+        }
+    }
+    PathCase { path: std.text.join(parts, ""), kind: if t.pick(10) == 9 { 1 } else { 0 } }
+}
+
+test "only the exact path of an offered place is accepted" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-paths")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        for path in ["Library/Caches/one/data", "Library/Caches/one two/data", "Documents/note.txt", VLC_LOG] { make(home, path)? }
+        std.sys.Fs.symlink("Library/Caches", "$home/link")?
+        let before = everything(home)?
+        let offered: u64 = 0
+        verify.compare(.{ name: "paths", seed: 2583, trials: 400 }, draw_path, { c =>
+            try {
+                let (said, row) = exact(home, c.path.replace("HOME", home), if c.kind == 1 { .Junk } else { .Cache })?
+                // JSON is for programs. It escapes what JSON has to escape.
+                if steers(said.err.replace("\n", "")) || !said.out.ends_with("\n") { "unsafe output ${said.out} ${said.err}" }
+                else if row.phrase.is_empty() == row.ready { "a phrase for a place that is not offered, or none" }
+                else if row.ready { "offered" } else { "refused" }
+            } catch { std.Malformed { .. } => "not text", NotRead { at } => "not JSON at $at" }
+        }) { c =>
+            let good = if c.kind == 1 { c.path == VLC_LOG } else { c.path == "Library/Caches/one" || c.path == "Library/Caches/one two" || c.path == VLC_LOG }
+            if good { offered += 1; "offered" } else { "refused" }
+        }
+        assert offered > 40
+        assert in_order(changes(before, everything(home)?)) == "" && !std.sys.Fs.exists("$home/state")?
+    }
+}
+
+// These words after a few edits, and never the words themselves.
+priv fn near_words(words: str, edits: Vec<(u64, u64, u64)>) -> str {
+    let text = words.clone()
+    for (how, place, letter) in edits {
+        let at = place % (text.len() + 1)
+        // A letter outside ASCII only comes last, so a cut never splits it.
+        if text.len() > 0 && std.text.byte(text, text.len() - 1) > 127 { break }
+        let head = text[0..at].clone()
+        let tail = text[at..text.len()].clone()
+        let less = if tail.is_empty() { "" } else { tail[1..tail.len()].clone() }
+        let other = ["0", "1", "7", "9", "a", "d", "f", "D", "E", "T", " "][letter % 11]
+        text = match how {
+            0 => head, 1 => "$head$less", 2 => "$head$other$less", 3 => "$head$other$tail", 4 => std.text.ascii_lower_str(text), 5 => "$text ", 6 => " $text", 7 => "$text$text", 8 => text.replace(" ", "  "),
+            9 => "yes", 10 => "", 11 => if letter % 2 == 0 { "$text\u{a0}" } else { "$text\u{415}" }, _ => text.replace("DELETE ", ""),
+        }
+    }
+    if text == words { "$text." } else { text }
+}
+
+test "words close to the exact confirmation remove nothing" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-words")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        make(home, VLC_LOG)?
+        let before = everything(home)?
+        let (_, preview) = exact(home, VLC_LOG, .Cache)?
+        assert preview.ready
+        verify.compare(.{ name: "words", seed: 2583, trials: 200 }, { mut t => t.vec(3) { mut t => (t.pick(13), t.pick(200), t.pick(22)) } }, { edits =>
+            try {
+                let (said, answer) = exact(home, VLC_LOG, .Cache, .Some(near_words(preview.phrase, edits)))?
+                "code ${said.code} accepted ${answer.accepted} there ${std.sys.Fs.exists("$home/$VLC_LOG")?}"
+            } catch { std.sys.IoError { path, .. } => "disk: $path", std.Malformed { .. } => "not text", NotRead { at } => "not JSON at $at" }
+        }) { _ => "code 1 accepted false there true" }
+        // --kind junk asks the real lsof each time, so it gets a few.
+        let (_, older) = exact(home, VLC_LOG, .Junk)?
+        assert older.ready
+        for how in [2u64, 5, 11] {
+            let (said, answer) = exact(home, VLC_LOG, .Junk, .Some(near_words(older.phrase, [(how, 40, 2)])))?
+            assert said.code == 1 && !answer.accepted
+        }
+        assert in_order(changes(before, everything(home)?)) == "" && !std.sys.Fs.exists("$home/state/activity.json")?
+        // The words themselves do remove it, with each kind.
+        for kind in [CleanupKind.Cache, CleanupKind.Junk] {
+            make(home, VLC_LOG)?
+            let (_, preview) = exact(home, VLC_LOG, kind)?
+            let (said, answer) = exact(home, VLC_LOG, kind, .Some(preview.phrase.clone()))?
+            assert said.code == 0 && answer.accepted && !std.sys.Fs.exists("$home/$VLC_LOG")?
+        }
+    }
+}

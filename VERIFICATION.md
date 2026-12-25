@@ -83,9 +83,9 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Registered | Count | Defined in |
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
-| Native tests | 107 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 245 | [verify-release](scripts/verify-release) |
-| Mutants | 88: 68 for proofs and native tests, 20 for the program | [verify-mutations](scripts/verify-mutations) |
+| Native tests | 132 | [verify-proofs](scripts/verify-proofs) |
+| Critical cases | 216 | [verify-release](scripts/verify-release) |
+| Mutants | 94: 75 for proofs and native tests, 19 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### What runs when
 
@@ -415,11 +415,12 @@ for a real password, runs real maintenance or reads the user's home.
 [Native cases](tests/native/sweep_tests.blood) cover patterns, protected
 names, links and changed locations. [Guard cases](tests/test_guards.py)
 compare every file, link and time of a disposable home before and after a
-confirmed run. Only the expected caches may be gone. They hold a document,
-cookies, website storage and an offline download inside and beside known
-caches, a container whose metadata names another app, unreadable settings,
-tools that run through an interpreter, saved locations against every `--kind`,
-and Clean's exclusions against `--kind junk`, including `--apply`.
+confirmed run. Only the expected caches may be gone. They also cover programs
+that run through an interpreter, were replaced or start late.
+[Whole commands](#whole-commands-in-native-tests) cover private content inside
+known caches, a container whose metadata names another app, unreadable
+settings, saved locations against every `--kind`, and Clean's exclusions
+against `--kind junk`, including `--apply`.
 
 `cache_refusal` is the only decision that makes a cache or system file
 removable. Scan, JSON, exact preview and the locked check before removal all
@@ -447,11 +448,11 @@ any letter case. Patterns without the reserved folders must fail conformance.
 The model decides from names. It does not show that a list of names is
 complete, and an unknown app can use a cache folder in ways that no name
 shows. [Cases for other apps](tests/test_other.py) compare a whole disposable
-home around a confirmed run. They cover databases beside a reply cache in all
-three places, private and executable content, folders under another name or
-behind a link, a moved Deno folder, saved rules,
-programs that only resemble the folder's name, changes after the review,
-unreadable folders and exact paths. The preview must name each of 40 apps on a
+home around a confirmed run. They cover programs that only resemble the folder's
+name and changes after the review. [Native cases](tests/native/other_apps_tests.blood)
+cover databases beside a reply cache in all three places, private and
+executable content, folders under another name or behind a link, a moved Deno
+folder, saved rules, unreadable folders and exact paths. The preview must name each of 40 apps on a
 narrow and a wide terminal. All of them fail on the release before this
 change.
 
@@ -514,10 +515,11 @@ Both models use a stated volume, so they do not show that macOS resolves names
 as `place_of` expects. [Native cases](tests/native/places_tests.blood) ask the
 real volume instead: 17 pairs of names must fold alike exactly when they open
 the same file. [Location cases](tests/test_places.py) save an exclusion in
-Clean's list, rename the file to other cases and Unicode forms, and compare
-the whole home after confirmed runs that remove a control beside it. They also
-cover links, folders around and inside a rule, replaced files, rules saved
-while the question is open and folders that cannot be read. A volume that
+Clean's list, rename the file to other cases and Unicode forms, and look at it
+again after confirmed runs that remove a control beside it. They also cover
+replaced files and rules saved while the question is open.
+[Native cases](tests/native/kept_places_tests.blood) cover links, folders around
+and inside a rule and folders that cannot be read. A volume that
 keeps names of different case apart gets the same answers, so there one rule
 can keep two files. An exact path must use the stored name, because the rules
 about cloud, private and personal names read that text. `outcome_code` is the only exit status for exact paths, Review, Purge
@@ -877,6 +879,29 @@ right one. The native probes and [open file cases](tests/test_busy.py) still
 use real processes. The final kernel refusal is real in every test, but no
 effect test holds a file open.
 
+### Whole commands in native tests
+
+`run` in [main.blood](src/main.blood) is one command after its arguments were
+read. [Command tests](tests/native/commands_tests.blood) call it in the test
+process with a disposable home, the real disk and the real answers of APFS
+about names, links and identities. They read the exit status, both outputs and
+the files. `TestMac` keeps every service real except the environment, the
+output, the clock and what macOS says about programs and open files.
+
+| Tests | What they ask |
+| --- | --- |
+| [Rules and exact paths](tests/native/commands_tests.blood) | What each rule keeps, in any order and under every name of a place, exact paths and words close to a confirmation |
+| [Named jobs and older kinds](tests/native/kept_places_tests.blood) | Private content, containers, `--kind` against rules and age, unusable settings, aliases, installed programs and projects of npx |
+| [Other apps](tests/native/other_apps_tests.blood) | Reserved folders, private content, databases, unreadable folders, links, Deno, age and exact paths |
+| [File names](tests/native/names_tests.blood) | Names that steer a terminal, in Storage, Clean and receipts |
+| [Settings](tests/native/settings_tests.blood) | Damaged bytes and the limits, with a JSON reader of their own |
+
+They do not cover reading the arguments, a terminal, a signal, the start of
+the program or its real processes. The Python tests keep those. The standard
+library refuses to start a program under a stand-in for processes, so
+`--kind junk`, `--kind personal` and `--kind project` ask the real `lsof`,
+`pgrep` and Git here, and Optimize stays in Python with its substitute tools.
+
 ## Generated cases
 
 [Properties](tests/native/property_tests.blood) draw inputs from seed 2583 and
@@ -901,14 +926,14 @@ tests sample. They add shapes that the finite models leave out and prove
 nothing about inputs that were not drawn. Changing a seed or a generator
 changes the pinned counterexamples below.
 
-[Relations between runs](tests/test_metamorphic.py) use the release binary on
-one disposable home. A table written by hand says what each of 16 rules keeps.
-Twenty seeded sets of rules must give the same preview in another order and
+[Relations between runs](tests/native/commands_tests.blood) ask Clean about one
+disposable home. A table written by hand says what each of 16 rules keeps.
+Fifteen seeded sets of rules must give the same preview in another order and
 with repeated rules, and one more rule may only keep more. A place named in
 capitals, in another Unicode form, as a full path, by something inside it or
-through a link must be the same rule. Every preview compares the whole home
-and the settings before and after. One confirmed run must take exactly what
-its preview offered.
+through a link must be the same rule. The whole home is compared before and
+after all previews. [One confirmed run](tests/test_metamorphic.py) of the
+release binary must take exactly what its preview offered.
 
 ## Stopped and overlapping runs
 
@@ -977,30 +1002,33 @@ These limits remain:
 
 ## Hostile input
 
-[Fuzz tests](tests/test_fuzz.py) give the release binary generated input. Each
-case follows from a seed and a number. The expected answer is worked out in the
-test a second time, from the documentation and without code from Drift.
+Native tests give generated settings, names and paths to whole commands, and
+[fuzz tests](tests/test_fuzz.py) give words and keys to the release binary. Each
+case follows from a seed. The expected answer is worked out in the test a second
+time, from the documentation and without code from Drift.
 
 | Kind | Cases in the gate | Input | What must hold |
 | --- | ---: | --- | --- |
-| `settings` | 1,500 | Settings with damaged bytes, tokens, fields, types and names | Exactly the settings that the bytes say, or exit 1 with the path. The file never changes |
-| `names` | 16 homes of 24 | Folder names with control, bidirectional and invisible characters, accents in both forms, quotes and long names | No name can steer the terminal. Clean offers the plain ones, keeps the excluded ones and removes only the one that was confirmed |
-| `paths` | 400 | Paths with parts inserted, removed or repeated | Only the exact spelling of an offered place is eligible |
+| [Settings](tests/native/settings_tests.blood) | 3,000 | Settings with damaged bytes, tokens, fields, types and names | Exactly the settings that the bytes say, or exit 1 with the path. The file never changes |
+| [Names](tests/native/names_tests.blood) | 10 homes of 24 | Folder names with control, bidirectional and invisible characters, accents in both forms, quotes and long names | No name can steer the terminal. Clean offers the plain ones, keeps the excluded ones and removes only the one that was confirmed |
+| [Paths](tests/native/commands_tests.blood) | 400 | Paths with parts inserted, removed or repeated | Only the exact spelling of an offered place is eligible |
 | `answers` | 30 sessions with 278 groups of keys | Keys at the question of Clean, each group sent at once | The mark is where the keys put it. Only a Return by itself chooses, and only on **Clean now** does it remove |
-| `phrases` | 40 | Words close to the exact confirmation, typed and as an option | Refused, and nothing changes |
+| [Words](tests/native/commands_tests.blood) and `phrases` | 203 and 6 | Words close to the exact confirmation. The 6 are typed into a terminal and given as an option | Refused, and nothing changes |
 | `keys` | 40 | Random keys on ten screens, half of them before the screen is there | Nothing changes, the screen can be left, the terminal works afterwards and no program starts that does more than answer a question |
 
 [The corpus](tests/fuzz_corpus.json) holds 81 single inputs with the answer
-written beside each. Settings are also tried at their limits of 2 MiB and 64
+written beside each. The release binary gets its names and keys, and native tests
+its settings. Settings are also tried at their limits of 2 MiB and 64
 levels. The keys leave out `y`, and a Return in Clean comes with a second one
 behind it, so any removal is an accident. `open` is
 refused, so no test starts Finder.
 
-A failure prints the command that repeats it. The same command searches further
-with a last number and another seed:
+A native test prints the smallest input and its token, as [above](#generated-cases).
+A failure of the others prints the command that repeats it. The same command
+searches further with a last number and another seed:
 
 ```bash
-python3 tests/test_fuzz.py settings 2583 417
+python3 tests/test_fuzz.py answers 2583 17
 python3 tests/test_fuzz.py keys 71 0 300
 ```
 
@@ -1112,7 +1140,8 @@ consent, changed and expired reviews, overlapping items, running programs and
 open files, saved rules under the lock, the journal, unfinished saves, linked
 lock files, reviews of several groups, lines of keys, protection, accounting,
 rankings and periods, names of folders, unknown sizes, provider evidence,
-browser settings, exit statuses, the answer
+browser settings, containers, folders of other apps, exact paths, damaged
+settings, projects of npx, exit statuses, the answer
 at the end of input and control characters in file names.
 
 First every named test must pass on an unchanged copy. A mutant then counts as

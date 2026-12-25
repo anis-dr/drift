@@ -16,6 +16,13 @@ system instead, as in `tests/native/effects_tests.blood`. Only `LiveActivity`
 calls macOS. Never add a switch for tests to the program. See
 [Controlled effects](../../VERIFICATION.md#controlled-effects).
 
+A new test of a business rule is a native test. To ask a whole command, run it
+in the test process with `drift` from `tests/native/commands_tests.blood`. Use
+Python only for what that cannot show: the arguments, a terminal, a signal,
+real processes or the release binary itself. Say in the pull request why a new
+Python helper is needed. See
+[Whole commands in native tests](../../VERIFICATION.md#whole-commands-in-native-tests).
+
 ## Generated and hostile input
 
 Give generated tests a fixed seed and an oracle that shares no code with

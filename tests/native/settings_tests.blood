@@ -1,0 +1,399 @@
+namespace drift
+
+// Damaged settings are read exactly or refused. What the bytes say is decided
+// here a second time, from RFC 8259 and docs/reference/settings.md: the reader
+// below shares no code with production, which reads JSON with std.json.
+
+priv enum Read {
+    Nothing,
+    Flag { on: bool },
+    // A number without a fraction, an exponent or a sign, that fits.
+    Whole { n: u64 },
+    Other,
+    Text { s: str },
+    List { items: Vec<Read> },
+    // In the order of the file, with every repeated name.
+    Entries { names: Vec<str>, values: Vec<Read> },
+}
+
+@derive(Copy, std.Show)
+priv struct NotRead { at: u64 }
+
+// Settings may nest this deep.
+priv const DEEPEST: u64 = 64
+
+@derive(Copy)
+priv struct Cursor { at: u64 = 0 }
+
+priv fn next_byte(data: [u8], at: u64) -> u8 { if at < data.len() { data[at] } else { 0 } }
+
+priv fn blanks(data: [u8], mut r: Cursor) {
+    while r.at < data.len() && (data[r.at] == ' ' || data[r.at] == '\n' || data[r.at] == '\r' || data[r.at] == '\t') { r.at += 1 }
+}
+
+priv fn expect_word(data: [u8], mut r: Cursor, word: str) fails { NotRead } {
+    for i in 0..word.len() { if r.at + i >= data.len() || data[r.at + i] != std.text.byte(word, i) { fail NotRead { at: r.at } } }
+    r.at += word.len()
+}
+
+priv fn count_digits(data: [u8], mut r: Cursor) -> u64 fails { NotRead } {
+    let from = r.at
+    while r.at < data.len() && data[r.at] >= '0' && data[r.at] <= '9' { r.at += 1 }
+    if r.at == from { fail NotRead { at: from } }
+    r.at - from
+}
+
+priv fn read_number(data: [u8], mut r: Cursor) -> Read fails { NotRead } {
+    let below = next_byte(data, r.at) == '-'
+    if below { r.at += 1 }
+    let from = r.at
+    let count = count_digits(data, mut r)?
+    if count > 1 && data[from] == '0' { fail NotRead { at: from } }
+    let whole = true
+    if next_byte(data, r.at) == '.' { whole = false; r.at += 1; let _ = count_digits(data, mut r)? }
+    if next_byte(data, r.at) == 'e' || next_byte(data, r.at) == 'E' {
+        whole = false
+        r.at += 1
+        if next_byte(data, r.at) == '+' || next_byte(data, r.at) == '-' { r.at += 1 }
+        let _ = count_digits(data, mut r)?
+    }
+    if !whole || count > 20 { return .Other }
+    let n: u64 = 0
+    for i in from..from + count {
+        let digit = (data[i] - '0').to_u64()
+        if n > (18446744073709551615 - digit) / 10 { return .Other }
+        n = n * 10 + digit
+    }
+    if below && n > 0 { .Other } else { .Whole { n } }
+}
+
+priv fn read_unit(data: [u8], mut r: Cursor) -> u32 fails { NotRead } {
+    let unit: u32 = 0
+    for _ in 0..4 {
+        let c = next_byte(data, r.at)
+        let digit: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 16 }
+        if digit > 15 { fail NotRead { at: r.at } }
+        unit = unit * 16 + digit.to_u32()
+        r.at += 1
+    }
+    unit
+}
+
+// How many bytes the character here has, or 0 when they are not UTF-8.
+priv fn character(data: [u8], at: u64) -> u64 {
+    let a = data[at]
+    let size: u64 = if a < 0x80 { 1 } else if a >= 0xc2 && a <= 0xdf { 2 } else if a >= 0xe0 && a <= 0xef { 3 } else if a >= 0xf0 && a <= 0xf4 { 4 } else { 0 }
+    if size == 0 || at + size > data.len() { return 0 }
+    for i in 1..size { if data[at + i] < 0x80 || data[at + i] > 0xbf { return 0 } }
+    if size > 2 {
+        let b = data[at + 1]
+        // Longer spellings, halves of a pair and what is past the last plane.
+        if (a == 0xe0 && b < 0xa0) || (a == 0xed && b > 0x9f) || (a == 0xf0 && b < 0x90) || (a == 0xf4 && b > 0x8f) { return 0 }
+    }
+    size
+}
+
+priv fn read_string(data: [u8], mut r: Cursor) -> str fails { NotRead } {
+    expect_word(data, mut r, "\"")?
+    let out = ""
+    while true {
+        if r.at >= data.len() || data[r.at] < 32 { fail NotRead { at: r.at } }
+        let c = data[r.at]
+        if c == '"' { r.at += 1; return out }
+        if c != '\\' {
+            let size = character(data, r.at)
+            if size == 0 { fail NotRead { at: r.at } }
+            out.push(std.text.from_utf8_slice(data[r.at..r.at + size]) catch { _ => fail NotRead { at: r.at } })
+            r.at += size
+            continue
+        }
+        let short = next_byte(data, r.at + 1)
+        r.at += 2
+        match short {
+            '"' => { out.push("\"") }, '\\' => { out.push("\\") }, '/' => { out.push("/") }, 'n' => { out.push("\n") }, 'r' => { out.push("\r") }, 't' => { out.push("\t") },
+            'b' => { std.text.push_scalar(mut out, 8) }, 'f' => { std.text.push_scalar(mut out, 12) },
+            'u' => {
+                let unit = read_unit(data, mut r)?
+                if unit >= 0xd800 && unit <= 0xdbff && next_byte(data, r.at) == '\\' && next_byte(data, r.at + 1) == 'u' {
+                    let back = r.at
+                    r.at += 2
+                    let low = read_unit(data, mut r)?
+                    if low >= 0xdc00 && low <= 0xdfff { unit = 0x10000 + (unit - 0xd800) * 0x400 + (low - 0xdc00) } else { r.at = back }
+                }
+                // Half of a pair names no file. It becomes a replacement sign.
+                std.text.push_scalar(mut out, if unit >= 0xd800 && unit <= 0xdfff { 0xfffd } else { unit })
+            },
+            _ => fail NotRead { at: r.at },
+        }
+    }
+    out
+}
+
+priv fn read_value(data: [u8], mut r: Cursor, depth: u64) -> Read fails { NotRead } {
+    blanks(data, mut r)
+    let c = next_byte(data, r.at)
+    if c == '"' { return .Text { s: read_string(data, mut r)? } }
+    if c == 't' { expect_word(data, mut r, "true")?; return .Flag { on: true } }
+    if c == 'f' { expect_word(data, mut r, "false")?; return .Flag { on: false } }
+    if c == 'n' { expect_word(data, mut r, "null")?; return .Nothing }
+    if c != '[' && c != '{' { return read_number(data, mut r)? }
+    if depth >= DEEPEST { fail NotRead { at: r.at } }
+    let list = c == '['
+    let end: u8 = if list { ']' } else { '}' }
+    let names: Vec<str> = []
+    let values: Vec<Read> = []
+    r.at += 1
+    blanks(data, mut r)
+    if next_byte(data, r.at) == end { r.at += 1 }
+    else {
+        while true {
+            if !list {
+                blanks(data, mut r)
+                names.push(read_string(data, mut r)?)
+                blanks(data, mut r)
+                expect_word(data, mut r, ":")?
+            }
+            values.push(read_value(data, mut r, depth + 1)?)
+            blanks(data, mut r)
+            r.at += 1
+            if next_byte(data, r.at - 1) == end { break }
+            if next_byte(data, r.at - 1) != ',' { fail NotRead { at: r.at } }
+        }
+    }
+    if list { .List { items: move values } } else { .Entries { names: move names, values: move values } }
+}
+
+priv fn read_whole(data: [u8]) -> Read fails { NotRead } {
+    let r = Cursor {}
+    let value = read_value(data, mut r, 0)?
+    blanks(data, mut r)
+    if r.at != data.len() { fail NotRead { at: r.at } }
+    value
+}
+
+// The value under a name, where every name may only be there once.
+priv fn entry(value: Read, name: str) -> Option<Read> fails { NotRead } {
+    let .Entries { names, values } = value else { fail NotRead { at: 0 } }
+    let found: Option<Read> = .None
+    let seen: Set<str> = Set.new()
+    for i in 0..names.len() {
+        if !seen.insert(names[i].clone()) { fail NotRead { at: i } }
+        if names[i] == name { found = .Some(values[i].clone()) }
+    }
+    found
+}
+
+priv fn text_of(value: Option<Read>) -> str fails { NotRead } { if value is .Some(v) && v is .Text { s } { s.clone() } else { fail NotRead { at: 0 } } }
+
+priv fn items_of(value: Option<Read>) -> Vec<Read> fails { NotRead } {
+    match value { .None => [], .Some(v) => if v is .List { items } { items.clone() } else { fail NotRead { at: 0 } } }
+}
+
+// Characters that steer a terminal or turn the reading direction.
+priv fn steers(text: str) -> bool {
+    for i in 0..text.len() {
+        let a = std.text.byte(text, i)
+        let b = if i + 1 < text.len() { std.text.byte(text, i + 1) } else { 0 }
+        let c = if i + 2 < text.len() { std.text.byte(text, i + 2) } else { 0 }
+        if a < 32 || a == 127 || (a == 0xc2 && b >= 0x80 && b <= 0x9f) { return true }
+        if a == 0xe2 && ((b == 0x80 && c >= 0xaa && c <= 0xae) || (b == 0x81 && c >= 0xa6 && c <= 0xa9)) { return true }
+    }
+    false
+}
+
+priv fn saved_rule(rule: str) -> bool {
+    for name in RULE_NAMES { if rule == name { return true } }
+    if !rule.starts_with("path:") { return false }
+    let path = rule[5..rule.len()].clone()
+    if steers(path) || path == "~" || path.starts_with("~/") { return false }
+    if path.starts_with("/") { path = path[1..path.len()].clone() }
+    for part in path.split("/") { for never in ["", ".", "..", ".git", ".Trash"] { if part == never { return false } } }
+    true
+}
+
+priv const REFUSED: str = "refused"
+
+// One line for everything that was saved, or REFUSED.
+priv fn meaning(data: [u8]) -> str {
+    if data.len() > 2097152 { return REFUSED }
+    try {
+        let body = read_whole(data)?
+        let lines: Vec<str> = []
+        let .Entries { names, .. } = body else { fail NotRead { at: 0 } }
+        for name in names { if name != "protected" && name != "locations" && name != "excluded" { fail NotRead { at: 0 } } }
+        for name in ["protected", "locations"] {
+            for row in items_of(entry(body, name)?)? {
+                let path = text_of(entry(row, "path")?)?
+                let device = entry(row, "device")?
+                let inode = entry(row, "inode")?
+                // All three are needed. Any other entry is not read.
+                if !path.starts_with("/") { fail NotRead { at: 0 } }
+                let .Some(.Whole { n: d }) = device else { fail NotRead { at: 0 } }
+                let .Some(.Whole { n: i }) = inode else { fail NotRead { at: 0 } }
+                if i == 0 { fail NotRead { at: 0 } }
+                lines.push("$name ${path.len()} $path $d $i")
+            }
+        }
+        for row in items_of(entry(body, "excluded")?)? {
+            let rule = text_of(.Some(row.clone()))?
+            if !saved_rule(rule) { fail NotRead { at: 0 } }
+            lines.push("excluded ${rule.len()} $rule")
+        }
+        std.text.join(lines, "\n")
+    } catch { NotRead { .. } => REFUSED }
+}
+
+priv const RULE_NAMES: [str; 6] = ["job:lima-download-cache", "job:vlc-cache", "job:npm-cache", "job:other-app-caches", "job:system-crash-reports", "task:databases"]
+
+// What Drift makes of these bytes: the same line, or REFUSED when it stopped
+// as it has to, or what went wrong instead.
+priv fn settings_answer(home: str, data: [u8]) -> str
+    needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.sys.IoError, std.Malformed } {
+    let file = "$home/.config/drift/rules.json"
+    std.sys.Env.Test.set("HOME", home)
+    std.sys.Fs.write(file, data.to_vec())?
+    std.sys.Stdio.Capture.clear_stdout()
+    let told = ""
+    let code = show_settings(LocationOptions { add: .None, remove: .None }, true) catch { e => { told = "${e.path} ${cause(e.kind)}"; 1u8 } }
+    let out = std.sys.Stdio.Capture.stdout_text()?
+    if std.sys.Fs.read(file)?.view_of() != data { return "the file changed" }
+    if !told.is_empty() || code != 0 {
+        return if out.is_empty() && told.contains(file) && !steers(visible(told)) { REFUSED } else { "code $code, printed $out, told $told" }
+    }
+    let shown = read_whole(out) catch { NotRead { .. } => return "not JSON: $out" }
+    let .Entries { names, .. } = shown else { return "not settings: $out" }
+    if names.len() != 3 { return "not three lists: $out" }
+    let said = meaning(out)
+    if said == REFUSED { "accepted $out" } else { said }
+}
+
+// Whole settings, and settings that something damaged.
+priv fn draw_damaged(mut t: std.Tape) -> Vec<u8> {
+    let good: Vec<str> = ["path:/etc/passwd", "path:Library/Caches/app", "path:.npm", "path:a b", "path:caf\u{e9}", "path:cafe\u{301}", "path:/Library/Logs/x.log", "path:job:npm-cache", "path:\u{1f980}/x"]
+    for name in RULE_NAMES { good.push(name.clone()) }
+    let wrong: Vec<str> = ["lima-download-cache", "job:", "job:LIMA-download-cache", " job:vlc-cache", "job:databases", "task:vlc-cache", "path:", "path:/", "path:~/x", "path:~", "path:a//b", "path:a/",
+        "path:../x", "path:a/./b", "path:.git/x", "path:.Trash", "path:a\\nb", "path:a\u{202e}b", "path:\\u001b[2J", "", "path://etc", "path:/etc/"]
+    let lists: Vec<str> = []
+    let order = t.pick(3)
+    for turn in 0..3 {
+        if t.bool() { continue }
+        let rows: Vec<str> = []
+        let name = ["protected", "locations", "excluded"][(turn + order) % 3]
+        if name == "excluded" {
+            for _ in 0..t.pick(5) { rows.push(if t.pick(8) == 7 { "\"${wrong[t.pick(wrong.len())]}\"" } else { "\"${good[t.pick(good.len())]}\"" }) }
+        } else {
+            for _ in 0..t.pick(3) {
+                let path = ["/a", "/Users/x/b c", "/\u{e9}", "a", ""][if t.pick(10) == 9 { t.pick(5) } else { t.pick(3) }]
+                let device = ["0", "1", "4294967296", "18446744073709551615"][t.pick(4)]
+                let inode = if t.pick(10) == 9 { "0" } else { ["1", "7", "18446744073709551615"][t.pick(3)] }
+                rows.push("{\"path\": \"$path\", \"device\": $device, \"inode\": $inode}")
+            }
+        }
+        lists.push("\"$name\": [${std.text.join(rows, ", ")}]")
+    }
+    let gap = if t.bool() { "\n " } else { "" }
+    let text = "{$gap${std.text.join(lists, ",$gap")}$gap}"
+    let data: Vec<u8> = []
+    for i in 0..text.len() { data.push(std.text.byte(text, i)) }
+    for _ in 0..[0u64, 0, 1, 1, 2, 5][t.pick(6)] { data = damage(mut t, data) }
+    data
+}
+
+priv fn damage(mut t: std.Tape, data: Vec<u8>) -> Vec<u8> {
+    // Each character is one byte.
+    let tokens: Vec<str> = ["{", "}", "[", "]", ",", ":", "\"", "\\", "null", "true", "-1", "-0", "01", "1e9", "0.5", "18446744073709551616", "\\u0000", "\\ud800", "\\ud83e\\udd80", "\\u0065", "\\/",
+        "\u{0}", "\u{ff}", "\u{c0}\u{af}", "\u{ef}\u{bb}\u{bf}", "\n", " ", "/*", "NaN", "\"excluded\"", "\"protected\":[]", "\"Excluded\""]
+    let one = t.pick(data.len() + 1)
+    let two = t.pick(data.len() + 1)
+    let at = std.num.min(one, two)
+    let end = std.num.min(std.num.max(one, two), at + 24)
+    let how = t.pick(6)
+    // Up to where the start is kept, what comes between, and what follows.
+    let first = if how == 2 { end } else { at }
+    let rest = match how { 0 => data.len(), 1 | 4 => end, 5 => std.num.min(at + 1, data.len()), _ => at }
+    let out: Vec<u8> = []
+    for i in 0..first { out.push(data[i]) }
+    if how == 3 || how == 4 { for c in latin(tokens[t.pick(tokens.len())]) { out.push(c) } }
+    if how == 5 { out.push(t.pick(256).to_u8()) }
+    for i in rest..data.len() { out.push(data[i]) }
+    out
+}
+
+test "generated settings that were damaged are read exactly or refused" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/home/.config/drift")?
+        let used: u64 = 0
+        let refused: u64 = 0
+        verify.compare(.{ name: "damaged settings", seed: 2583, trials: 3000 }, draw_damaged, { data =>
+            try { settings_answer("/home", data)? } catch { std.sys.IoError { path, .. } => "disk: $path", std.Malformed { .. } => "not text" }
+        }) { data =>
+            let wanted = meaning(data)
+            if wanted == REFUSED { refused += 1 } else { used += 1 }
+            wanted
+        }
+        // Both answers have to come up often, or this proves nothing.
+        assert used > 600 && refused > 600
+    }
+}
+
+priv fn latin(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let a = std.text.byte(text, i)
+        if a < 0x80 { out.push(a); i += 1 } else { out.push((a & 3) << 6 | (std.text.byte(text, i + 1) & 63)); i += 2 }
+    }
+    out
+}
+
+test "settings from the corpus and at the limits are read exactly or refused" {
+    provide { std.sys.Host } {
+        // Each answer in the file was written by hand beside its input.
+        let corpus = read_whole(std.sys.Fs.read("tests/fuzz_corpus.json")?) catch { _ => fail std.sys.io(.Invalid, "tests/fuzz_corpus.json") }
+        let rows = try { items_of(entry(corpus, "settings")?)? } catch { NotRead { .. } => [] }
+        assert rows.len() == 33
+        let tmp = std.test.TempDir.with_prefix("drift-settings")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$home/.config/drift")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            for row in rows {
+                let (why, data, wanted) = try {
+                    let says = entry(row, "says")?
+                    (text_of(entry(row, "why")?)?, latin(text_of(entry(row, "bytes")?)?), if says is .Some(.Nothing) { REFUSED } else { meaning(plain(says)) })
+                } catch { NotRead { .. } => ("unreadable", latin(""), "") }
+                same(why, settings_answer(home, data)?, wanted)
+                same("$why, by the reader of this test", meaning(data), wanted)
+            }
+            let body = "{\"excluded\":[]}"
+            for (more, wanted) in [(0u64, ""), (1u64, REFUSED)] {
+                let data = "$body${std.text.repeat(" ", 2097152 - body.len() + more)}"
+                assert settings_answer(home, data)? == wanted && meaning(data) == wanted
+            }
+            for (deep, good) in [(61u64, true), (62u64, false), (100000u64, false)] {
+                let data = "{\"protected\":[{\"path\":\"/a\",\"device\":1,\"inode\":1,\"more\":${std.text.repeat("[", deep)}${std.text.repeat("]", deep)}}]}"
+                let wanted = if good { "protected 2 /a 1 1" } else { REFUSED }
+                assert settings_answer(home, data)? == wanted && meaning(data) == wanted
+            }
+        }
+    }
+}
+
+// JSON again, for an answer that the corpus holds as a value.
+priv fn plain(value: Option<Read>) -> str {
+    let .Some(v) = value else { return "" }
+    match v {
+        .Nothing => "null", .Flag { on } => if on { "true" } else { "false" }, .Whole { n } => "$n", .Other => "0.5",
+        .Text { s } => "\"$s\"",
+        .List { items } => {
+            let parts: Vec<str> = []
+            for item in items { parts.push(plain(.Some(item.clone()))) }
+            "[${std.text.join(parts, ",")}]"
+        },
+        .Entries { names, values } => {
+            let parts: Vec<str> = []
+            for i in 0..names.len() { parts.push("\"${names[i]}\":${plain(.Some(values[i].clone()))}") }
+            "{${std.text.join(parts, ",")}}"
+        },
+    }
+}

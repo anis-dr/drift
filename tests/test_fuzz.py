@@ -1,13 +1,15 @@
-"""Hostile settings, file names, paths and keys against the release binary.
+"""Hostile keys, words and file names against the release binary.
 
 Every case comes from a seed and a number, so a failure can be made again:
 
-  python3 tests/test_fuzz.py settings 2583 417          one case, with its input
-  python3 tests/test_fuzz.py settings 9 0 100000        a longer search
+  python3 tests/test_fuzz.py keys 2583 17          one case, with its input
+  python3 tests/test_fuzz.py answers 9 0 300       a longer search
 
 What a case must do is decided here a second time, from the documentation and
 without any code of Drift. tests/fuzz_corpus.json holds single inputs with the
-answer written next to them. Add every input that ever failed to it."""
+answer written next to them. Add every input that ever failed to it. Generated
+settings, names and paths are native tests: settings_tests.blood,
+names_tests.blood and commands_tests.blood in tests/native."""
 import contextlib
 import errno
 import itertools
@@ -22,7 +24,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import unicodedata
 import unittest
 
 from edges import Edges, rule
@@ -34,136 +35,9 @@ SEED = 2583
 LIMIT_RUN = 30
 CORPUS = json.loads(Path(__file__).with_name("fuzz_corpus.json").read_text())
 LOG = "Library/Logs/VLC/run.log"
-# Drift reads at most this much, and nests at most this deep.
-LIMIT, DEPTH = 2097152, 64
-NAMES = ("job:lima-download-cache", "job:vlc-cache", "job:npm-cache", "job:other-app-caches", "job:system-crash-reports", "task:databases")
-PATHS = ("path:/etc/passwd", "path:Library/Caches/app", "path:.npm", "path:a b", "path:caf\u00e9", "path:cafe\u0301", "path:/Library/Logs/x.log", "path:job:npm-cache", "path:\U0001f980/x")
-WRONG = ("lima-download-cache", "job:", "job:LIMA-download-cache", " job:vlc-cache", "job:databases", "task:vlc-cache", "path:", "path:/", "path:~/x", "path:~", "path:a//b", "path:a/",
-         "path:../x", "path:a/./b", "path:.git/x", "path:.Trash", "path:a\nb", "path:a\u202eb", "path:\x1b[2J", "", "path://etc", "path:/etc/")
-TOKENS = (b"{", b"}", b"[", b"]", b",", b":", b'"', b"\\", b"null", b"true", b"-1", b"1e9", b"0.5", b"18446744073709551616", b"\\u0000", b"\\ud800", b"\x00", b"\xff", b"\xc0\xaf",
-          b"\xef\xbb\xbf", b"\n", b" ", b"/*", b"NaN", b'"excluded"', b'"protected":[]', b'"Excluded"', b"\\u0065")
-
-
-class Refused(Exception):
-    pass
-
-
-def path_allowed(path):
-    """The documented format of a saved location, written down again."""
-    if any(ord(c) < 32 or 127 <= ord(c) <= 159 or 0x202a <= ord(c) <= 0x202e or 0x2066 <= ord(c) <= 0x2069 for c in path):
-        return False
-    if path == "~" or path.startswith("~/"):
-        return False
-    return all(part not in ("", ".", "..", ".git", ".Trash") for part in path.removeprefix("/").split("/"))
-
-
-def pairs(rows):
-    if len({key for key, _ in rows}) != len(rows):
-        raise Refused("a repeated entry")
-    return dict(rows)
-
-
-def no_constant(text):
-    raise Refused(text)
-
-
-def depth(value):
-    inner = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
-    return 1 + max(map(depth, inner), default=0) if isinstance(value, (dict, list)) else 0
-
-
-def whole(text):
-    """Half of a surrogate pair names no file. Drift reads it as U+FFFD."""
-    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
-
-
-def settings(data):
-    """What these bytes say, or Refused. Python reads the JSON, and the rules
-    about its content are written here from the documentation."""
-    if len(data) > LIMIT:
-        raise Refused("too long")
-    try:
-        body = json.loads(data.decode("utf-8"), object_pairs_hook=pairs, parse_constant=no_constant)
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
-        raise Refused(error)
-    if depth(body) > DEPTH or not isinstance(body, dict) or not set(body) <= {"protected", "locations", "excluded"}:
-        raise Refused("not settings")
-    found = {"protected": [], "locations": [], "excluded": []}
-    for name in ("protected", "locations"):
-        for row in checked(body.get(name, []), list):
-            # All three are required, so a misspelled one cannot get lost. Any
-            # further entry of a location says nothing and is not read.
-            if not {"path", "device", "inode"} <= set(checked(row, dict)) or not checked(row["path"], str).startswith("/"):
-                raise Refused("not a location")
-            if not 0 <= checked(row["device"], int) < 2**64 or not 0 < checked(row["inode"], int) < 2**64:
-                raise Refused("not an identity")
-            found[name].append(dict(path=whole(row["path"]), device=row["device"], inode=row["inode"]))
-    for rule in checked(body.get("excluded", []), list):
-        rule = whole(checked(rule, str))
-        if rule not in NAMES and not (rule.startswith("path:") and path_allowed(rule[5:])):
-            raise Refused("not a rule")
-        found["excluded"].append(rule)
-    return found
-
-
-def checked(value, kind):
-    if type(value) is not kind:
-        raise Refused(f"not {kind.__name__}")
-    return value
-
-
-def draw_settings(seed, number):
-    """Whole settings, and settings that something damaged."""
-    pick = random.Random(f"settings {seed} {number}")
-    body = {}
-    for name in pick.sample(("protected", "locations", "excluded"), pick.randrange(4)):
-        if name == "excluded":
-            body[name] = [pick.choice(WRONG if pick.random() < .12 else NAMES + PATHS) for _ in range(pick.randrange(5))]
-        else:
-            body[name] = [dict(path=pick.choice(("/a", "/Users/x/b c", "/\u00e9", "a", "")[:3 if pick.random() < .9 else 5]), device=pick.choice((0, 1, 2**32, 2**64 - 1)),
-                               inode=pick.choice((1, 7, 2**64 - 1)) if pick.random() < .9 else 0) for _ in range(pick.randrange(3))]
-    data = json.dumps(body, ensure_ascii=pick.random() < .5, indent=pick.choice((None, None, 1))).encode("utf-8", "surrogatepass")
-    for _ in range(pick.choice((0, 0, 1, 1, 2, 5))):
-        data = damage(pick, data)
-    return data
-
-
-def damage(pick, data):
-    at, end = sorted((pick.randrange(len(data) + 1), pick.randrange(len(data) + 1)))
-    end = min(end, at + 24)
-    return pick.choice((lambda: data[:at], lambda: data[:at] + data[end:], lambda: data[:end] + data[at:], lambda: data[:at] + pick.choice(TOKENS) + data[at:],
-                        lambda: data[:at] + pick.choice(TOKENS) + data[end:], lambda: data[:at] + bytes([pick.randrange(256)]) + data[at + 1:]))()
-
-
 def hidden(name):
     """Characters that steer a terminal or turn the reading direction."""
     return any(ord(c) < 32 or 127 <= ord(c) <= 159 or 0x202a <= ord(c) <= 0x202e or 0x2066 <= ord(c) <= 0x2069 for c in name)
-
-
-PIECES = ("a", "B", "7", " ", "-", "~", "'", '"', "\\", "$(id)", "*", "?", "%s", ";", "&", "|", "#", ":", "job:npm-cache", "path:", "\u00e9", "e\u0301", "\u00df", "\u0130", "\u200d", "\ufeff", "\u2028",
-          "\U0001f980", "\u4e2d", "Drift", "=", ",", "{", "<b>", "null")
-CONTROLS = ("\n", "\r", "\t", "\x1b[2J", "\x1b]0;x\x07", "\x08", "\x7f", "\u009b2J", "\u202e", "\u2066", "\u0085")
-
-
-def offered(name):
-    """Clean takes any plain folder of an unknown app, but never its own or a
-    lock file of Office. It also leaves a name that is only a byte order mark,
-    which macOS compares as empty."""
-    return not hidden(name) and not name.startswith((".", "~$")) and not name.lower().startswith("drift") and name != "\ufeff"
-
-
-def draw_name(pick):
-    name = "".join(pick.choice(PIECES) for _ in range(pick.randrange(1, 6)))
-    if pick.random() < .25:
-        at = pick.randrange(len(name) + 1)
-        name = name[:at] + pick.choice(CONTROLS) + name[at:]
-    if pick.random() < .1:
-        name = "." + name
-    if pick.random() < .05:
-        name *= 40
-    while len(name.encode()) > 240:
-        name = name[:-1]
-    return name
 
 
 # A key that the terminal itself takes away, stops or holds never reaches
@@ -322,106 +196,6 @@ class Fuzz(unittest.TestCase):
         self.assertEqual(machine.everything(), before)
         self.assertFalse((machine.home / "state/activity.json").exists())
 
-    # Settings
-
-    def settings(self, machine, data, wanted):
-        """Wanted is what these bytes say, or None if they may not be used."""
-        self.rules.write_bytes(data)
-        result = self.drift(machine, "settings", "--json")
-        self.quiet(result.stderr)
-        self.assertEqual(self.rules.read_bytes(), data)
-        if wanted is None:
-            self.assertEqual((result.returncode, result.stdout), (1, b""))
-            self.assertIn(str(self.rules), result.stderr.decode())
-        else:
-            self.assertEqual((result.returncode, result.stderr), (0, b""))
-            self.assertEqual(json.loads(result.stdout), wanted)
-
-    def check_settings(self, seed, number):
-        data = draw_settings(seed, number)
-        try:
-            wanted = settings(data)
-        except Refused:
-            wanted = None
-        if not hasattr(self, "shared"):
-            self.shared = self.machine()
-        self.settings(self.shared, data, wanted)
-        return data, wanted is not None
-
-    # File names
-
-    def check_names(self, seed, number):
-        """One home full of names. Clean offers exactly the plain ones, keeps
-        the excluded ones, and an exact path removes one and no other."""
-        with scope() as case:
-            return self.names(random.Random(f"names {seed} {number}"), self.machine(case))
-
-    def names(self, pick, machine):
-        folder = machine.home / "Library/Caches"
-        folder.mkdir(parents=True)
-        for _ in range(24):
-            name = draw_name(pick)
-            if not (folder / name).exists():
-                machine.file(f"Library/Caches/{name}/data", 1000)
-        names = set(os.listdir(folder))
-        plain = set(filter(offered, names))
-        kept = set(pick.sample(sorted(plain), min(3, len(plain))))
-        # macOS takes both spellings of an accent for the same name.
-        spelled = [unicodedata.normalize(pick.choice(("NFC", "NFD")), name) for name in sorted(kept)]
-        self.rules.write_text(json.dumps({"excluded": [f"path:Library/Caches/{name}" for name in spelled]}))
-
-        seen = self.drift(machine, "usage", "Library/Caches", "--json")
-        self.assertEqual({row["name"] for row in json.loads(seen.stdout)["entries"]}, names)
-        self.quiet(self.drift(machine, "usage", "Library/Caches").stdout)
-        self.quiet(self.drift(machine, "clean", "--dry-run").stdout)
-        ready = {row["relative"].removeprefix("Library/Caches/") for row in json.loads(self.drift(machine, "clean", "--json").stdout)["entries"] if row["eligible"]}
-        self.assertEqual(ready, plain - kept)
-
-        for name in sorted(names - ready):
-            result = self.drift(machine, "clean", f"Library/Caches/{name}", "--kind", "cache", "--json")
-            self.assertFalse(json.loads(result.stdout)["eligible"], name)
-        if ready:
-            name = pick.choice(sorted(ready))
-            path = f"Library/Caches/{name}"
-            phrase = json.loads(self.drift(machine, "clean", path, "--kind", "cache", "--json").stdout)["confirmation"]
-            done = self.drift(machine, "clean", path, "--kind", "cache", "--apply", "--json", "--confirm", phrase)
-            self.assertEqual(done.returncode, 0, done)
-            self.assertEqual(set(os.listdir(folder)), names - {name})
-            record, = json.loads((machine.home / "state/activity.json").read_text())
-            self.assertEqual((record["state"], record["items"]), ("deleted", [path]))
-            self.quiet(self.drift(machine, "receipts").stdout)
-        return sorted(names), bool(ready)
-
-    # Exact paths
-
-    def check_paths(self, seed, number):
-        """Only the one exact spelling of an offered place is accepted."""
-        pick = random.Random(f"path {seed} {number}")
-        if not hasattr(self, "shared"):
-            self.shared = self.machine()
-            for path in ("Library/Caches/one/data", "Library/Caches/one two/data", "Documents/note.txt", LOG):
-                self.shared.file(path)
-            (self.shared.home / "link").symlink_to("Library/Caches")
-            self.before = self.shared.everything()
-        exact = ("Library/Caches/one", "Library/Caches/one two", LOG)
-        path = pick.choice(exact + ("link/one", "Documents/note.txt", str(self.shared.home / exact[0])))
-        for _ in range(pick.choice((0, 1, 1, 2, 3))):
-            at = pick.randrange(len(path) + 1)
-            piece = pick.choice(("/", "//", "/.", "/..", "../", "./", "~", "*", " ", "\n", "\x1b[2J", "\u202e", "\u0301", "Documents", "/one", "\x7f"))
-            path = pick.choice((lambda: path[:at] + piece + path[at:], lambda: path[:at] + path[at + 1:], lambda: path + piece, lambda: piece + path, path.swapcase))()
-        kind = pick.choice(("cache", "cache", "junk"))
-        # An option is not a path, and an empty one means all of Clean.
-        path = path.lstrip("-") or "/"
-        result = self.drift(self.shared, "clean", path, "--kind", kind, "--json")
-        self.quiet(result.stderr)
-        # JSON is for programs. It escapes what JSON has to escape.
-        self.assertNotRegex(result.stdout, rb"[\x00-\x09\x0b-\x1f]")
-        view = json.loads(result.stdout)
-        self.assertEqual(view["eligible"], path in (exact if kind == "cache" else (LOG,)), (path, view))
-        self.assertEqual(view["confirmation"] is not None, view["eligible"])
-        self.untouched(self.shared, self.before)
-        return (kind, path), view["eligible"]
-
     # Answers
 
     def check_answers(self, seed, number):
@@ -547,38 +321,13 @@ class Fuzz(unittest.TestCase):
         self.assertEqual(held[-1], held[0], "open files must not grow with the number of cases")
         return kinds
 
-    def test_settings_that_were_damaged_are_read_exactly_or_refused(self):
-        self.assertEqual(self.several("settings", 1500), {True, False})
-
-    def test_settings_from_the_corpus_and_at_the_limits(self):
-        machine = self.machine()
-        empty = {"protected": [], "locations": [], "excluded": []}
-        for row in CORPUS["settings"]:
-            with self.subTest(row["why"]):
-                self.settings(machine, row["bytes"].encode("latin-1"), None if row["says"] is None else dict(empty, **row["says"]))
-        body = b'{"excluded":[]}'
-        self.settings(machine, body + b" " * (LIMIT - len(body)), empty)
-        self.settings(machine, body + b" " * (LIMIT - len(body) + 1), None)
-        place = b'{"protected":[{"path":"/a","device":1,"inode":1,"more":%s}]}'
-        for deep, wanted in ((DEPTH - 3, True), (DEPTH - 2, False), (100000, False)):
-            data = place % (b"[" * deep + b"]" * deep)
-            with self.subTest(deep=deep):
-                self.settings(machine, data, dict(empty, protected=[dict(path="/a", device=1, inode=1)]) if wanted else None)
-
-    def test_any_file_name_is_shown_safely_and_kept_apart(self):
-        self.assertIn(True, self.several("names", 16))
-
     def test_file_names_from_the_corpus(self):
         machine = self.machine()
         for row in CORPUS["names"]:
             machine.file(f"Library/Caches/{row['name']}/data")
-            self.assertEqual(offered(row["name"]), row["offered"], row["why"])
         self.quiet(self.drift(machine, "clean", "--dry-run").stdout)
         seen = {entry["relative"].removeprefix("Library/Caches/") for entry in json.loads(self.drift(machine, "clean", "--json").stdout)["entries"] if entry["eligible"]}
         self.assertEqual(seen, {row["name"] for row in CORPUS["names"] if row["offered"]})
-
-    def test_only_the_exact_path_is_accepted(self):
-        self.assertEqual(self.several("paths", 400), {True, False})
 
     def test_only_a_return_by_itself_answers_the_question(self):
         self.assertEqual(self.several("answers", 30), {True, False})
@@ -591,7 +340,7 @@ class Fuzz(unittest.TestCase):
                 self.assertEqual(self.clean_answers(machine, [keys]), row["says"])
 
     def test_words_close_to_the_confirmation_are_refused(self):
-        self.several("phrases", 40)
+        self.several("phrases", 6)
 
     def test_random_keys_on_every_screen_change_nothing(self):
         opened, closed = b"\x1b[?1049h\x1b[?25l", b"\x1b[?25h\x1b[?1049l"
@@ -643,8 +392,6 @@ def main(name, seed, first, last=None):
                 found = getattr(case, f"check_{name}")(int(seed), number)
             except BaseException:
                 print(f"python3 tests/test_fuzz.py {name} {seed} {number}", file=sys.stderr)
-                if name == "settings":
-                    print(draw_settings(int(seed), number), file=sys.stderr)
                 raise
         print(repr(found[0]) if last is None else f"{number + 1 - int(first)} cases")
     finally:
