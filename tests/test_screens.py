@@ -106,18 +106,14 @@ def settled(view):
     """The screen once nothing on it has changed for a while."""
     last, same, end = None, 0, time.monotonic() + 10
     while time.monotonic() < end:
-        now = capture(view)
+        now = view.capture()
         same = same + 1 if now == last else 0
-        if same == 5:
+        if same == 6:
             view.last = now
             return now
         last = now
         time.sleep(.03)
     raise AssertionError(f"the screen never came to rest\n{last}")
-
-
-def capture(view, *more):
-    return subprocess.run([*view.tmux, "capture-pane", "-p", *more], text=True, capture_output=True, check=True, timeout=5).stdout
 
 
 def record(case, name, command, steps, cols, rows):
@@ -138,13 +134,13 @@ def record(case, name, command, steps, cols, rows):
         # What the program leaves behind, also above the visible part.
         part = ("-S", "-") if "[exit " in until else ()
         if part:
-            screen = capture(view, *part)
+            screen = view.capture(*part)
         if SYSTEM in screen:
-            screen = without_system(screen, capture(view, *part, "-J"), cols)
+            screen = without_system(screen, view.capture(*part, "-J"), cols)
         if "to confirm" in screen:
             # The stamp is not always as long, so lines are joined before it
             # is replaced.
-            screen = capture(view, "-J")
+            screen = view.capture("-J")
         # The path may be cut anywhere, so its random end keeps its length.
         ending = machine.home.name.removeprefix(PREFIX)
         for n in range(len(ending), 0, -1):
@@ -181,6 +177,31 @@ def files():
 
 
 class Screens(unittest.TestCase):
+    def test_a_terminal_changes_nothing_for_its_program_or_the_next_one(self):
+        """The one tmux client that stays is not seen by the program, and all of
+        it is gone after the case, also when the client was lost."""
+        # It asks for the background color, which only the terminal of a person
+        # knows, and for the kind of terminal, which every one answers.
+        ask = 'stty raw -echo min 0 time 5; printf "\\033]11;?\\007\\033[c"; cat -v; stty sane; echo; echo "own [$OWN]"; echo "%end 1 1 1"; echo ready; read line; exec sleep "$line"'
+        for lost, own in ((False, "first"), (True, "")):
+            with self.subTest(lost=lost):
+                case = unittest.TestCase()
+                env = {"PATH": os.environ["PATH"], "TERM": "xterm-256color", **({"OWN": own} if own else {})}
+                try:
+                    view = Terminal(case, env, "/bin/sh", "-c", ask, cols=60, rows=8)
+                    self.assertRegex(view(until="ready"), rf"\A\^\[\[\?[\d;]+c\nown \[{own}\]\n%end 1 1 1\nready\n")
+                    view(b"600\r", until="600")
+                    started = f"{view.client.pid} " + view.command("display-message", "-p", "#{pid} #{pane_pid}")
+                    if lost:
+                        view.client.kill()
+                finally:
+                    case.doCleanups()
+                self.assertFalse(Path(view.tmux[2]).parent.exists())
+                end = time.monotonic() + 5
+                while left := subprocess.run(["/bin/ps", "-o", "pid=,command=", "-p", ",".join(started.split())], text=True, capture_output=True).stdout:
+                    self.assertLess(time.monotonic(), end, left)
+                    time.sleep(.02)
+
     def test_only_the_line_about_this_mac_is_replaced(self):
         """Real rows of tmux. What follows each line directly is not part of
         it, also when it looks like one or the line ends at the last column."""
@@ -192,12 +213,12 @@ class Screens(unittest.TestCase):
             with self.subTest(cols=cols):
                 view = Terminal(self, dict(os.environ), "/bin/sh", "-c", 'printf "%s\\n" "$@" end; exec /bin/cat >/dev/null', "sh", *text, cols=cols, rows=24)
                 view(until="end")
-                screen = capture(view, "-S", "-")
+                screen = view.capture("-S", "-")
                 if cols == 44:
                     # The two that were seen on this Mac and on CI.
                     self.assertIn("| U\nptime 29d\ntime 0d\n", screen)
                     self.assertIn("| Up\ntime 0d\ntime 0d\n", screen)
-                seen = without_system(screen, capture(view, "-S", "-", "-J"), cols)
+                seen = without_system(screen, view.capture("-S", "-", "-J"), cols)
                 self.assertEqual(seen.rstrip("\n").split("\n"), [f"{SYSTEM}<this Mac>" if line.startswith(SYSTEM) else line for line in text] + ["end"])
 
     def test_the_last_line_is_whole_at_every_width(self):
@@ -215,10 +236,10 @@ class Screens(unittest.TestCase):
                 view(keys, until=way_out)
             for cols in (90, 88, 87, 82, 81, 72, 71, 70, 69, 65, 64, 60, 59, 58, 57, 51, 47, 46, 45, 44, 43, 42, 41, 40):
                 with self.subTest(command, keys=keys, cols=cols):
-                    subprocess.run([*view.tmux, "resize-window", "-x", str(cols)], check=True)
+                    view.command("resize-window", "-x", str(cols))
                     end = time.monotonic() + 5
                     while True:
-                        lines = capture(view).rstrip().split("\n")
+                        lines = view.capture().rstrip().split("\n")
                         # The line across the page says that it was drawn anew.
                         if "\u2500" * (cols - 1) in map(str.strip, lines) or "\u2500" * cols in lines:
                             # Browse has a second row where there is room.

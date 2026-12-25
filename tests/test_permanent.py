@@ -397,8 +397,8 @@ class Permanent(unittest.TestCase):
         view(b" j ", until="2 selected")
         prompt = view(b"v", until="to confirm")
         phrase = re.search(r"Type (DELETE \d+)", prompt)[1]
-        pid = int(subprocess.check_output([*view.tmux, "display-message", "-p", "#{pane_pid}"]))
-        subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
+        pid = int(view.command("display-message", "-p", "#{pane_pid}"))
+        view.command("send-keys", phrase, "Enter")
         deadline = time.monotonic() + 12
         while (self.root / path / "file0").exists():
             self.assertLess(time.monotonic(), deadline)
