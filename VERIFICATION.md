@@ -119,7 +119,12 @@ and the output still say it.
 
 Program tests see every process of the login. So this command and the full gate
 take one lock and wait for each other, from any worktree. Pushes need no such
-lock. Test files that you start by hand do not take it.
+lock. For test files, mutants and benchmarks that you start by hand, take it
+yourself:
+
+```bash
+lockf -k "$TMPDIR/drift-program-tests.lock" python3 -m unittest discover -s tests -p test_clean.py
+```
 
 Nothing requires this run or the full gate before a merge. Without them, these
 mistakes can reach `main`:
@@ -156,11 +161,14 @@ scripts/ready-to-merge 12
 ```
 
 [It](scripts/ready-to-merge) changes nothing. It prints the merge command only
-when pull request 12 is open, contains all of its base branch, and the newest
-verification of its current commit passed with its `Required checks` job. In any
-other case, also when GitHub does not answer, it says why and exits 1. A branch
+when pull request 12 is open, contains all content of its base branch, and the
+newest verification of its current commit passed with its `Required checks` job.
+In any other case, also when GitHub does not answer, it says why and exits 1. A branch
 that is behind its base has to be updated and verified again, because its run
-tested another merge. The same holds after a pull request gets another base.
+tested another merge. A merge commit without content does not count, so the
+pull requests of a stack can be merged from the bottom up. After each merge, set
+the base of the next one to `main` and ask again. Use `--merge` for a stack. A
+squash gives `main` new commits, which conflict with the branches above.
 It also names the result of the integration tests. If they failed for this
 commit, it says no. If they did not run, it says so and leaves the decision to
 you. It does not ask for the full gate.

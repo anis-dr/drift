@@ -3,7 +3,9 @@
 
 No rule on GitHub requires a check here, so whoever merges runs this first. It
 says what scripts/verify-integration showed for the commit. A failure there
-stops it, a missing run does not. The full gate is not asked for. It exits 0 only when the pull request is open, contains its whole base
+stops it, a missing run does not. The full gate is not asked for.
+
+It exits 0 only when the pull request is open, contains all content of its base
 branch, and the newest verification of its current commit passed."""
 
 import json
@@ -33,11 +35,12 @@ def check(number):
     head, base = pull["headRefOid"], pull["baseRefName"]
     if pull["state"] != "OPEN" or pull["isDraft"]:
         raise NotReady("it is not open for merging")
-    # A run tests the merge with the base of its time. When nothing is missing
-    # from the base, that is still what a merge gives.
-    behind = ask("api", f"repos/{{owner}}/{{repo}}/compare/{base}...{head}")["behind_by"]
-    if behind:
-        raise NotReady(f"{base} has {behind} commits that it does not contain. Update the branch and wait for its checks")
+    # A run tests the merge with the base of its time. When the base has no other
+    # content since, that is still what a merge gives. The merge commit of the
+    # pull request below it in a stack is such a commit without content.
+    base_side = ask("api", f"repos/{{owner}}/{{repo}}/compare/{head}...{base}")
+    if base_side["files"]:
+        raise NotReady(f"{base} has changes that it does not contain, in {base_side['ahead_by']} commits. Update the branch and wait for its checks")
     runs = ask("api", f"repos/{{owner}}/{{repo}}/actions/workflows/proofs.yml/runs?event=pull_request&head_sha={head}")["workflow_runs"]
     if not runs:
         raise NotReady(f"nothing verified {head[:7]}")
@@ -63,7 +66,8 @@ def main():
         sys.exit(f"Do not merge #{sys.argv[1]}: {reason}")
     print(f"{INTEGRATION}: {state}")
     # The option refuses a commit that was pushed after this check.
-    print(f"Ready. Merge with --squash or --merge:\ngh pr merge {sys.argv[1]} --match-head-commit {head} --squash")
+    # A squash would give the base new commits, which conflict with a branch above.
+    print(f"Ready.\ngh pr merge {sys.argv[1]} --match-head-commit {head} --merge")
 
 
 if __name__ == "__main__":
