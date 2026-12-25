@@ -54,9 +54,9 @@ priv fn named(root: str, parts: Vec<str>, mark: ContextMark) -> str {
     "${visible(name)} · ${short_label(mark.found)}"
 }
 
-// One name for every place that shows the row. scope is the depth of the
-// folder on the page, whose own project every row has in common.
-priv fn row_name(core: Mass, root: str, scope: u64, path: str, folder: bool) -> RowName {
+// One name for every place that shows the row. The short one leaves out the
+// scanned folder's own project, which all rows have in common.
+priv fn row_name(core: Mass, root: str, path: str, folder: bool) -> RowName {
     let parts: Vec<str> = if path.is_empty() { [] } else { path.split("/") }
     let format = if folder || parts.is_empty() { "" } else { file_format(parts[parts.len() - 1]) }
     let .Some(found) = row_context(core, path) else { return RowName { brief: format.clone(), full: format } }
@@ -70,7 +70,7 @@ priv fn row_name(core: Mass, root: str, scope: u64, path: str, folder: bool) -> 
     }
     let place = named(root, parts, near)
     name.full = if format.is_empty() { "${part_words(found.part)} $place" } else if found.part == .None { "$format · in $place" } else { "$format · ${part_words(found.part)} $place" }
-    name.brief = if !format.is_empty() { format } else if near.depth > scope || found.part != .None { "${part_words(found.part)} ${short_label(near.found)}" } else { "" }
+    name.brief = if !format.is_empty() { format } else if near.depth > 0 || found.part != .None { "${part_words(found.part)} ${short_label(near.found)}" } else { "" }
     name
 }
 

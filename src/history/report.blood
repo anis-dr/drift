@@ -169,7 +169,7 @@ priv fn growth_text(tree: UsageTree, history: ScanHistory, growth: Growth, logic
     else {
         text.push("Change       Before       Now          Location\n")
         for change in growth.changes {
-            text.push("${fit(readable(step_of(change, logical), true), 13)}${fit(side(in_metric(change.before, logical), !change.fresh), 13)}${fit(side(in_metric(change.now, logical), !change.gone), 13)}${change_name(change)}${name_note(row_name(tree.core, tree.root, 0, change.path, change.folder))}\n")
+            text.push("${fit(readable(step_of(change, logical), true), 13)}${fit(side(in_metric(change.before, logical), !change.fresh), 13)}${fit(side(in_metric(change.now, logical), !change.gone), 13)}${change_name(change)}${name_note(row_name(tree.core, tree.root, change.path, change.folder))}\n")
         }
         let rest = in_metric(growth.other_now, logical) - in_metric(growth.other_before, logical)
         if rest != 0 || growth.changes.is_empty() {

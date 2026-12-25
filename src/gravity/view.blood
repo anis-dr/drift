@@ -141,15 +141,13 @@ priv fn spot_label(spot: Spot, width: u64) -> str {
     "$mark${tail_path(spot.path, width - used)}$end"
 }
 
-priv fn scope_depth(view: GravityView) -> u64 { if view.scope.is_empty() { 0 } else { view.scope.split("/").len() } }
-
 // The name of the row under the cursor, in Growth or in a ranking.
 priv fn chosen_name(view: GravityView, tree: UsageTree, root: str) -> RowName {
     let growing = view.tab == GROWTH_TAB
     if view.cursor >= (if growing { view.history.growth.changes.len() } else { view.ranking.spots.len() }) { return RowName {} }
     let (path, folder) = if growing { (view.history.growth.changes[view.cursor].path.clone(), view.history.growth.changes[view.cursor].folder) }
                          else { (view.ranking.spots[view.cursor].path.clone(), view.ranking.spots[view.cursor].folder) }
-    row_name(tree.core, root, scope_depth(view), std.path.join(view.scope, path), folder)
+    row_name(tree.core, root, std.path.join(view.scope, path), folder)
 }
 
 // The fullest of these lines that fits, and the name only in what is left.
@@ -227,9 +225,8 @@ priv fn gravity_page(mut out: Page, tree: UsageTree, view: GravityView, root: st
     newline(mut out)
     newline(mut out)
     let bar = if width >= 82 { 14u64 } else if width >= 56 { 8u64 } else { 0u64 }
-    let level = width >= 56
-    let name = width - 13 - (if bar > 0 { bar + 2 } else { 0 }) - (if level { 7 } else { 0 })
-    tint(mut out, .Dim, "${fit("  LOCATION", name)}${if level { "  DEPTH" } else { "" }}${std.text.repeat(" ", (if bar > 0 { bar + 2 } else { 0 }))}${if lens.logical { "      LOGICAL" } else { "    ALLOCATED" }}")
+    let name = width - 13 - (if bar > 0 { bar + 2 } else { 0 })
+    tint(mut out, .Dim, "${fit("  LOCATION", name)}${std.text.repeat(" ", (if bar > 0 { bar + 2 } else { 0 }))}${if lens.logical { "      LOGICAL" } else { "    ALLOCATED" }}")
     newline(mut out)
     let room = height - 11
     let spots = view.ranking.spots
@@ -249,17 +246,7 @@ priv fn gravity_page(mut out: Page, tree: UsageTree, view: GravityView, root: st
         tint(mut out, .Mint, if selected { "› " } else { "  " })
         let label = if last && spots.is_empty() { "Only smaller files · b browse" } else if last { "Everything else" } else { spot_label(spots[i], name - 3) }
         let ink = if last { Ink.Dim } else if !spots[i].complete { Ink.Warning } else if selected { Ink.Bold } else if spots[i].folder { Ink.Blue } else { Ink.Plain }
-        // What it is follows the path when there is room for all of it.
-        let what = if last { "" } else { row_name(tree.core, root, scope_depth(view), std.path.join(view.scope, spots[i].path), spots[i].folder).brief }
-        let used = std.text.str_width(label)
-        if !what.is_empty() && used + std.text.str_width(what) + 4 <= name - 2 {
-            tint(mut out, ink, label)
-            tint(mut out, .Dim, fit("  $what", name - 2 - used))
-        } else { tint(mut out, ink, fit(label, name - 2)) }
-        if level {
-            let deep = if last { "" } else { "${spots[i].depth}" }
-            tint(mut out, .Dim, "${std.text.repeat(" ", 7 - deep.len())}$deep")
-        }
+        tint(mut out, ink, fit(label, name - 2))
         if bar > 0 {
             put(mut out, "  ")
             size_bar(mut out, std.num.min(size, peak), peak, bar, selected)

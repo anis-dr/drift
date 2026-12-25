@@ -421,43 +421,38 @@ priv fn named_tree() -> Mass {
 
 test "a row is named by the scanned folders around it" {
     let tree = named_tree()
-    // Level of the page, row, folder or file, then the short and the full name
-    let rows: Vec<(u64, str, bool, str, str)> = [
-        (0, "", true, "", ""),
-        (0, "Work", true, "", ""),
-        (0, "Work/engine", true, "Rust project · Git checkout", "Rust project · Git checkout"),
-        (0, "Work/engine/src/deep", true, "In Rust project", "In engine · Rust project"),
-        (0, "Work/engine/target/debug", true, "Build output in Rust project", "Build output in engine · Rust project"),
-        (0, "Work/engine/target/debug/engine", false, "Build output in Rust project", "Build output in engine · Rust project"),
-        (0, "Work/engine/tools", true, "JavaScript package", "JavaScript package · in engine · Rust project"),
-        (0, "Work/site/intro.mov", false, "Video", "Video · in site · JavaScript package"),
-        (0, "Work/site/node_modules/x/a.mov", false, "Video", "Video · Dependencies in site · JavaScript package"),
-        (0, "drop/intro.mov", false, "Video", "Video"),
+    // The row, folder or file, then the short and the full name
+    let rows: Vec<(str, bool, str, str)> = [
+        ("", true, "", ""),
+        ("Work", true, "", ""),
+        ("Work/engine", true, "Rust project · Git checkout", "Rust project · Git checkout"),
+        ("Work/engine/src/deep", true, "In Rust project", "In engine · Rust project"),
+        ("Work/engine/target/debug", true, "Build output in Rust project", "Build output in engine · Rust project"),
+        ("Work/engine/target/debug/engine", false, "Build output in Rust project", "Build output in engine · Rust project"),
+        ("Work/engine/tools", true, "JavaScript package", "JavaScript package · in engine · Rust project"),
+        ("Work/site/intro.mov", false, "Video", "Video · in site · JavaScript package"),
+        ("Work/site/node_modules/x/a.mov", false, "Video", "Video · Dependencies in site · JavaScript package"),
+        ("drop/intro.mov", false, "Video", "Video"),
         // A folder is never called by the format of a file
-        (0, "drop/intro.mov", true, "", ""),
+        ("drop/intro.mov", true, "", ""),
         // The name next to another one, and a row that this scan did not see
-        (0, "Work/engine.old/x", true, "", ""),
-        (0, "Work/engin", true, "", ""),
-        (0, "Work/engine/target/gone", true, "Build output in Rust project", "Build output in engine · Rust project"),
-        // On a page inside the project, it is no news that a row is in it
-        (2, "Work/engine/src/deep", true, "", "In engine · Rust project"),
-        (3, "Work/engine/src/deep", true, "", "In engine · Rust project"),
-        (2, "Work/engine/target", true, "Build output in Rust project", "Build output in engine · Rust project"),
-        (2, "Work/engine/tools/lib", true, "In JavaScript package", "In tools · JavaScript package"),
+        ("Work/engine.old/x", true, "", ""),
+        ("Work/engin", true, "", ""),
+        ("Work/engine/target/gone", true, "Build output in Rust project", "Build output in engine · Rust project"),
     ]
-    for (scope, path, folder, brief, full) in rows {
-        let name = row_name(tree, "/Users/me", scope, path, folder)
+    for (path, folder, brief, full) in rows {
+        let name = row_name(tree, "/Users/me", path, folder)
         assert "$path: ${name.brief} | ${name.full}" == "$path: $brief | $full"
     }
 }
 
 test "the scanned folder itself can be the project" {
     let tree = part_of_tree("engine", "Cargo.toml", 0, [part_of_tree("target", "debug/", 0, [])])
-    let own = row_name(tree, "/Users/me/engine", 0, "", true)
+    let own = row_name(tree, "/Users/me/engine", "", true)
     assert "${own.brief} | ${own.full} | ${own.evidence}" == "Rust project | Rust project | Cargo.toml"
-    assert row_name(tree, "/Users/me/engine", 0, "src", true).brief == ""
-    assert row_name(tree, "/Users/me/engine", 0, "src", true).full == "In engine · Rust project"
-    assert row_name(tree, "/", 0, "target", true).full == "Build output in / · Rust project"
+    assert row_name(tree, "/Users/me/engine", "src", true).brief == ""
+    assert row_name(tree, "/Users/me/engine", "src", true).full == "In engine · Rust project"
+    assert row_name(tree, "/", "target", true).full == "Build output in / · Rust project"
 }
 
 test "text, details and JSON name a row alike" {
@@ -468,7 +463,7 @@ test "text, details and JSON name a row alike" {
     assert (built.part ?? "") == "build output"
     assert context_report(tree, "drop/a.txt").is_none()
     assert format_report("drop/intro.mov", true).is_none()
-    let name = row_name(tree, "/Users/me", 0, "Work/engine/target", true)
+    let name = row_name(tree, "/Users/me", "Work/engine/target", true)
     assert name_note(name) == "  [Build output in Rust project]"
     assert std.text.join(name_lines(name), "|") == "Build output in engine · Rust project|Seen: Cargo.toml · Git metadata"
     assert name_note(RowName {}) == "" && name_lines(RowName {}).is_empty()

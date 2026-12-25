@@ -162,7 +162,7 @@ priv fn depth_text(ranking: Ranking) -> str {
 }
 
 priv fn root_line(tree: UsageTree) -> str {
-    let name = row_name(tree.core, tree.root, 0, "", true)
+    let name = row_name(tree.core, tree.root, "", true)
     if name.full.is_empty() { "" } else { "${name.full}  (seen: ${name.evidence})\n" }
 }
 
@@ -181,7 +181,7 @@ priv fn gravity_text(tree: UsageTree, ranking: Ranking, period: Option<Period>, 
         text.push("${if lens.logical { "Logical      " } else { "Allocated    " }}Share        Files  Location\n")
         for spot in ranking.spots {
             let files = commas(spot.size.files)
-            text.push("${fit(readable(amount(spot.size, lens), false), 13)}${fit(percent(portion(amount(spot.size, lens), all)), 6)}${std.text.repeat(" ", 12 - std.num.min(12, files.len()))}$files  ${spot_name(spot)}${name_note(row_name(tree.core, tree.root, 0, spot.path, spot.folder))}\n")
+            text.push("${fit(readable(amount(spot.size, lens), false), 13)}${fit(percent(portion(amount(spot.size, lens), all)), 6)}${std.text.repeat(" ", 12 - std.num.min(12, files.len()))}$files  ${spot_name(spot)}${name_note(row_name(tree.core, tree.root, spot.path, spot.folder))}\n")
         }
         let files = commas(ranking.other.files)
         if ranking.other.files > 0 { text.push("${fit(readable(amount(ranking.other, lens), false), 13)}${fit(percent(portion(amount(ranking.other, lens), all)), 6)}${std.text.repeat(" ", 12 - std.num.min(12, files.len()))}$files  ${if ranking.spots.is_empty() { "Only smaller files · drift usage lists them" } else { "Everything else" }}\n") }

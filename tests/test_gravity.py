@@ -269,14 +269,24 @@ class Gravity(unittest.TestCase):
         self.project()
         view = Terminal(self, self.env, BINARY, "analyze", cols=120, rows=30)
         page = view(until=("[Size]", "Read only", "Everything else"))
-        self.assertIn("Work/engine/target/debug/engine  Build output in Rust project", page)
-        self.assertIn("Build output in engine \u00b7 Rust project", page)
+        self.assertIn("file \u00b7 Build output in engine \u00b7 Rust project", page)
         page = view(b"\r", until="Read only \u00b7 recoverable space unknown")
         self.assertIn("Build output in engine \u00b7 Rust project", page)
         self.assertIn("Seen: Cargo.toml \u00b7 Git metadata", page)
-        view(b"\x1b", until="[Size]")
-        page = view.resize(44, 16, until="Depth")
-        self.assertTrue(all(len(line) <= 44 for line in page.splitlines()))
+        page = view(b"\x1b", until=("[Size]", "Everything else"))
+        # Rows are paths and numbers at every width. Only the chosen one has a
+        # name, in the line at the bottom.
+        for cols in (120, 200, 100, 80, 60, 44):
+            # Nothing of the page at the last width is left behind this one.
+            view.resize(35, 20, until="Enlarge")
+            page = view.resize(cols, 20, until=("[Size]", "quit"))
+            self.assertRegex(page, r"\n  LOCATION +ALLOCATED\n")
+            self.assertIn("Depth ", page.splitlines()[2])
+            rows = page[page.index("LOCATION"):page.index("Everything else")].splitlines()[1:-1]
+            self.assertEqual(len(rows), 4, page)
+            for row in rows:
+                self.assertRegex(row, r"^[\u203a ] \S*(engine|index\.js|intro\.mov|Rust project/Cargo\.toml\.txt|\u2026/Cargo\.toml\.txt)( +[\u2588-\u258f]+)? +\d+ MiB$")
+            self.assertLessEqual(max(map(len, page.splitlines())), cols)
         view(b"q")
 
     def test_a_narrow_terminal_shows_the_same_ranking(self):

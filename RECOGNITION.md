@@ -103,7 +103,7 @@ No project was opened in its app.
 above, in every rotation and its reverse, with 61 that must stay unknown. They
 check nesting, home folders, real Git layouts on disk and that a folder without
 evidence uses no heap memory. They also hold the short and full
-name of rows on pages at several depths. [Two models](proofs/context_tests.blood) state
+name of rows. [Two models](proofs/context_tests.blood) state
 the rules independently: 8,192 nestings of three folders and 3,072 listings
 with Git evidence. Taking the closest recognized folder as the owner must fail
 the first one. The models cover the rules for these inputs. They do not show

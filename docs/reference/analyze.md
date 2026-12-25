@@ -42,10 +42,9 @@ Analyze says what a location belongs to when its files show it:
 2.9 MiB      23.9%            1  Work/site/media/intro.mov  [Video]
 ```
 
-In a terminal the name follows the path when there is room. The line at the
-bottom names the project of the chosen row, and **Enter** on a file also shows
-what was seen, such as `Cargo.toml`. On a page inside a project, rows do not
-repeat that they belong to it.
+This is the text output. In a terminal the rows show only paths and numbers. The
+line at the bottom names the project of the chosen row, and **Enter** on a file
+also shows what was seen, such as `Cargo.toml`.
 
 In JSON, `context` has the `path`, `name` and `kind` of the nearest recognized
 folder, the `basis` and `evidence` for it, the `part` of it that holds the row,
