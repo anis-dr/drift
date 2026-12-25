@@ -8,6 +8,7 @@ here starts the program, so it never disturbs an integration run on this Mac."""
 
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import time
 
@@ -20,11 +21,16 @@ def main():
     own = runpy.run_path(str(scripts / "verify-linux"))["GATE"]
     started = time.monotonic()
     gate["prepare"](True)
-    for label, step in (("tests of the gate", lambda: gate["run_cases"](own)), ("build", gate["build"]),
-                        ("proofs and native tests", lambda: gate["run_proofs"]("--push"))):
-        begun = time.monotonic()
-        step()
-        print(f"{label}: {time.monotonic() - begun:.0f} s", flush=True)
+    # The tests of the gate mostly wait for small programs, so they run beside the
+    # rest. Leaving the block waits for them, also after a failure.
+    code = "import runpy, sys; runpy.run_path(sys.argv[1])['run_cases'](set(sys.argv[2:]))"
+    with subprocess.Popen([sys.executable, "-B", "-c", code, str(scripts / "verify-release"), *sorted(own)]) as beside:
+        for label, step in (("build", gate["build"]), ("proofs and native tests", lambda: gate["run_proofs"]("--push"))):
+            begun = time.monotonic()
+            step()
+            print(f"{label}: {time.monotonic() - begun:.0f} s", flush=True)
+    if beside.returncode:
+        sys.exit("The tests of the gate failed")
     print(f"PASS push check in {time.monotonic() - started:.0f} s. The program itself was not run: scripts/verify-integration does that after the merge.")
 
 
