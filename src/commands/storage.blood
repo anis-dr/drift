@@ -39,7 +39,7 @@ priv fn storage(command: Action, root: str, state: str) -> u8
     needs { PathNames, ActivityInfo, BulkInfo, CatalogInfo, SearchText, BundleInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, CloneInfo }
     fails { std.sys.IoError } {
     if command is .Clean { request } {
-        let inv = if (request.kind ?? "project") == "project" {
+        let inv = if (request.kind ?? .Project) is .Project {
             project_inventory(root, state) catch { e => return refusal(request, "Cannot verify complete project inventory · ${visible(e.path)}")? }
         }
                   else { Inventory { root: root.clone(), timestamp: "", detectors: configured_detectors(root)? } }

@@ -83,12 +83,21 @@ priv struct RuleRequest {
     output: Output
 }
 
+// The values of --kind for clean. Plans, receipts and JSON use the same names.
+@derive(cli.Value, std.arena.Ordinal, Copy)
+priv enum CleanupKind { Project, Installer, Junk, Cache, Personal, Duplicate, App, AppData, Cloud }
+
+// The name that --kind accepts. It stays exact while no value is hidden.
+priv fn kind_name<T: cli.Value + std.arena.Ordinal>(kind: T) -> str {
+    cli.Value.choices<T>()[std.arena.Ordinal.index(kind)].clone()
+}
+
 @derive(cli.Command)
 priv struct Cleanup {
     @cli.Command(positional: true, value_name: "PATH", help: "Exact relative path", complete: "none")
     target: Option<str>,
-    @cli.Command(help: "project (default), installer, junk, cache, personal, duplicate, app, app-data or cloud (Remove Local Download)")
-    kind: Option<str>,
+    @cli.Command(help: "What the path is (default project). cloud means Remove Local Download")
+    kind: Option<CleanupKind>,
     @cli.Command(help: "Exact relative path of the independent duplicate to keep")
     keep: Option<str>,
     @cli.Command(help: "Report candidates without entering selection or allowing changes")

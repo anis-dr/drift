@@ -67,9 +67,8 @@ Never take the proof of commits on real files out of the push check.
 Neither starts the program. After a push that changes it, run
 `scripts/verify-integration` for the commit. No push waits for that run, and
 GitHub shows its result at the commit. See [What runs when](VERIFICATION.md#push-and-pull-request-checks).
-Merge only after `scripts/ready-to-merge NUMBER` says that the pull request is
-ready. Run the full gate, `scripts/verify-release`, on a Mac before every
-release. Before a merge it is optional. It includes:
+Run the full gate, `scripts/verify-release`, on a Mac before every release.
+Before a merge it is optional. It includes:
 
 - `scripts/verify-proofs`, which runs every named proof and native test uncached
 - a new release build

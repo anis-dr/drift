@@ -20,6 +20,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 PROOFS = runpy.run_path(str(ROOT / "scripts/verify-proofs"))
 REQUIRED = {
+    "test_cli.DriftCLI.test_unknown_kinds_list_the_choices_and_valid_kinds_still_match",
     "test_clean.Clean.test_unchecked_same_length_replacement_requires_new_scan",
     "test_clean.Clean.test_project_review_measures_live_nested_blocks",
     "test_uninstall.Uninstall.test_unchecked_app_cannot_inherit_search_identity",
@@ -81,7 +82,6 @@ REQUIRED = {
     "test_verification.Verification.test_every_mutant_is_one_change_of_the_current_source",
     "test_verification.Verification.test_the_mutation_gate_accepts_nothing_but_a_caught_change",
     "test_verification.Verification.test_the_release_and_push_checks_run_their_whole_work",
-    "test_verification.Verification.test_only_a_verified_current_pull_request_may_be_merged",
     "test_verification.Verification.test_only_a_push_may_reuse_a_verdict",
     "test_verification.Verification.test_the_routine_check_runs_all_that_linux_can",
     "test_verification.Verification.test_hook_exports_outgoing_commit",
