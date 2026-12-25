@@ -21,13 +21,16 @@ class DriftCLI(unittest.TestCase):
         self.root.mkdir()
         self.state = self.base / "state"
 
-    def cli(self, *args, status=0, state=None):
-        result = subprocess.run(
+    def run_cli(self, *args, state=None):
+        return subprocess.run(
             [BINARY, *args],
             env={**os.environ, "HOME": str(self.base), "DRIFT_ROOT": str(self.root),
                  "DRIFT_STATE_DIR": str(state or self.state)},
             capture_output=True, text=True, timeout=10,
         )
+
+    def cli(self, *args, status=0, state=None):
+        result = self.run_cli(*args, state=state)
         self.assertEqual(result.returncode, status, result)
         return result.stdout if not status else result.stderr
 
@@ -64,4 +67,31 @@ class DriftCLI(unittest.TestCase):
                      "--apply garbage clean", "--completions pwsh"):
             with self.subTest(args=args):
                 self.assertIn("error:", self.cli(*args.split(), status=1))
+        self.assertFalse(self.state.exists())
+
+    def test_unknown_kinds_list_the_choices_and_valid_kinds_still_match(self):
+        clean = "project installer junk cache personal duplicate app app-data cloud".split()
+        files = {"photo": "a.heic", "raw": "a.cr3", "video": "a.mov", "audio": "a.m4a", "document": "a.pdf",
+                 "archive": "a.tar", "installer": "a.dmg", "log": "a.log", "crash": "a.ips", "temporary": "a.tmp",
+                 "device-backup": "MobileSync/Backup/a", "snapshot-backup": ".snapshots/a",
+                 "photo-library": "a.photoslibrary/a", "file": "a.bin"}
+        paths = {kind: str(self.file(name, 1).resolve()) for kind, name in files.items()}
+        for command, choices, unknown in ((("clean", "a.pdf"), clean, "personel"), (("files",), list(files), "vidoe")):
+            self.assertIn(f"[possible values: {', '.join(choices)}]", " ".join(self.cli(command[0], "-h").split()))
+            for wrong in (unknown, choices[0].title(), ""):
+                for extra in ((), ("--json",)):
+                    with self.subTest(command=command, kind=wrong, extra=extra):
+                        run = self.run_cli(*command, "--kind", wrong, *extra)
+                        self.assertEqual((run.returncode, run.stdout), (1, ""), run)
+                        self.assertIn(f"invalid value '{wrong}' for '--kind", run.stderr)
+                        self.assertIn(f"expected one of: {', '.join(choices)}\n", run.stderr)
+        for kind in clean:
+            with self.subTest(clean=kind):
+                run = self.run_cli("clean", "a.pdf", "--kind", kind, "--json")
+                self.assertNotIn("--kind <", run.stderr)
+                self.assertEqual(json.loads(run.stdout)["category"], kind, run)
+        for kind, path in paths.items():
+            with self.subTest(files=kind):
+                report = json.loads(self.cli("files", "--kind", kind, "--json"))
+                self.assertEqual([(row["path"], row["kind"]) for row in report["entries"]], [(path, kind)])
         self.assertFalse(self.state.exists())
