@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the program of one commit against the scanner matrix and all critical
-cases, and show the result at that commit on GitHub.
+cases, and the proofs and native tests that need a Mac, and show the result at
+that commit on GitHub.
 
     scripts/verify-integration            a clean copy of main as it is on GitHub
     scripts/verify-integration COMMIT     a clean copy of COMMIT
@@ -8,7 +9,8 @@ cases, and show the result at that commit on GitHub.
 
 It needs a Mac and takes about half an hour. Run it after merges: one run covers
 all of them, and no push or merge waits for it. Runs on one Mac wait for each
-other. The mutants and uncached proofs run only in scripts/verify-release."""
+other. The proofs and tests that need no Mac ran on Linux. The mutants run only
+in scripts/verify-release."""
 
 import os
 from pathlib import Path
@@ -27,7 +29,7 @@ def run_here():
     gate = runpy.run_path(str(ROOT / "scripts/verify-release"))
     gate["prepare"]()
     with gate["alone"]():
-        for label, step in (("build", gate["build"]), ("scanner matrix", gate["run_matrix"]),
+        for label, step in (("proofs and native tests that need a Mac", lambda: gate["run_proofs"]("--mac")), ("build", gate["build"]), ("scanner matrix", gate["run_matrix"]),
                             (f"{len(gate['REQUIRED'])} critical cases", lambda: gate["run_cases"](gate["REQUIRED"]))):
             begun = time.monotonic()
             step()

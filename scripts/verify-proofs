@@ -3,11 +3,14 @@
 
 With --push, the proofs in SLOW wait for the whole gate, and Blood may answer from
 an earlier pass when nothing that the test reaches has changed. It never does
-that for a test that touches files, processes or the clock."""
+that for a test that touches files, processes or the clock.
+
+With --mac, only what the check on Linux leaves out runs, each one uncached."""
 
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 
@@ -75,6 +78,32 @@ REQUIRED = {
     "drift.exhaustive references are the newest earlier scan that can be read",
 }
 NATIVE = {
+    "drift.private content keeps the whole location of a named job",
+    "drift.a container belongs to the app that macOS recorded",
+    "drift.older kinds obey the same exclusions and age",
+    "drift.settings that cannot be used stop Clean and stay as they are",
+    "drift.a rule reaches what holds it, what it holds and every alias",
+    "drift.an exact path needs the stored name",
+    "drift.protected folders and the state of Drift are kept under another name",
+    "drift.a rule that cannot be compared stops the run",
+    "drift.installed programs are never a cache of any kind",
+    "drift.an npx install is no project",
+    "drift.named jobs reserve their folders",
+    "drift.exclusions reach apps that no job names",
+    "drift.private or installed content keeps the whole app",
+    "drift.databases of apps that no job names stay",
+    "drift.folders that cannot be read are unknown and those of macOS are not opened",
+    "drift.links never lead a cleanup anywhere else",
+    "drift.the folder of Deno is kept wherever it is",
+    "drift.an unknown app is kept while one file is young and leaves by its exact path",
+    "drift.every rule keeps exactly its own places and rules add up in any order",
+    "drift.every name of one place is the same rule",
+    "drift.only the exact path of an offered place is accepted",
+    "drift.a typed reply close to the words on the screen removes nothing",
+    "drift.words close to the exact confirmation remove nothing",
+    "drift.generated settings that were damaged are read exactly or refused",
+    "drift.settings from the corpus and at the limits are read exactly or refused",
+    "drift.any file name is shown safely and kept apart",
     "drift.the documented jobs are exactly the jobs of clean",
     "drift.journal makes room by evicting only entire earlier batches",
     "drift.clone discounts require a valid matching data stream and file observation",
@@ -237,9 +266,9 @@ def prepare(reuse=False):
 
 
 def main():
-    push = sys.argv[1:] == ["--push"]
-    if len(sys.argv) != 1 and not push:
-        sys.exit("Usage: scripts/verify-proofs [--push] (no filters)")
+    push, mac = sys.argv[1:] == ["--push"], sys.argv[1:] == ["--mac"]
+    if len(sys.argv) != 1 and not push and not mac:
+        sys.exit("Usage: scripts/verify-proofs [--push | --mac] (no filters)")
     os.chdir(ROOT)
     prepare(push)
     # Blood reuses nothing when an engine is named. Its own choice is the
@@ -249,6 +278,10 @@ def main():
         named = [folder]
         if push and required & SLOW:
             required = required - SLOW
+            named = sorted(required)
+        if mac:
+            # What the check on Linux leaves out, by the same list.
+            required = required & runpy.run_path(str(ROOT / "scripts/verify-linux"))["MAC_ONLY"]
             named = sorted(required)
         result = subprocess.run(["blood", "test", *engine, "--timeout", LIMIT, "--json", *named],
                                 text=True, stdout=subprocess.PIPE)

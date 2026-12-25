@@ -3,7 +3,6 @@ before and after a confirmed run on a disposable home. Drift sees the real
 processes of this account, so the positive cases name programs that no test
 machine has running."""
 import json
-import os
 import plistlib
 import subprocess
 import sys
@@ -20,7 +19,6 @@ LIMA = "Library/Caches/lima/download/by-url-sha256"
 BOX = "Library/Containers"
 SUPPORT = "Library/Application Support"
 VLC = "Library/Caches/org.videolan.vlc/part.cache"
-CHROME = "Library/Caches/Google/Chrome/Default/Cache/Cache_Data/f_000001"
 
 
 class Guards(unittest.TestCase):
@@ -106,113 +104,6 @@ class Guards(unittest.TestCase):
         self.assertTrue(all((self.home / name).is_dir() for name in set(after) - set(kept)))
         self.assertEqual({row["state"] for row in self.journal()}, {"deleted"})
         self.assertEqual(sum(row["completed_entries"] for row in self.journal()), len(listed))
-
-    def test_private_content_refuses_the_whole_location(self):
-        for number, name in enumerate(("Report.docx", "a/b/Cookies", "Local Storage/x", "a/song.m4a", "key4.db", "deep/.git/HEAD", "Drafts/one", "Budget.xlsx", "mail.emlx")):
-            self.mac.file(f"{LIMA}/item{number}/data")
-            self.mac.file(f"{LIMA}/item{number}/{name}")
-        # An engine folder may hold only names that the engine writes.
-        self.mac.file(f"{SUPPORT}/Postman/Cache/Cache_Data/Letter to Sam")
-        report = self.json("clean")
-        self.assertFalse(any(row["eligible"] for row in report["entries"]))
-        self.assertEqual({row["reason"] for row in report["entries"]}, {"holds files that need a manual review"})
-
-    def test_a_container_belongs_to_the_app_that_macos_recorded(self):
-        data = f"{BOX}/com.microsoft.Word/Data/Library/Caches/com.microsoft.Word/fsCachedData/0123456789abcdef"
-        self.mac.file(data)
-        self.assertEqual(self.eligible(status=2), set())
-        self.container("com.microsoft.Word", "com.spotify.client")
-        self.assertEqual(self.eligible(), set())
-        self.assertIn("belongs to another app", self.run_drift("clean", data, "--kind", "cache").stdout)
-        self.container("com.microsoft.Word", "com.microsoft.Word")
-        self.assertEqual(self.eligible(), {data})
-        # Containers named by a UUID say nothing, so they are never listed.
-        name = "8F14E45F-CEEA-467F-A8E6-C3D2C1B0A999"
-        self.container(name, "com.spotify.client")
-        self.mac.file(f"{BOX}/{name}/Data/Library/Caches/com.spotify.client/fsCachedData/0123456789abcdef")
-        self.assertEqual(self.eligible(), {data})
-
-    def test_older_kinds_obey_the_same_exclusions_and_age(self):
-        """--kind junk once ignored saved exclusions and removed both files."""
-        files = {name: self.mac.file(name, days=120) for name in (VLC, CHROME)}
-        phrases = {}
-        for name in files:
-            preview = self.json("clean", name, "--kind", "junk")
-            if not preview["eligible"]:
-                # Chrome may be open on this Mac. The exclusion decides first.
-                self.assertEqual((name, preview["reason"]), (CHROME, "Kept by Clean: app is running"))
-            phrases[name] = preview["confirmation"] or f"DELETE {time.time_ns()} {'0' * 64}"
-        for excluded in (["job:vlc-cache", "job:chrome-cache"], [f"path:{VLC}", f"path:{CHROME}"],
-                         ["path:Library/Caches"], [f"path:{VLC.upper()}", "path:library/caches/google"]):
-            self.rules(excluded=excluded)
-            before = self.mac.everything()
-            for name in files:
-                # Clean lists the folder of a Chrome entry, not the entry.
-                for kind, reason in (("junk", "Excluded by you"), ("cache", "excluded by you" if name == VLC else "not a supported cache location")):
-                    preview = self.json("clean", name, "--kind", kind)
-                    self.assertEqual((preview["eligible"], preview["confirmation"], preview["reason"]), (False, None, reason), excluded)
-                    run = self.run_drift("clean", name, "--kind", kind, "--apply", "--json", "--confirm", phrases[name])
-                    self.assertEqual((run.returncode, json.loads(run.stdout)["accepted"]), (1, False))
-            self.assertEqual(self.mac.everything(), before)
-        self.assertFalse((self.home / "state").exists())
-        self.rules(excluded=[])
-        self.mac.age(files[VLC], 0)
-        self.assertIn("recently used", self.json("clean", VLC, "--kind", "junk")["reason"])
-        self.mac.age(files[VLC], 120)
-        preview = self.json("clean", VLC, "--kind", "junk")
-        self.assertEqual(self.run_drift("clean", VLC, "--kind", "junk", "--apply", "--json", "--confirm", preview["confirmation"]).returncode, 0)
-        self.assertEqual([name for name, path in files.items() if path.exists()], [CHROME])
-
-    def test_every_kind_obeys_a_saved_location(self):
-        self.mac.file("Downloads/film.mov")
-        self.mac.file(f"{LIMA}/one/data")
-        self.assertTrue(self.json("clean", "Downloads/film.mov", "--kind", "personal")["eligible"])
-        self.rules(excluded=["path:downloads", f"path:{LIMA}/one/data"])
-        self.assertEqual(self.json("clean", "Downloads/film.mov", "--kind", "personal")["reason"], "Excluded by you")
-        self.assertEqual(self.eligible(), set())
-
-    def test_settings_that_cannot_be_read_stop_everything(self):
-        self.mac.file(f"{LIMA}/one/data")
-        path = self.rules(excluded=[])
-        before = self.mac.everything()
-        for damage in ("dangling", "text", "folder"):
-            path.unlink(missing_ok=True)
-            if damage == "dangling":
-                path.symlink_to(self.home / "nowhere")
-            elif damage == "text":
-                path.write_text("{")
-            else:
-                path.mkdir()
-            for args in (("clean", "--json"), ("clean",), ("clean", f"{LIMA}/one", "--kind", "cache", "--json")):
-                run = self.run_drift(*args)
-                self.assertNotEqual(run.returncode, 0, (damage, run))
-                self.assertNotIn('"eligible":true', run.stdout)
-        self.assertEqual(self.mac.everything(), before)
-
-    def test_a_saved_rule_has_one_format(self):
-        """Every spelling that an earlier release read, or that somebody could
-        type by mistake, stops Clean and names itself."""
-        self.mac.file(f"{LIMA}/one/data")
-        self.mac.file(".npm/_npx/0a1b/data", days=400)
-        for rule in ("lima-download-cache", "user-app-cache", "job:user-app-cache", "job:app-support-cache", "job:yarn-cache", "job:gone", "job:databases", "job:LIMA-download-cache",
-                     "databases", "task:npm-cache", LIMA, f"path:~/{LIMA}", "path:", "path:../x", "path:/", "Path:Downloads", "", "job:"):
-            with self.subTest(rule=rule):
-                path = self.rules(excluded=["job:npm-cache", rule])
-                saved = path.read_bytes()
-                before = self.mac.everything()
-                run = self.run_drift("clean", "--json")
-                self.assertEqual((run.returncode, run.stdout), (1, ""), run)
-                self.assertIn(f'1 saved exclusion is not valid: "{rule}". Edit {path}.', run.stderr)
-                self.assertEqual((path.read_bytes(), self.mac.everything()), (saved, before))
-        for key in ("exclude", "muted"):
-            self.rules(**{"excluded": [], key: []})
-            self.assertIn(f'"{key}"', self.run_drift("clean", "--json").stderr)
-        # The same three kinds of rule in the one format. A job for system
-        # files is valid also where Clean cannot reach them.
-        current = ["job:lima-download-cache", "job:system-crash-reports", "job:other-app-logs", "task:databases", f"path:{VLC}", "path:/Library/Logs"]
-        self.rules(excluded=current)
-        self.assertEqual(self.json("clean", "--exclusions"), current)
-        self.assertEqual(self.eligible(), set())
 
     def test_rules_that_cannot_be_used_stop_every_command(self):
         self.mac.file(f"{LIMA}/one/data")

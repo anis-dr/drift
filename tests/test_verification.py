@@ -4,6 +4,7 @@ import ast
 import contextlib
 import fcntl
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -100,16 +101,32 @@ class Verification(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaises(ValueError):
                 check(dict(report, **fault), ["a", "b"], True)
         # What the runners ask of Blood, and with which settings.
+        mac_only = runpy.run_path(str(ROOT / "scripts/verify-linux"))["MAC_ONLY"]
         with tempfile.TemporaryDirectory() as tmp:
             tool = Path(tmp) / "blood"
             tool.write_text(f"#!{sys.executable}\nimport os, sys\nif sys.argv[1] == '--version': print('blood 0.0.22')\n"
                             "if sys.argv[1] == 'test': print(os.environ.get('BLOOD_NO_VERDICT_CACHE'), *sys.argv[1:], file=sys.stderr); sys.exit(3)\n")
             tool.chmod(0o755)
             env = {key: value for key, value in os.environ.items() if key != "BLOOD_NO_VERDICT_CACHE"}
-            for given, asked in (([], "1 test --engine native --timeout 180 --json proofs/"), (["--push"], "None test --timeout 180 --json " + " ".join(sorted(PROOFS["REQUIRED"] - PROOFS["SLOW"])))):
+            for given, asked in (([], "1 test --engine native --timeout 180 --json proofs/"), (["--push"], "None test --timeout 180 --json " + " ".join(sorted(PROOFS["REQUIRED"] - PROOFS["SLOW"]))),
+                                 (["--mac"], "1 test --engine native --timeout 180 --json " + " ".join(sorted(PROOFS["REQUIRED"] & mac_only)))):
                 run = subprocess.run([sys.executable, "-B", ROOT / "scripts/verify-proofs", *given], text=True, capture_output=True,
                                      env={**env, "PATH": f"{tmp}:{env['PATH']}"})
                 self.assertEqual((run.returncode, run.stderr.strip()), (3, asked), run)
+        # With --mac, both suites together run exactly what Linux leaves out.
+        asked = []
+
+        def blood(command, **_):
+            asked.extend(command[command.index("--json") + 1:])
+            names = command[command.index("--json") + 1:]
+            return SimpleNamespace(returncode=0, stdout=json.dumps(dict(report, requested_engine="native", picked=len(names), executed=len(names), passed=len(names), cached=0,
+                                                                        choices=[case(name, False) for name in names])))
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        with mock.patch.dict(PROOFS["main"].__globals__, prepare=lambda reuse: self.assertFalse(reuse)), mock.patch.object(subprocess, "run", blood), \
+                mock.patch.object(sys, "argv", ["verify-proofs", "--mac"]), contextlib.redirect_stdout(io.StringIO()):
+            PROOFS["main"]()
+        self.assertEqual(sorted(asked), sorted(mac_only))
         # The user wants the proof of real removals before every push.
         self.assertEqual(PROOFS["SLOW"], {"drift.exhaustive catalog changes never open a personal place"})
         self.assertLess(PROOFS["SLOW"], PROOFS["REQUIRED"])
@@ -246,12 +263,12 @@ class Verification(unittest.TestCase):
         self.assertEqual(done, [("prepare", True), ("run_cases", linux["GATE"]), ("build",), ("run_proofs", "--push")])
         self.assertEqual({name.split(".")[0] for name in linux["GATE"]}, {"test_release", "test_verification"})
         start("verify-integration", "--here")
-        self.assertEqual(done, [("prepare",), ("alone",), ("build",), ("run_matrix",), ("run_cases", RELEASE["REQUIRED"])])
+        self.assertEqual(done, [("prepare",), ("alone",), ("run_proofs", "--mac"), ("build",), ("run_matrix",), ("run_cases", RELEASE["REQUIRED"])])
         for step in ("run_cases", "build", "run_proofs", "run_matrix"):
             def fail(*_):
                 raise ValueError(step)
             for script, given in (("verify-push", ()), ("verify-integration", ("--here",))):
-                if (script, step) not in (("verify-push", "run_matrix"), ("verify-integration", "run_proofs")):
+                if (script, step) != ("verify-push", "run_matrix"):
                     with self.subTest(script=script, step=step), mock.patch.dict(fakes, {step: fail}), self.assertRaisesRegex(ValueError, step):
                         start(script, *given)
         for script, given in (("verify-push", ("x",)), ("verify-integration", ("--all",)), ("verify-integration", ("HEAD", "x"))):
