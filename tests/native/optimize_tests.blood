@@ -1,0 +1,433 @@
+namespace drift
+
+// Optimize as a whole command. The programs of macOS that it starts are shell
+// scripts below DRIFT_SYSTEM_ROOT, so nothing here can reach this Mac. Only the
+// keys are given by hand. The Python tests of the release binary keep one run
+// on a real terminal, its signals and what it hands to a real sudo prompt.
+
+// Every program that Optimize can call, on a healthy and connected Mac. It is
+// one script with many names, because macOS looks at each new program once and
+// takes long for it. It writes its name and arguments to calls.log first. sudo
+// asks nobody. It runs asked.sh instead, for what happens while its question
+// is open, and defaults runs deleted.sh after it removed a setting.
+priv const PROGRAMS: str = r#"#!/bin/sh
+home="${0%%/machine/*}"
+name="${0##*/}"
+echo "$name $*" >> "$home/calls.log"
+case "$name" in
+ sudo)
+  case "$1" in
+   -k) rm -f "$home/granted"; exit 0;;
+   -v) [ -f "$home/asked.sh" ] && . "$home/asked.sh"; touch "$home/granted"; exit 0;;
+   -n) shift;;
+  esac
+  [ -f "$home/granted" ] || exit 1
+  [ "$1" = -v ] && exit 0
+  [ "$1" = -u ] && shift 2
+  [ "$1" = -- ] && shift
+  exec "$@";;
+ defaults)
+  file="$home/defaults/$2.$3"
+  case "$1" in
+   read) cat "$file" 2> /dev/null && exit 0
+         echo "The domain/default pair of ($2, $3) does not exist" >&2; exit 1;;
+   write) echo 1 > "$file";;
+   delete) rm "$file"; [ -f "$home/deleted.sh" ] && . "$home/deleted.sh";;
+  esac;;
+ getconf) echo "$home/cache-folder/";;
+ dscacheutil) [ "$1" = -q ] && echo "ip_address: 192.0.2.1";;
+ scutil) echo "Available network connection services in the current set:";;
+ route) echo "  interface: en0";;
+ mdutil) echo "/: Indexing enabled.";;
+ pmset) echo "Now drawing from 'AC Power'";;
+ diskutil) echo "   SMART Status:              Verified";;
+ ps) echo "  1.0 launchd";;
+esac
+exit 0
+"#
+
+priv const HEALTHY: str = r#"
+mkdir -p machine/usr/bin machine/usr/sbin machine/sbin machine/bin machine/private/var/log defaults Library/Preferences
+for name in usr/bin/sudo usr/bin/defaults usr/bin/getconf usr/bin/dscacheutil usr/bin/qlmanage usr/bin/killall usr/bin/mdutil usr/bin/mdfind usr/bin/pmset \
+    usr/sbin/scutil usr/sbin/arp usr/sbin/diskutil sbin/route bin/ps; do ln -f ../programs "machine/$name"; done
+ln -sf /usr/bin/plutil /usr/bin/sqlite3 machine/usr/bin/
+"#
+
+// Something to do or to report for most tasks.
+priv const USED: str = r#"
+mkdir -p 'Library/Saved Application State/com.example.old.savedState' Library/Safari
+touch -t 202001010000 'Library/Saved Application State/com.example.old.savedState'
+echo 1 > defaults/com.apple.frameworks.diskimages.skip-verify
+/usr/bin/sqlite3 Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2 'CREATE TABLE LSQuarantineEvent(a); INSERT INTO LSQuarantineEvent VALUES(1),(2);'
+/usr/bin/sqlite3 Library/Safari/History.db 'CREATE TABLE h(a); WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<4000) INSERT INTO h SELECT hex(randomblob(100)) FROM c; DELETE FROM h WHERE rowid % 5 > 0;'
+"#
+
+// Another home with its own Mac below this folder.
+priv fn healthy_mac(base: str, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$base/programs")? {
+        write_fixture("$base/programs", PROGRAMS)?
+        let _ = shell_text(base, "chmod 755 programs")?
+    }
+    std.sys.Fs.create_dir("$base/$name")?
+    let _ = shell_text("$base/$name", HEALTHY)?
+    "$base/$name"
+}
+
+priv fn used_mac(base: str, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let home = healthy_mac(base, name)?
+    let _ = shell_text(home, USED)?
+    home
+}
+
+// Another answer of one program on this Mac.
+priv fn new_tool(home: str, name: str, body: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    write_fixture("$home/machine/$name", "#!/bin/sh\necho \"${std.path.file_name(name) ?? ""} $$*\" >> '$home/calls.log'\n$body\n")?
+    let _ = shell_text(home, "chmod 755 machine/$name")?
+}
+
+priv fn checked() -> Action { .Optimize { dry_run: false, output: json() } }
+
+priv const NOT_READ: str = "Unknown | true | no permission to read"
+
+// These values of the named tasks, one line for each.
+priv fn tasks_of(report: Read, names: Vec<str>, values: Vec<str>) -> str fails { NotRead } {
+    let lines: Vec<str> = []
+    for row in items_of(.Some(picked(report, "tasks")?))? {
+        let id = says(row, "id")?
+        if names.contains(id) { lines.push("$id | ${facts(row, values)?}") }
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn ready_tasks(report: Read) -> str fails { NotRead } {
+    let names: Vec<str> = []
+    for row in items_of(.Some(picked(report, "tasks")?))? { if says(row, "state")? == "Ready" { names.push(says(row, "id")?) } }
+    std.text.join(names, " ")
+}
+
+// Somebody at the terminal who answers yes to the review, after the script has
+// run, and then lets sudo ask or not. No other key is pressed.
+priv layer Person(home: str, script: str, admin: bool, typed: std.sync.Shared<std.sync.Mutex<Vec<i32>>>): TtySession
+    needs { std.sys.Stdio.CaptureControl, std.sys.Process, std.sys.Clock } {
+    fn begin(_reporting: i32) -> i32 { typed.with_mutex { mut keys => keys.clear() }; 1 }
+    fn quiet(_on: i32) -> i32 { 0 }
+    fn end() -> i32 { 0 }
+    fn stopped() -> i32 { 0 }
+    fn flush() -> i32 { 0 }
+    fn columns() -> i32 { 100 }
+    fn rows() -> i32 { 40 }
+    fn asked() {}
+    fn pause(_which: i32) -> i32 { 0 }
+    fn resumed() -> i32 { 0 }
+    fn key(wait_ms: i32) -> i32 {
+        // Only a question waits this long for a key.
+        if wait_ms < 200 { std.sys.Clock.sleep(std.time.millis(5)); return -1 }
+        let next = typed.with_mutex { mut keys => keys.pop() ?? 0 }
+        if next != 0 { return next }
+        let page = std.sys.Stdio.CaptureControl.stdout_text() catch { _ => return 27 }
+        if page.ends_with("skip: ") { return if admin { 13 } else { 32 } }
+        if !page.trim_end().ends_with("to cancel: ${escape("[?25h")}") { return 27 }
+        if !script.is_empty() { if (try shell_text(home, script)) is .Err(_) { return 27 } }
+        // The last key first.
+        typed.with_mutex { mut keys => keys.push(13); keys.push('s'); keys.push('e') }
+        'y'
+    }
+}
+
+// The pause between two samples of the processor says nothing about a task.
+priv layer NoPause: std.sys.Clock needs { std.sys.Clock } {
+    fn sleep(_time: std.time.Duration) {}
+    ..
+}
+
+// A whole run on a terminal that somebody confirms, and what it said. A dry run
+// asks nothing.
+priv fn confirmed(home: str, code: u8, script: str = "", admin: bool = true, dry_run: bool = false) -> str needs { Commands, std.test.Asserts } fails { std.Malformed } {
+    let typed = std.sync.Shared.new_mutex(Vec<i32>.new())
+    defer std.sync.Shared.release_mutex(move typed)
+    std.sys.Env.Test.set("NO_COLOR", "1")
+    std.sys.Stdio.Capture.set_tty(true)
+    defer std.sys.Stdio.Capture.set_tty(false)
+    let said = provide { Person(home, script, admin, typed) } { provide { NoPause } { drift(home, .Optimize { dry_run, output: plain_text() })? } }
+    assert said.out.contains("Type yes to apply") == !dry_run
+    same("exit status, after ${said.err} ${said.out}", "${said.code}", "$code")
+    said.out.clone()
+}
+
+// How each optimization ended in the receipts, in their order.
+priv fn receipts_of(home: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, NotRead } {
+    if !std.sys.Fs.exists("$home/state/activity.json")? { return "" }
+    let lines: Vec<str> = []
+    for row in items_of(.Some(read_whole(std.sys.Fs.read("$home/state/activity.json")?)?))? { lines.push(facts(row, ["original", "state"])?.replace("Optimize \u{b7} ", "")) }
+    std.text.join(lines, "\n")
+}
+
+// The programs that were started to change something, without repeats.
+priv fn writes_of(home: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    shell_text(home, "touch calls.log; grep -E '^(qlmanage|killall|arp|periodic|sqlite3|rm|defaults write|defaults delete|route -n flush|mdutil -E|dscacheutil -flush|diskutil reset)' calls.log | uniq || true")?
+}
+
+priv const ALL_WRITES: str = """
+qlmanage -r cache
+qlmanage -r
+dscacheutil -flushcache
+killall -u _mdnsresponder -HUP mDNSResponder
+defaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true
+defaults write com.apple.desktopservices DSDontWriteUSBStores -bool true
+defaults delete com.apple.frameworks.diskimages skip-verify
+"""
+
+test "optimize reports what it found and changes nothing" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-optimize")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = used_mac(std.sys.Fs.resolve(tmp.path())?, "home")?
+        written("$home/Library/Preferences/com.example.broken.plist", "<plist")?
+        written("$home/Library/LaunchAgents/gone.plist", "<plist version=\"1.0\"><dict><key>ProgramArguments</key><array><string>/nowhere/tool</string></array></dict></plist>")?
+        let before = everything(home)?
+        let report = report_of(home, checked())?
+        assert items_of(.Some(picked(report, "tasks")?))?.len() == 18
+        same("ready", ready_tasks(report)?, "finder-cache dns-cache ds-store legacy-overrides")
+        // What is not ready has no work, whatever the note says.
+        for row in items_of(.Some(picked(report, "tasks")?))? { if says(row, "state")? != "Ready" { same(says(row, "id")?, says(row, "work")?, "[]") } }
+        same("left in place", tasks_of(report, ["app-state", "preferences", "launch-agents", "periodic", "network-stack"], ["state", "note"])?, "app-state | Skipped | 1 window state older than 30 days, left in place\npreferences | Attention | Damaged preference files, left in place\nnetwork-stack | Unchanged | Network already works\nperiodic | Unavailable | not available on this version of macOS\nlaunch-agents | Attention | 1 agent points at a missing program, left in place")
+        same("details", tasks_of(report, ["preferences", "launch-agents"], ["detail"])?, "preferences | [Damaged \u{b7} ~/Library/Preferences/com.example.broken.plist]\nlaunch-agents | [gone.plist \u{b7} missing /nowhere/tool]")
+        // Their sizes depend on the version of SQLite that made them.
+        let sizes = tasks_of(report, ["databases", "quarantine"], ["state", "note", "detail"])?
+        has(sizes, "databases | Skipped | ")
+        has(sizes, " unused in 1 database, left in place | [~/Library/Safari/History.db \u{b7} ")
+        has(sizes, "quarantine | Skipped | download history is ")
+        has(sizes, "KB, left in place | []")
+        for dry_run in [true, false] {
+            // Without a terminal nothing is asked, so both only preview.
+            let page = text_from(home, .Optimize { dry_run, output: plain_text() })?
+            has(page, "Dry run complete, no changes made")
+            has(page, "Would apply 4 optimizations")
+            lacks(page, "\u{1b}")
+        }
+        // On a terminal the program also says what it is doing and that it is done.
+        let page = confirmed(home, 0, "", true, true)?
+        has(page, "Would apply 4 optimizations")
+        same("states", "${page.split("state=working").len()} ${page.split("state=blocked").len()} ${page.split("state=done").len()}", "2 1 2")
+        same("changed", in_order(changes(before, everything(home)?)), "new calls.log")
+        same("started", writes_of(home)?, "")
+        assert !std.sys.Fs.exists("$home/state")?
+        // A repair that could drop the network, and scripts that delete files
+        // without a list, are left to the user.
+        new_tool(home, "usr/bin/dscacheutil", "exit 0")?
+        new_tool(home, "usr/sbin/periodic", "exit 0")?
+        same("left to the user", tasks_of(report_of(home, checked())?, ["network-stack", "periodic"], ["state", "note", "work"])?, "network-stack | Attention | Name lookups fail, network settings left in place | []\nperiodic | Skipped | left to macOS, no earlier run found | []")
+    }
+}
+
+test "optimize is never ready to change what it cannot be sure of" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-optimize")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = used_mac(std.sys.Fs.resolve(tmp.path())?, "home")?
+        same("ready", ready_tasks(report_of(home, checked())?)?, "finder-cache dns-cache ds-store legacy-overrides")
+        new_tool(home, "sbin/route", "echo '  interface: utun4'")?
+        same("a VPN", tasks_of(report_of(home, checked())?, ["dns-cache", "network-stack"], ["state", "note"])?, "dns-cache | Skipped | a VPN is connected\nnetwork-stack | Skipped | a VPN is connected")
+        new_tool(home, "usr/sbin/scutil", "exit 1")?
+        same("no answer about a VPN", tasks_of(report_of(home, checked(), 2)?, ["dns-cache", "network-stack"], ["state", "note"])?, "dns-cache | Unknown | could not rule out an active VPN\nnetwork-stack | Unknown | could not rule out an active VPN")
+        let _ = shell_text(home, HEALTHY)?
+        // It failed for a reason of its own, so nothing says that a setting is
+        // not there.
+        new_tool(home, "usr/bin/defaults", "echo 'Could not read domain' >&2; exit 1")?
+        same("no answer about a setting", tasks_of(report_of(home, checked(), 2)?, ["ds-store", "legacy-overrides"], ["state", "note"])?, "ds-store | Unknown | could not read this setting\nlegacy-overrides | Unknown | could not read this setting")
+        let _ = shell_text(home, HEALTHY)?
+        // Settings of sqlite3 could start a program, so it never runs.
+        written("$home/.sqliterc", ".shell touch '$home/ran'\n")?
+        for (folder, task, answer) in [("Library/Preferences", "preferences", NOT_READ), ("Library/Saved Application State", "app-state", NOT_READ), ("Library/LaunchAgents", "launch-agents", NOT_READ),
+            ("Library/Application Support/com.apple.sharedfilelist", "shared-lists", NOT_READ), ("Library/Safari", "databases", "Unknown | true | could not check Mail, Safari and Messages databases, 2 not readable"),
+            ("Library/Mail", "databases", "left in place, 1 not readable")] {
+            let _ = shell_text(home, "mkdir -p '$folder'; chmod 0 '$folder'")?
+            let said = drift(home, checked())?
+            let _ = shell_text(home, "chmod 700 '$folder'")?
+            same("exit status without $folder", "${said.code}", "2")
+            let row = tasks_of(read_whole(said.out)?, [task.clone()], ["state", "partial", "note"])?
+            // What is known about Safari stays, beside what Mail did not say.
+            if folder == "Library/Mail" { has(row, "databases | Skipped | true | "); has(row, answer) } else { same(folder, row, "$task | $answer") }
+        }
+        // One damaged header is not a compact database.
+        written("$home/Library/Safari/History.db", std.text.repeat("not a database", 100))?
+        same("a damaged header", tasks_of(report_of(home, checked(), 2)?, ["databases"], ["state", "partial", "note"])?, "databases | Unknown | true | could not check Mail, Safari and Messages databases, 1 not readable")
+        assert !std.sys.Fs.exists("$home/ran")?
+    }
+}
+
+test "a rule covers every file that an optimization may change" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-optimize")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = used_mac(std.sys.Fs.resolve(tmp.path())?, "home")?
+        let _ = shell_text(home, "mkdir -p cache-folder/com.apple.QuickLook.thumbnailcache; chmod 500 Library")?
+        same("ready", ready_tasks(report_of(home, checked())?)?, "finder-cache dns-cache ds-store legacy-overrides permissions")
+        // A task names no folder, so it does not stop the repair of the home
+        // folder. A job keeps its own folder, which the repair would reach.
+        save_rules_of(home, ["task:databases"])?
+        same("a task by name", tasks_of(report_of(home, checked())?, ["databases", "permissions"], ["state", "note"])?, "databases | Skipped | excluded by you\npermissions | Ready | Reset permissions of your home folder")
+        save_rules_of(home, ["job:npm-cache", "job:vlc-cache", "task:databases"])?
+        same("jobs by name", tasks_of(report_of(home, checked())?, ["databases", "permissions"], ["state", "note"])?, "databases | Skipped | excluded by you\npermissions | Skipped | excluded by you")
+        let request = cleaning()
+        request.exclusions = true
+        same("saved", shown(report_of(home, .Clean { request: move request })?), "[job:npm-cache, job:vlc-cache, task:databases]")
+        save_rules_of(home, [])?
+        for folder in ["Library/Preferences", "Library/Safari", "cache-folder"] { let _ = text_from(home, protect("$home/$folder"))? }
+        let report = report_of(home, checked())?
+        same("ready beside protected folders", ready_tasks(report)?, "dns-cache")
+        same("protected", tasks_of(report, ["ds-store", "legacy-overrides", "finder-cache", "permissions", "databases"], ["state", "note"])?, "finder-cache | Skipped | protected\ndatabases | Skipped | 1 protected or excluded\nds-store | Skipped | protected\nlegacy-overrides | Skipped | protected\npermissions | Skipped | protected")
+        let _ = shell_text(home, "chmod 700 Library")?
+    }
+}
+
+test "an optimization goes on only while its review holds" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-optimize")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        // Each case has a home of its own: what happens while the review is
+        // open, and what happens while sudo asks.
+
+        let home = used_mac(base, "same")?
+        let page = confirmed(home, 0)?
+        has(page, "Applied 2 optimizations")
+        has(page, "Requested 2, macOS does not report the result")
+        same("receipts", receipts_of(home)?, "Finder Cache Refresh | requested\nNetwork Cache Refresh | requested\nPrevent Finder .DS_Store | applied\nLegacy Overrides | applied")
+        same("started", writes_of(home)?, ALL_WRITES.trim())
+
+        home = used_mac(base, "changed")?
+        page = confirmed(home, 2, "echo 1 > defaults/-g.NSAppSleepDisabled; rm machine/usr/sbin/scutil; printf '#!/bin/sh\necho \"* (Connected)  Office VPN\"\n' > machine/usr/sbin/scutil; chmod 755 machine/usr/sbin/scutil")?
+        has(page, "Skipped, changed since the check")
+        has(page, "Skipped, a VPN is connected")
+        same("receipts", receipts_of(home)?, "Finder Cache Refresh | requested\nNetwork Cache Refresh | skipped\nPrevent Finder .DS_Store | applied\nLegacy Overrides | skipped")
+        same("started", writes_of(home)?, "qlmanage -r cache\nqlmanage -r\ndefaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true\ndefaults write com.apple.desktopservices DSDontWriteUSBStores -bool true")
+
+        home = used_mac(base, "lost")?
+        page = confirmed(home, 2, "rm machine/usr/sbin/scutil; printf '#!/bin/sh\nexit 1\n' > machine/usr/sbin/scutil; chmod 755 machine/usr/sbin/scutil")?
+        has(page, "could not rule out an active VPN")
+        has(page, "Some checks could not finish.")
+        same("started", writes_of(home)?, "qlmanage -r cache\nqlmanage -r\ndefaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true\ndefaults write com.apple.desktopservices DSDontWriteUSBStores -bool true\ndefaults delete com.apple.frameworks.diskimages skip-verify")
+
+        // One rule by name and one in another case, saved while sudo asks.
+        home = used_mac(base, "rules")?
+        written("$home/asked.sh", "mkdir -p '$home/.config/drift'; echo '{\"excluded\":[\"task:legacy-overrides\",\"path:library/preferences/COM.apple.desktopservices.plist\"]}' > '$home/.config/drift/rules.json'")?
+        page = confirmed(home, 2)?
+        has(page, "Skipped, excluded by you")
+        same("receipts", receipts_of(home)?, "Finder Cache Refresh | requested\nNetwork Cache Refresh | requested\nPrevent Finder .DS_Store | skipped\nLegacy Overrides | skipped")
+        same("started", writes_of(home)?, "qlmanage -r cache\nqlmanage -r\ndscacheutil -flushcache\nkillall -u _mdnsresponder -HUP mDNSResponder")
+
+        // The first change that Drift makes to the overrides breaks the rules.
+        home = used_mac(base, "broken")?
+        let broken = "{\"excluded\":[\"legacy-overrides\"]}"
+        save_settings(home, "{}")?
+        written("$home/defaults/-g.NSAppSleepDisabled", "1\n")?
+        written("$home/deleted.sh", "echo '$broken' > '$home/.config/drift/rules.json'")?
+        page = confirmed(home, 1)?
+        has(page, "stopped after 1 of 2 steps, 1 saved exclusion is not valid")
+        same("receipts", receipts_of(home)?, "Finder Cache Refresh | requested\nNetwork Cache Refresh | requested\nPrevent Finder .DS_Store | applied\nLegacy Overrides | partial")
+        same("started", writes_of(home)?, "qlmanage -r cache\nqlmanage -r\ndscacheutil -flushcache\nkillall -u _mdnsresponder -HUP mDNSResponder\ndefaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true\ndefaults write com.apple.desktopservices DSDontWriteUSBStores -bool true\ndefaults delete -g NSAppSleepDisabled")
+        // Rules that are already broken leave nothing to start with, and stay.
+        has(refused_with(home, checked())?, "\"legacy-overrides\"")
+        same("rules", shell_text(home, "cat .config/drift/rules.json")?, broken)
+
+        home = used_mac(base, "broken before")?
+        written("$home/asked.sh", "mkdir -p '$home/.config/drift'; echo '$broken' > '$home/.config/drift/rules.json'")?
+        page = confirmed(home, 2)?
+        has(page, "Nothing was changed")
+        same("started", writes_of(home)?, "")
+    }
+}
+
+test "optimize says what macOS refused and what it did not keep" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-optimize")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+
+        // Without administrator access the rest still runs.
+        let home = healthy_mac(base, "no access")?
+        let page = confirmed(home, 2, "", false)?
+        has(page, "Skipped, no administrator access")
+        has(page, "Applied 1 optimization\n")
+        same("asked for access", shell_text(home, "grep -c '^sudo -v' calls.log || true")?, "0")
+        same("receipts", receipts_of(home)?, "Finder Cache Refresh | requested\nNetwork Cache Refresh | skipped\nPrevent Finder .DS_Store | applied")
+        same("started", writes_of(home)?, "qlmanage -r cache\nqlmanage -r\ndefaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true\ndefaults write com.apple.desktopservices DSDontWriteUSBStores -bool true")
+
+        home = healthy_mac(base, "refused")?
+        new_tool(home, "usr/bin/qlmanage", "exit 1")?
+        // Accepts the write and keeps nothing.
+        new_tool(home, "usr/bin/defaults", "[ \"$$1\" = write ] && exit 0\necho \"$$3 does not exist\"\nexit 1")?
+        new_tool(home, "usr/bin/dscacheutil", "[ \"$$1\" = -q ] && echo 'ip_address: 192.0.2.1' && exit 0\nexit 1")?
+        page = confirmed(home, 1)?
+        has(page, "Incomplete, step 1 of 2 failed and may have changed something")
+        has(page, "Incomplete, macOS did not keep the change")
+        has(page, "state=error")
+        has(page, "Nothing was changed")
+        lacks(page, "refreshed")
+        same("receipts", receipts_of(home)?, "Finder Cache Refresh | partial\nNetwork Cache Refresh | partial\nPrevent Finder .DS_Store | partial")
+        same("started", writes_of(home)?, "qlmanage -r cache\ndscacheutil -flushcache\ndefaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true\ndefaults write com.apple.desktopservices DSDontWriteUSBStores -bool true")
+    }
+}
+
+// One run in which the nth save of the receipts, or the nth lock, is refused.
+// So many of the four tasks ran before it.
+priv fn check_refused(base: str, step: str, number: u64, ran: u64) needs { Commands, std.test.Asserts } fails { std.sys.IoError, std.Malformed, NotRead } {
+    let what = "$step $number"
+    let home = used_mac(base, what)?
+    let locks = step == "lock"
+    let world = std.sync.Shared.new_mutex(World { refused: Refused { step: step.clone(), path: if locks { "" } else { "$home/state/activity.json" }, from: number, kind: .Other { code: if locks { 77 } else { 28 } } } })
+    defer std.sync.Shared.release_mutex(move world)
+    let page = provide { RefusingFs(world) } { confirmed(home, 1)? }
+    // Each task saves its intent and its result. When only the result was
+    // refused, its record is one step behind. It is never ahead.
+    let behind = !locks && number % 2 == 0
+    has(page, "Optimization stopped\nApplied ${if ran > 2 { ran - 2 } else { 0 }} ")
+    if ran > 0 { has(page, "\nRequested ${std.num.min(ran, 2)}, ") } else { lacks(page, "Requested") }
+    let lock = if number % 2 == 1 { "state/activity.lock" } else { ".config/drift/operations.lock" }
+    has(page, if locks { "\nCould not lock $home/$lock: No locks available.\n" } else { "\nCould not save $home/state/activity.json: No space left on device.${if behind { " Receipts may show an earlier state.\n" } else { "\n" }}" })
+    let rows: Vec<str> = []
+    for i in 0..ran {
+        let (name, end) = [("Finder Cache Refresh", "requested"), ("Network Cache Refresh", "requested"), ("Prevent Finder .DS_Store", "applied"), ("Legacy Overrides", "applied")][i]
+        rows.push("$name | ${if behind && i + 1 == ran { "unknown" } else { end }}")
+    }
+    same("receipts after $what", receipts_of(home)?, std.text.join(rows, "\n"))
+    let started: Vec<str> = []
+    let writes = ALL_WRITES.trim().split("\n")
+    for i in 0..[0u64, 2, 4, 6, 7][ran] { started.push(writes[i].clone()) }
+    same("started after $what", writes_of(home)?, std.text.join(started, "\n"))
+}
+
+test "a record that cannot be saved stops the rest of optimize" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-optimize")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        for number in 1u64..9 { check_refused(base, "replace", number, number / 2)? }
+    }
+}
+
+test "a lock that cannot be taken stops the rest of optimize" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-optimize")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        // The first and the last task, each with the lock of the receipts and then
+        // the lock of the rules.
+        for number in [1u64, 2, 7, 8] { check_refused(base, "lock", number, (number - 1) / 2)? }
+    }
+}

@@ -300,11 +300,6 @@ pub fn mutants() -> Vec<Mutant> {
             new: "    let _ = record_fault(held, rows)\n    if !result.fault",
             by: "test_faults.CleanFaults.test_a_record_that_cannot_be_saved_stops_what_follows",
             at: ["self.assertEqual(code, 1, view.text)", "0 != 1 : ", "Cleanup complete"] },
-        Mutant { name: "an agent does not learn that its receipt is behind", file: "src/cleanup/batch.blood",
-            old: "            result.saved = false\n            result.failed = true\n            result.reason = \"$${end.fault}",
-            new: r#"            result.reason = "${end.fault}"#,
-            by: "test_faults.ItemFaults.test_an_agent_learns_what_is_gone_when_a_record_is_not_saved",
-            at: [r#"self.assertEqual((code, result["accepted"], result["saved"], result["failed"]), (1, number > 1, False, True), result)"#, ", True, True, False) != (1, True, False, True)"] },
         Mutant { name: "two rules are saved at the same time", file: "src/safety/saved.blood",
             old: "std.sys.Fs.lock(fd, .Exclusive)?",
             new: "std.sys.Fs.lock(fd, .Shared)?",
@@ -520,5 +515,10 @@ pub fn mutants() -> Vec<Mutant> {
             new: "            let _ = (scope.is_some(), file.inode)\n",
             by: "drift.clearing removes the saved scans of the chosen folder and nothing else",
             at: [r#""clearing one folder: {removed: 2, remaining: 0}" != "clearing one folder: {removed: 1, remaining: 0}""#] },
+        Mutant { name: "an agent does not learn that its receipt is behind", file: "src/cleanup/batch.blood",
+            old: "            result.saved = false\n            result.failed = true\n            result.reason = \"$${end.fault}",
+            new: r#"            result.reason = "${end.fault}"#,
+            by: "drift.a program learns what is gone when a record is refused",
+            at: [r#""replace 2: 1 true | true | false | 0" != "replace 2: 1 true | false | true | 0""#] },
     ]
 }

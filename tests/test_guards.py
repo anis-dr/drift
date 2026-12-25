@@ -106,30 +106,12 @@ class Guards(unittest.TestCase):
         self.assertEqual({row["state"] for row in self.journal()}, {"deleted"})
         self.assertEqual(sum(row["completed_entries"] for row in self.journal()), len(listed))
 
-    def test_rules_that_cannot_be_used_stop_every_command(self):
+    def test_rules_that_cannot_be_used_stop_every_start_on_a_terminal(self):
+        # kept_places_tests.blood asks every other command.
         self.mac.file(f"{LIMA}/one/data")
-        self.mac.file(VLC, days=120)
-        self.mac.file("Downloads/film.mov")
-        (self.home / "Applications").mkdir()
-        phrase = f"DELETE {time.time_ns()} {'0' * 64}"
         path = self.rules(excluded=["job:lima-download-cache", "user-app-cache"])
         saved, before = path.read_bytes(), self.mac.everything()
-        commands = [("clean",), ("clean", "--json"), ("clean", "--dry-run"), ("clean", "--exclusions"), ("clean", "--exclusions", "--json"), ("purge", "--json"), ("review", "--json"),
-                    ("optimize",), ("optimize", "--json"), ("optimize", "--dry-run"), ("uninstall", "--json"), ("apps", "--json"), ("settings",), ("settings", "--json"),
-                    ("settings", "--add", "Downloads"), ("settings", "--remove", "Downloads"), ("protect", "Downloads"), ("protect", "--list"), ("junk", "--json"), ("--json",)]
-        for args in commands:
-            with self.subTest(args=args):
-                run = self.run_drift(*args)
-                self.assertEqual(run.returncode, 1, run)
-                self.assertIn('"user-app-cache"', run.stderr)
-        for name, kind in ((f"{LIMA}/one", "cache"), (VLC, "junk"), ("Downloads/film.mov", "personal")):
-            for args in (("--json",), ("--apply", "--json", "--confirm", phrase)):
-                with self.subTest(name=name, args=args):
-                    run = self.run_drift("clean", name, "--kind", kind, *args)
-                    self.assertNotEqual(run.returncode, 0, run)
-                    self.assertIn("user-app-cache", run.stdout + run.stderr)
-                    self.assertNotIn('"eligible":true', run.stdout)
-        for args in (("clean",), ("clean", "--exclusions"), ()):
+        for args in (("clean",), ("clean", "--exclusions"), ("optimize",), ()):
             view = Session(self, self.env, BINARY, *args)
             self.assertEqual(view.finish(), 1, view.text)
             self.assertIn('"user-app-cache"', view.text)

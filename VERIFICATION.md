@@ -91,10 +91,10 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Registered | Count | Defined in |
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [registry](tools/gate/src/registry.blood) |
-| Native tests | 212 | [registry](tools/gate/src/registry.blood) |
-| Critical cases | 190 | [cases](tools/gate/src/cases.blood) |
+| Native tests | 226 | [registry](tools/gate/src/registry.blood) |
+| Critical cases | 171 | [cases](tools/gate/src/cases.blood) |
 | Tests of the gates | 32 | [registry](tools/gate/src/registry.blood) |
-| Mutants | 96: 81 for proofs and native tests, 15 for the program | [mutants](tools/gate/src/mutants.blood) |
+| Mutants | 96: 82 for proofs and native tests, 14 for the program | [mutants](tools/gate/src/mutants.blood) |
 
 ### What runs when
 
@@ -547,7 +547,8 @@ changes nor physical space recovered.
 [Clean sessions](tests/test_sweep.py) and [Optimize sessions](tests/test_optimize.py)
 run the release binary in a real terminal with a disposable home, a
 substitute system root and [test doubles](tests/machine.py) for `sudo` and
-every system tool. `DRIFT_SYSTEM_ROOT` selects those doubles. No test asks
+every system tool. `DRIFT_SYSTEM_ROOT` selects those doubles, also for the
+[native cases of Optimize](tests/native/optimize_tests.blood), which hold its rules. No test asks
 for a real password, runs real maintenance or reads the user's home.
 [Native cases](tests/native/sweep_tests.blood) cover patterns, protected
 names, links and changed locations. [Guard cases](tests/test_guards.py)
@@ -641,9 +642,9 @@ either side may be unknown. Comparing names alone must fail conformance.
 [Native cases](tests/native/sweep_tests.blood) accept every current job and
 task ID, including the jobs for system files, and refuse each without its kind
 or under the other kind. They also refuse 12 IDs of earlier releases and
-unknown, repeated or malformed entries. [Guard cases](tests/test_guards.py) run 26
-commands against such a file, and each must stop, name the rule and leave the
-file and the home as they were. Clean, Optimize and reviewed items read the
+unknown, repeated or malformed entries. [Native commands](tests/native/kept_places_tests.blood)
+and [starts on a terminal](tests/test_guards.py) meet such a file, 29 in all. Each
+must stop, name the rule and leave the file and the home as they were. Clean, Optimize and reviewed items read the
 rules again under the lock. Cases that break the file at the question, in the
 exclusion list, after the first removed job and between two steps must start
 nothing more. These are examples, not a proof over all texts.
@@ -1043,7 +1044,8 @@ output, the clock and what macOS says about programs and open files.
 | [Named jobs and older kinds](tests/native/kept_places_tests.blood) | Private content, containers, `--kind` against rules and age, unusable settings, aliases, installed programs and projects of npx |
 | [Other apps](tests/native/other_apps_tests.blood) | Reserved folders, private content, databases, unreadable folders, links, Deno, age and exact paths |
 | [File names](tests/native/names_tests.blood) | Names that steer a terminal, in Storage, Clean and receipts |
-| [One path until it is gone](tests/native/approval_tests.blood) | Projects, installers, downloads, copies and older junk: what blocks them, whose words count, and what changes while the question is open |
+| [One path until it is gone](tests/native/approval_tests.blood) | Projects, installers, downloads, copies and older junk: what blocks them, whose words count, what changes while the question is open, and what a program learns when a record or a lock is refused |
+| [Optimize](tests/native/optimize_tests.blood) | What each check may offer, rules, changes between the review and each step, refusals of macOS, records and locks. Scripts stand in for `sudo` and every system tool, and a layer types the answers |
 | [Findings](tests/native/storage_tests.blood) | Stores, backups, environments, detectors, real Git metadata, depth, links across findings and old state |
 | [Lists](tests/native/listings_tests.blood) | Locations, Files, Installers, Media, Junk, Review, Purge, Apps, Uninstall and Duplicates |
 | [Sizes](tests/native/usage_tests.blood) | Links, clones, sparse files and unreadable folders, against `stat` |
@@ -1053,7 +1055,9 @@ They do not cover reading the arguments, a terminal, a signal, the start of
 the program or its real processes. The Python tests keep those. The standard
 library refuses to start a program under a stand-in for processes, so
 `--kind junk`, `--kind personal` and `--kind project` ask the real `lsof`,
-`pgrep` and Git here, and Optimize stays in Python with its substitute tools.
+`pgrep` and Git here. Optimize finds its tools below `DRIFT_SYSTEM_ROOT`, so
+real processes run scripts of the test instead. Its Python tests keep the real
+keys, signals and password prompt.
 
 ## Generated cases
 
@@ -1103,11 +1107,11 @@ any of this.
 | Case | What is tried | What must hold |
 | --- | --- | --- |
 | Sudden end | Every step of a Clean run with two jobs, of one reviewed item with three entries and of saving a rule | Something that moved or went has its intent on the disk. The record has exactly the state of its last finished write. A name in doubt is in the record. Looking resumes nothing. The next run gets the locks, asks again and keeps the old record. An unfinished save leaves one file at most, and the next save removes it if its record exists |
-| Record not saved | No space, quota or I/O error at each journal write, sync and replace, also after half of a write | Exit 1, no "Cleanup complete", nothing removed after the failure. The screen and the JSON count what is gone, name what did not start and say that receipts are behind. No unfinished file is left |
+| Record not saved | No space, quota or I/O error at each journal write, sync and replace, also after half of a write | Exit 1, no "Cleanup complete", nothing removed after the failure. The screen and the JSON count what is gone, name what did not start and say that receipts are behind. No unfinished file is left. [Native cases](tests/native/approval_tests.blood) ask for the JSON |
 | Short writes | Seven bytes at a time | The same result as whole writes |
 | Refused removal | Six answers of macOS while a file is claimed or removed | The file has its own name again, the result is partial and the other job goes on. If the name cannot be given back, the run ends in doubt |
 | No lock | `ENOLCK` for each lock, and an interrupted wait | Nothing starts, and the path and the cause are named, also by the commands that save a rule. An interrupted wait asks again |
-| Several confirmations | A refused lock and a failed record in the first and the second group of a review, in Uninstall, Purge and at each of four Optimize tasks, beside plain refusals | A failure ends the review with exit 1 and no further question. The warning is above the list of items |
+| Several confirmations | A refused lock and a failed record in the first and the second group of a review, in Uninstall and Purge, beside plain refusals. [Native cases](tests/native/optimize_tests.blood) do the same at each of four Optimize tasks | A failure ends the review with exit 1 and no further question. The warning is above the list of items |
 | Files that are not from Drift | An empty file, `[`, the beginning of a journal and other text at the name of an unfinished save. A replaced one, a link, a folder and a second name. The same for the lock file, and other text in it | Nothing of it is changed or removed. A save uses the next free name. A lock with a second name or other text is refused |
 | Two runs, one file | Both confirmed before either starts, two kinds each, with the first run held at five steps | One removal, two records, and the second run changes nothing |
 | A run that ends | While it removes, and while it waits | Locks pass on and no record is lost |
