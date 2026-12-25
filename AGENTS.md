@@ -3,6 +3,7 @@ Run `blood guide` for syntax and laws, `blood guide std` for typed stdlib
 signatures, and `blood guide list` for all topics. Run `blood check` and
 `blood test --timeout 180` after edits. Both auto-sync disk. One proof works
 on thousands of real files and needs more than the default 30 seconds.
+`mise tasks` lists [short names](README.md#tasks) for these and the scripts below.
 
 ## Read before you change
 

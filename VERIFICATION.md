@@ -128,6 +128,10 @@ benchmarks that you start by hand, take it yourself:
 lockf -k "$TMPDIR/drift-program-tests.lock" python3 -m unittest discover -s tests -p test_clean.py
 ```
 
+`scripts/verify-mutations` takes no lock itself, because the full gate holds it
+when it starts the script. `mise run mutations` takes it first. The other
+[tasks](README.md#tasks) run their command as it is.
+
 #### Integration tests
 
 ```bash
