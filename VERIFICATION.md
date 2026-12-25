@@ -84,7 +84,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | --- | ---: | --- |
 | Named proofs | 56: 50 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
 | Native tests | 96 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 221 | [verify-release](scripts/verify-release) |
+| Critical cases | 222 | [verify-release](scripts/verify-release) |
 | Mutants | 70: 56 for proofs and native tests, 14 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### Push and pull request checks
@@ -182,8 +182,11 @@ modeled every relevant hazard. Review the model and adapter together.
 ### Cut a release
 
 Releases are made on an Apple silicon Mac with [`scripts/release`](scripts/release).
-Merge the pull request that changes the version first, then run this in a clean
-checkout of `main`, here for version 3.4.0:
+The version is in `package.blood`, in `VERSION` in
+[cli.blood](src/commands/cli.blood) and in the [Drift skill](skills/drift/SKILL.md).
+A test on every push and pull request compares them. Merge the pull request that
+changes all three first, then run this in a clean checkout of `main`, here for
+version 3.4.0:
 
 ```bash
 export BLOOD_CC=/usr/bin/clang
@@ -195,8 +198,9 @@ scripts/release publish v3.4.0 .scratchpad/v3.4.0
 ```
 
 - `check` changes nothing. It requires that the tag is `v` and the stable
-  version of `package.blood`, that `src/` shows no other version, that `main` on
-  GitHub contains the commit and that the version is not published yet.
+  version of `package.blood`, that `VERSION` in `src/` and the Drift skill have
+  the same one, that `main` on GitHub contains the commit and that the version is
+  not published yet.
 - `build` refuses files that are not committed, runs the whole gate once and
   packs the program that passed it. The folder then holds
   `drift-3.4.0-macos-arm64.tar.gz` and `SHA256SUMS`. A failed gate leaves
@@ -937,7 +941,8 @@ Uninstall and Settings, each with 100 by 30 and 44 by 24 cells, and the message
 for a terminal that is too small.
 
 Only values of this Mac or this moment are replaced: free and total space, the
-measured change, the stamp of a confirmation, the device number, the line about
+measured change, the stamp of a confirmation, the device number, the version if
+it is the one of the package, the line about
 the system, dates and the random part of the temporary path. The line about the
 system goes on in a second row on a narrow terminal. tmux says which rows belong
 to it, and a test with real rows checks that the line after it stays, also when
