@@ -15,6 +15,7 @@ import unittest
 
 from edges import Edges, rule
 from libraries import library
+from machine import Session
 from terminal_session import Terminal
 from test_cli import BINARY, MIB
 
@@ -432,15 +433,35 @@ class History(unittest.TestCase):
         view(until=("[Growth]", "Grew 2 MiB"))
         view(b"q")
 
+    def held_scan(self):
+        """A scan in a terminal that stands before the names in one folder, so
+        it cannot be finished yet."""
+        edges = Edges(self, self.env, rule("list", "/held", 1, "pause", 1))
+        view = Session(self, edges.env, BINARY, "analyze").expect("Scanning")
+        edges.arrived()
+        return edges, view
+
     def test_a_cancelled_scan_and_a_narrow_terminal(self):
         self.home()
-        for i in range(20000):
-            self.file(f"many/{i % 100}/{i}", 0)
-        view = self.session()
-        view(b"q")
-        self.assertIn(len(self.saved()), (0, 1))
-        finished = len(self.saved())
-        self.report()
+        self.file("held/film.mov", 2 * MIB)
+        for before in ([], None):
+            if before is None:
+                # The same scan is saved when nobody cancels it.
+                edges, view = self.held_scan()
+                self.assertEqual(self.saved(), [])
+                edges.go()
+                view.expect("First scan saved", b"q")
+                self.assertEqual(view.finish(), 0, view.text)
+                before = self.saved()
+                self.assertEqual(len(before), 1)
+            for key in (b"q", b"Q", b"\x03"):
+                with self.subTest(key=key, saved=len(before)):
+                    edges, view = self.held_scan()
+                    view.send(key).taken()
+                    # The scan could finish from here on.
+                    edges.go()
+                    self.assertEqual(view.finish(), 130, view.text)
+                    self.assertEqual(self.saved(), before)
         self.file("Work/render/cache.bin", 7 * MIB)
         view = self.session(cols=44, rows=16)
         page = view(until=("[Growth]", "+7 MiB", "q quit"))
@@ -448,7 +469,7 @@ class History(unittest.TestCase):
         page = view(b"h", until=("[History]", "SINCE THEN"))
         self.assertTrue(all(len(line) <= 44 for line in page.splitlines()))
         view(b"q")
-        self.assertEqual(len(self.saved()), finished + 2)
+        self.assertEqual(len(self.saved()), 2)
 
     def test_the_smallest_terminal_keeps_the_keys_and_the_reason(self):
         """Nothing is saved here, so both pages explain themselves instead of

@@ -1,8 +1,8 @@
 """Stop the release binary at one exact step of its work on the disk.
 
 tests/edges.c is loaded into Drift and names each step: lock, record, write,
-sync, replace, claim, remove, return, unlink, release and spawn. A rule says what happens at
-one of them. inspect is a question about one process. The steps that were reached are read back in their order, so a
+sync, replace, claim, remove, return, unlink, release, list and spawn. A rule says what happens at
+one of them. list reads names in a folder, and a pause there holds a scan. inspect is a question about one process. The steps that were reached are read back in their order, so a
 test never has to guess how far a run came."""
 import os
 from pathlib import Path
@@ -83,7 +83,7 @@ class Edges:
     def steps(self, *names):
         """Each step on the disk, or each of these names, as (name, path) in
         the order of the calls."""
-        return [(name, path) for name, _, path in self.rows() if (name in names if names else name not in ("applied", "spawn"))]
+        return [(name, path) for name, _, path in self.rows() if (name in names if names else name not in ("applied", "spawn", "list"))]
 
     def times(self, name, end=""):
         """When this step was reached, on one clock for every process."""

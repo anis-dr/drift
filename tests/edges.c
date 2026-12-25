@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/attr.h>
 #include <sys/file.h>
 #include <sys/param.h>
 #include <sys/stat.h>
@@ -91,8 +92,10 @@ static int reach(const char *step, const char *path) {
     size_t size = strlen(path);
     for (int i = 0; i < count; ++i) {
         size_t end = strlen(rules[i].end);
-        // * is every step on the disk. Starting a program is none.
-        if (strcmp(rules[i].step, strcmp(step, "spawn") ? "*" : "spawn") && strcmp(rules[i].step, step)) continue;
+        // * is every step on the disk. Starting a program and reading the
+        // names in a folder change nothing there.
+        int changes = strcmp(step, "spawn") && strcmp(step, "list");
+        if (strcmp(rules[i].step, changes ? "*" : step) && strcmp(rules[i].step, step)) continue;
         if (strcmp(rules[i].end, "*") && (end > size || strcmp(path + size - end, rules[i].end))) continue;
         long seen = atomic_fetch_add(&rules[i].seen, 1) + 1;
         if (found < 0 && (!rules[i].nth || seen == rules[i].nth)) found = i;
@@ -222,6 +225,14 @@ static int edge_unlinkat(int at, const char *name, int flags) {
     return result;
 }
 
+// One batch of the names in a folder. A pause here holds a scan.
+static int edge_list(int fd, void *wanted, void *out, size_t size, uint64_t options) {
+    char path[MAXPATHLEN];
+    int rule = journal >= 0 && !fcntl(fd, F_GETPATH, path) ? reach("list", path) : -1;
+    if (refused(rule)) return -1;
+    return getattrlistbulk(fd, wanted, out, size, options);
+}
+
 // The only call that starts another program. It returns its error.
 static int edge_spawn(pid_t *pid, const char *file, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attributes,
                       char *const argv[], char *const env[]) {
@@ -256,5 +267,5 @@ __attribute__((used, section("__DATA,__interpose")))
 static const struct { void *replacement, *original; } hooks[] = {
     HOOK(edge_write, write), HOOK(edge_pwrite, pwrite), HOOK(edge_fsync, fsync), HOOK(edge_fcntl, fcntl), HOOK(edge_flock, flock),
     HOOK(edge_renameat, renameat), HOOK(edge_renameatx, renameatx_np), HOOK(edge_unlinkat, unlinkat),
-    HOOK(edge_spawn, posix_spawnp), HOOK(edge_pidinfo, proc_pidinfo), HOOK(edge_clock, clock_gettime_nsec_np)
+    HOOK(edge_list, getattrlistbulk), HOOK(edge_spawn, posix_spawnp), HOOK(edge_pidinfo, proc_pidinfo), HOOK(edge_clock, clock_gettime_nsec_np)
 };

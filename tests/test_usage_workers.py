@@ -182,7 +182,8 @@ class UsageWorkers(unittest.TestCase):
         self.assertNotIn("Cleanup preview", detail)
         self.assertIn("read only", detail)
         view(b"q")
-        self.assertFalse(list(self.state.glob("storage-*.json")))
+        # No file of any name, not only none of the one format it once had.
+        self.assertFalse(self.state.exists())
 
     def test_partial_oracle_across_lanes(self):
         first = test_usage.Usage.populate(self)[0]

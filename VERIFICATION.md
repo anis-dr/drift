@@ -1087,7 +1087,8 @@ release binary must take exactly what its preview offered.
 [Fault tests](tests/test_faults.py) and [overlap tests](tests/test_overlap.py)
 run the release binary on a disposable home. [edges.c](tests/edges.c) is loaded
 into it with `DYLD_INSERT_LIBRARIES` and stands between Drift and the calls that
-lock, record, write, sync, replace, claim, remove, return, unlink and release. A rule
+lock, record, write, sync, replace, claim, remove, return, unlink and release.
+Reading the names in a folder is a step too, so a rule can hold a scan. A rule
 names one call by its kind, its path and its number and makes it fail, write
 only a part, end the process with SIGKILL or wait. The steps that were reached
 are read back in order. No disk is filled, and the program has no switch for
@@ -1324,6 +1325,42 @@ rule, add a mutant and pin its evidence from a run that you have read. If a
 contract stops the program first, change the contract in the same replacement.
 The chosen changes show that these tests notice these mistakes. They are
 not a mutation score for the rest of the source.
+
+### Which tests notice which mistake
+
+The [audit](tools/audit/src/main.blood) answers another question than the gate. The
+gate asks whether one named test notices a mutant. The audit runs every test
+that can reach the mistake and writes down who notices it: one test only,
+several, or none. It takes the mutants of the gate and the
+[probes](tools/audit/src/probes.blood) in places where the gate has none. It needs a Mac.
+
+```sh
+mise run audit /tmp/audit                       # everything, or what is left of it
+mise run audit /tmp/audit "a cancelled scan"    # mistakes with this in their name
+mise run audit /tmp/audit --report              # writes report.md again
+cd tools/audit && blood test                    # what counts as a detection
+```
+
+It is a Blood package of its own, so its tests are not registered and the
+program never contains it. The mutants and the program tests are Python, and a
+short [bridge](tools/audit/bridge.py) lists and starts them.
+
+A detection is an assertion that fails twice at the same place. The report
+counts all other ends apart: a test that waited until its limit, an error that
+is no assertion, a broken contract, a time limit, an end that did not repeat and
+a changed source that does not build. A test that fails on the unchanged source
+is left out and named.
+
+Which tests can reach a mistake comes from two sources. Blood gives each native
+test and proof a digest of the code that it depends on. It leaves out C, so a
+mistake there runs all of them. A profiled build records which functions each
+program test calls. The compiler can merge a small function into its callers, so
+tests that call those count as well.
+
+The audit decides nothing and replaces no check. A missed mistake is a question:
+the assertion may be weak, or the change may make no difference. Two tests that
+notice the same mistakes can still hold different rules, so overlap alone is
+never a reason to remove one. See [the last results](docs/reference/test-audit.md).
 
 ## Runtime contracts
 

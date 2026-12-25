@@ -1,0 +1,161 @@
+namespace audit
+
+// Which program tests can reach a mistake: those that called the function that
+// holds it. The compiler can merge a small function into its callers, and then
+// a call of the caller is all that a profile shows.
+
+struct Function { name: str, body: str }
+
+// Lines of a function that the compiler may merge into its callers.
+const SMALL: u64 = 10
+
+priv fn is_word(byte: u8) -> bool {
+    (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95
+}
+
+// Whether text names this word, followed by a bracket if it has to be a call.
+fn mentions(text: str, word: str, call: bool) -> bool {
+    loop (from: u64 = 0) {
+        let at = text.find_from(word, from) catch { NotFound => break false }
+        let end = at + word.len()
+        let after = if end < text.len() { text.byte(end) } else { 0u8 }
+        if (at == 0 || !is_word(text.byte(at - 1))) && (if call { after == 40 } else { !is_word(after) }) { break true }
+        continue(at + 1)
+    }
+}
+
+// The name when this line opens a function of the package.
+priv fn opened(line: str) -> str {
+    let rest = line.clone()
+    for word in ["pub ", "priv ", "shareable "] { if rest.starts_with(word) { rest = rest[word.len()..rest.len()].clone() } }
+    if !rest.starts_with("fn ") { return "" }
+    let end = rest.find("(") ?? rest.len()
+    let name = rest[3..end].clone()
+    name[0..(name.find("<") ?? name.len())].trim().clone()
+}
+
+fn functions_in(text: str) -> Vec<Function> {
+    let found: Vec<Function> = []
+    for line in text.split("\n") {
+        let name = opened(line)
+        if !name.is_empty() { found.push(Function { name, body: "" }) }
+        if !found.is_empty() {
+            let last = found.len() - 1
+            found[last].body.push(line)
+            found[last].body.push("\n")
+        }
+    }
+    found
+}
+
+// A method is called by its last part.
+priv fn called(name: str) -> str {
+    let parts = name.split(".")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn inside(body: str) -> str { body[(body.find("\n") ?? 0)..body.len()].clone() }
+
+priv fn services_that_call(text: str, sources: Vec<str>) -> Vec<str> {
+    let defined = std.text.join([line.clone() for line in text.split("\n") if !line.starts_with("extern ")], "\n")
+    let calls: Vec<str> = []
+    for source in sources {
+        let service = ""
+        for line in source.split("\n") {
+            let at = line.find("extern service ") ?? line.len()
+            if at < line.len() {
+                let rest = line[at + 15..line.len()].clone()
+                service = rest[0..(rest.find(" ") ?? rest.len())].clone()
+            }
+            if line == "}" { service = "" }
+            let row = line.trim()
+            if service.is_empty() || !row.starts_with("fn ") || !row.contains("= \"") { continue }
+            let from = (row.find("= \"") ?? 0) + 3
+            let symbol = row[from..(row.find_from("\"", from) ?? row.len())].clone()
+            if mentions(defined, symbol, true) { calls.push("$service.${opened(row)}") }
+        }
+    }
+    calls
+}
+
+// The functions that hold a mistake. A constant is in all that name it, and a
+// C file in all that call one of its functions. Empty when nobody can tell.
+fn holders(text: str, mistake: Mistake, sources: Vec<str>, functions: Vec<Function>) -> Vec<str> {
+    if !mistake.file.ends_with(".blood") {
+        let calls = services_that_call(text, sources)
+        return [f.name.clone() for f in functions if calls.any({ call => mentions(f.body, call, true) })]
+    }
+    let at = text.find(mistake.old) ?? 0
+    let start = loop (i: u64 = at) { if i == 0 || text.byte(i - 1) == 10 { break i }; continue(i - 1) }
+    let line = text[start..(text.find_from("\n", start) ?? text.len())].clone()
+    for word in ["const ", "pub const ", "priv const "] {
+        if line.starts_with(word) {
+            let name = line[word.len()..(line.find(":") ?? line.len())].trim().clone()
+            return [f.name.clone() for f in functions if mentions(f.body, name, false)]
+        }
+    }
+    // The opening line of a function belongs to it as well.
+    let end = text.find_from("\n", at) ?? text.len()
+    let before = functions_in(text[0..end])
+    if before.is_empty() { [] } else { [before[before.len() - 1].name.clone()] }
+}
+
+// The functions to look for in a profile. counted holds all that a profile can
+// show. Every caller is followed until one of them can be seen.
+fn visible_places(holders: Vec<str>, counted: Set<str>, functions: Vec<Function>) -> Vec<str> {
+    let found = Set.new<str>()
+    let seen = Set.new<str>()
+    let left = holders.clone()
+    for name in holders { let _ = seen.insert(name.clone()) }
+    loop () {
+        if left.is_empty() { break }
+        let name = left[left.len() - 1].clone()
+        left.truncate(left.len() - 1)
+        let counts = counted.contains(name)
+        if counts {
+            let _ = found.insert(name.clone())
+            if (functions.any({ f => f.name == name && f.body.lines().len() > SMALL })) { continue() }
+        }
+        for f in functions {
+            if seen.contains(f.name) || !mentions(inside(f.body), called(name), true) { continue }
+            let _ = seen.insert(f.name.clone())
+            // One step up from a function that can be seen is enough.
+            if counts && counted.contains(f.name) { let _ = found.insert(f.name.clone()) } else { left.push(f.name.clone()) }
+        }
+        continue()
+    }
+    [name.clone() for name in found.items_view()]
+}
+
+struct Profile { ran: Vec<str> = [], counted: Vec<str> = [] }
+
+priv fn without_hash(name: str) -> str {
+    let last = loop (i: u64 = name.len()) { if i == 0 || name.byte(i - 1) == 95 { break i }; continue(i - 1) }
+    if last == 0 || name.len() - last < 20 { return name.clone() }
+    for i in last..name.len() {
+        let c = name.byte(i)
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return name.clone() }
+    }
+    name[0..last - 1].clone()
+}
+
+// The functions of Drift in the text of llvm-profdata.
+fn profile_in(text: str) -> Profile {
+    let ran = Set.new<str>()
+    let counted = Set.new<str>()
+    let name = ""
+    for line in text.split("\n") {
+        if line.starts_with("  ") && !line.starts_with("   ") {
+            let at = line.find("drift_drift.") ?? line.len()
+            name = if at < line.len() { without_hash(line[at + 12..(line.find_from("$$", at) ?? line.len())].clone()) } else { "" }
+            if !name.is_empty() { let _ = counted.insert(name.clone()) }
+        }
+        let row = line.trim()
+        if !name.is_empty() && row.starts_with("Block counts: [") {
+            for number in row.replace("Block counts: [", "").replace("]", "").split(",") {
+                if number.trim() != "0" && !number.trim().is_empty() { let _ = ran.insert(name.clone()); break }
+            }
+        }
+    }
+    Profile { ran: [n.clone() for n in ran.items_view()], counted: [n.clone() for n in counted.items_view()] }
+}

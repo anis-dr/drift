@@ -1,0 +1,113 @@
+namespace audit
+
+priv fn seen(stop: str, detail: str, ran: u64) -> Ending {
+    native_answer(Choice { name: "drift.a", observation: .Some(Observation { ran, stop: stop.clone(), detail: detail.clone() }) }).ending
+}
+
+priv fn case(json: str, errors: str) -> Ending {
+    program_answer("test_a.A.test_a", std.json.Value.parse(json) ?? std.json.Value.Null, errors).ending
+}
+
+priv fn row(name: str, tests: Vec<Answer>) -> Row {
+    Row { source: "s", mistake: Mistake { name: name.clone(), file: "src/x.blood", old: "a", new: "b" }, native: 1, answers: tests.clone() }
+}
+
+priv fn answer(name: str, ending: Ending) -> Answer { Answer { name: name.clone(), ending } }
+
+test "only an assertion of a native test is a detection" {
+    assert seen("Complete", "", 1) == .Passed
+    assert seen("Failed", "blood failure: assert failed in drift:x (tests/x.blood:1)", 1) == .Noticed
+    assert seen("Failed", "blood trap: ensures_violation in x", 1) == .Contract
+    assert seen("Failed", "index out of bounds", 1) == .Broke
+    assert seen("TimedOut", "", 1) == .TimeLimit
+    assert seen("Complete", "", 0) == .NotRun
+    assert native_answer(Choice { name: "drift.a", refusal: "no such test", observation: .None }).ending == .NotRun
+}
+
+test "only an assertion of a program test is a detection" {
+    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[]}"#, "") == .Passed
+    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[["self.assertEqual(a, b)\n1 != 2",true]]}"#, "") == .Noticed
+    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[["view(x)\nno output for 15s",true]]}"#, "") == .Waited
+    assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[]}"#, "KeyError: 3") == .Broke
+    assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[]}"#, "__main__.TimeLimit") == .TimeLimit
+    // One clear failure is enough, whatever else went wrong.
+    assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[["a\nno output for 15s",true],["b\n1 != 2",true]]}"#, "KeyError") == .Noticed
+    assert case(r#"{"ran":1,"errors":0,"skipped":1,"failed":[]}"#, "") == .NotRun
+    assert case(r#"{"ran":0,"errors":0,"skipped":0,"failed":[]}"#, "") == .NotRun
+}
+
+test "a detection has to repeat at the same place" {
+    let first = Answer { name: "t", ending: .Noticed, said: "self.assertEqual(a, b)\n1 != 2" }
+    assert both(first, Answer { said: "self.assertEqual(a, b)\n1 != 3", ..first.clone() }).ending == .Noticed
+    assert both(first, Answer { said: "self.assertTrue(c)\n1 != 2", ..first.clone() }).ending == .Unsteady
+    assert both(first, Answer { ending: .Passed, ..first.clone() }).ending == .Unsteady
+    assert both(first, Answer { ending: .Waited, ..first.clone() }).ending == .Unsteady
+}
+
+priv fn seen_places(name: str, counted: Vec<str>, functions: Vec<Function>) -> Vec<str> {
+    let set = Set.new<str>()
+    for one in counted { let _ = set.insert(one.clone()) }
+    let found = visible_places([name.clone()], set, functions)
+    found.sort()
+    found
+}
+
+test "a merged function counts for its callers" {
+    let text = "fn small() { 1 }\nfn long() {\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n}\nfn by_small() {\n    small()\n}\nfn by_long() {\n    long()\n}\nfn far() {\n    by_small()\n}\nfn unsmall() {\n    very_small()\n}\n"
+    let functions = functions_in(text)
+    assert functions.len() == 6
+    assert seen_places("small", ["small", "by_small", "far"], functions) == ["by_small", "small"]
+    assert seen_places("small", ["far", "unsmall"], functions) == ["far"]
+    assert seen_places("long", ["long", "by_long"], functions) == ["long"]
+    assert seen_places("long", ["by_long"], functions) == ["by_long"]
+}
+
+priv fn held(text: str, old: str) -> Vec<str> {
+    holders(text, Mistake { name: "m", file: "src/x.blood", old: old.clone(), new: "" }, [], functions_in(text))
+}
+
+test "a mistake is placed where it runs" {
+    let text = "priv const LIMIT: u64 = 3\n\nfn one() -> u64 {\n    LIMIT\n}\n\npub fn two() -> u64 {\n    7\n}\n"
+    assert held(text, "    7") == ["two"]
+    assert held(text, "= 3") == ["one"]
+    assert held(text, "two() ->") == ["two"]
+
+    let source = "priv extern service Walk {\n    fn step(a: i32) -> i32 = \"drift_step\"\n}\nfn walk() {\n    Walk.step(1)\n}\nfn idle() {\n    other()\n}\n"
+    let c = Mistake { name: "m", file: "src/platform/x.c", old: "1", new: "2" }
+    assert holders("int drift_step(int a) { return 1; }", c, [source.clone()], functions_in(source)) == ["walk"]
+    assert holders("extern int drift_step(int);\nint other(void) { return 1; }", c, [source.clone()], functions_in(source)).is_empty()
+}
+
+test "a profile names the functions that ran" {
+    let hash = "$$0a1b:\n    Hash: 0x01\n    Block counts: "
+    let profile = profile_in("Counters:\n  blood$$drift_drift.ran${hash}[0, 3]\n  blood;blood$$drift_drift.scan_all_21a6289226ed2d541e70848f${hash}[1]\n  blood$$drift_drift.idle${hash}[0, 0]\n  blood$$std.rt.other${hash}[9]\n")
+    assert profile.ran == ["ran", "scan_all"]
+    assert profile.counted == ["ran", "scan_all", "idle"]
+}
+
+test "the report keeps the endings apart" {
+    let rows: Vec<Row> = [row("one", [answer("drift.a", .Noticed), answer("test_b.B.test_b", .Waited)]), row("both", [answer("drift.a", .Noticed), answer("test_b.B.test_b", .Noticed)]),
+        row("gap", [answer("drift.a", .Passed)]), row("odd", [answer("test_b.B.test_b", .Broke)]), Row { native: 0, ..row("nobody", []) }, Row { trouble: "does not compile", ..row("bad", []) }]
+    assert [outcome(r) for r in rows] == [Outcome.Noticed, Outcome.Noticed, Outcome.Missed, Outcome.Disturbed, Outcome.NotReached, Outcome.NotMeasured]
+    let facts = Facts { source: "0123456789abcdef", program: "p", native: [Native { name: "drift.a", cone: "1" }], cases: [Case { name: "test_b.B.test_b", ms: 1, calls: [], unsure: false }], counted: [], unusable: [] }
+    let text = report(7, facts, rows)
+    assert text.contains("6 of 7 mistakes measured")
+    let alone = text.split("## Noticed by one test only")[1].split("## ")[0].clone()
+    assert alone.contains("| one | `drift.a` |") && !alone.contains("| both |")
+    let gaps = text.split("## Gaps")[1].split("## ")[0].clone()
+    for name in ["gap", "odd", "nobody", "bad"] { assert gaps.contains("| $name |") }
+    assert !gaps.contains("| one |")
+}
+
+// Run in tools/audit, so the sources are two folders up.
+test "every probe is one change of the current source" {
+    provide { std.sys.Host } {
+        let names = Set.new<str>()
+        for probe in probes() {
+            assert names.insert(probe.name.clone())
+            assert probe.old != probe.new
+            let text = std.sys.Fs.read_text("../../${probe.file}")?
+            assert text.split(probe.old).len() == 2
+        }
+    }
+}

@@ -1,0 +1,109 @@
+namespace audit
+
+// What each run of a test says about one mistake. Only an assertion that fails
+// twice at the same place is a detection. Everything else is told apart.
+
+@derive(std.Json)
+struct Mistake { name: str, file: str, old: str, new: str, by: str = "" }
+
+@derive(Copy, Eq, std.Json)
+enum Ending {
+    Passed,
+    // An assertion failed.
+    Noticed,
+    // The test waited for something until its own limit. Drift was wrong, slow
+    // or hanging then, and the test cannot tell which.
+    Waited,
+    // An error that is no assertion.
+    Broke,
+    // A runtime contract of Drift stopped it.
+    Contract,
+    TimeLimit,
+    NotRun,
+    // It ended differently when it was repeated.
+    Unsteady,
+}
+
+@derive(std.Json)
+struct Answer { name: str, ending: Ending, said: str = "" }
+
+// The parts of the report of Blood that the audit reads.
+@derive(std.Json)
+struct Observation { ran: u64, stop: str, detail: str }
+
+@derive(std.Json)
+struct Choice { name: str, cone: str = "", refusal: str = "", observation: Option<Observation> }
+
+@derive(std.Json)
+struct BloodReport { choices: Vec<Choice>, refusals: Vec<std.json.Value> }
+
+fn told(ending: Ending) -> str {
+    match ending {
+        .Passed => "passed",
+        .Noticed => "noticed",
+        .Waited => "waited until its own limit",
+        .Broke => "stopped with another error",
+        .Contract => "stopped at a contract",
+        .TimeLimit => "reached the time limit",
+        .NotRun => "did not run",
+        .Unsteady => "did not end the same way twice",
+    }
+}
+
+fn native_answer(choice: Choice) -> Answer {
+    let name = choice.name.clone()
+    let .Some(seen) = choice.observation else { return Answer { name, ending: .NotRun, said: choice.refusal.clone() } }
+    if !choice.refusal.is_empty() || seen.ran == 0 { return Answer { name, ending: .NotRun, said: choice.refusal.clone() } }
+    let said = seen.detail.clone()
+    if seen.stop == "Complete" { return Answer { name, ending: .Passed } }
+    if seen.stop == "TimedOut" { return Answer { name, ending: .TimeLimit, said } }
+    if seen.stop == "Failed" && said.starts_with("blood failure: assert failed in ") { return Answer { name, ending: .Noticed, said } }
+    if said.contains("ensures_violation") || said.contains("requires_violation") { return Answer { name, ending: .Contract, said } }
+    Answer { name, ending: .Broke, said: if said.is_empty() { seen.stop.clone() } else { said } }
+}
+
+const WAITS: [str; 5] = ["Terminal did not reach", "no output for ", "still running after", "was never reached", "ended before"]
+
+priv fn count_in(report: std.json.Value, key: str) -> u64 {
+    if report.get_view(key) is .Some(value) { value.as_u64() ?? 0 } else { 0 }
+}
+
+// The report of the gate about one program test. The clearest of its failures
+// counts. errors is what Python printed, for a run without an assertion.
+fn program_answer(name: str, report: std.json.Value, errors: str) -> Answer {
+    if count_in(report, "ran") != 1 || count_in(report, "skipped") > 0 { return Answer { name: name.clone(), ending: .NotRun, said: "skipped" } }
+    let waited = ""
+    if report.get_view("failed") is .Some(failed) {
+        for i in 0..failed.len() {
+            let .Some(row) = failed.at_view(i) else { continue }
+            let said = if row.at_view(0) is .Some(text) { text.as_str() ?? "" } else { "" }
+            let asserted = if row.at_view(1) is .Some(flag) { flag.as_bool() ?? false } else { false }
+            if !asserted { continue }
+            if !WAITS.any({ mark => said.contains(mark) }) { return Answer { name: name.clone(), ending: .Noticed, said } }
+            waited = said
+        }
+        if !waited.is_empty() { return Answer { name: name.clone(), ending: .Waited, said: waited } }
+        if failed.len() == 0 && count_in(report, "errors") == 0 { return Answer { name: name.clone(), ending: .Passed } }
+    }
+    Answer { name: name.clone(), ending: if errors.contains("TimeLimit") { .TimeLimit } else { .Broke }, said: last_part(errors.trim(), 300) }
+}
+
+fn first_part(text: str, limit: u64) -> str { text[0..text.floor_char_boundary(std.num.min(limit, text.len()))].clone() }
+
+fn last_part(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let from = text.floor_char_boundary(text.len() - limit)
+    text[from..text.len()].clone()
+}
+
+// The place is all that has to agree. The values can hold a time or a path.
+priv fn place(answer: Answer) -> str {
+    if answer.ending == .Noticed && answer.said.starts_with("blood failure: ") { answer.said.clone() }
+    else { answer.said[0..(answer.said.find("\n") ?? answer.said.len())].clone() }
+}
+
+fn both(first: Answer, again: Answer) -> Answer {
+    let same = first.ending == again.ending && (first.ending != .Noticed || place(first) == place(again))
+    if same { return first.clone() }
+    Answer { name: first.name.clone(), ending: .Unsteady, said: "${told(first.ending)}, then ${told(again.ending)}: ${first.said}" }
+}
