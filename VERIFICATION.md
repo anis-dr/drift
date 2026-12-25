@@ -77,13 +77,14 @@ fixtures when adding a new rule or changing a decision.
 ### Current counts
 
 The number of registered checks is written only here. Other documents link to
-this table. The gate requires exactly these numbers.
+this table. When you register or remove a check, change its number here in the
+same commit. Every check of a push, a pull request and a release compares them.
 
 | Registered | Count | Defined in |
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
 | Native tests | 102 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 236 | [verify-release](scripts/verify-release) |
+| Critical cases | 237 | [verify-release](scripts/verify-release) |
 | Mutants | 84: 65 for proofs and native tests, 19 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### Push and pull request checks

@@ -76,6 +76,7 @@ GATE = {
     "test_verification.Verification.test_only_a_fresh_failure_at_the_named_place_counts",
     "test_verification.Verification.test_only_a_push_may_reuse_a_verdict",
     "test_verification.Verification.test_proof_completion",
+    "test_verification.Verification.test_the_documented_counts_are_the_registered_ones",
     "test_verification.Verification.test_the_release_and_push_checks_run_their_whole_work",
     "test_verification.Verification.test_the_routine_check_runs_all_that_linux_can",
 }
