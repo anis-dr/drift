@@ -294,7 +294,7 @@ test "nothing counts when the unchanged copy already fails" {
         assert wrong.starts_with("Mutation control failed: ended with status 1") && text == ""
         // An old pass of the control is none, even when the total does not count it.
         let (reused, old) = ran("value: kept from before\n", [in_test("caught")], 60)?
-        assert old == "Mutation control failed: incomplete or cached test drift.rule" && reused == ""
+        assert old == "Mutation control failed: drift.rule was reused, and has to run" && reused == ""
         let (later, other) = ran("value: skips kept\n", [in_program("caught")], 60)?
         assert other.starts_with("Mutation control failed: ") && later == ""
     }

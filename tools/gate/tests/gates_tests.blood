@@ -184,7 +184,7 @@ test "linux runs all that needs no Mac" {
         assert part.len() > 0 && part.len() < all_names().len()
         let faults: Vec<(Fault, str)> = [
             (Fault { more: "drift.new" }, "not registered [drift.new], missing []"), (Fault { lost: part[0].clone() }, "missing [${part[0]}]"),
-            (Fault { fails: part[0].clone() }, "expected passed="), (Fault { reused: [part[0].clone()] }, "expected executed="),
+            (Fault { fails: part[0].clone() }, "expected passed="), (Fault { reused: [part[0].clone()] }, "${part[0]} was reused, and has to run"),
         ]
         for (fault, why) in faults { assert played(tmp, ["linux"], fault)?.wrong.contains(why) }
         // The one job of the workflow is the result that a merge asks for.

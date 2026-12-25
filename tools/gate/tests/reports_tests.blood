@@ -57,8 +57,11 @@ test "a suite counts only with every test complete" {
             (first_is(report, choice(tests[1].name)), "missing [$first], not registered [${tests[1].name}], ${tests.len()} in all"),
         ]
         for (wrong, why) in faults { std.r#test.assert_eq("${suite.folder}", verdict(wrong, tests), why) }
-        // Also when Blood itself counts it as reused.
-        assert verdict(report_with(tests.map(|one| choice(one.name, one.name == first))), tests) != "1 reused"
+        // Also when Blood counts it as reused, and when only its own row says so.
+        let reused = report_with(tests.map(|one| choice(one.name, one.name == first)))
+        for report in [reused.clone(), Report { cached: 0, executed: tests.len(), ..reused.clone() }] {
+            std.r#test.assert_eq(suite.folder, verdict(report, tests), "$first was reused, and has to run")
+        }
     }
 }
 
@@ -67,11 +70,14 @@ test "only a push may reuse a pass" {
     let report = report_with([choice("a", true), choice("b")], "auto")
     assert verdict(report, both, true) == "1 reused"
     assert verdict(report_with([choice("a"), choice("b")], "auto"), both, true) == "0 reused"
-    for engine in ["auto", "native"] { assert verdict(Report { requested_engine: engine.clone(), ..report.clone() }, both).starts_with("expected executed=2") }
+    for engine in ["auto", "native"] { assert verdict(Report { requested_engine: engine.clone(), ..report.clone() }, both)== "a was reused, and has to run" }
     let faults: Vec<Report> = [
         Report { cached: 0, ..report.clone() }, Report { cached: 2, ..report.clone() }, Report { executed: 2, ..report.clone() }, Report { executed: 0, ..report.clone() },
         Report { passed: 1, ..report.clone() }, Report { failed: 1, ..report.clone() }, Report { exit_code: 1, ..report.clone() },
         Report { requested_engine: "native", ..report.clone() }, Report { choices: [choice("a", true)], ..report.clone() },
+        // The totals and the rows have to agree on what was reused, both ways.
+        Report { cached: 0, executed: 2, ..report.clone() }, Report { choices: [choice("a"), choice("b")], ..report.clone() },
+        Report { choices: [choice("a", true), choice("b", true)], ..report.clone() },
     ]
     for wrong in [Choice { engine: "vm", ..choice("a", true) }, Choice { refusal: .Some("no"), ..choice("a", true) }, Choice { cases: 0, ..choice("a", true) },
         Choice { observation: .Some(Observation { engine: "vm", ..whole() }), ..choice("a", true) }, Choice { observation: .Some(Observation { stop: "Failed", ..whole() }), ..choice("a", true) }] {
