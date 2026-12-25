@@ -1,7 +1,11 @@
 namespace drift
 
+// The same as in package.blood, which Blood cannot read from here.
+// scripts/release and tests/test_release.py compare them.
+priv const VERSION: str = "3.4.0"
+
 @derive(cli.Command)
-@cli.Command(name: "drift", version: "drift 3.4.0",
+@cli.Command(name: "drift",
     about: "Start with your home directory or saved locations. Run drift for a guided overview.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nUse drift scan --json for current findings. Preview one path with drift clean PATH --json.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
@@ -152,7 +156,8 @@ priv fn command_first(spec: cli.Spec, mut args: Vec<std.bytes.Bytes>) {
 }
 
 priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
-    let spec = cli.describe<Invocation>("")
+    // The attribute takes only a literal version.
+    let spec = cli.with_version(cli.describe<Invocation>(""), "drift $VERSION")
     let args = std.os.args_bytes()
     command_first(spec, mut args)
     let m = cli.matches_bytes(spec.clone(), args.view_of()) catch { usage => {

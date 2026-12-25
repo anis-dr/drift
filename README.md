@@ -5,6 +5,22 @@ space and reviewing what you can remove. Run `drift` for current free space,
 locations and a menu. Opening the menu leaves your files alone. Each scan
 measures the chosen location on demand.
 
+## Install a release
+
+[Releases](https://github.com/anis-dr/drift/releases) hold a program for Apple
+silicon and its SHA-256 checksum. Download the newest one into an empty folder,
+check it and unpack it:
+
+```bash
+gh release download --repo anis-dr/drift
+shasum -a 256 -c SHA256SUMS
+tar -xzf drift-*-macos-arm64.tar.gz
+./drift --version
+```
+
+Then copy it to your PATH as described below. To make a release, see
+[Cut a release](VERIFICATION.md#cut-a-release).
+
 ## Build and install locally
 
 Build with Blood 0.0.22 and the macOS Command Line Tools on Apple silicon.
