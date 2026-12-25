@@ -1,0 +1,91 @@
+namespace release
+
+// Where the sources write the version of Drift.
+
+pub fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn in_word(b: u8) -> bool { is_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 128 }
+
+priv fn in_space(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+
+// The places of a whole word, or of words that begin one.
+priv fn places(text: str, words: str) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let from: u64 = 0
+    while true {
+        let at = text.find_from(words, from) catch { NotFound { .. } => return found }
+        if at == 0 || !in_word(text.byte(at - 1)) { found.push(at) }
+        from = at + words.len()
+    }
+    found
+}
+
+// Three numbers with dots between them, from this place on, or nothing.
+priv fn number_at(text: str, at: u64) -> str {
+    let end = at
+    for part in 0..3 {
+        if part > 0 {
+            if end >= text.len() || text.byte(end) != '.' { return "" }
+            end += 1
+        }
+        let digits = text.skip_bytes(end) { b => is_digit(b) }
+        if digits == end { return "" }
+        end = digits
+    }
+    text[at..end].clone()
+}
+
+// Only MAJOR.MINOR.PATCH is released, without leading zeros or a suffix.
+pub fn stable(version: str) -> bool {
+    number_at(version, 0) == version && !version.is_empty() && !version.split(".").any(|part| part.len() > 1 && part.starts_with("0"))
+}
+
+pub fn package_versions(text: str) -> Vec<str> {
+    let start = "    version: \""
+    [line[start.len()..line.len() - 1].clone() for line in text.lines() if line.len() > start.len() && line.starts_with(start) && line.ends_with("\"")]
+}
+
+// The values of every `const VERSION: str = "..."`.
+pub fn constants(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let name = "const VERSION"
+    for line in text.lines() {
+        for at in places(line, name) {
+            let after = at + name.len()
+            if after < line.len() && in_word(line.byte(after)) { continue }
+            let equals = line.skip_bytes(after) { b => b != '=' }
+            if !line.matches_at(equals, "= \"") { continue }
+            let value = equals + 3
+            let end = line.skip_bytes(value) { b => b != '"' }
+            if end < line.len() { found.push(line[value..end].clone()) }
+        }
+    }
+    found
+}
+
+// The first "drift 1.2.3" in any case, which would stay behind at the next version.
+pub fn written_out(text: str) -> Option<str> {
+    let small = ""
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        // Every byte keeps its place. Others than ASCII only have to end a word.
+        small.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else if b < 128 { b } else { '_' })
+    }
+    for at in places(small, "drift ") {
+        let number = number_at(small, at + 6)
+        if !number.is_empty() { return .Some("${text[at..at + 6]}$number") }
+    }
+    .None
+}
+
+// The version that the Drift skill was written for: "differs from 1.2.3".
+pub fn skill_versions(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for at in places(text, "differs") {
+        let word = text.skip_bytes(at + 7) { b => in_space(b) }
+        if word == at + 7 || !text.matches_at(word, "from ") { continue }
+        let number = number_at(text, word + 5)
+        if !number.is_empty() { found.push(number) }
+    }
+    found
+}

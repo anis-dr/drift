@@ -1,0 +1,100 @@
+namespace release
+
+// The archive of a release: a gzipped tar file with the program alone. Without
+// times and owners, the same program gives the same archive. Like git archive,
+// it names its commit in the comment of a global header.
+
+priv const BLOCK: u64 = 512
+priv const COMMIT: str = "52 comment="
+
+priv fn octal(value: u64, digits: u64) -> str {
+    let text = ""
+    for i in 0..digits { text.push_byte('0' + ((value >> (3 * (digits - 1 - i))) & 7).to_u8()) }
+    text
+}
+
+priv fn block(name: str, mode: u64, size: u64, kind: u8) -> Vec<u8> {
+    let head: Vec<u8> = Vec.filled(BLOCK, 0u8)
+    // A checksum counts its own field as spaces.
+    for (at, text) in [(0u64, name.clone()), (100, octal(mode, 7)), (108, octal(0, 7)), (116, octal(0, 7)), (124, octal(size, 11)), (136, octal(0, 11)), (148, "        "), (257, "ustar"), (263, "00")] {
+        for i in 0..text.len() { head[at + i] = text.byte(i) }
+    }
+    head[156] = kind
+    let sum: u64 = 0
+    for b in head { sum += b.to_u64() }
+    let check = octal(sum, 6)
+    for i in 0..6 { head[148 + i] = check.byte(i) }
+    head[154] = 0
+    head
+}
+
+priv fn add(mut out: Vec<u8>, head: Vec<u8>, body: [u8]) {
+    out.append_copy(head)
+    for b in body { out.push(b) }
+    while out.len() % BLOCK != 0 { out.push(0) }
+}
+
+priv fn tar_of(program: [u8], commit: str) -> Vec<u8> requires commit.len() == 40 {
+    let out: Vec<u8> = []
+    let note = "$COMMIT$commit\n"
+    add(mut out, block("pax_global_header", 0o666, note.len(), 'g'), std.bytes.of_str(note))
+    add(mut out, block("drift", 0o755, program.len(), '0'), program)
+    // Two empty blocks end the archive, and tar fills up 20.
+    for _ in 0..2 * BLOCK { out.push(0) }
+    while out.len() % (20 * BLOCK) != 0 { out.push(0) }
+    out
+}
+
+pub fn pack(program: [u8], commit: str) -> Vec<u8> requires commit.len() == 40 { std.compress.gzip.compress_level(tar_of(program, commit), 9) }
+
+// Whether this is one whole gzip stream.
+priv fn unpack(archive: [u8], mut out: Vec<u8>) -> bool {
+    let decoder = std.compress.gzip.Decoder.new()
+    try {
+        let _ = decoder.push_bounded(archive, 0, mut out)?
+        let _ = decoder.finish(mut out)?
+        true
+    } catch { std.compress.gzip.Error.BadMagic | std.compress.gzip.Error.Corrupt | std.compress.gzip.Error.Truncated | std.compress.gzip.Error.ChecksumMismatch | std.compress.gzip.Error.OutputTooLarge => false }
+}
+
+// The number that octal wrote, or nothing.
+priv fn octal_at(text: [u8], at: u64, digits: u64) -> Option<u64> {
+    let value: u64 = 0
+    for b in text[at..at + digits] {
+        if b < '0' || b > '7' { return .None }
+        value = value * 8 + (b - '0').to_u64()
+    }
+    .Some(value)
+}
+
+// The checksum of one header, and what it says about kind and size.
+priv fn is_header(head: [u8], kind: u8, size: u64) -> bool {
+    let sum: u64 = 0
+    for i in 0..BLOCK { sum += if i >= 148 && i < 156 { 32 } else { head[i].to_u64() } }
+    head[156] == kind && octal_at(head, 124, 11) == .Some(size) && octal_at(head, 148, 6) == .Some(sum)
+}
+
+// The commit of a whole release: one executable file, drift, and nothing else.
+// Everything after the first header has to be what tar_of makes of that file.
+// Only the first header differs from the archives that Python packed before.
+pub fn commit_of(archive: [u8]) -> Option<str> {
+    let out: Vec<u8> = []
+    if !unpack(archive, mut out) || out.len() < 3 * BLOCK || !is_header(out[0..BLOCK], 'g', 52) { return .None }
+    let note = std.text.from_utf8_slice(out[BLOCK..BLOCK + 52]) catch { std.Malformed { .. } => return .None }
+    if !note.starts_with(COMMIT) || !note.ends_with("\n") { return .None }
+    let commit = note[COMMIT.len()..51].clone()
+    let .Some(size) = octal_at(out, 2 * BLOCK + 124, 11) else { return .None }
+    if size == 0 || size > out.len() - 3 * BLOCK { return .None }
+    let whole = tar_of(out[3 * BLOCK..3 * BLOCK + size], commit)
+    if out.len() != whole.len() || out[BLOCK..out.len()] != whole[BLOCK..whole.len()] { return .None }
+    .Some(commit)
+}
+
+pub fn sum(data: [u8]) -> str {
+    let hex = ""
+    for b in std.crypto.sha256(data) {
+        hex.push_byte(std.enc.hex_digit_lower((b >> 4).to_u64()) & 127)
+        hex.push_byte(std.enc.hex_digit_lower((b & 15).to_u64()) & 127)
+    }
+    hex
+}

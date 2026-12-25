@@ -24,7 +24,7 @@ Keep production code under `src/`, native tests and fixtures in
 `tests/native/`, finite models and conformance adapters in `proofs/`, and
 Python CLI tests and helpers in `tests/`. The benchmark of the
 [workflow budgets](docs/agents/workflow-budgets.md) is a package of its own in
-`tools/budgets/`. Use `*_tests.blood` in
+`tools/budgets/`, and the release program in `tools/release/`. Use `*_tests.blood` in
 `namespace drift` so private functions stay private and builds skip tests.
 Use only disposable roots, isolated HOME and DRIFT_STATE_DIR, synthetic
 mounts and provider doubles. Never test on user data or a live cloud account.

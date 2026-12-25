@@ -1,0 +1,57 @@
+namespace release
+
+// What GitHub answers. A field that is missing or of another kind is a refusal.
+
+@derive(Eq)
+pub struct Asset {
+    name: str
+    // As GitHub writes it, "sha256:" and the sum. Empty until an upload is whole.
+    digest: str
+}
+
+pub struct Published {
+    id: u64
+    tag: str
+    draft: bool
+    url: str
+    assets: Vec<Asset>
+}
+
+priv fn unclear(key: str) -> Refused { Refused { why: "GitHub gave no usable $key" } }
+
+pub fn text_in(answer: std.json.Value, key: str) -> str fails { Refused } {
+    if answer.get_view(key) is .Some(value) && value.as_str() is .Some(text) { text } else { fail unclear(key) }
+}
+
+pub fn number_in(answer: std.json.Value, key: str) -> u64 fails { Refused } {
+    if answer.get_view(key) is .Some(value) && value.as_u64() is .Some(number) { number } else { fail unclear(key) }
+}
+
+pub fn list_of(answer: std.json.Value, what: str) -> Vec<std.json.Value> fails { Refused } {
+    if !answer.is_array() { fail unclear(what) }
+    let all: Vec<std.json.Value> = []
+    for i in 0..answer.len() { if answer.at_view(i) is .Some(one) { all.push(one.to_owned()) } }
+    all
+}
+
+pub fn release_in(answer: std.json.Value) -> Published fails { Refused } {
+    let draft = if answer.get_view("draft") is .Some(value) && value.as_bool() is .Some(yes) { yes } else { fail unclear("draft") }
+    let .Some(list) = answer.get_view("assets") else { fail unclear("assets") }
+    let assets: Vec<Asset> = []
+    for one in list_of(list, "assets")? {
+        // GitHub has no digest for an upload that did not finish.
+        let whole = text_in(one, "state")? == "uploaded"
+        assets.push(Asset { name: text_in(one, "name")?, digest: if whole { text_in(one, "digest") ?? "" } else { "" } })
+    }
+    Published { id: number_in(answer, "id")?, tag: text_in(answer, "tag_name")?, draft, url: text_in(answer, "html_url")?, assets }
+}
+
+pub fn digest_in(assets: Vec<Asset>, name: str) -> Option<str> {
+    for asset in assets { if asset.name == name { return .Some(asset.digest.clone()) } }
+    .None
+}
+
+// Exactly these files, in any order and each one once.
+pub fn same(found: Vec<Asset>, wanted: Vec<Asset>) -> bool {
+    found.len() == wanted.len() && !wanted.any(|one| one.digest.is_empty() || !found.contains(one))
+}
