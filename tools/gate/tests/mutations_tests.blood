@@ -52,6 +52,7 @@ test "only a fresh failure at the named place counts" {
         ("no test", exited(1), .Some(Report { choices: [], picked: 0, executed: 0, failed: 0, ..report.clone() }), "ran  instead of its test"),
         ("another test", exited(1), .Some(failing(Choice { name: "drift.other", ..case.clone() })), "ran drift.other instead of its test"),
         ("two tests", exited(1), .Some(Report { choices: [case.clone(), case.clone()], picked: 2, ..report.clone() }), "ran drift.t, drift.t instead of its test"),
+        ("another count", exited(1), .Some(Report { picked: 2, ..report.clone() }), "ran drift.t instead of its test"),
         ("listing", exited(1), .Some(Report { listing: true, ..report.clone() }), REFUSED),
         ("refusals", exited(1), .Some(Report { refusals: [Refusal { name: "request", why: "x" }], ..report.clone() }), REFUSED),
         ("refused", exited(1), .Some(Report { refused: 1, ..report.clone() }), REFUSED),

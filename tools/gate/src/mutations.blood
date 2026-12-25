@@ -120,10 +120,11 @@ priv fn run_in(setup: Setup, folder: str, words: Vec<str>, most: u64) -> Ended n
     Runs.run(Job { words: words.clone(), cwd: folder.clone(), env: setup.env.clone(), out: true, err: true, limit: .Some(most) })?
 }
 
-// The sources and what Blood already compiled. APFS shares the blocks.
+// The sources and what Blood already compiled. APFS shares the blocks. Only the
+// tests of this runner copy anything on Linux.
 priv fn copy(setup: Setup, source: str, target: str) needs { Runs, std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.create_dir(target)?
-    let words: Vec<str> = ["/bin/cp", "-Rc"]
+    let words: Vec<str> = ["/bin/cp", if std.os.target() is .MacOs { "-Rc" } else { "-R" }]
     for name in SOURCES { words.push("$source/$name") }
     words.push("$target/")
     let end = run_in(setup, source, words, MOST)?
