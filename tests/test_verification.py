@@ -178,7 +178,7 @@ class Verification(unittest.TestCase):
             made = folder / "made"
             made.mkdir()
             self.enterContext(mock.patch.dict(os.environ, TMPDIR=str(made)))
-            (folder / "test_small.py").write_text(f"""import os, sys, time, unittest
+            (folder / "test_small.py").write_text(f"""import contextlib, os, select, sys, threading, time, unittest
 from pathlib import Path
 from unittest import mock
 from libraries import library
@@ -211,6 +211,21 @@ class Small(unittest.TestCase):
     def test_one_part_fails(self):
         for number in mine(range(4)):
             with self.subTest(number): self.assertNotEqual(number, 2, "two is wrong")
+    def test_copies(self):
+        # A child closes its copies of all open files while it still waits for
+        # them, as when Drift looks at a program that has only just started.
+        child = os.fork()
+        if not child:
+            ends = [int(number) for number in os.listdir("/dev/fd") if int(number) > 2]
+            def wait(end):
+                with contextlib.suppress(OSError, ValueError): select.select([end], [], [])
+            for end in ends: threading.Thread(target=wait, args=(end,), daemon=True).start()
+            time.sleep(.1)
+            for end in ends:
+                with contextlib.suppress(OSError): os.close(end)
+            os._exit(0)
+        os.waitpid(child, 0)
+    def test_copies_then_another(self): pass
     def test_fails(self): self.fail("on purpose")
     def test_skips(self): self.skipTest("on purpose")
     @unittest.expectedFailure
@@ -264,6 +279,10 @@ if sys.argv[1] == "waits":
             self.assertEqual(sorted(shared), sorted("0123456xyz"))
             self.assertRegex(said, r"(?m)^printed by a\ntest_small\.Small\.test_a \.\.\. ok \(\d+\.\d s, 0 starts of Drift\)$")
             self.assertRegex(said, r"(?m)^test_small\.Small\.test_shared \.\.\. ok \(\d+\.\d s in 3 parts, 0 starts of Drift\)$")
+            # A process still hears its next case after that, five times.
+            for _ in range(5):
+                outcome, names, _, _ = run("copies", "copies_then_another", workers=1)
+                RELEASE["check_cases"](outcome, names)
             # The release binary, unless the run names another program.
             # What this process inherited never names one, for no kind of worker.
             shipped, other = f"{ROOT / 'drift'} False", folder / "other"

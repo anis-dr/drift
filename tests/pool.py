@@ -26,7 +26,6 @@ import json
 import os
 from pathlib import Path
 import signal
-import socket
 import stat
 import subprocess
 import sys
@@ -302,7 +301,7 @@ class Leaving:
         signal.setitimer(signal.ITIMER_REAL, 0)
 
 
-def work(end):
+def work(asked, answers):
     """One process. It reads a case and answers with what happened, until
     there is no more. What the case prints comes back with its answer."""
     started = 0
@@ -316,13 +315,13 @@ def work(end):
         # Before the first case, such as the lock of the run.
         Watch.ours |= held()
     sys.addaudithook(count)
-    for line in end.makefile():
+    for line in asked:
         name, Share.part, Share.parts = json.loads(line)
         if not Share.parts:
             # Only what the cases of this module need. The files stay until
             # this process ends.
             importlib.import_module(name).prepare()
-            end.sendall(b"{}\n")
+            print("{}", file=answers, flush=True)
             continue
         Share.seen = Share.taken = started = 0
         Watch.on, Watch.found = sys.platform == "darwin" and program is not None and name not in NEIGHBOR, set()
@@ -346,8 +345,8 @@ def work(end):
             return
         for what in sorted(Watch.found):
             said.write(f"{name} {what} beside a program that cannot see it. Take the case out of SIMULATED\n")
-        end.sendall(json.dumps(dict(name=name, good=result.wasSuccessful() and not Watch.found, ran=result.testsRun, passed=result.passed, skipped=len(result.skipped), expected=len(result.expectedFailures),
-                       seen=Share.seen, taken=Share.taken, seconds=time.monotonic() - begun, started=started, printed=text, said=said.getvalue())).encode() + b"\n")
+        print(json.dumps(dict(name=name, good=result.wasSuccessful() and not Watch.found, ran=result.testsRun, passed=result.passed, skipped=len(result.skipped), expected=len(result.expectedFailures),
+                       seen=Share.seen, taken=Share.taken, seconds=time.monotonic() - begun, started=started, printed=text, said=said.getvalue())), file=answers, flush=True)
 
 
 def keep(command, gate, seconds):
@@ -412,24 +411,28 @@ def ended(process):
 
 
 class Worker:
-    """One of the processes. It is asked over a socket, because everything
-    that a case starts inherits its standard input."""
+    """One of the processes. It is asked over a pipe, because everything that a
+    case starts inherits its standard input.
+
+    A socket would not do. What a case starts has a copy of it for a moment. If
+    that is closed while Drift or lsof looks at it, macOS ends every wait for the
+    socket with "Bad file descriptor", here too."""
 
     def __init__(self, held=(), program=None):
         self.busy, self.before = False, "no case"
-        self.end, there = socket.socketpair()
-        with there:
-            self.process = subprocess.Popen([sys.executable, "-B", __file__, "work", str(there.fileno()), str(os.getpid()), json.dumps(held), *([str(program)] if program else [])],
-                                            stdin=subprocess.DEVNULL, pass_fds=(there.fileno(), *held))
-            self.line = self.end.makefile("rw")
+        (asked, ask), (answers, answer) = os.pipe(), os.pipe()
+        self.ask, self.answers = open(ask, "w"), open(answers)
+        with open(asked), open(answer, "w"):
+            self.process = subprocess.Popen([sys.executable, "-B", __file__, "work", json.dumps([asked, answer]), str(os.getpid()), json.dumps(held), *([str(program)] if program else [])],
+                                            stdin=subprocess.DEVNULL, pass_fds=(asked, answer, *held))
 
     def run(self, name, part, parts):
         self.busy = True
         try:
-            self.line.write(json.dumps([name, part, parts]) + "\n")
-            self.line.flush()
-            answer = self.line.readline()
-        except (BrokenPipeError, ConnectionResetError):
+            self.ask.write(json.dumps([name, part, parts]) + "\n")
+            self.ask.flush()
+            answer = self.answers.readline()
+        except BrokenPipeError:
             answer = ""
         if not answer:
             raise RuntimeError(f"the process that ran {name} ended with {self.process.wait()}. Before that it ran {self.before}")
@@ -440,15 +443,13 @@ class Worker:
         """Without another case the process ends by itself and removes what it
         made for all its cases. In the middle of a case it has to be told."""
         with contextlib.suppress(OSError):
-            self.end.shutdown(socket.SHUT_RDWR)
+            self.ask.close()
         if self.busy:
             self.process.terminate()
 
     def stop(self):
         ended(self.process)
-        with contextlib.suppress(OSError):
-            self.line.close()
-        self.end.close()
+        self.answers.close()
 
 
 class Outcome:
@@ -560,14 +561,15 @@ if __name__ == "__main__":
         for kept in json.loads(sys.argv[4]):
             os.set_inheritable(kept, False)
         program = sys.argv[5] if sys.argv[5:] else None
-        with socket.socket(fileno=int(sys.argv[2])) as end:
-            end.set_inheritable(False)
-            Leaving.watch(int(sys.argv[3]))
-            try:
-                work(end)
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # Nobody waits for this answer any more.
-            finally:
-                Leaving.done()
+        asked, answers = json.loads(sys.argv[2])
+        for end in asked, answers:
+            os.set_inheritable(end, False)
+        Leaving.watch(int(sys.argv[3]))
+        try:
+            work(open(asked), open(answers, "w"))
+        except BrokenPipeError:
+            pass  # Nobody waits for this answer any more.
+        finally:
+            Leaving.done()
     else:
         sys.exit(__doc__)
