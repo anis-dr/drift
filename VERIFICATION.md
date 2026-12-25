@@ -84,7 +84,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
 | Native tests | 132 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 216 | [verify-release](scripts/verify-release) |
+| Critical cases | 218 | [verify-release](scripts/verify-release) |
 | Mutants | 94: 75 for proofs and native tests, 19 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### What runs when
@@ -894,7 +894,6 @@ output, the clock and what macOS says about programs and open files.
 | [Named jobs and older kinds](tests/native/kept_places_tests.blood) | Private content, containers, `--kind` against rules and age, unusable settings, aliases, installed programs and projects of npx |
 | [Other apps](tests/native/other_apps_tests.blood) | Reserved folders, private content, databases, unreadable folders, links, Deno, age and exact paths |
 | [File names](tests/native/names_tests.blood) | Names that steer a terminal, in Storage, Clean and receipts |
-| [Settings](tests/native/settings_tests.blood) | Damaged bytes and the limits, with a JSON reader of their own |
 
 They do not cover reading the arguments, a terminal, a signal, the start of
 the program or its real processes. The Python tests keep those. The standard
@@ -1002,9 +1001,11 @@ These limits remain:
 
 ## Hostile input
 
-Native tests give generated settings, names and paths to whole commands, and
-[fuzz tests](tests/test_fuzz.py) give words and keys to the release binary. Each
-case follows from a seed. The expected answer is worked out in the test a second
+Native tests give generated names and paths to whole commands, and settings to
+`show_settings`, the function behind `drift settings`. The 3,000 generated ones
+use a file system in memory and the corpus a real one.
+[Fuzz tests](tests/test_fuzz.py) give words, keys and a few paths to the release
+binary. Each case follows from a seed. The expected answer is worked out in the test a second
 time, from the documentation and without code from Drift.
 
 | Kind | Cases in the gate | Input | What must hold |
@@ -1024,6 +1025,7 @@ behind it, so any removal is an accident. `open` is
 refused, so no test starts Finder.
 
 A native test prints the smallest input and its token, as [above](#generated-cases).
+The names test stops at the first wrong name instead and prints what differs.
 A failure of the others prints the command that repeats it. The same command
 searches further with a last number and another seed:
 

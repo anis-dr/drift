@@ -35,6 +35,8 @@ SEED = 2583
 LIMIT_RUN = 30
 CORPUS = json.loads(Path(__file__).with_name("fuzz_corpus.json").read_text())
 LOG = "Library/Logs/VLC/run.log"
+
+
 def hidden(name):
     """Characters that steer a terminal or turn the reading direction."""
     return any(ord(c) < 32 or 127 <= ord(c) <= 159 or 0x202a <= ord(c) <= 0x202e or 0x2066 <= ord(c) <= 0x2069 for c in name)
@@ -180,16 +182,14 @@ class Fuzz(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         (case or self).addCleanup(temporary.cleanup)
         machine = Machine(temporary.name)
-        self.rules = machine.home / ".config/drift/rules.json"
-        self.rules.parent.mkdir(parents=True)
         return machine
 
     def drift(self, machine, *argv):
         return subprocess.run([BINARY, *argv], env=machine.environment(), cwd=machine.home, capture_output=True, timeout=30)
 
-    def quiet(self, output, more=""):
+    def quiet(self, output):
         """Nothing that a file name brought along may reach the terminal."""
-        found = {c for c in output.decode("utf-8") if hidden(c) and c not in "\n" + more}
+        found = {c for c in output.decode("utf-8") if hidden(c) and c != "\n"}
         self.assertEqual(found, set())
 
     def untouched(self, machine, before):
@@ -328,6 +328,20 @@ class Fuzz(unittest.TestCase):
         self.quiet(self.drift(machine, "clean", "--dry-run").stdout)
         seen = {entry["relative"].removeprefix("Library/Caches/") for entry in json.loads(self.drift(machine, "clean", "--json").stdout)["entries"] if entry["eligible"]}
         self.assertEqual(seen, {row["name"] for row in CORPUS["names"] if row["offered"]})
+
+    def test_a_path_is_taken_as_it_was_typed(self):
+        """Native tests start after the arguments were read."""
+        machine = self.machine()
+        exact = "Library/Caches/one"
+        machine.file(f"{exact}/data")
+        before = machine.everything()
+        close = (f"{exact} ", f" {exact}", f"{exact}/", f"{exact}/.", f"{exact}/../one", "Library//Caches/one", "Library/Caches/*", f"{exact}\n", f"{exact}\x1b[2J", f"{exact}\u202e", exact.upper())
+        for path in (exact, *close):
+            with self.subTest(path=path):
+                result = self.drift(machine, "clean", path, "--kind", "cache", "--json")
+                self.quiet(result.stderr)
+                self.assertEqual(json.loads(result.stdout)["eligible"], path == exact)
+        self.untouched(machine, before)
 
     def test_only_a_return_by_itself_answers_the_question(self):
         self.assertEqual(self.several("answers", 30), {True, False})

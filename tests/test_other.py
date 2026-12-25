@@ -166,6 +166,17 @@ class Other(unittest.TestCase):
         self.assertFalse(second.exists())
         self.assertEqual(json.loads((self.home / ".config/drift/rules.json").read_text())["excluded"], [f"path:{SUPPORT}/New App"])
 
+    def test_a_folder_that_cannot_be_read_ends_a_cleanup_as_partial(self):
+        self.mac.file(f"{CACHES}/{NEW}/data")
+        shut = self.mac.file(f"{CACHES}/shut/inner/data").parent
+        shut.chmod(0)
+        self.addCleanup(shut.chmod, 0o700)
+        view = self.clean(status=2)
+        self.assertIn("Some locations could not be checked", view.text)
+        shut.chmod(0o700)
+        self.assertTrue((shut / "data").exists())
+        self.assertFalse((self.home / CACHES / NEW).exists())
+
     def test_an_app_that_could_be_running_is_left_alone(self):
         helper = self.program("Zebra Quill Helper")
         bundle = self.home / "Zorilla.app"

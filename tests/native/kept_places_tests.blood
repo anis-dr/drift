@@ -77,7 +77,11 @@ test "older kinds obey the same exclusions and age" {
             make(home, name, 120)?
             let (_, preview) = exact(home, name, .Junk)?
             // Chrome may be open on this Mac. The exclusion decides first.
-            assert preview.ready || name == CHROME_FILE
+            // An unsupported file gives the same reason, so ask macOS too.
+            if !preview.ready {
+                same("$name", preview.reason, "Requires a supported VLC or Chrome file, sufficient age and an inactive app.")
+                assert name == CHROME_FILE && commit_shell(home, "/usr/bin/pgrep -qx 'Google Chrome'")?
+            }
             phrases.push(if preview.ready { preview.phrase } else { "DELETE ${std.sys.Clock.wall().ns} ${std.text.repeat("0", 64)}" })
         }
         let before = everything(home)?
@@ -342,7 +346,7 @@ test "an npx install is no project" {
             std.sys.write_text("$home/$folder/package-lock.json", "{\"name\":\"app\",\"lockfileVersion\":3,\"packages\":{\"\":{$about},\"node_modules/pkg\":$package}}")?
             std.sys.write_text("$home/record", "{\"name\":\"app\",\"lockfileVersion\":3,\"packages\":{\"node_modules/pkg\":$package}}")?
             std.sys.write_text("$home/$folder/.gitignore", "node_modules/\n")?
-            assert commit_shell(home, "/usr/bin/git init -q '$folder' && cat record > '$folder/node_modules/.package-lock.json'")?
+            assert commit_shell(home, "HOME='$home' GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git init -q '$folder' && cat record > '$folder/node_modules/.package-lock.json'")?
         }
         let (_, app) = exact(home, "work/app/node_modules", .Project)?
         let (_, marked) = exact(home, "work/npx/node_modules", .Project)?

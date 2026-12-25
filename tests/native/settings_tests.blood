@@ -358,10 +358,12 @@ test "settings from the corpus and at the limits are read exactly or refused" {
         std.sys.Fs.make_dir_all("$home/.config/drift")?
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
             for row in rows {
-                let (why, data, wanted) = try {
+                let (why, data, wanted, refused) = try {
                     let says = entry(row, "says")?
-                    (text_of(entry(row, "why")?)?, latin(text_of(entry(row, "bytes")?)?), if says is .Some(.Nothing) { REFUSED } else { meaning(plain(says)) })
-                } catch { NotRead { .. } => ("unreadable", latin(""), "") }
+                    (text_of(entry(row, "why")?)?, latin(text_of(entry(row, "bytes")?)?), if says is .Some(.Nothing) { REFUSED } else { meaning(plain(says)) }, says is .Some(.Nothing))
+                } catch { NotRead { .. } => ("unreadable", latin(""), "", false) }
+                // The words of a refusal are not an answer that a row may expect.
+                assert (wanted == REFUSED) == refused
                 same(why, settings_answer(home, data)?, wanted)
                 same("$why, by the reader of this test", meaning(data), wanted)
             }
