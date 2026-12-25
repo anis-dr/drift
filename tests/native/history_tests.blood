@@ -304,14 +304,14 @@ test "scans are kept by folder, thinned out and cleared without touching anythin
         let _ = save_scan(state, there, mut known_scan(20000 * DAY, 5000000))?
         // Files that only look like scans, and a damaged one.
         let dir = history_folder(state)
-        for name in ["notes.txt", "scan-1-2-3-20241004.drift", "scan-1-2-03-20241004-000000.drift", "scan-1-2-3-20241004-000000-1.drift"] { std.sys.write_text("$dir/$name", "mine")? }
-        std.sys.write_text("$dir/${scan_leaf(here, "20241003-000000")}", "drift-scan 1 0\n")?
+        for name in ["notes.txt", "scan-1-2-3-20241004.drift", "scan-1-2-03-20241004-000000.drift", "scan-1-2-3-20241004-000000-1.drift"] { write_fixture("$dir/$name", "mine")? }
+        write_fixture("$dir/${scan_leaf(here, "20241003-000000")}", "drift-scan 1 0\n")?
         let listed = saved_scans(state, here)?
         assert listed.len() == 3 && listed[0].file.id == "20241004-000000-2" && listed[2].meta.is_none()
         assert load_scan(state, here, "20241003-000000").is_none() && load_scan(state, here, "../notes").is_none()
         assert (load_scan(state, here, "20241004-000000-2") ?? Snapshot {}).meta.allocated_bytes == 4000000
         // A copy under another name is not the scan of that moment.
-        std.sys.write_text("$dir/${scan_leaf(there, "20241005-000000")}", std.sys.Fs.read_text("$dir/${scan_leaf(there, first)}")?)?
+        write_fixture("$dir/${scan_leaf(there, "20241005-000000")}", std.sys.Fs.read_text("$dir/${scan_leaf(there, first)}")?)?
         assert load_scan(state, there, "20241005-000000").is_none()
         // Two scans a day for a month, each thinning out what is older.
         for hour in 1..60 { let _ = save_scan(state, here, mut known_scan(20000 * DAY + hour.to_i64() * 12 * HOUR, 3000000))? }

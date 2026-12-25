@@ -6,8 +6,8 @@ test "duplicate verification rejects digest collisions and stale snapshots" {
         defer std.test.TempDir.close_quiet(move tmp)
         let path = std.sys.pal_watch_darwin_canonical(tmp.path()) ?? ""
         assert !path.is_empty()
-        std.sys.write_text("$path/a", "first")?
-        std.sys.write_text("$path/b", "other")?
+        write_fixture("$path/a", "first")?
+        write_fixture("$path/b", "other")?
         let progress = WalkProgress {}
         let walk = DuplicateWalk { state: "$path/state", excluded: .None }
         duplicate_root(path, mut walk, progress)?
@@ -18,7 +18,7 @@ test "duplicate verification rejects digest collisions and stale snapshots" {
         verify_group(walk.files, [0, 1], mut walk.report, mut a, mut b, progress)
         assert !walk.report.complete && walk.report.groups.is_empty()
         // Even an equal replacement must fail against the captured stamp.
-        std.sys.write_text("$path/b", "first")?
+        write_fixture("$path/b", "first")?
         assert inspect_copy(walk.files[1]).is_none()
         assert !equal_copies(walk.files[0], walk.files[1], mut a, mut b, progress)
         assert !equal_copies(walk.files[0], walk.files[0], mut a, mut b, progress)

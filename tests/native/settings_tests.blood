@@ -251,7 +251,7 @@ priv fn settings_answer(home: str, data: [u8]) -> str
     needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.sys.IoError, std.Malformed } {
     let file = "$home/.config/drift/rules.json"
     std.sys.Env.Test.set("HOME", home)
-    std.sys.Fs.write(file, data.to_vec())?
+    write_fixture(file, data)?
     std.sys.Stdio.Capture.clear_stdout()
     let told = ""
     let code = show_settings(LocationOptions { add: .None, remove: .None }, true) catch { e => { told = "${e.path} ${cause(e.kind)}"; 1u8 } }

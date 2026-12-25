@@ -10,9 +10,9 @@ test "bulk batches preserve sorted no-follow metadata, links and clone measureme
         assert bulk_entries(dir, true, 0)?.entries.is_empty()
         std.sys.Fs.make_dir_all("$path/folder")?
         std.sys.Fs.symlink("folder", "$path/symlink")?
-        std.sys.write_text("$path/empty", "")?
+        write_fixture("$path/empty", "")?
         for n in 0..135 {
-            std.sys.write_text("$path/long name across multiple batches $n", "file $n")?
+            write_fixture("$path/long name across multiple batches $n", "file $n")?
         }
         dir.link_at_bytes("long name across multiple batches 5", dir, "alias", 0)?
         // A small observation budget must preserve all names and slots.

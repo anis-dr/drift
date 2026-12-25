@@ -53,13 +53,13 @@ test "only the recorded file of an interrupted save is removed" {
             let next = "$dir/.activity.json.drift-new-1"
             let other = "$dir/other"
             std.sys.Fs.make_dir_all(dir)?
-            std.sys.write_text(other, LOOKALIKES[i])?
+            write_fixture(other, LOOKALIKES[i])?
             if how != "never recorded" { let _ = interrupted_save("$dir/activity.lock", [91])? }
             if how == "a second name" { std.sys.Fs.link_os(std.path.OsPath.from_str(next), std.path.OsPath.from_str("$dir/second"))? }
             if how == "replaced" || how == "a link" || how == "a folder" { std.sys.Fs.remove(next)? }
-            if how == "never recorded" || how == "replaced" { std.sys.write_text(next, LOOKALIKES[i])? }
+            if how == "never recorded" || how == "replaced" { write_fixture(next, LOOKALIKES[i])? }
             if how == "a link" { std.sys.Fs.symlink(other, next)? }
-            if how == "a folder" { std.sys.Fs.make_dir_all(next)?; std.sys.write_text("$next/inside", LOOKALIKES[i])? }
+            if how == "a folder" { std.sys.Fs.make_dir_all(next)?; write_fixture("$next/inside", LOOKALIKES[i])? }
             let before = std.sys.Fs.lstat(next)?
             // It stays as it is, and does not stop the save.
             for round in 0..2 {
@@ -91,17 +91,17 @@ test "a save never writes to a file of somebody else" {
             foreign.push(text)
         }
         for text in foreign {
-            std.sys.write_text(lock, text)?
+            write_fixture(lock, text)?
             assert refusal_text(try save_as(lock, "rules.json", "second")) == "$lock holds something that is not from Drift. Move it to another place."
             assert std.sys.Fs.read_text(lock)? == text && std.sys.Fs.read_text(file)? == "first"
         }
         for (name, under) in [(".rules.json.drift-new-9", "operations.lock"), (".detectors-7.json.drift-new-1", "operations.lock"), (".activity.json.drift-new-3", "activity.lock")] {
             assert staged_under(under, name) && !staged_under(if under == "activity.lock" { "operations.lock" } else { "activity.lock" }, name) && !staged_under("other.lock", name)
         }
-        std.sys.write_text(lock, record)?
+        write_fixture(lock, record)?
         assert refusal_text(try save_as(lock, "activity.json", "second")) == "Could not save $dir/activity.json under $lock."
         // Every name is taken by files that nobody can say anything about.
-        for number in 1..=STAGED_NAMES { std.sys.write_text("$dir/${staged_name("rules.json", number)}", "$number")? }
+        for number in 1..=STAGED_NAMES { write_fixture("$dir/${staged_name("rules.json", number)}", "$number")? }
         assert refusal_text(try save_as(lock, "rules.json", "second")) == "Could not save $file. Move the files from $dir/.rules.json.drift-new-1 to $dir/.rules.json.drift-new-9 to another place."
         for number in 1..=STAGED_NAMES { assert std.sys.Fs.read_text("$dir/${staged_name("rules.json", number)}")? == "$number" }
         assert std.sys.Fs.read_text(file)? == "first"
@@ -115,7 +115,7 @@ test "a lock file with a second name is never written" {
         let dir = std.sys.Fs.resolve(tmp.path())?
         let lock = "$dir/activity.lock"
         let other = "$dir/thesis.txt"
-        std.sys.write_text(other, "")?
+        write_fixture(other, "")?
         std.sys.Fs.link_os(std.path.OsPath.from_str(other), std.path.OsPath.from_str(lock))?
         assert refusal_text(try save_as(lock, "activity.json", "new")) == "Could not lock, because $lock has a second name."
         assert std.sys.Fs.lstat(other)?.len == 0 && !std.sys.Fs.exists("$dir/activity.json")?
@@ -201,7 +201,7 @@ test "a lock that cannot be taken is named and an error under it is not" {
             assert !ran && match end { .Ok(_) => false, .Err(e) => problem(e) == "Could not lock $dir/a.lock: $cause_." }
         }
         std.sys.Fs.make_dir_all("$dir/folder")?
-        std.sys.write_text("$dir/other", "")?
+        write_fixture("$dir/other", "")?
         std.sys.Fs.symlink("$dir/other", "$dir/link")?
         for name in ["folder", "link", "missing/a.lock"] {
             let end = try locked("$dir/$name") { _ => ran = true }

@@ -142,7 +142,7 @@ test "an old review never reaches a removal" {
         let tmp = std.test.TempDir.with_prefix("drift-expiry")?
         defer std.test.TempDir.close_quiet(move tmp)
         let path = std.path.join(tmp.path(), "notes.txt")
-        std.sys.write_text(path, "only copy")?
+        write_fixture(path, "only copy")?
         let st = std.sys.Fs.lstat(path)?
         let state = std.path.join(tmp.path(), "state")
         std.sys.Fs.make_dir_all(state)?
@@ -216,11 +216,11 @@ test "settings with anything unknown in them are refused whole and left alone" {
         for (body, told) in [("{\"excluded\":[\"job:npm-cache\",\"npm-cache\"]}", "\"npm-cache\""), ("{\"excluded\":[\"job:user-app-cache\"]}", "\"job:user-app-cache\""),
             ("{\"exclude\":[\"job:npm-cache\"]}", "\"exclude\""), ("{\"excluded\":[],\"muted\":[]}", "\"muted\""), ("{\"excluded\":[\"job:npm-cache\"],\"excluded\":[]}", "\"excluded\""),
             ("[]", "not valid"), ("{", "not valid"), ("", "not valid"), ("{\"excluded\":\"job:npm-cache\"}", "not valid"), ("{\"protected\":[{\"path\":\"a\",\"device\":1,\"inode\":1}]}", "not valid")] {
-            std.sys.write_text(file, body)?
+            write_fixture(file, body)?
             let why = match (try read_preferences(file)) { .Ok(_) => "", .Err(e) => settings_refusal(e) }
             assert why.contains(told) && why.contains(file) && (std.sys.Fs.read_regular_bounded_nofollow(file, 4096)?.to_str() ?? "?") == body
         }
-        std.sys.write_text(file, "{\"excluded\":[\"job:npm-cache\",\"task:databases\",\"path:.npm\"]}")?
+        write_fixture(file, "{\"excluded\":[\"job:npm-cache\",\"task:databases\",\"path:.npm\"]}")?
         assert read_preferences(file)?.excluded == ["job:npm-cache", "task:databases", "path:.npm"]
     }
 }

@@ -37,17 +37,17 @@ test "catalog installer ZIPs require local directory evidence and never inspect 
         commented.put_u16_le(commented.len() - 2, 2)
         commented.push(65)
         commented.push(66)
-        std.sys.Fs.write("$root/another.ZIP", commented)?
+        write_fixture("$root/another.ZIP", commented)?
         let over_limit = catalog_archive(bundle, bundle)
         over_limit.put_u16_le(over_limit.len() - 14, 4097)
         over_limit.put_u16_le(over_limit.len() - 12, 4097)
-        std.sys.Fs.write("$root/over-limit.zip", over_limit)?
-        std.sys.Fs.write("$root/setup.zip", catalog_archive("notes.txt", "notes.txt"))?
-        std.sys.Fs.write("$root/download.zip", catalog_archive("pkg/A.PKG", "pkg/A.PKG"))?
-        std.sys.Fs.write("$root/mismatch.zip", catalog_archive("A.txt", "B.pkg"))?
-        std.sys.Fs.write("$root/unsafe.zip", catalog_archive("../A.pkg", "../A.pkg"))?
-        std.sys.Fs.write("$root/Library/CloudStorage/GoogleDrive-fixture/a.zip", catalog_archive(bundle, bundle))?
-        for ext in ["DMG", "pkg", "MPKG", "ISO", "xip"] { std.sys.write_text("$root/a.$ext", "x")? }
+        write_fixture("$root/over-limit.zip", over_limit)?
+        write_fixture("$root/setup.zip", catalog_archive("notes.txt", "notes.txt"))?
+        write_fixture("$root/download.zip", catalog_archive("pkg/A.PKG", "pkg/A.PKG"))?
+        write_fixture("$root/mismatch.zip", catalog_archive("A.txt", "B.pkg"))?
+        write_fixture("$root/unsafe.zip", catalog_archive("../A.pkg", "../A.pkg"))?
+        write_fixture("$root/Library/CloudStorage/GoogleDrive-fixture/a.zip", catalog_archive(bundle, bundle))?
+        for ext in ["DMG", "pkg", "MPKG", "ISO", "xip"] { write_fixture("$root/a.$ext", "x")? }
         let installers = catalog([root.clone()], state, "installers")?
         assert installers.skipped.len() == 3
         assert installers.entries.len() == 7
@@ -71,8 +71,8 @@ test "catalog roots and links are isolated and cancellation is explicit" {
         let state = "$root/state"
         std.sys.Fs.make_dir_all("$state/deeper")?
         std.sys.Fs.make_dir_all("$root/Desktop/nested")?
-        std.sys.write_text("$state/deeper/secret", "private")?
-        std.sys.write_text("$root/A", "hello")?
+        write_fixture("$state/deeper/secret", "private")?
+        write_fixture("$root/A", "hello")?
         std.os.link("$root/A", "$root/Desktop/B.dmg")?
         std.sys.Fs.symlink("$root/Desktop", "$root/link")?
         std.sys.Fs.symlink("$root/A", "$root/filelink")?
@@ -128,10 +128,10 @@ test "catalog packages count members once and nested cache roots keep their cont
         let cache = "$root/Library/Caches/com.apple.Safari"
         let bundle = "$cache/Install.MPKG"
         std.sys.Fs.make_dir_all("$bundle/Contents")?
-        std.sys.write_text("$bundle/Contents/a.pkg", "1234")?
+        write_fixture("$bundle/Contents/a.pkg", "1234")?
         std.os.link("$bundle/Contents/a.pkg", "$bundle/Contents/b.pkg")?
-        std.sys.write_text("$bundle/c.zip", "567")?
-        std.sys.write_text("$cache/other.iso", "8")?
+        write_fixture("$bundle/c.zip", "567")?
+        write_fixture("$cache/other.iso", "8")?
         let result = catalog([root.clone()], state, "installers")?
         assert result.entries.len() == 2 && result.skipped.is_empty()
         assert result.entries[0].path.ends_with("/Install.MPKG")

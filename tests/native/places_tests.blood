@@ -14,7 +14,7 @@ test "folded names agree with the volume" {
             let (first, second) = pairs[i]
             let folder = "$base/$i"
             std.sys.Fs.make_dir_all(folder)?
-            std.sys.write_text("$folder/$first", "x")?
+            write_fixture("$folder/$first", "x")?
             let same = std.sys.Fs.exists("$folder/$second")?
             assert (folded(first) == folded(second)) == same
             // The stored spelling, whichever name was asked for.
@@ -31,7 +31,7 @@ test "a location is known by every name and by its identity" {
         let home = location(tmp.path())?.path
         std.sys.Fs.make_dir_all("$home/Caches/\u{c9}t\u{e9}/deep")?
         std.sys.Fs.make_dir_all("$home/Caches/Other")?
-        std.sys.write_text("$home/Caches/\u{c9}t\u{e9}/deep/data", "x")?
+        write_fixture("$home/Caches/\u{c9}t\u{e9}/deep/data", "x")?
         std.os.symlink("Caches/\u{c9}t\u{e9}", "$home/alias")?
         let same: Vec<str> = ["Caches/\u{c9}t\u{e9}", "caches/\u{e9}T\u{c9}", "Caches/E\u{301}te\u{301}", "alias", "ALIAS"]
         for name in same {
@@ -127,8 +127,8 @@ test "a review that ends while waiting for the rules starts nothing" {
         let home = location(tmp.path())?.path
         for name in ["settings", "Library/Caches/lima/download/by-url-sha256/one", "Library/Caches/org.videolan.vlc"] { std.sys.Fs.make_dir_all("$home/$name")? }
         let file = "$home/Library/Caches/lima/download/by-url-sha256/one/data"
-        std.sys.write_text(file, "x")?
-        std.sys.write_text("$home/Library/Caches/org.videolan.vlc/a.cache", "x")?
+        write_fixture(file, "x")?
+        write_fixture("$home/Library/Caches/org.videolan.vlc/a.cache", "x")?
         let lock = "$home/settings/operations.lock"
         let targets: Vec<CacheTarget> = [
             CacheTarget { job: "lima-download-cache", relative: "Library/Caches/lima/download/by-url-sha256/one", eligible: true, device: 1, inode: 1, entries: 1 },
@@ -177,7 +177,7 @@ test "a review of single items also ends while waiting for the rules" {
             let items: Vec<ReviewedItem> = []
             for name in ["one.mov", "two.mov"] {
                 let path = "$home/Downloads/$name"
-                std.sys.write_text(path, "only copy")?
+                write_fixture(path, "only copy")?
                 let st = std.sys.Fs.lstat(path)?
                 let member = Member { path: path.clone(), device: st.dev, inode: st.inode, parent: 1, changed: 1, modified: 1, directory: false, bytes: st.len }
                 items.push(ReviewedItem { item: Finding { path: "Downloads/$name", rule: rule("personal", .File, REVIEW, "", ""), logical_bytes: 9, modified_ns: 0 },
@@ -217,7 +217,7 @@ test "rules that cannot be used stop reviewed items before the first removal" {
             let items: Vec<ReviewedItem> = []
             for name in ["one.mov", "two.mov"] {
                 let path = "$home/Downloads/$name"
-                std.sys.write_text(path, "only copy")?
+                write_fixture(path, "only copy")?
                 let st = std.sys.Fs.lstat(path)?
                 let member = Member { path: path.clone(), device: st.dev, inode: st.inode, parent: 1, changed: 1, modified: 1, directory: false, bytes: st.len }
                 items.push(ReviewedItem { item: Finding { path: "Downloads/$name", rule: rule("personal", .File, REVIEW, "", ""), logical_bytes: 9, modified_ns: 0 },
@@ -225,7 +225,7 @@ test "rules that cannot be used stop reviewed items before the first removal" {
             }
             let _ = guard_lock()?
             let file = "$home/.config/drift/rules.json"
-            std.sys.write_text(file, "{\"excluded\":[\"user-app-cache\"]}")?
+            write_fixture(file, "{\"excluded\":[\"user-app-cache\"]}")?
             let result = commit_batch(BatchPlan { state: "$home/state", root: home.clone(), review: std.sys.Clock.wall().ns, items: items.clone() }, true)
             assert result.accepted && result.done == 0 && result.outcomes.len() == 2 && result.reason.contains("\"user-app-cache\"") && result.reason.ends_with("The rest was not started.")
             for row in result.outcomes { assert row.state == "not attempted" && row.reason == result.reason }
