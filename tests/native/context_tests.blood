@@ -380,7 +380,7 @@ test "real checkouts, linked worktrees and broken metadata are told apart" {
             ("main/.git/worktrees/fix/gitdir", "$root/fix/.git\n"), ("fix/.git", "gitdir: $root/main/.git/worktrees/fix\n"),
             ("lost/.git", "gitdir: $root/gone\n"), ("plain/letter.txt", "hello\n"),
         ]
-        for (name, text) in files { std.sys.write_text("$root/$name", text)? }
+        for (name, text) in files { write_fixture("$root/$name", text)? }
         assert on_disk("$root/main")? == "Go module · Git checkout"
         assert on_disk("$root/fix")? == "Git worktree"
         assert on_disk("$root/broken")? == "unknown"

@@ -88,7 +88,7 @@ priv layer RefusingFs(world: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Fs
     fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
         std.sys.Fs.sync(fd, how)?
         let (act, path) = world.with_mutex { mut w => (w.meddle.clone(), w.meddled.clone()) }
-        if act == "replace" { std.sys.Fs.remove(path)?; std.sys.write_text(path, "notes")? }
+        if act == "replace" { std.sys.Fs.remove(path)?; write_fixture(path, "notes")? }
         if act == "link" { std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str("$path.kept"))? }
     }
     fn remove(path: str) fails { std.sys.IoError } { refuse_step(world, "drop", path)?; std.sys.Fs.remove(path)? }
@@ -113,13 +113,13 @@ priv fn effect_home(base: str) -> CacheContext needs { PathNames, std.sys.Fs, st
     let home = "$base/home"
     for name in ["a", "b", "c"] {
         std.sys.Fs.make_dir_all("$home/$KILN")?
-        std.sys.write_text("$home/$KILN/$name", "0123456789")?
+        write_fixture("$home/$KILN/$name", "0123456789")?
     }
     std.sys.Fs.make_dir_all("$home/$LOOM")?
-    std.sys.write_text("$home/$LOOM/today.log", "log")?
+    write_fixture("$home/$LOOM/today.log", "log")?
     std.sys.Fs.make_dir_all("$home/state")?
     std.sys.Fs.make_dir_all("$home/settings")?
-    std.sys.write_text("$home/settings/rules.json", "{}")?
+    write_fixture("$home/settings/rules.json", "{}")?
     let ctx = commit_context(home)
     use_rules(mut ctx, Preferences {})
     ctx
@@ -293,7 +293,7 @@ test "rules that the disk refuses to show are never an empty list" {
     provide { std.sys.MemFs, RefusingFs(world) } {
         std.sys.Fs.make_dir_all("/settings")?
         assert read_preferences("/settings/rules.json")?.excluded.is_empty()
-        std.sys.write_text("/settings/rules.json", "{\"excluded\":[\"path:.npm\"]}")?
+        write_fixture("/settings/rules.json", "{\"excluded\":[\"path:.npm\"]}")?
         assert read_preferences("/settings/rules.json")?.excluded == ["path:.npm"]
         for step in ["look", "open"] {
             for kind in [std.sys.IoKind.Denied, std.sys.IoKind.Other { code: 5 }, std.sys.IoKind.NotDir] {
@@ -345,7 +345,7 @@ test "a rule saved after the review counts at the removal" {
         for rule in ["path:$KILN", "path:LIBRARY/caches/com.EXAMPLE.kiln/a", "job:other-app-caches"] {
             let ctx = effect_home("$base/${rule.replace("/", "-")}")?
             let targets: Vec<CacheTarget> = [effect_review(ctx, KILN), effect_review(ctx, LOOM)]
-            std.sys.write_text("${ctx.settings}/rules.json", std.json.encode(Preferences { excluded: [rule.clone()] }))?
+            write_fixture("${ctx.settings}/rules.json", std.json.encode(Preferences { excluded: [rule.clone()] }))?
             let result = effect_commit(ctx, targets)
             assert left_of(ctx)? == "abc/"
             assert !std.sys.Fs.exists("${ctx.home}/$LOOM")?

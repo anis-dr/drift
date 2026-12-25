@@ -109,7 +109,7 @@ test "generated settings are used whole or not at all" {
         std.sys.Fs.make_dir_all("/settings")?
         verify.compare(.{ name: "settings", seed: 2583, trials: 300 }, draw_settings, { c =>
             let read = try {
-                std.sys.write_text("/settings/rules.json", std.json.encode(Preferences { excluded: c.rules.clone() }))?
+                write_fixture("/settings/rules.json", std.json.encode(Preferences { excluded: c.rules.clone() }))?
                 read_preferences("/settings/rules.json")?.excluded.clone()
             } catch { std.sys.IoError { .. } => ["refused"] }
             read
@@ -401,7 +401,7 @@ priv fn interrupted_run(base: str, c: RemovalCase, world: std.sync.Shared<std.sy
     for i in 1..c.folders { folders.push("${folders[i - 1]}/d$i") }
     std.sys.Fs.make_dir_all(folders[c.folders - 1])?
     let files: Vec<str> = []
-    for i in 0..c.files.len() { files.push("${folders[c.files[i]]}/f$i"); std.sys.write_text(files[i], "data")? }
+    for i in 0..c.files.len() { files.push("${folders[c.files[i]]}/f$i"); write_fixture(files[i], "data")? }
     world.with_mutex { mut w => w = World {} }
     let row = effect_review(ctx, "Library/Caches/com.example.Reef")
     world.with_mutex { mut w => w.files = 0; w.from_file = c.stop; w.answer = c.answer }

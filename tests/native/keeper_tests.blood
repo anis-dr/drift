@@ -10,12 +10,12 @@ test "keeper requires complete equal data and live separate paths" {
         let b = "$root/Keep/file"
         std.sys.Fs.make_dir_all("$root/Keep")?
         let chunk = std.text.repeat("x", DUPLICATE_CHUNK)
-        std.sys.write_text(a, "${chunk}A$chunk")?
-        std.sys.write_text(b, "${chunk}B$chunk")?
+        write_fixture(a, "${chunk}A$chunk")?
+        write_fixture(b, "${chunk}B$chunk")?
         assert !keeper_check(a, b, [a.clone()]).is_empty()
-        std.sys.write_text(b, "${chunk}A$chunk")?
+        write_fixture(b, "${chunk}A$chunk")?
         assert keeper_check(a, b, [a.clone()]).is_empty()
-        std.sys.write_text("$root/copy2", "more")?
+        write_fixture("$root/copy2", "more")?
         assert keeper_check(a, b, [a.clone(), "$root/copy2"]).is_empty()
         assert !keeper_check(a, a, []).is_empty()
         assert !keeper_check(a, b, [a.clone(), a.clone()]).is_empty()
@@ -44,11 +44,11 @@ test "keeper refuses ambiguous metadata resource forks and APFS clones" {
         assert !root.is_empty()
         let a = "$root/copy"
         let data = std.text.repeat("hello", 4096)
-        std.sys.write_text(a, data)?
+        write_fixture(a, data)?
         let env: Vec<str> = ["HOME=$root", "DRIFT_STATE_DIR=$root/state", "PATH=/usr/bin:/bin"]
         for attr in ["com.apple.ResourceFork", "user.note", "permissions", "acl"] {
             let b = "$root/$attr"
-            std.sys.write_text(b, data)?
+            write_fixture(b, data)?
             assert keeper_check(a, b, []).is_empty()
             let changed = if attr == "permissions" { tool_output("/bin/chmod", ["u+x", b.clone()], env, root)? }
                           else if attr == "acl" { tool_output("/bin/chmod", ["+a", "everyone allow read", b.clone()], env, root)? }
@@ -59,7 +59,7 @@ test "keeper refuses ambiguous metadata resource forks and APFS clones" {
         }
         let clone = tool_output("/bin/cp", ["-c", a.clone(), "$root/clone"], env, root)?
         assert clone.status == .Code(0)
-        std.sys.write_text("$root/separate", data)?
+        write_fixture("$root/separate", data)?
         assert !keeper_check(a, "$root/clone", []).is_empty()
         assert !keeper_check("$root/separate", "$root/clone", []).is_empty()
         assert !keeper_check(a, "$root/separate", []).is_empty()
@@ -72,13 +72,13 @@ test "keeper refuses cloud partial and empty copies" {
         defer std.test.TempDir.close_quiet(move tmp)
         let root = std.sys.pal_watch_darwin_canonical(tmp.path()) ?? ""
         assert !root.is_empty()
-        std.sys.write_text("$root/a", "")?
-        std.sys.write_text("$root/b", "")?
+        write_fixture("$root/a", "")?
+        write_fixture("$root/b", "")?
         assert !keeper_check("$root/a", "$root/b", []).is_empty()
-        std.sys.write_text("$root/a", "local")?
+        write_fixture("$root/a", "local")?
         for name in ["CloudStorage", "OneDrive", "pending.DOWNLOAD", "pending.part"] {
             std.sys.Fs.make_dir_all("$root/$name")?
-            std.sys.write_text("$root/$name/b", "local")?
+            write_fixture("$root/$name/b", "local")?
             assert !keeper_check("$root/a", "$root/$name/b", []).is_empty()
             assert !keeper_check("$root/$name/b", "$root/a", []).is_empty()
         }
@@ -94,8 +94,8 @@ test "keeper rechecks pinned names even when only an ancestor moved" {
         let a = "$root/item"
         let b = "$root/Keep/b"
         std.sys.Fs.make_dir_all("$root/Keep")?
-        std.sys.write_text(a, "same")?
-        std.sys.write_text(b, "same")?
+        write_fixture(a, "same")?
+        write_fixture(b, "same")?
         let left = std.os.from_raw(KeeperInfo.open(a)?)
         defer std.os.close_quiet(move left)
         let right = std.os.from_raw(KeeperInfo.open(b)?)

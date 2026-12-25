@@ -108,9 +108,9 @@ priv fn replay_tree(root: str, layout: u64) -> ReplayAllocation
     let second = if reverse { ".venv" } else { "node_modules" }
     std.sys.Fs.make_dir_all("$root/$first")?
     std.sys.Fs.make_dir_all("$root/$second")?
-    std.sys.write_text("$root/$first/data", "abc")?
+    write_fixture("$root/$first/data", "abc")?
     if bit(layout, 1) { std.os.link("$root/$first/data", "$root/$second/data")? }
-    else { std.sys.write_text("$root/$second/data", "abc")? }
+    else { write_fixture("$root/$second/data", "abc")? }
     // The lexically first subtree contributes the lexically last package.
     std.sys.Fs.make_dir_all("$root/.venv/a/site-packages/z.dist-info")?
     std.sys.Fs.make_dir_all("$root/.venv/b/site-packages/a.dist-info")?
@@ -118,7 +118,7 @@ priv fn replay_tree(root: str, layout: u64) -> ReplayAllocation
     let depth: u64 = if bit(layout, 2) { 97 } else { 96 }
     for _ in 1..depth { deep.push("/x") }
     std.sys.Fs.make_dir_all(deep)?
-    std.sys.write_text("$deep/leaf", "1234567")?
+    write_fixture("$deep/leaf", "1234567")?
     ReplayAllocation { a: std.sys.stat_blocks(std.os.lstat("$root/.venv/data")?) * 512,
                        b: std.sys.stat_blocks(std.os.lstat("$root/node_modules/data")?) * 512,
                        leaf: std.sys.stat_blocks(std.os.lstat("$deep/leaf")?) * 512 }
