@@ -43,7 +43,7 @@ priv fn preferences() -> Preferences needs { std.sys.Fs, std.sys.Env } fails { s
 priv fn rule_names() -> Set<str> {
     let names: Set<str> = Set.new()
     for item in all_jobs(SystemScope { available: true }) { let _ = names.insert("job:${job_id(item)}") }
-    for (id, _) in task_names() { let _ = names.insert("task:$id") }
+    for task in std.Variants.values<OptimizeTask>() { let _ = names.insert("task:${task_id(task)}") }
     names
 }
 
