@@ -42,9 +42,9 @@ priv fn print_task(mut ui: Inline, task: TaskCheck) needs { std.sys.Stdio } fail
 priv fn check_all(ctx: TaskContext, control: SweepControl, feed: std.sync.Mutex<TaskFeed>)
     needs { PathNames, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     defer { control.done.store(true, .Release) }
-    for (id, label) in task_names() {
+    for id in std.Variants.values<OptimizeTask>() {
         if control.cancelled.load(.Relaxed) { return }
-        feed.with { mut f => f.label = "Checking $label" }
+        feed.with { mut f => f.label = "Checking ${task_label(id)}" }
         let task = check_task(ctx, id)
         if control.cancelled.load(.Relaxed) { return }
         feed.with { mut f => f.finished.push(task.clone()) }
