@@ -19,6 +19,7 @@ PROOFS = runpy.run_path(str(ROOT / "scripts/verify-proofs"))
 # These call macOS, or expect its answer. Linux refuses to link most of them.
 MAC_ONLY = {
     "drift.a file that opens during a removal stops it at that file",
+    "drift.a folder that was replaced during the scan never gets the history of the other one",
     "drift.a journal that cannot be written stops the run and hides nothing",
     "drift.a location is known by every name and by its identity",
     "drift.a location that cannot be looked at is never free",

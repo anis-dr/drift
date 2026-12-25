@@ -8,11 +8,13 @@
 #include <unistd.h>
 
 // Which volume a folder is on, by its UUID, so a drive that is connected again
-// is the same one. out[2] says whether a file keeps its number for as long as
-// it exists (1) and whether macOS never gives that number to another file (2).
+// is the same one. Returns 0 unless the volume says that a file keeps its
+// number and that no other file ever gets it. Of the capabilities only
+// PATH_FROM_ID promises the second. How wide the numbers are, which is all that
+// 64BIT_OBJECT_IDS tells, does not.
 int drift_history_volume(const unsigned char *path, size_t length, uint64_t *out, size_t count) {
     char root[1024];
-    if (length >= sizeof root || count != 3) return 0;
+    if (length >= sizeof root || count != 2) return 0;
     memcpy(root, path, length);
     root[length] = 0;
     struct attrlist q = { .bitmapcount = ATTR_BIT_MAP_COUNT,
@@ -23,9 +25,9 @@ int drift_history_volume(const unsigned char *path, size_t length, uint64_t *out
         unsigned char uuid[16];
     } data = {0};
     if (getattrlist(root, &q, &data, sizeof data, 0) || data.bytes != sizeof data) return 0;
-    memcpy(out, data.uuid, 16);
     uint32_t known = data.can.valid[VOL_CAPABILITIES_FORMAT] & data.can.capabilities[VOL_CAPABILITIES_FORMAT];
-    out[2] = (known & VOL_CAP_FMT_PERSISTENTOBJECTIDS ? 1 : 0) | (known & VOL_CAP_FMT_64BIT_OBJECT_IDS ? 2 : 0);
+    if (!(known & VOL_CAP_FMT_PERSISTENTOBJECTIDS) || !(known & VOL_CAP_FMT_PATH_FROM_ID)) return 0;
+    memcpy(out, data.uuid, 16);
     return out[0] || out[1];
 }
 

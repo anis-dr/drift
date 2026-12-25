@@ -5,6 +5,7 @@ namespace drift
 
 @derive(std.Default)
 priv struct HistoryPlan {
+    root: str = ""
     state: str = ""
     // Save this scan when it finishes.
     keep: bool = false
@@ -27,12 +28,13 @@ priv struct ScanHistory {
     spells: Vec<Spell> = []
 }
 
-priv const NO_IDENTITY: str = "This volume does not keep the identity of files, so scans of it cannot be compared"
+priv const NO_IDENTITY: str = "This volume can give the identity of a file to another one, so scans of it cannot be compared"
+priv const REPLACED: str = "This folder was replaced during the scan"
 priv const TOO_PARTIAL: str = "Too much of this folder could not be read to compare it"
 priv const HISTORY_OFF: str = "Not saved, as asked"
 
 priv fn history_plan(root: str, state: str, options: GravityOptions) -> HistoryPlan needs { HistoryPlace, std.sys.Fs } fails { std.sys.IoError } {
-    HistoryPlan { state: state.clone(), keep: !options.no_history, wanted: options.compare.clone(), scope: scan_scope(root, std.sys.Fs.lstat(root)?.inode) }
+    HistoryPlan { root: root.clone(), state: state.clone(), keep: !options.no_history, wanted: options.compare.clone(), scope: scan_scope(root, std.sys.Fs.lstat(root)?.inode) }
 }
 
 // The newest scan that was finished when this one began. A clock that was set
@@ -42,8 +44,8 @@ priv fn default_reference(scans: Vec<SavedScan>, started: i64) -> Option<str> {
     .None
 }
 
-priv fn compare_with(mut history: ScanHistory, move reference: Snapshot, identities: bool) {
-    if history.current is .Some(current) { history.spells = join_scans(reference, current, identities) }
+priv fn compare_with(mut history: ScanHistory, move reference: Snapshot) {
+    if history.current is .Some(current) { history.spells = join_scans(reference, current) }
     history.reference = .Some(move reference)
 }
 
@@ -51,6 +53,12 @@ priv fn compare_with(mut history: ScanHistory, move reference: Snapshot, identit
 priv fn finish_history(plan: HistoryPlan, mut tree: UsageTree, finished: i64) -> ScanHistory needs { HistoryPlace, std.sys.Fs } {
     let history = ScanHistory {}
     let .Some(scope) = plan.scope else { history.reason = NO_IDENTITY; return history }
+    // The path can lead to another folder by now, whose history is another one.
+    let same = match try std.sys.Fs.lstat(plan.root) {
+        .Ok(now) => now.inode == tree.inode && scan_scope(plan.root, now.inode) == plan.scope,
+        .Err(_) => false,
+    }
+    if !same { history.reason = REPLACED; return history }
     match try saved_scans(plan.state, scope) {
         .Ok(scans) => history.earlier = move scans,
         .Err(e) => { history.reason = problem(e); return history },
@@ -62,7 +70,7 @@ priv fn finish_history(plan: HistoryPlan, mut tree: UsageTree, finished: i64) ->
     history.current = .Some(move snapshot)
     // Read it before saving, which may make room by removing it.
     let id = if plan.wanted is .Some(chosen) { plan.wanted.clone() } else { default_reference(history.earlier, plan.started) }
-    if id is .Some(name) && load_scan(plan.state, scope, name) is .Some(reference) { compare_with(mut history, reference, scope.identities) }
+    if id is .Some(name) && load_scan(plan.state, scope, name) is .Some(reference) { compare_with(mut history, reference) }
     if !plan.keep { history.reason = HISTORY_OFF; return history }
     let current = std.mem.take(mut history.current) ?? Snapshot {}
     match try save_scan(plan.state, scope, mut current) {

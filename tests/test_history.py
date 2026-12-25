@@ -17,6 +17,51 @@ from edges import Edges, rule
 from terminal_session import Terminal
 from test_cli import BINARY, MIB
 
+# What the volume says about its files, and files that get a number which another
+# one had. macOS cannot be made to do either, so this library answers for it.
+# Drift itself has no switch for tests.
+VOLUME = r"""
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/attr.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+// Says has two digits, each with PERSISTENTOBJECTIDS as 1, PATH_FROM_ID as 2
+// and 64BIT_OBJECT_IDS as 4: which are valid, and which the volume has.
+static uint32_t facts(uint32_t real, int digit) {
+    const uint32_t all[] = {VOL_CAP_FMT_PERSISTENTOBJECTIDS, VOL_CAP_FMT_PATH_FROM_ID, VOL_CAP_FMT_64BIT_OBJECT_IDS};
+    for (int i = 0; i < 3; ++i) real = (digit - '0') & 1 << i ? real | all[i] : real & ~all[i];
+    return real;
+}
+static int volume(const char *path, void *query, void *data, size_t size, unsigned int options) {
+    int rc = getattrlist(path, query, data, size, options);
+    const char *says = getenv("VOLUME_SAYS");
+    if (rc || !says || ((struct attrlist *)query)->volattr != (ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES | ATTR_VOL_UUID)) return rc;
+    vol_capabilities_attr_t can;
+    memcpy(&can, (char *)data + 4, sizeof can);
+    can.valid[VOL_CAPABILITIES_FORMAT] = facts(can.valid[VOL_CAPABILITIES_FORMAT], says[0]);
+    can.capabilities[VOL_CAPABILITIES_FORMAT] = facts(can.capabilities[VOL_CAPABILITIES_FORMAT], says[1]);
+    memcpy((char *)data + 4, &can, sizeof can);
+    return rc;
+}
+// Every folder "sample" has one number, and every film another one.
+static int numbered(const char *path, struct stat *st, int rc) {
+    const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+    if (rc || !getenv("REUSE_NUMBERS")) return rc;
+    if (!strcmp(name, "sample")) st->st_ino = 900000000001;
+    if (strstr(name, ".mov")) st->st_ino = 900000000002;
+    return rc;
+}
+static int link_stat(const char *path, struct stat *st) { return numbered(path, st, lstat(path, st)); }
+static int entry_stat(int fd, const char *name, struct stat *st, int flags) { return numbered(name, st, fstatat(fd, name, st, flags)); }
+__attribute__((used, section("__DATA,__interpose")))
+static const struct { void *replacement, *original; } hooks[] = {
+    {(void *)volume, (void *)getattrlist}, {(void *)link_stat, (void *)lstat}, {(void *)entry_stat, (void *)fstatat}
+};
+"""
 OBJECTS = "Work/tools/blood/scratch/arch/.blood/objs"
 
 
@@ -248,6 +293,77 @@ class History(unittest.TestCase):
         self.assertEqual(len(set(names)), 6)
         report = self.report("--history")
         self.assertEqual((sorted(row["id"] for row in report["scans"]), report["unusable"]), (sorted(names), 0))
+
+    def volume(self, says, **more):
+        """The environment of a volume that answers like this."""
+        library = self.base / "volume.dylib"
+        if not library.exists():
+            build = dict(os.environ)
+            if not build.get("SDKROOT") and os.path.exists("/Library/Developer/CommandLineTools/usr/bin/clang"):
+                build.setdefault("DEVELOPER_DIR", "/Library/Developer/CommandLineTools")
+            subprocess.run(["/usr/bin/clang", "-Wall", "-Wextra", "-Werror", "-dynamiclib", "-x", "c", "-", "-o", library],
+                           input=VOLUME, env=build, text=True, check=True, timeout=60)
+        return dict(self.env, DYLD_INSERT_LIBRARIES=str(library), DRIFT_METADATA="stat", VOLUME_SAYS=says, **more)
+
+    def test_only_a_volume_that_never_reuses_a_number_has_history(self):
+        self.home()
+        self.report()
+        # Persistent numbers that are not reused, whatever their width is, and
+        # only when the volume says that both answers mean something.
+        for valid in range(8):
+            for has in range(8):
+                with self.subTest(valid=valid, has=has):
+                    report = self.report("--history", env=self.volume(f"{valid}{has}"))
+                    if valid & has & 3 == 3:
+                        self.assertEqual((report["reason"], len(report["scans"])), (None, 1))
+                    else:
+                        self.assertIn("can give the identity of a file to another one", str(report["reason"]))
+                        self.assertEqual(report["scans"], [])
+
+    def test_a_number_that_was_used_before_is_never_taken_for_the_same_file(self):
+        def replaced():
+            """Another folder at the same path, with another film in it."""
+            old = self.base / f"old-{time.monotonic_ns()}"
+            self.root.rename(old)
+            self.root.mkdir()
+            return old
+        # A volume that never reuses a number: the same number is the same file.
+        # This also shows that the library works.
+        lasting = self.volume("77", REUSE_NUMBERS="1")
+        self.file("first.mov", 3 * MIB)
+        name = self.report(env=lasting)["history"]["saved"]
+        replaced()
+        self.file("second.mov", 3 * MIB)
+        growth = self.report("--growth", "--no-history", env=lasting)["growth"]
+        self.assertEqual((growth["reference"]["id"], growth["changes"], growth["net_bytes"]), (name, [], 0))
+        # Numbers with 64 bits that can come back say nothing about that. The
+        # new folder has no history, and the scans of the old one stay.
+        kept = self.saved()
+        for says in ("75", "57", "55"):
+            with self.subTest(says):
+                reused = self.volume(says, REUSE_NUMBERS="1")
+                report = self.report("--growth", status=2, env=reused)
+                self.assertEqual((report["history"]["saved"], report["history"]["earlier"]), (None, []))
+                self.assertEqual((report["growth"]["reference"], report["growth"]["changes"]), (None, []))
+                self.assertIn("can give the identity", report["growth"]["reason"])
+                self.assertEqual(report["allocated_bytes"], self.allocated())
+                self.assertEqual(self.report("--history", env=reused)["scans"], [])
+                for args in (("--compare", name), ("--clear-history", "--root", self.root)):
+                    self.assertIn("can give the identity", self.run_analyze(*args, status=1, env=reused).stderr)
+                self.assertEqual(self.saved(), kept)
+        # The saved scans can still be removed, all of them together.
+        env = {key: value for key, value in self.volume("75").items() if key != "DRIFT_ROOT"}
+        self.assertIn("Removed 1 saved scan\n", self.run_analyze("--clear-history", env=env).stdout)
+
+    def test_a_rename_on_this_volume_is_not_growth(self):
+        self.file("first.mov", 3 * MIB)
+        self.file("Old/clip.mov", 2 * MIB)
+        self.report()
+        (self.root / "first.mov").rename(self.root / "cut.mov")
+        (self.root / "Old").rename(self.root / "New")
+        self.file("cut.mov", 4 * MIB)
+        growth = self.adds_up(self.report("--growth"))
+        self.assertEqual([(row["path"], row["moved_from"], row["change_bytes"]) for row in growth["changes"]], [("cut.mov", "first.mov", MIB)])
 
     def session(self, *args, cols=100, rows=30):
         return Terminal(self, self.env, BINARY, "analyze", *args, cols=cols, rows=rows)

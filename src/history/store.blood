@@ -17,8 +17,6 @@ priv struct ScanScope {
     first: u64
     second: u64
     inode: u64
-    // Whether a location that moved is recognized by its number.
-    identities: bool = true
 }
 
 @derive(std.Show)
@@ -68,17 +66,12 @@ priv fn of_scope(file: ScanFile, scope: ScanScope) -> bool { file.first == scope
 
 priv fn history_folder(state: str) -> str { "$state/history" }
 
-// None where neither the volume nor its files have a lasting identity.
+// None where another folder or file could have the same identity later. There
+// neither the folder nor anything in it is known to be the one from before.
 priv fn scan_scope(root: str, inode: u64) -> Option<ScanScope> needs { HistoryPlace } {
-    let values: [u64; 3] = [0; 3]
+    let values: [u64; 2] = [0; 2]
     if HistoryPlace.volume(root, mut values) == 0 { return .None }
-    lasting_scope(values[0], values[1], values[2], inode)
-}
-
-// Bit 0: file numbers last. Bit 1: they have 64 bits, so APFS never uses one again.
-priv fn lasting_scope(first: u64, second: u64, facts: u64, inode: u64) -> Option<ScanScope> {
-    if facts % 2 == 0 { return .None }
-    .Some(ScanScope { first, second, inode, identities: facts >= 2 })
+    .Some(ScanScope { first: values[0], second: values[1], inode })
 }
 
 // The locations as columns, which are shorter than one record for each.

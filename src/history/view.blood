@@ -18,7 +18,7 @@ priv struct HistoryView {
 priv fn choose_reference(mut view: HistoryView, id: str) -> bool needs { std.sys.Fs } {
     let .Some(scope) = view.plan.scope else { return false }
     let .Some(reference) = load_scan(view.plan.state, scope, id) else { return false }
-    compare_with(mut view.past, reference, scope.identities)
+    compare_with(mut view.past, reference)
     true
 }
 

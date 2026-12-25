@@ -70,8 +70,10 @@ the file tree of `drift analyze` save nothing. If saving fails, the result of
 the scan is still shown with the reason. A file that is damaged or
 comes from another version is never used, and a later save removes it.
 
-Scans belong to the folder itself, so renaming it keeps its history. On a
-volume that does not keep the identity of files, for example some network
-drives, scans are not saved. Another folder on the same volume has a history
+Scans belong to the folder itself, so renaming it keeps its history. Drift
+knows a folder or file by its number, so a volume must keep the numbers and
+never give one to another file. APFS and Mac OS Extended do. On other volumes,
+for example ExFAT and some network drives, scans are not saved, listed or
+compared. A folder that is replaced during a scan is not saved either. Another folder on the same volume has a history
 of its own. `drift analyze --clear-history --root DIR` removes the scans of one
 folder. Neither form touches anything but saved scans.
