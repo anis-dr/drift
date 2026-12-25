@@ -48,6 +48,7 @@ class Run(NamedTuple):
 CHOICES = "drift.exhaustive clean choices take only what they name after a deliberate return"
 CONSENT = "drift.exhaustive cleanup consent and live eligibility"
 REPLIES = "drift.generated replies approve only the exact phrase of the live plan in time"
+TYPED = "drift.a typed reply close to the words on the screen removes nothing"
 ANSWERS = "drift.an answer about running programs is idle, running or unknown and nothing else"
 PROVIDER = "drift.exhaustive provider review requires all evidence before eviction"
 OPENED = "drift.a file that opens during a removal stops it at that file"
@@ -85,6 +86,14 @@ MUTANTS = (
            "reply == sweep_phrase(plan)", "reply.starts_with(sweep_phrase(plan))",
            REPLIES,
            ("compare: replies diverged", "input found ReplyCase { edit: 7, at: 0, age: 0 }: fast true")),
+    Mutant("spaces around a typed reply to Clean are ignored", "src/clean/exact.blood",
+           'SWEEP_PHRASE, answer.to_str() ?? "")', 'SWEEP_PHRASE, "${(answer.to_str() ?? "").trim()}\\n")',
+           TYPED,
+           ('"Clean, reply 1, " WORDS": code 0 there false" != "Clean, reply 1, " WORDS": code 1 there true"',)),
+    Mutant("spaces around a typed reply to an older kind are ignored", "src/cleanup/batch.blood",
+           'let reply = answer.to_str() ?? ""', 'let reply = "${(answer.to_str() ?? "").trim()}\\n"',
+           TYPED,
+           ('"an older kind, reply 1, " WORDS": code 0 there false" != "an older kind, reply 1, " WORDS": code 1 there true"',)),
     Mutant("a review never expires", "src/clean/policy.blood",
            "review > 0 && review <= now && now - review <= REVIEW_LIFETIME", "review > 0 && review <= now",
            REPLIES,

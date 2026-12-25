@@ -1,4 +1,4 @@
-"""Hostile keys, words and file names against the release binary.
+"""Hostile keys, replies and file names against the release binary.
 
 Every case comes from a seed and a number, so a failure can be made again:
 
@@ -94,18 +94,6 @@ def stroke(row, keys):
             return row, "details"
         row = max(0, row - 1) if key == ord("k") else min(len(ROWS) - 1, row + 1) if key == ord("j") else row
     return row, None
-
-
-def draw_phrase(seed, number, phrase):
-    """Close to the exact words, and never the words themselves."""
-    pick = random.Random(f"phrase {seed} {number}")
-    text = phrase
-    while text == phrase:
-        at = pick.randrange(len(text) + 1)
-        other = pick.choice("0123456789abcdefDELT \u00a0\u0415")
-        text = pick.choice((lambda: text[:at], lambda: text[:at] + text[at + 1:], lambda: text[:at] + other + text[at + 1:], lambda: text[:at] + other + text[at:], text.lower, lambda: text + " ",
-                            lambda: " " + text, lambda: text + text, lambda: text.replace(" ", "  ", 1), lambda: "yes", lambda: "", lambda: text.split(" ", 1)[-1]))()
-    return text
 
 
 # What each screen shows once it takes keys.
@@ -257,28 +245,6 @@ class Fuzz(unittest.TestCase):
         self.assertGreater(run.raw.rfind(b"\x1b[?25h"), run.raw.rfind(b"\x1b[?25l"))
         return said
 
-    def check_phrases(self, seed, number):
-        """Words close to the exact confirmation, typed and as an option."""
-        if not hasattr(self, "shared"):
-            self.shared = self.machine()
-            self.shared.file(LOG)
-            self.before = self.shared.everything()
-        machine = self.shared
-        kind = ("cache", "junk")[number % 2]
-        command = ("clean", LOG, "--kind", kind, "--apply")
-        phrase = json.loads(self.drift(machine, *command[:4], "--json").stdout)["confirmation"]
-        text = draw_phrase(seed, number, phrase)
-        result = self.drift(machine, *command, "--json", f"--confirm={text}")
-        self.assertEqual(result.returncode, 1, (text, result))
-        self.untouched(machine, self.before)
-        with scope() as case:
-            run = Session(case, machine.environment(), BINARY, *command, limit=LIMIT_RUN).expect("to cancel")
-            shown = re.search(r"Type (DELETE \d+|yes) to", run.text)[1]
-            run.send(draw_phrase(seed, number, shown).encode() + b"\n")
-            self.assertEqual(run.finish(), 1, run.text)
-        self.untouched(machine, self.before)
-        return (kind, text), True
-
     # Every screen
 
     def check_keys(self, seed, number):
@@ -354,7 +320,21 @@ class Fuzz(unittest.TestCase):
                 self.assertEqual(self.clean_answers(machine, [keys]), row["says"])
 
     def test_words_close_to_the_confirmation_are_refused(self):
-        self.several("phrases", 6)
+        """Every reply is also typed in commands_tests.blood, without a terminal."""
+        machine = self.machine()
+        machine.file(LOG)
+        before = machine.everything()
+        for kind, edit in itertools.product(("cache", "junk"), (lambda words: f" {words}", lambda words: f"{words} ", str.swapcase)):
+            command = ("clean", LOG, "--kind", kind, "--apply")
+            phrase = json.loads(self.drift(machine, *command[:4], "--json").stdout)["confirmation"]
+            with self.subTest(kind=kind, close=edit(phrase)):
+                self.assertEqual(self.drift(machine, *command, "--json", f"--confirm={edit(phrase)}").returncode, 1)
+                with scope() as case:
+                    run = Session(case, machine.environment(), BINARY, *command, limit=LIMIT_RUN).expect("to cancel")
+                    shown = re.search(r"Type (DELETE \d+|yes) to", run.text)[1]
+                    run.send(edit(shown).encode() + b"\n")
+                    self.assertEqual(run.finish(), 1, run.text)
+                self.untouched(machine, before)
 
     def test_random_keys_on_every_screen_change_nothing(self):
         opened, closed = b"\x1b[?1049h\x1b[?25l", b"\x1b[?25h\x1b[?1049l"

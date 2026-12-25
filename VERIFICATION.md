@@ -83,9 +83,9 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Registered | Count | Defined in |
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
-| Native tests | 133 | [verify-proofs](scripts/verify-proofs) |
+| Native tests | 134 | [verify-proofs](scripts/verify-proofs) |
 | Critical cases | 218 | [verify-release](scripts/verify-release) |
-| Mutants | 94: 75 for proofs and native tests, 19 for the program | [verify-mutations](scripts/verify-mutations) |
+| Mutants | 96: 77 for proofs and native tests, 19 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### What runs when
 
@@ -93,7 +93,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | --- | --- | --- |
 | Before a push | [`scripts/verify-push`](scripts/verify-push) in the [pre-push hook](.githooks/pre-push), on a Mac | The tests of the gate itself, the release build, all native tests and all proofs but one. It never starts the program |
 | Pull request, and `main` after a merge | [`scripts/verify-linux`](scripts/verify-linux) in [GitHub Actions](.github/workflows/proofs.yml), on Linux | The source with `blood check`, every proof and native test outside its `MAC_ONLY`, uncached, the list of registered names and the tests of the gate itself |
-| After merges into `main` that change the program | [`scripts/verify-integration`](scripts/verify-integration), on a Mac | A new build of `main`, the scanner matrix and all critical cases, with the screens and the scan budgets |
+| After merges into `main` that change the program | [`scripts/verify-integration`](scripts/verify-integration), on a Mac | The proofs and native tests in `MAC_ONLY`, uncached, a new build of `main`, the scanner matrix and all critical cases, with the screens and the scan budgets |
 | For a release only | [`scripts/verify-release`](scripts/verify-release), on a Mac | Everything above in full, uncached, and the mutants |
 
 Every push runs `drift.exhaustive commits on real files obey consent access
@@ -103,6 +103,8 @@ check leaves out only `drift.exhaustive catalog changes never open a personal
 place`, which runs on Linux for every pull request.
 
 A new proof or native test has to pass on Linux too, or be named in `MAC_ONLY`.
+Those run after a merge instead, with `scripts/verify-proofs --mac`, so the two
+checks of `main` together run every proof and native test.
 
 #### Before a merge
 
@@ -168,10 +170,11 @@ merges continue meanwhile.
 
 - Until the integration tests ran, a program that builds and behaves wrongly in
   a way that the chosen tests do not show: a failed critical case, a screen, a
-  scan budget or a difference between scanners.
+  scan budget or a difference between scanners. With a push that skipped the
+  hook, also whatever the tests in `MAC_ONLY` check.
 - Until the next release, a mutant that no test catches any more.
-- With a push that skipped the hook, also a program that does not build and
-  whatever the tests in `MAC_ONLY` check.
+- With a push that skipped the hook, also a program that does not build, until the
+  integration tests ran.
 
 #### Reused verdicts
 
@@ -898,7 +901,7 @@ output, the clock and what macOS says about programs and open files.
 
 | Tests | What they ask |
 | --- | --- |
-| [Rules and exact paths](tests/native/commands_tests.blood) | What each rule keeps, in any order and under every name of a place, exact paths and words close to a confirmation |
+| [Rules and exact paths](tests/native/commands_tests.blood) | What each rule keeps, in any order and under every name of a place, exact paths and words close to a confirmation, as an option and typed |
 | [Named jobs and older kinds](tests/native/kept_places_tests.blood) | Private content, containers, `--kind` against rules and age, unusable settings, aliases, installed programs and projects of npx |
 | [Other apps](tests/native/other_apps_tests.blood) | Reserved folders, private content, databases, unreadable folders, links, Deno, age and exact paths |
 | [File names](tests/native/names_tests.blood) | Names that steer a terminal, in Storage, Clean and receipts |
@@ -1022,7 +1025,7 @@ time, from the documentation and without code from Drift.
 | [Names](tests/native/names_tests.blood) | 10 homes of 24 | Folder names with control, bidirectional and invisible characters, accents in both forms, quotes and long names | Every name has its row in Storage and in the dry run of Clean, with a mark for each character that could steer the terminal. Clean offers the plain ones, keeps the excluded ones and removes only the one that was confirmed |
 | [Paths](tests/native/commands_tests.blood) | 400 | Paths with parts inserted, removed or repeated | Only the exact spelling of an offered place is eligible |
 | `answers` | 30 sessions with 278 groups of keys | Keys at the question of Clean, each group sent at once | The mark is where the keys put it. Only a Return by itself chooses, and only on **Clean now** does it remove |
-| [Words](tests/native/commands_tests.blood) and `phrases` | 203 and 6 | Words close to the exact confirmation. The 6 are typed into a terminal and given as an option | Refused, and nothing changes |
+| [Words](tests/native/commands_tests.blood) | 203 | Words close to the exact confirmation, given as an option | Refused, and nothing changes |
 | `keys` | 40 | Random keys on ten screens, half of them before the screen is there | Nothing changes, the screen can be left, the terminal works afterwards and no program starts that does more than answer a question |
 
 [The corpus](tests/fuzz_corpus.json) holds 81 single inputs with the answer
@@ -1031,6 +1034,13 @@ its settings. Settings are also tried at their limits of 2 MiB and 64
 levels. The keys leave out `y`, and a Return in Clean comes with a second one
 behind it, so any removal is an accident. `open` is
 refused, so no test starts Finder.
+
+Typed replies come from a fixed list. Clean and the older kinds each read a reply
+in code of their own, so the [native test](tests/native/commands_tests.blood) types
+17 and 21 replies there: empty, cut, doubled, in other capitals, and with spaces, a
+tab or another character around the words. The words themselves come last and do
+remove the file. The release binary gets a space before, a space after and other
+capitals for each of the two, in a real terminal and as an option.
 
 A native test prints the smallest input and its token, as [above](#generated-cases).
 The names test stops at the first wrong name instead and prints what differs.

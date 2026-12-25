@@ -421,3 +421,76 @@ test "words close to the exact confirmation remove nothing" {
         same("receipts, ${receipts.out}", "${receipts.out.contains("\n$home/$VLC_LOG \u{b7} 5 logical bytes selected\n")}", "true")
     }
 }
+
+// The words that a question asks for, from what it says itself.
+priv fn asked_words(said: str) -> str {
+    let after = said.split("Type ")
+    if after.len() < 2 { "" } else { after[after.len() - 1].split(" to ")[0].clone() }
+}
+
+// What somebody could type by mistake. A reply ends with a Return.
+priv fn near_replies(words: str) -> Vec<str> {
+    let cut = words[0..words.len() - 1].clone()
+    let first = words[0..1].clone()
+    let rest = words[1..words.len()].clone()
+    let rows = ["", " $words", "$words ", " $words ", "\t$words", "$words\t", "$words\r", "$words$words", "$words $words", cut, rest, first,
+        "$words\u{a0}", "$words.", std.text.ascii_lower_str(words), std.text.ascii_upper_str(words), "${std.text.ascii_upper_str(first)}${std.text.ascii_lower_str(rest)}",
+        words.replace(" ", "  "), words.replace(" ", ""), words.split(" ")[0].clone(), "y", "yes", "DELETE"]
+    let near: Vec<str> = []
+    for row in rows { if row != words && !near.contains(row) { near.push(row.clone()) } }
+    near
+}
+
+// Answers the question of a command once it is asked. The number counts the
+// near replies, and the one after them is the words themselves.
+priv layer Typed(turn: u64): std.sys.Stdio needs { std.sys.Stdio, std.sys.Stdio.CaptureControl } {
+    fn read_in_max(mut into: std.bytes.Bytes, most: u64) -> u64 fails { std.sys.IoError } {
+        let words = asked_words(std.sys.Stdio.CaptureControl.stdout_text() catch { _ => fail std.sys.io(.Invalid, "question") })
+        if words.is_empty() { return 0 }
+        let near = near_replies(words)
+        near.push(words)
+        std.sys.Stdio.CaptureControl.feed_text("${near[turn]}\n")
+        std.sys.Stdio.read_in_max(mut into, most)?
+    }
+    ..
+}
+
+test "a typed reply close to the words on the screen removes nothing" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-typed")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = std.sys.Fs.resolve(tmp.path())?
+        make(home, VLC_LOG)?
+        let before = everything(home)?
+        std.sys.Stdio.Capture.set_tty(true)
+        // Clean reads its reply in clean/exact.blood, the older kinds read
+        // theirs in cleanup/batch.blood.
+        for (kind, reader, ask, replies) in [(CleanupKind.Cache, "Clean", "yes", 17u64), (CleanupKind.Junk, "an older kind", "DELETE ", 21u64)] {
+            for turn in 0..replies + 1 {
+                let request = cleaning()
+                request.target = .Some(VLC_LOG)
+                request.kind = .Some(kind)
+                request.apply = true
+                request.output = Output { json: false }
+                let said = provide { Typed(turn) } { drift(home, .Clean { request: move request })? }
+                let words = asked_words(said.out)
+                assert words.starts_with(ask) && std.sys.Stdio.Capture.stdin_left() == 0
+                let near = near_replies(words)
+                assert near.len() == replies
+                let there = std.sys.Fs.exists("$home/$VLC_LOG")?
+                if turn < replies {
+                    same("$reader, reply $turn, \"${near[turn].replace(words, "WORDS")}\"", "code ${said.code} there $there", "code 1 there true")
+                    assert in_order(changes(before, everything(home)?)) == "" && !std.sys.Fs.exists("$home/state/activity.json")?
+                } else {
+                    // The words themselves do remove it.
+                    same("$reader, the words, ${said.err}", "code ${said.code} there $there", "code 0 there false")
+                }
+            }
+            std.sys.Fs.remove("$home/state/activity.json")?
+            make(home, VLC_LOG)?
+            before = everything(home)?
+        }
+    }
+}
