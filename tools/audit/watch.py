@@ -87,7 +87,11 @@ def case(test, report, notes, limit):
     signal.setitimer(signal.ITIMER_REAL, 1, 1)
     sys.addaudithook(look)
     sys.argv = ["case.py", test, report]
-    runpy.run_path("case.py", run_name="__main__")
+    try:
+        runpy.run_path("case.py", run_name="__main__")
+    finally:
+        # Python forgets the handler while it ends, and the next signal would kill it.
+        signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 if __name__ == "__main__":
