@@ -105,5 +105,7 @@ stable checkout.
 ## Evidence and development
 
 - [Verification](VERIFICATION.md) has the required checks and their limits.
+- [Folder recognition](RECOGNITION.md) has the rules for naming projects and apps.
+  No command shows these names yet.
 - [Benchmarks](BENCHMARK.md) describes the hardware, fixtures and results.
 - [AGENTS.md](AGENTS.md) has the rules for every change.
