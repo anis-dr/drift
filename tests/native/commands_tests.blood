@@ -416,5 +416,8 @@ test "words close to the exact confirmation remove nothing" {
             let (said, answer) = exact(home, VLC_LOG, kind, .Some(preview.phrase.clone()))?
             assert said.code == 0 && answer.accepted && !std.sys.Fs.exists("$home/$VLC_LOG")?
         }
+        // The receipt of a reviewed item shows the path that is gone.
+        let receipts = drift(home, .Receipts { output: Output { json: false } })?
+        same("receipts, ${receipts.out}", "${receipts.out.contains("\n$home/$VLC_LOG \u{b7} 5 logical bytes selected\n")}", "true")
     }
 }

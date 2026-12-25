@@ -1010,7 +1010,7 @@ time, from the documentation and without code from Drift.
 | Kind | Cases in the gate | Input | What must hold |
 | --- | ---: | --- | --- |
 | [Settings](tests/native/settings_tests.blood) | 3,000 | Settings with damaged bytes, tokens, fields, types and names | Exactly the settings that the bytes say, or exit 1 with the path. The file never changes |
-| [Names](tests/native/names_tests.blood) | 10 homes of 24 | Folder names with control, bidirectional and invisible characters, accents in both forms, quotes and long names | No name can steer the terminal. Clean offers the plain ones, keeps the excluded ones and removes only the one that was confirmed |
+| [Names](tests/native/names_tests.blood) | 10 homes of 24 | Folder names with control, bidirectional and invisible characters, accents in both forms, quotes and long names | Every name has its row in Storage and in the dry run of Clean, with a mark for each character that could steer the terminal. Clean offers the plain ones, keeps the excluded ones and removes only the one that was confirmed |
 | [Paths](tests/native/commands_tests.blood) | 400 | Paths with parts inserted, removed or repeated | Only the exact spelling of an offered place is eligible |
 | `answers` | 30 sessions with 278 groups of keys | Keys at the question of Clean, each group sent at once | The mark is where the keys put it. Only a Return by itself chooses, and only on **Clean now** does it remove |
 | [Words](tests/native/commands_tests.blood) and `phrases` | 203 and 6 | Words close to the exact confirmation. The 6 are typed into a terminal and given as an option | Refused, and nothing changes |
