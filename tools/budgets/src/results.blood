@@ -200,12 +200,14 @@ priv fn table(found: Vec<Result>) -> str {
         let goal = if one.target is .Some(most) { seconds(most) } else { "none" }
         let queue = if one.queue is .Some(ms) { seconds(ms) } else { "unknown" }
         let outcome = if one.wrong.is_empty() { "right" } else { "WRONG: ${one.wrong}" }
+        // A run that went wrong did other work, so its time meets nothing.
+        let result = if one.wrong.is_empty() { standing(one.ms, one.target, one.others) } else { "none" }
         let time = if one.ms is .Some(ms) { seconds(ms) } else { "unknown" }
         let load = if one.others is .Some(value) { "${tenths(value)} cores" } else { "unknown" }
         let trials = if one.known == one.trials { "${one.trials}" } else { "${one.known} of ${one.trials}" }
         let fresh = one.tests.map(|run| if run is .Some(told) { Option<u64>.Some(told.fresh) } else { Option<u64>.None })
         let reused = one.tests.map(|run| if run is .Some(told) { Option<u64>.Some(told.reused) } else { Option<u64>.None })
-        lines.push("| ${name_of(one.task)} | ${one.case} | $time | $trials | $goal | ${standing(one.ms, one.target, one.others)} | $outcome | ${counts(fresh)} | ${counts(reused)} | $queue | $load |")
+        lines.push("| ${name_of(one.task)} | ${one.case} | $time | $trials | $goal | $result | $outcome | ${counts(fresh)} | ${counts(reused)} | $queue | $load |")
     }
     std.text.join(lines, "\n")
 }
