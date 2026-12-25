@@ -101,7 +101,8 @@ test "catalog metadata distinguishes personal media, cloud uncertainty and cache
     assert cloud_path("Dropbox (Personal)/a")
     assert cloud_path("/home/Library/Mobile Documents/com~apple~CloudDocs/file")
     assert cloud_path("/home/Library/CloudStorage/custom-provider/file")
-    assert !cloud_path("/home/DropboxNotes/file")
+    assert cloud_path("/home/OneDrive-Example/file") && cloud_path("/home/OneDrive - Example/file")
+    assert !cloud_path("/home/DropboxNotes/file") && !cloud_path("/home/OneDriveNotes/file")
     assert catalog_locality(true, false) == "dataless" && catalog_locality(false, true) == "unknown"
     assert catalog_locality(false, false) == "local"
     assert catalog_kind("cr3") == "raw" && catalog_kind("heic") == "photo"

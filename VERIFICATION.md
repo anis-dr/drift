@@ -91,7 +91,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Registered | Count | Defined in |
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [registry](tools/gate/src/registry.blood) |
-| Native tests | 141 | [registry](tools/gate/src/registry.blood) |
+| Native tests | 144 | [registry](tools/gate/src/registry.blood) |
 | Critical cases | 213 | [cases](tools/gate/src/cases.blood) |
 | Tests of the gates | 32 | [registry](tools/gate/src/registry.blood) |
 | Mutants | 96: 77 for proofs and native tests, 19 for the program | [mutants](tools/gate/src/mutants.blood) |
