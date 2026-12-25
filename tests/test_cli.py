@@ -8,9 +8,14 @@ import subprocess
 import tempfile
 import unittest
 
+import pool
+
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "drift"
+# The release binary, unless a run of tests/pool.py names the program of
+# tests/native/simulated.blood for its cases.
+SIMULATED = pool.program is not None
+BINARY = Path(pool.program or ROOT / "drift")
 [VERSION] = re.findall(r'^    version: "([^"]*)"$', (ROOT / "package.blood").read_text(), re.M)
 MIB = 1024 * 1024
 

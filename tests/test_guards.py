@@ -2,6 +2,7 @@
 before and after a confirmed run on a disposable home. Drift sees the real
 processes of this account, so the positive cases name programs that no test
 machine has running."""
+import ctypes
 import json
 import plistlib
 import subprocess
@@ -11,7 +12,7 @@ import time
 import unittest
 from pathlib import Path
 
-from edges import Edges, rule
+from edges import Edges, hurried, library, rule
 from machine import Machine, Session
 from test_cli import BINARY
 
@@ -56,7 +57,7 @@ class Guards(unittest.TestCase):
         path.write_bytes(plistlib.dumps({"MCMMetadataIdentifier": owner}))
 
     def clean(self, status=0):
-        view = Session(self, self.env, BINARY, "clean")
+        view = Session(self, hurried(self.env), BINARY, "clean")
         view.choose()
         self.assertEqual(view.finish(), status, view.text)
         return view

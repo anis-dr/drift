@@ -5,6 +5,7 @@ import os
 import subprocess
 import unittest
 
+from libraries import library
 from test_cli import BINARY
 import test_usage
 
@@ -73,14 +74,8 @@ static const struct { void *replacement, *original; } hooks[] = {
 class UsageWorkers(unittest.TestCase):
     def setUp(self):
         test_usage.Usage.setUp(self)
-        lib = self.home / "worker.dylib"
-        build = os.environ.copy()
-        if not build.get("SDKROOT") and os.path.exists("/Library/Developer/CommandLineTools/usr/bin/clang"):
-            build.setdefault("DEVELOPER_DIR", "/Library/Developer/CommandLineTools")
-        subprocess.run(["/usr/bin/clang", "-dynamiclib", "-include", "fcntl.h", "-x", "c", "-", "-o", lib],
-                       input=PROBE, env=build, text=True, check=True, timeout=30)
         self.env["DRIFT_METADATA"] = "stat"
-        self.env["DYLD_INSERT_LIBRARIES"] = str(lib)
+        self.env["DYLD_INSERT_LIBRARIES"] = str(library(PROBE, "-include", "fcntl.h"))
 
     def test_skew_and_limits(self):
         for i in range(32):
@@ -193,14 +188,15 @@ class UsageWorkers(unittest.TestCase):
         for i in range(count):
             (slow / f"fixture-wait-{i}").write_bytes(b"x" * 4096)
 
-    def gated_tree(self, count):
-        self.slow_tree(count)
+    def gated_tree(self):
+        # Ten seconds for the steps before the gate opens. After it no file waits.
+        self.slow_tree(500)
         gate = self.home / "release-folder"
         self.env["LATE_FOLDER_GATE"] = str(gate)
         return gate
 
     def test_live_filter_and_late_focus(self):
-        gate = self.gated_tree(120)
+        gate = self.gated_tree()
         view = self.browser("usage")
         self.assertIn("Scanning", view(until="› quick/"))
         view(b"/", until="Enter done")
@@ -255,7 +251,7 @@ class UsageWorkers(unittest.TestCase):
         view(b"q")
 
     def test_live_early_drill_filter_resize_and_cancel(self):
-        self.slow_tree(220)
+        self.slow_tree(500)
         view = self.browser("usage")
         first = view(until="› quick/")
         self.assertIn("Scanning · incomplete", first)
@@ -272,7 +268,7 @@ class UsageWorkers(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
     def test_home_early_drill_metric_and_parent_after_late_delivery(self):
-        gate = self.gated_tree(65)
+        gate = self.gated_tree()
         with (self.root / "sparse").open("wb") as f:
             f.truncate(16 * 1024**2)
         view = self.browser()
@@ -291,7 +287,7 @@ class UsageWorkers(unittest.TestCase):
         view(b"q")
 
     def test_late_shared_owner_preserves_focused_name_and_marks(self):
-        gate = self.gated_tree(60)
+        gate = self.gated_tree()
         os.link(self.root / "quick/ready", self.root / "slow/alias")
         (self.root / "slow").rename(self.root / "earlier")
         view = self.browser("usage")

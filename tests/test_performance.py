@@ -10,6 +10,8 @@ programs can only add to it. Every run also has to report the right sizes, or
 it does not count at all.
 
   python3 tests/test_performance.py            measure, print and compare"""
+import atexit
+import functools
 import os
 from pathlib import Path
 import subprocess
@@ -96,15 +98,24 @@ def table(name, workers, found):
                      f"{row['memory'] / MIB:6.1f} MiB {row['seconds'] * 1000:6.0f} ms" for entries, row in found.items())
 
 
+@functools.cache
+def fixture():
+    """The trees and the library, once for this process. No case writes to them."""
+    temporary = tempfile.TemporaryDirectory(prefix="drift-speed-", dir=bench.TMP)
+    atexit.register(temporary.cleanup)
+    library = f"{temporary.name}/slower.dylib"
+    subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "clang", "-O2", "-Wall", "-Wextra", "-Werror", "-dynamiclib",
+                    Path(__file__).with_name("slower.c"), "-o", library], check=True, timeout=60)
+    return Trees(temporary.name, (SMALL, LARGE)), library
+
+
+def prepare():
+    fixture()
+
+
 class Performance(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        temporary = tempfile.TemporaryDirectory(prefix="drift-speed-", dir=bench.TMP)
-        cls.addClassCleanup(temporary.cleanup)
-        cls.trees = Trees(temporary.name, (SMALL, LARGE))
-        cls.library = f"{temporary.name}/slower.dylib"
-        subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "clang", "-O2", "-Wall", "-Wextra", "-Werror", "-dynamiclib",
-                        Path(__file__).with_name("slower.c"), "-o", cls.library], check=True, timeout=60)
+    def setUp(self):
+        self.trees, self.library = fixture()
 
     def figures(self, name, mode, workers, **more):
         found = figures(self.trees, mode, workers, **more)

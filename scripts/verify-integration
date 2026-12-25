@@ -7,7 +7,7 @@ that commit on GitHub.
     scripts/verify-integration COMMIT     a clean copy of COMMIT
     scripts/verify-integration --here     the files as they are, shown nowhere
 
-It needs a Mac and takes about half an hour. Run it after merges: one run covers
+It needs a Mac and takes less than five minutes. Run it after merges: one run covers
 all of them, and no push or merge waits for it. Runs on one Mac wait for each
 other. The proofs and tests that need no Mac ran on Linux. The mutants run only
 in scripts/verify-release."""
@@ -26,14 +26,28 @@ CONTEXT = "Integration tests (Mac)"
 
 
 def run_here():
+    """The cases that are not about macOS get simulated answers about the other
+    programs of this Mac. tests/pool.py says which ones, and
+    tests/native/simulated.blood how. All others, and the matrix, use the program as
+    it ships."""
     gate = runpy.run_path(str(ROOT / "scripts/verify-release"))
     gate["prepare"]()
-    with gate["alone"]():
-        for label, step in (("proofs and native tests that need a Mac", lambda: gate["run_proofs"]("--mac")), ("build", gate["build"]), ("scanner matrix", gate["run_matrix"]),
-                            (f"{len(gate['REQUIRED'])} critical cases", lambda: gate["run_cases"](gate["REQUIRED"]))):
+    sys.path.insert(0, str(ROOT / "tests"))
+    from pool import MORE, simulated
+    fast = simulated(gate["REQUIRED"])
+    live = gate["REQUIRED"] - fast
+    with gate["alone"](), tempfile.TemporaryDirectory(prefix="drift-simulated-") as folder:
+        started = time.monotonic()
+        for label, step in (("build", gate["build"]),
+                            ("build with simulated programs", lambda: gate["build"]("drift.simulated.main", f"{folder}/drift")),
+                            (f"{len(fast)} cases with simulated programs, and what else needs a Mac",
+                             lambda: gate["run_cases"](fast, program=f"{folder}/drift", workers=MORE, beside=[gate["mac_only"]()])),
+                            (f"{len(live)} live cases and the scanner matrix",
+                             lambda: gate["run_cases"](live, beside=[gate["matrix"]()]))):
             begun = time.monotonic()
             step()
             print(f"{label}: {time.monotonic() - begun:.0f} s", flush=True)
+        print(f"total: {time.monotonic() - started:.0f} s", flush=True)
 
 
 def show(commit, state, text):

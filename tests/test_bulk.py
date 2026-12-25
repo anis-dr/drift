@@ -5,6 +5,7 @@ import os
 import subprocess
 import unittest
 
+from libraries import library
 from test_cli import BINARY
 import test_usage
 
@@ -89,13 +90,7 @@ static const struct { void *replacement, *original; } hooks[] = {
 class BulkUsage(unittest.TestCase):
     def setUp(self):
         test_usage.Usage.setUp(self)
-        lib = self.home / "bulk.dylib"
-        build = os.environ.copy()
-        if not build.get("SDKROOT") and os.path.exists("/Library/Developer/CommandLineTools/usr/bin/clang"):
-            build.setdefault("DEVELOPER_DIR", "/Library/Developer/CommandLineTools")
-        subprocess.run(["/usr/bin/clang", "-dynamiclib", "-x", "c", "-", "-o", lib],
-                       input=PROBE, env=build, text=True, check=True, timeout=30)
-        self.env.update(DYLD_INSERT_LIBRARIES=str(lib), DRIFT_USAGE_WORKERS="1")
+        self.env.update(DYLD_INSERT_LIBRARIES=str(library(PROBE)), DRIFT_USAGE_WORKERS="1")
 
     def report(self, mode, status=0, command="usage"):
         env = dict(self.env, TEST_BULK=mode, DRIFT_METADATA="stat" if mode == "scalar" else "bulk")

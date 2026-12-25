@@ -7,6 +7,7 @@ import plistlib
 import unittest
 
 from terminal_session import Terminal
+from libraries import build_package, copy_package
 from test_cli import BINARY
 import test_storage
 
@@ -168,11 +169,8 @@ class Uninstall(unittest.TestCase):
         import shutil
         import subprocess
 
-        source = Path(__file__).resolve().parents[1]
         package = self.home / "package"
-        shutil.copytree(source / "src", package / "src")
-        for filename in ("package.lock", "package.blood"):
-            shutil.copyfile(source / filename, package / filename)
+        copy_package(package)
         scan = package / "src/apps/scan.blood"
         body = scan.read_text()
         shared = self.home.parent / (self.home.name + "-catalog")
@@ -187,9 +185,7 @@ class Uninstall(unittest.TestCase):
             dest.mkdir(parents=True)
             app.rename(dest / app.name)
         scan.write_text(body)
-        subprocess.run(["blood", "pkg", "fetch"], cwd=package, check=True, timeout=90)
-        subprocess.run(["blood", "build"], cwd=package, check=True, timeout=150)
-        binary = package / "drift"
+        binary = build_package(package)
         local = self.bundle()
         self.env.pop("DRIFT_ROOT")
 

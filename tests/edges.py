@@ -30,6 +30,13 @@ def library():
     return f"{_built.name}/edges.dylib"
 
 
+def hurried(env):
+    """Clean waits two seconds before a Return may answer its question. In a
+    test about something else those two seconds pass ten times faster. The
+    program is the same, and tests/test_choice.py checks the real wait."""
+    return dict(env, DYLD_INSERT_LIBRARIES=library(), EDGE_CLOCK="10")
+
+
 def rule(step, path, which, action, value=0):
     """Which counts from 1 among the calls that this rule names, 0 is all."""
     return f"{step}\t{path}\t{which}\t{action}\t{value}"

@@ -21,9 +21,10 @@ import tempfile
 import time
 import unittest
 
-from machine import READY, Machine
+from machine import READY, WAIT, Clock, Machine
+from pool import mine
 from terminal_session import Terminal
-from test_cli import BINARY, VERSION
+from test_cli import BINARY, SIMULATED, VERSION
 
 SCREENS = Path(__file__).with_name("screens")
 SIZES = ((100, 30), (44, 24))
@@ -129,12 +130,21 @@ def record(case, name, command, steps, cols, rows):
         machine.file("files/Downloads/film.mp4", 5000000)
         machine.file("files/site/build/pack.bin", 1300000)
         (machine.home / "files/Downloads/old.dmg").unlink()
+    clock = Clock(case, env)
     # The shell keeps the last screen of a program that has ended.
     view = Terminal(case, env, "/bin/sh", "-c", '"$@"; echo "[exit $?]"; exec /bin/cat >/dev/null', "sh", BINARY, *command, cols=cols, rows=rows)
     out = []
     for keys, until in steps:
-        view(keys, until=until)
+        if until == READY and SIMULATED:
+            view(keys, until=WAIT)
+            clock.wait(2)
+            view(until=until)
+        else:
+            view(keys, until=until)
         screen = settled(view)
+        if SIMULATED:
+            # The next key does not belong to this one.
+            clock.wait(.1)
         # What the program leaves behind, also above the visible part.
         part = ("-S", "-") if "[exit " in until else ()
         if part:
@@ -208,7 +218,7 @@ class Screens(unittest.TestCase):
                  ("review", b"\r", "Esc"), ("review", b"\r ", "Esc"), ("purge", b"", "q quit"), ("purge", b"\t", "q quit"), ("purge", b"/", "Esc clear"))
         machine = home(self)
         env = machine.environment(NO_COLOR="1", DRIFT_ROOT=str(machine.home / "files"))
-        for command, keys, way_out in pages:
+        for command, keys, way_out in mine(pages):
             view = Terminal(self, env, BINARY, command, cols=108, rows=24)
             view(until="v review" if command == "review" else "q quit")
             if keys:
@@ -229,7 +239,7 @@ class Screens(unittest.TestCase):
 
     def test_every_screen_is_the_reviewed_one(self):
         self.assertEqual({path.name for path in SCREENS.iterdir()}, set(files()))
-        for name, session in files().items():
+        for name, session in mine(files().items()):
             with self.subTest(name):
                 seen, reviewed = record(self, *session), (SCREENS / name).read_text()
                 self.assertTrue(seen == reviewed, "\n" + "\n".join(difflib.unified_diff(reviewed.splitlines(), seen.splitlines(), "reviewed", "seen", lineterm="")))

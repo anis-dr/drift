@@ -10,12 +10,12 @@ import termios
 import time
 import unittest
 
-from machine import DOCKER, READY, Machine, Session
+from machine import DOCKER, READY, WAIT, Machine, Session
+from pool import mine
 from terminal_session import Terminal
 from test_cli import BINARY
 
 CACHE = "Library/Caches/lima/download/by-url-sha256"
-WAIT = "Enter in a moment"
 QUESTION = "Customize cleanup"
 
 
@@ -69,7 +69,7 @@ class Consent(Mac):
             time.sleep(every)
 
     def test_a_return_held_from_the_launcher_never_chooses(self):
-        for every in (.02, .4, 1.6):
+        for every in mine((.02, .4, 1.6)):
             with self.subTest(every=every):
                 view = Session(self, self.env, BINARY)
                 view.expect("Q Quit")
@@ -291,11 +291,16 @@ class Docker(Mac):
         self.leave(view)
 
     def test_leaving_while_docker_is_asked_ends_it_too(self):
+        pid = self.notes / "pid"
         for keys, code in ((b"\x1b", 130), (b"\x03", 130), (b"q", 130)):
             with self.subTest(keys):
+                pid.unlink(missing_ok=True)
                 self.docker(f'echo $$ > "{self.notes}/pid"\nexec /bin/sleep 60')
                 view = self.open()
                 view.expect("Checking Docker")
+                # The line appears before the client runs.
+                while not pid.exists() or not pid.read_text():
+                    time.sleep(min(.01, view.left()))
                 at = time.monotonic()
                 self.assertEqual(view.send(keys).finish(), code)
                 self.assertLess(time.monotonic() - at, 1.5)

@@ -4,6 +4,7 @@ import os
 import subprocess
 import unittest
 
+from libraries import library
 from machine import Session
 from test_cli import BINARY
 import test_permanent
@@ -36,13 +37,7 @@ static const struct { void *replacement, *original; } hooks[] = {
 
 
 def install(test):
-    lib = test.home / "late.dylib"
-    build = os.environ.copy()
-    if not build.get("SDKROOT") and os.path.exists("/Library/Developer/CommandLineTools/usr/bin/clang"):
-        build.setdefault("DEVELOPER_DIR", "/Library/Developer/CommandLineTools")
-    subprocess.run(["/usr/bin/clang", "-dynamiclib", "-x", "c", "-", "-o", lib],
-                   input=PROBE, env=build, text=True, check=True, timeout=30)
-    test.env["DYLD_INSERT_LIBRARIES"] = str(lib)
+    test.env["DYLD_INSERT_LIBRARIES"] = str(library(PROBE))
 
 
 class BusyClean(unittest.TestCase):
