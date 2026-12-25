@@ -48,3 +48,7 @@ and read the difference in `tests/screens` like code. See
 Change a budget in `tests/test_performance.py` only with new figures and a
 reason. The current figures are under
 [Work and memory of a scan](../../VERIFICATION.md#work-and-memory-of-a-scan).
+
+The [workflow budgets](workflow-budgets.md) are separate. They are time goals for
+`mise run check`, `mise run test`, the push check and the integration tests on one
+Mac, and nothing waits for them.

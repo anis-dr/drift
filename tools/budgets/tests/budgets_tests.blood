@@ -1,0 +1,352 @@
+namespace budgets
+
+priv fn ended(code: Option<u8>, output: str) -> Ended { Ended { code, output: output.clone(), ms: 1000, others: .Some(0) } }
+
+// What the two commands print for a test that Blood ran, cut from real output.
+// The report names every test, whatever became of it.
+priv fn told(name: str, ending: str, detail: str) -> str {
+    let failed = if ending == "Failed" { "$name (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in verify:verify.Proof.assert_proved#15 (assert.blood:64)\n$detail\n\n  rerun: blood test '$name' --engine native\n" } else { "" }
+    "[test] $$ blood test\n${failed}listed=0 picked=166 executed=114 passed=165 failed=1 skipped=0 refused=0 cached=52\n[test] ERROR task failed\n"
+}
+
+priv fn reported(found: Vec<(str, str, str)>) -> str {
+    let choices = found.map(|one| Choice { name: one.0.clone(), observation: Observation { stop: one.1.clone(), detail: "blood failure: assert failed in verify:verify.Proof.assert_proved#15 (assert.blood:64)\n${one.2}\n" } })
+    let body = std.json.encode(Report { choices })
+    // Fields that the benchmark does not read.
+    let all = "{\"route\":\"query-v2\",\"picked\":58,${body[1..body.len()]}".replace("\"observation\":{", "\"cached\":false,\"observation\":{\"ran\":1,\"seed\":null,\"frames\":[],")
+    "gate tests: ok\n$all\n\nTraceback (most recent call last):\nerror: failed to push some refs\n"
+}
+
+priv const OTHER: str = "drift.exhaustive group consent isolates volumes operations and all keepers"
+priv const ELSE: str = "failed for another reason than the broken edit"
+
+priv fn failing(tasks: Vec<Task>) -> Vec<Case> {
+    let all: Vec<Case> = []
+    for task in tasks { all.append_move(cases(task).filter(|case| !(case.fault is .Nothing))) }
+    all
+}
+
+test "only the consent proof with its own counterexample shows a broken edit" {
+    let other = ACCEPTED.replace("input 1", "input 32")
+    assert failing([.Test, .Push]).len() == 4 && failing([.Check]).len() == 2
+    for case in failing([.Test, .Push]) {
+        assert judge(case, ended(.Some(1), told(CONSENT, "Failed", ACCEPTED))) == ""
+        assert judge(case, ended(.Some(1), reported([(OTHER, "Failed", other.clone()), (CONSENT, "Failed", ACCEPTED)]))) == ""
+        // It passed, and another one failed.
+        assert judge(case, ended(.Some(1), reported([(CONSENT, "Complete", ""), (OTHER, "Failed", other.clone())]))) == ELSE
+        assert judge(case, ended(.Some(1), reported([(CONSENT, "Complete", ACCEPTED), (OTHER, "Failed", ACCEPTED)]))) == ELSE
+        assert judge(case, ended(.Some(1), "PASS (uncached) $CONSENT\n${told(OTHER, "Failed", ACCEPTED)}")) == ELSE
+        // It failed, but not because of the edit.
+        assert judge(case, ended(.Some(1), reported([(CONSENT, "Failed", "time limit")]))) == ELSE
+        assert judge(case, ended(.Some(1), reported([(CONSENT, "Failed", other.clone())]))) == ELSE
+        assert judge(case, ended(.Some(1), told(CONSENT, "Failed", "time limit"))) == ELSE
+        // A name, a rerun line, a longer name or a report that was cut short.
+        assert judge(case, ended(.Some(1), "$CONSENT\n$ACCEPTED\n")) == ELSE
+        assert judge(case, ended(.Some(1), "  rerun: blood test '$CONSENT' --engine native\n")) == ELSE
+        assert judge(case, ended(.Some(1), told("$CONSENT too", "Failed", ACCEPTED))) == ELSE
+        assert judge(case, ended(.Some(1), reported([(CONSENT, "Failed", ACCEPTED)]).replace("]}", ""))) == ELSE
+    }
+    let quiet = reported([(CONSENT, "Complete", ""), (OTHER, "Failed", other.clone())])
+    assert judge_push(cases(.Push)[4], ended(.Some(1), quiet), false) == ELSE
+}
+
+test "only the unknown name shows a broken edit to a check" {
+    for case in failing([.Check]) {
+        assert judge(case, ended(.Some(1), "[check] $$ blood check\n$REJECTED\n")) == ""
+        assert judge(case, ended(.Some(1), "[load] rejected type_mismatch: str (src/main.blood)\n12 | $MISSING(phrase)\n")) == ELSE
+        assert judge(case, ended(.Some(1), REJECTED.replace(MISSING, "no_such_name"))) == ELSE
+    }
+}
+
+priv const REJECTED: str = "[load] rejected unbound_name: no_such_rule (src/cleanup/decisions.blood) at src/cleanup/decisions.blood:12:57"
+
+test "an outcome is right only for the right reason" {
+    let passing = cases(.Test)[0]
+    let failing = cases(.Test)[4]
+    assert judge(passing, ended(.Some(0), "")) == "" && judge(passing, ended(.Some(3), "")) == "failed with status 3"
+    let shown = told(CONSENT, "Failed", ACCEPTED)
+    assert judge(failing, ended(.Some(0), shown)) == "passed with a broken edit"
+    assert judge(failing, ended(.Some(1), "no compiler")) == ELSE
+    assert judge(failing, ended(.Some(1), shown)) == "" && judge(failing, ended(.None, shown)) == "stopped before its end"
+    assert judge_push(passing, ended(.Some(0), REAL_FILES), true) == ""
+    assert judge_push(passing, ended(.Some(0), REAL_FILES), false) == "the commit did not arrive"
+    assert judge_push(passing, ended(.Some(0), REAL_FILES.replace("uncached", "reused")), true) == "the proof of commits on real files did not run"
+    assert judge_push(failing, ended(.Some(1), shown), false) == "" && judge_push(failing, ended(.Some(1), shown), true) == "a broken commit arrived"
+}
+
+test "the wait of an integration run is told or unknown and never guessed" {
+    assert waited("build: 9 s\n") == .Some(0)
+    assert waited("Waiting for another run of the program tests\nwaited: 41.5 s\ntotal: 9 s\n") == .Some(41500)
+    assert waited("waited: 7 s\n") == .Some(7000) && waited("waited: 0.05 s\n") == .Some(50)
+    assert waited("Waiting for another run of the program tests\n") == .None && waited("waited: long s\n") == .None && waited("waited: 1.2.3 s\n") == .None
+}
+
+priv fn row(ms: i64, queue: Option<i64>, wrong: str) -> Row { Row { task: .Test, case: "ordinary edit", ms: .Some(ms), queue, others: .Some(2), tests: .Some(Tests { fresh: 9, reused: 1 }), wrong: wrong.clone() } }
+
+test "medians keep every mistake and an unknown wait" {
+    let found = summary([row(14000, .Some(5), ""), row(40000, .None, "late"), row(16500, .Some(9), ""), Row { task: .Test, case: "cold", ms: .Some(1), queue: .Some(3), others: .Some(0), tests: .Some(Tests { fresh: 0, reused: 0 }), wrong: "" }], 3)
+    assert found.len() == 2 && found[0].known == 3 && found[0].ms == .Some(16500) && found[0].wrong == "late" && found[0].queue == .None && found[1].queue == .Some(3)
+    let text = table(found)
+    assert text.contains("| test | ordinary edit | 16.5 s | 3 | 15.0 s | 1.5 s over | WRONG: late | 9 | 1 | unknown | 0.2 cores |")
+    assert text.contains("| test | cold | 0.0 s | 1 of 3 | 45.0 s | met | right | 0 | 0 | 0.0 s | 0.0 cores |")
+    assert median([.Some(4), .Some(1), .None, .Some(3), .Some(2)]) == .Some(2) && median([.Some(7)]) == .Some(7) && median([.None]) == .None
+}
+
+priv fn run(fresh: u64, reused: u64) -> Row { Row { task: .Test, case: "ordinary edit", ms: .Some(14000), queue: .Some(0), others: .Some(0), tests: .Some(Tests { fresh, reused }), wrong: "" } }
+
+test "a run with other tests than the first shows in the table" {
+    assert table(summary([run(114, 52), run(9, 157), run(114, 52)], 3)).contains("| right | 114, 9, 114 | 52, 157, 52 |")
+    assert table(summary([run(114, 52), run(114, 0)], 2)).contains("| right | 114 | 52, 0 |")
+    assert table(summary([run(114, 52), run(114, 52)], 2)).contains("| right | 114 | 52 |")
+}
+
+test "an unknown time and unreported tests are no zero" {
+    let blind = Row { task: .Integration, case: "cold", ms: .None, queue: .None, others: .None, tests: .None, wrong: "" }
+    let clear = Row { task: .Integration, case: "cold", ms: .Some(170000), queue: .Some(5000), others: .Some(4), tests: .None, wrong: "" }
+    assert table(summary([blind.clone()], 1)).contains("| integration | cold | unknown | 0 of 1 | 180.0 s | unknown | right | not reported | not reported | unknown | unknown |")
+    assert table(summary([blind, clear.clone(), clear], 3)).contains("| integration | cold | 170.0 s | 2 of 3 | 180.0 s | met | right | not reported | not reported | unknown | 0.4 cores |")
+    assert counts([.Some(0), .None]) == "0, not reported" && counts([.Some(0), .Some(0)]) == "0"
+}
+
+priv fn shown(output: str) -> str { if ran(output) is .Some(told) { "${told.fresh} ${told.reused}" } else { "none" } }
+
+test "the tests that ran are counted apart from the reused ones" {
+    assert shown("ok listed=0 picked=12 executed=7 passed=12 failed=0 skipped=0 refused=0 cached=5\n") == "7 5"
+    assert shown("query-v2 test scope=workspace\nlisted=0 picked=9 executed=9 passed=8 failed=1\n") == "9 0"
+    assert shown("proofs/ 58 ran, 0 reused\ntests/native/ 55 ran, 52 reused\nok: check\n") == "113 52"
+    assert shown("ok listed=0 picked=0 executed=0 passed=0\n") == "0 0"
+    assert shown("") == "none" && shown("build: 9 s\n31 critical cases: 40 s\ntotal: 49 s\n") == "none" && shown("ok executed=many cached=5\n") == "none"
+}
+
+test "only a miss on a busy Mac has to be repeated and a case without a goal has none" {
+    assert standing(.Some(14999), .Some(15000), .Some(90)) == "met" && standing(.Some(15000), .Some(15000), .Some(0)) == "0.0 s over"
+    assert standing(.Some(20000), .Some(15000), .Some(QUIET + 1)) == "5.0 s over, busy Mac: repeat" && standing(.Some(20000), .None, .Some(90)) == "no target"
+    assert standing(.None, .Some(15000), .None) == "unknown"
+    assert target(.Test, "no change") == .None && target(.Test, "shared edit") == .None && target(.Push, "broken edit") == .None
+    assert target(.Check, "shared edit") == .Some(2000) && target(.Integration, "cold") == .Some(180000)
+}
+
+test "the work of others leaves out the measured command and survives a full counter" {
+    // Three seconds of all cores in two, of which one was the command.
+    assert others(busy([0, 0, 0], [200, 100, 0]), 1000, 2000) == 10
+    assert others(busy([4294967196, 0, 0], [100, 0, 0]), 0, 1000) == 20
+    assert others(busy([0, 0, 0], [10, 0, 0]), 900, 1000) == 0
+}
+
+test "a run waits from its own word until the next one" {
+    let said = "Waiting for another run of the program tests\n"
+    assert waiting(said) && waiting("tools: ok\n$said") && waiting("${said}wait")
+    assert !waiting("") && !waiting("Waiting for another run") && !waiting("${said}waited: 3 s\n") && !waiting("${said}build: 9 s\n")
+}
+
+// A Mac whose processors worked as many hundredths of a second as a file says,
+// so the load of a test does not depend on the Mac that runs it.
+priv layer Told(path: str): Load needs { std.sys.Fs } {
+    fn ticks() -> Vec<u32> fails { std.sys.IoError } {
+        let told = std.sys.Fs.read_text(path) catch { std.Malformed { .. } => fail failed(path), e => fail e.clone() }
+        [(number(told.trim()) ?? 0).to_u32(), 0, 0]
+    }
+    fn own() -> i64 fails { std.sys.IoError } { 0 }
+}
+
+priv const SECOND: u64 = 1000000000
+
+// Run a script as an integration run that may work for so long.
+priv fn queued(script: str, limit: u64) -> Ended needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let tmp = std.test.TempDir.with_prefix("budgets-test")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let folder = "${tmp.path()}/work"
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text("$folder/ticks", "0\n")?
+    provide { Told("$folder/ticks") } {
+        timed(["sh", "-c", "queue() { echo 'Waiting for another run of the program tests'; }; $script"], Copy { folder: folder.clone(), remote: "", env: settings(std.sys.Env.vars(), "") }, limit, true)?
+    }
+}
+
+test "a run that waits longer than its limit is neither stopped nor busy" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Others work 60 seconds during the wait, and nothing after it.
+        let end = queued("queue; sleep 4; echo 6000 > ticks; echo 'waited: 4 s'; sleep .2", 3 * SECOND)?
+        assert end.code == .Some(0) && end.others == .Some(0) && end.ms >= 4000 && waited(end.output) == .Some(4000)
+    }
+}
+
+test "the work around a wait still counts" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let end = queued("queue; sleep 1; echo 'waited: 1 s'; sleep .5; echo 6000 > ticks", 30 * SECOND)?
+        assert end.code == .Some(0) && (end.others ?? 0) > QUIET
+        let before = queued("echo 6000 > ticks; sleep .5; queue; sleep 1; echo 'waited: 1 s'", 30 * SECOND)?
+        assert before.code == .Some(0) && (before.others ?? 0) > QUIET
+        let stuck = queued("queue; sleep 1; echo 'waited: 1 s'; sleep 60", SECOND)?
+        assert stuck.code == .None && stuck.ms < 30000
+    }
+}
+
+test "a run that does not say when its wait ended has no known load" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let end = queued("queue; sleep 4; echo 'build: 1 s'", 3 * SECOND)?
+        assert end.code == .Some(0) && end.others == .None && waited(end.output) == .None
+        // What it says next proves that it works again, so the limit holds.
+        let stuck = queued("queue; sleep 1; echo 'build: 1 s'; sleep 60", SECOND)?
+        assert stuck.code == .None && stuck.others == .None && stuck.ms < 30000
+    }
+}
+
+test "the settings of the login reach the command without its own switches" {
+    let env = settings([("PATH", "/bin"), ("GIT_DIR", "x"), ("DRIFT_ROOT", "x"), ("BLOOD_CC", "clang"), ("BLOOD_NO_VERDICT_CACHE", "1"), ("BLOOD_TEST_VM", "1")], "/b")
+    assert env.contains("PATH=/bin") && env.contains("BLOOD_CC=clang") && env.contains("MISE_TRUSTED_CONFIG_PATHS=/b")
+    assert !env.any(|line| line.starts_with("GIT_DIR") || line.starts_with("DRIFT_") || line.starts_with("BLOOD_NO") || line.starts_with("BLOOD_TEST"))
+}
+
+// Drift itself, two folders above this package.
+priv fn drift() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = std.sys.Fs.resolve(".")?
+    while !std.sys.Fs.exists("$at/scripts/verify-mutations")? {
+        let above = std.path.parent(at) ?? at.clone()
+        if above == at { fail failed("the checkout of Drift") }
+        at = above
+    }
+    at
+}
+
+test "every edit fits the source once" {
+    provide { std.sys.Host } {
+        let root = drift()?
+        for task in [Task.Check, Task.Push] {
+            let bodies: Map<str, str> = Map.new()
+            for case in cases(task) {
+                let .Some(edit) = case.edit.clone() else { continue }
+                let body = bodies.get(edit.file) ?? std.sys.Fs.read_text("$root/${edit.file}")?
+                let next = edited(body, edit)
+                assert next.is_some()
+                bodies.insert(edit.file.clone(), next ?? "")
+            }
+        }
+        assert edited("a a", Edit { file: "", old: "a", new: "b" }) == .None && edited("c", Edit { file: "", old: "a", new: "b" }) == .None
+    }
+}
+
+// Below, the real Git, mise and shell on a stand-in for Drift, whose commands
+// take no time. It fails on the broken edits as Blood does.
+priv const TASKS: str = r#"
+[tasks.setup]
+run = "git config --local core.hooksPath .githooks"
+[tasks.check]
+run = "sh judge"
+[tasks.test]
+run = "sh judge; code=$?; echo listed=0 executed=$(git rev-parse -q --verify origin/main >/dev/null && echo 1 || echo 166); exit $code"
+[tasks.integration]
+run = "sh integration"
+raw_args = true
+"#
+priv const JUDGE: str = r#"grep -q 'reply.is_empty\|no_such_rule' src/cleanup/decisions.blood || exit 0
+grep -q no_such_rule src/cleanup/decisions.blood && echo 'REJECTED' || cat <<'END'
+FAILED
+END
+exit 1
+"#
+priv const HOOK: str = r#"#!/bin/sh
+while read -r source oid rest; do
+    git show "$oid:src/cleanup/decisions.blood" | grep -q reply.is_empty && { cat <<'END'
+REPORT
+END
+        exit 1; }
+    echo 'REAL_FILES'
+done
+exit 0
+"#
+
+priv fn stand_in(base: str, replaced: Vec<(str, str)>) -> str needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let root = "$base/drift"
+    let files: Vec<(str, str)> = [("mise.toml", TASKS), ("judge", JUDGE), ("integration", "sleep .3; echo 'waited: 0.2 s'"), (".githooks/pre-push", HOOK),
+        (ordinary().file, ordinary().old), (shared_edit().file, "${shared_edit().old}\n${broken().old}\n")]
+    for pair in replaced { files.push(pair.clone()) }
+    for (name, body) in files {
+        let path = "$root/$name"
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? root)?
+        std.sys.write_text(path, body.replace("REJECTED", REJECTED).replace("REAL_FILES", REAL_FILES)
+            .replace("FAILED", told(CONSENT, "Failed", ACCEPTED)).replace("REPORT", reported([(CONSENT, "Failed", ACCEPTED)])))?
+    }
+    let env = settings(std.sys.Env.vars(), base)
+    let _ = done(["chmod", "755", ".githooks/pre-push"], root, env)?
+    let _ = done(["git", "init", "--quiet"], root, env)?
+    let _ = done(["git", "add", "."], root, env)?
+    let _ = done(["git", "commit", "--quiet", "--message", "all"], root, env)?
+    root
+}
+
+priv fn rows_of(tasks: Vec<Task>, replaced: Vec<(str, str)>) -> Vec<Row> needs { Load, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let tmp = std.test.TempDir.with_prefix("budgets-test")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let base = std.sys.Fs.resolve(tmp.path())?
+    let root = stand_in(base, replaced)?
+    let rows = trial(root, tasks, "HEAD", "$base/lock", "")?
+    // The measured checkout is as it was.
+    if !done(["git", "status", "--porcelain"], root, settings(std.sys.Env.vars(), base))?.is_empty() { fail failed("a changed checkout") }
+    rows
+}
+
+priv fn fresh(row: Row) -> u64 { if row.tests is .Some(told) { told.fresh } else { 0 } }
+
+test "every case runs and a broken edit never arrives" {
+    provide { Mac, ThisMac, std.sys.Host, std.tasks.PoolTasks } {
+        let rows = rows_of([.Check, .Test, .Push], [])?
+        let order: Vec<str> = []
+        for task in [Task.Check, Task.Test, Task.Push] { for case in cases(task) { order.push("${name_of(task)} ${case.name}") } }
+        assert order.len() == 18 && std.text.join(rows.map(|row| "${name_of(row.task)} ${row.case}"), ", ") == std.text.join(order, ", ")
+        for row in rows { assert row.wrong == "" && row.queue.is_some() }
+        // The whole suite when cold, and then a choice against main.
+        assert fresh(rows[6]) == 166 && fresh(rows[7]) == 1 && fresh(rows[9]) == 1 && rows[0].tests.is_none()
+    }
+}
+
+test "a command that misses a broken edit is wrong" {
+    provide { Mac, ThisMac, std.sys.Host, std.tasks.PoolTasks } {
+        let rows = rows_of([.Test], [("judge", "exit 0")])?
+        assert std.text.join(rows.map(|row| row.wrong.clone()), "|") == "||||passed with a broken edit|passed with a broken edit"
+    }
+}
+
+test "a broken edit that another test stops is wrong" {
+    provide { Mac, ThisMac, std.sys.Host, std.tasks.PoolTasks } {
+        let misled = reported([(CONSENT, "Complete", ""), (OTHER, "Failed", ACCEPTED)])
+        let rows = rows_of([.Test, .Push], [("judge", JUDGE.replace("FAILED", told(OTHER, "Failed", ACCEPTED))), (".githooks/pre-push", HOOK.replace("REPORT", misled))])?
+        assert std.text.join(rows.map(|row| row.wrong.clone()), "|") == "||||$ELSE|$ELSE|||||$ELSE|$ELSE"
+    }
+}
+
+test "a push without the proof on real files is wrong and ends its cases" {
+    provide { Mac, ThisMac, std.sys.Host, std.tasks.PoolTasks } {
+        let rows = rows_of([.Push], [(".githooks/pre-push", "#!/bin/sh\nexit 0\n")])?
+        assert rows.len() == 1 && rows[0].wrong == "the proof of commits on real files did not run"
+        let without = try rows_of([.Push], [("mise.toml", TASKS.replace(".githooks", "elsewhere"))])
+        let refused = match without { .Ok(_) => "", .Err(e) => e.path.clone() }
+        assert refused == "the clone does not push to its own repository through the hook"
+    }
+}
+
+test "an integration run takes its own turn and its wait is no run time" {
+    provide { Mac, ThisMac, std.sys.Host, std.tasks.PoolTasks } {
+        let rows = rows_of([.Integration], [])?
+        assert rows.len() == 1 && rows[0].wrong == "" && rows[0].queue == .Some(200) && (rows[0].ms ?? 0) > 100 && rows[0].others.is_some() && rows[0].tests.is_none()
+        let silent = rows_of([.Integration], [("integration", "echo 'Waiting for another run of the program tests'")])?
+        assert silent[0].wrong == "" && silent[0].ms.is_none() && silent[0].queue.is_none() && silent[0].others.is_none()
+    }
+}
+
+test "a command that never ends is stopped with everything it started" {
+    provide { Mac, ThisMac, std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("budgets-test")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let folder = "${tmp.path()}/work"
+        std.sys.Fs.make_dir_all(folder)?
+        let env = settings(std.sys.Env.vars(), "")
+        let end = timed(["sh", "-c", "sleep 60 & echo $$!; wait"], Copy { folder: folder.clone(), remote: "", env: env.clone() }, 500000000, false)?
+        assert end.code == .None && end.ms < 30000
+        let child = end.output.trim().clone()
+        assert !child.is_empty()
+        // The process list may still hold it for a moment.
+        let gone = done(["sh", "-c", "for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 $child 2>/dev/null || { echo gone; exit; }; sleep .1; done"], folder, env)?
+        assert gone == "gone"
+    }
+}
