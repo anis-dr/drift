@@ -1,0 +1,74 @@
+namespace drift
+
+priv fn cost_target(target: str) -> CostOptions { CostOptions { make: .Some(target.clone()), find: false, scale: .Some(64), trials: .Some(1) } }
+
+// Every place below a folder, with what a link there names.
+priv fn cost_places(folder: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", "find . -exec ls -ld {} + | awk '{print $$1, $$5, $$9, $$10, $$11}' | LC_ALL=C sort", "sh"]
+    cmd.cwd = folder.clone()
+    std.sys.Process.run(cmd)?.stdout
+}
+
+test "the shapes of the naming cost go only to a new folder in one that exists" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let tmp = std.test.TempDir.with_prefix("drift-cost")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/empty")?
+        write_fixture("$root/file", "kept")?
+        std.sys.Fs.symlink("nowhere", "$root/dangling")?
+        std.sys.Fs.symlink("empty", "$root/link")?
+        let before = cost_places(root)?
+        for name in ["empty", "file", "dangling", "link", "missing/new", "file/new"] {
+            assert cost_run(cost_target("$root/$name"))? == 1
+            assert cost_places(root)? == before
+        }
+        // The same call makes a folder that is new.
+        assert cost_run(cost_target("$root/new"))? == 0
+        for shape in COST_SHAPES { assert std.sys.Fs.list("$root/new/$shape")?.len() > 0 }
+        assert std.sys.Fs.list("$root/new/flat/flat")?.len() == 320
+        assert std.sys.Fs.list("$root/empty")?.is_empty()
+    }
+}
+
+test "an empty name for the shapes of the naming cost makes nothing" {
+    // In memory, because a mistake here would write to the top of the disk.
+    provide { std.sys.Host, std.sys.ProcSys } { provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/kept")?
+        assert cost_run(cost_target(""))? == 1
+        for shape in COST_SHAPES { assert !std.sys.Fs.exists("/$shape")? && !std.sys.Fs.exists(shape)? }
+        assert std.sys.Fs.list("/")?.len() == 1
+    } }
+}
+
+// Control-C arrives once this file is there.
+priv layer StopAt(move file: str): std.sys.Signals needs { std.sys.Signals, std.sys.Fs, std.sys.Clock } {
+    fn wait(_w: std.sys.SignalWatcher, _limit: Option<u64>) -> Option<std.sys.Signal> fails { std.sys.IoError } {
+        if std.sys.Fs.exists(file)? { return .Some(.Int) }
+        std.sys.Clock.sleep(std.time.millis(1))
+        .None
+    }
+    ..
+}
+
+test "a stopped measurement of the naming cost leaves no process and no tree" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let tmp = std.test.TempDir.with_prefix("drift-cost")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/base")?
+        // It stands in for the process that makes the trees, and stays in the middle of that.
+        let script = "#!/bin/sh\nmkdir \"$$2\" && touch \"$$2/part\" && echo $$$$ \"$$2\" > $root/half && mv $root/half $root/started && exec sleep 60\n"
+        write_fixture("$root/slow", script)?
+        std.sys.Process.run({ let cmd = std.sys.command("/bin/chmod"); cmd.args = ["700", "$root/slow"]; cmd })?
+        provide { std.sys.Signals.Test } { provide { StopAt("$root/started") } {
+            let stopped = try { cost_measure("$root/slow", "$root/base", 64, 1, true)?; false } catch { CostStopped {} => true, e => fail e }
+            assert stopped
+        } }
+        let told = std.sys.Fs.read_text("$root/started")?.trim().split(" ")
+        assert told[1].starts_with("$root/base/") && std.sys.Fs.list("$root/base")?.is_empty()
+        let gone = try { std.sys.Process.kill(std.num.parse_u64(told[0])?, 0)?; false } catch { std.os.Errno { code } => code == std.os.ESRCH, e => fail e }
+        assert gone
+    }
+}
