@@ -1,0 +1,159 @@
+namespace drift
+
+// What drift usage and drift downloads measure on APFS: sizes, links, clones
+// and what could not be read. cp makes the clones and stat(1) counts blocks.
+// A file is written in one piece. APFS gives one that grows in small pieces
+// more blocks for a moment.
+
+priv fn usage_of(path: str, logical: bool = false) -> Action { .Usage { path: if path.is_empty() { .None } else { .Some(path.clone()) }, logical, output: json() } }
+
+// A dense file with a second name, a small one, an empty folder, a link that
+// leads back up and 32 MiB that take no block.
+priv fn measured_folder(root: str) needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { std.sys.IoError, std.os.Errno } {
+    sized("$root/data/nested/plain", 262144)?
+    written("$root/a", "hello")?
+    std.sys.Fs.create_dir("$root/empty")?
+    std.sys.Fs.symlink(root, "$root/data/nested/loop")?
+    std.os.link("$root/data/nested/plain", "$root/second")?
+    let _ = shell_text(root, "/usr/bin/truncate -s 32m sparse")?
+}
+
+test "usage counts every size once and ranks by the chosen one" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        measured_folder(root)?
+        let report = report_of(home, usage_of(""))?
+        same("the folder", facts(report, ["root", "complete", "recoverable_bytes", "metric", "logical_bytes", "allocated_bytes"])?, "$root | true | null | allocated | ${262144u64 + 5 + 32 * MIB} | ${disk_bytes(root)?}")
+        same("rows", sorted_table(report, "entries", ["name", "directory", "logical_bytes", "allocated_bytes"])?, std.text.join([
+            "a | false | 5 | 4096", "data | true | 262144 | 262144", "empty | true | 0 | 0", "second | false | 0 | 0", "sparse | false | ${32 * MIB} | 0"], "\n"))
+        same("the largest", says(report, "entries.0.name")?, "data")
+        let share: f64 = 0.0
+        for row in items_of(entry(report, "entries")?)? { share += std.num.parse_f64(says(row, "share_percent")?)? }
+        assert share > 99.8 && share < 100.2
+        let logical = report_of(home, usage_of("", true))?
+        same("the longest", says(logical, "entries.0.name")?, "sparse")
+        assert std.num.parse_f64(says(logical, "entries.0.share_percent")?)? > 99.0
+        let text = text_from(home, .Usage { path: .None, logical: true, output: plain_text() })?
+        for part in ["32 MiB", "recoverable space unknown", "data/"] { has(text, part) }
+        lacks(text, "loop")
+        assert !std.sys.Fs.exists("$home/state")?
+    }
+}
+
+test "usage measures an empty folder and refuses files and links" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        measured_folder(root)?
+        let given = report_of(home, usage_of("$root/empty"))?
+        same("an empty folder", facts(given, ["entries", "allocated_bytes"])?, "[] | 0")
+        choose_folder("$root/empty")
+        same("the same folder, chosen", without(report_of(home, usage_of(""))?, "measured")?, without(given, "measured")?)
+        for path in ["sparse", "data/nested/loop/", "nowhere"] { let _ = refused_with(home, usage_of("$root/$path"))? }
+        assert !std.sys.Fs.exists("$home/state")?
+    }
+}
+
+test "usage names a folder that it could not read" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        measured_folder(root)?
+        defer { let _ = try commit_shell(home, "chmod 700 sample/data/nested") }
+        assert commit_shell(home, "chmod 0 sample/data/nested")?
+        let report = report_of(home, usage_of(""), 2)?
+        assert says(report, "complete")? == "false"
+        has(says(report, "skipped.0")?, "data/nested")
+        has(table(report, "entries", ["name", "complete"])?, "data | false")
+    }
+}
+
+test "clones in other folders are charged once in a total and in full alone" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let _ = shell_text(root, "mkdir -p a b/nested; dd if=/dev/urandom of=a/payload bs=1048576 count=1 iflag=fullblock 2> /dev/null; cp -c a/payload b/nested/other; cp -c b/nested/other b/nested/third; ln a/payload a/hardlink; dd if=a/payload of=control bs=1048576 2> /dev/null")?
+        let report = report_of(home, usage_of(""))?
+        same("the folder", facts(report, ["logical_bytes", "allocated_bytes", "recoverable_bytes"])?, "${4 * MIB} | ${2 * MIB} | null")
+        // A normal write of the same bytes keeps its own allocation.
+        same("rows", table(report, "entries", ["name", "allocated_bytes", "standalone_allocated_bytes", "share_percent"])?, "a | $MIB | $MIB | 50.0\ncontrol | $MIB | $MIB | 50.0\nb | 0 | $MIB | 0.0")
+        same("one folder alone", says(report_of(home, usage_of("$root/b/nested"))?, "allocated_bytes")?, "$MIB")
+        has(text_from(home, .Usage { path: .None, logical: false, output: plain_text() })?, "2 MiB allocated \u{b7} 4 MiB logical")
+        same("by length", facts(report_of(home, usage_of("", true))?, ["entries.0.name", "entries.0.share_percent"])?, "b | 50.0")
+    }
+}
+
+test "a clone that was changed is uncertain and its siblings still share" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let _ = shell_text(root, "dd if=/dev/urandom of=a bs=1048576 count=1 iflag=fullblock 2> /dev/null; cp -c a b; cp -c a c")?
+        same("three clones", says(report_of(home, usage_of(""))?, "allocated_bytes")?, "$MIB")
+        let _ = shell_text(root, "printf edit | dd of=b conv=notrunc 2> /dev/null")?
+        let own = std.num.parse_i64(shell_text(root, "stat -f %b b")?)? * 512
+        let report = report_of(home, usage_of(""))?
+        same("the folder", facts(report, ["logical_bytes", "allocated_bytes", "sharing_uncertain"])?, "${3 * MIB} | ${MIB.to_i64() + own} | true")
+        same("rows", sorted_table(report, "entries", ["name", "allocated_bytes", "sharing_uncertain", "clone_shared"])?, "a | $MIB | false | true\nb | $own | true | false\nc | 0 | false | true")
+        has(text_from(home, .Usage { path: .None, logical: false, output: plain_text() })?, "Sharing uncertain")
+    }
+}
+
+test "old downloads are measured without the new files that they share with" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let _ = shell_text(root, "dd if=/dev/urandom of=a-new bs=65536 seek=256 count=1 2> /dev/null; cp -c a-new b-old; cp -c a-new c-old")?
+        for name in ["b-old", "c-old"] { grow_old("$root/$name", 400)? }
+        let size: u64 = 257 * 65536
+        let blocks = std.num.parse_u64(shell_text(root, "stat -f %b a-new")?)? * 512
+        assert blocks < size
+        same("the folder", says(report_of(home, usage_of(""))?, "allocated_bytes")?, "$blocks")
+        let old = report_of(home, .Downloads { all: false, output: json() })?
+        same("old downloads", facts(old, ["logical_bytes", "allocated_bytes"])?, "${2 * size} | $blocks")
+        same("rows", table(old, "entries", ["name", "allocated_bytes", "clone_shared"])?, "b-old | $blocks | true\nc-old | 0 | true")
+    }
+}
+
+test "a hard link and its clone are counted once and an old name counts for a file" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-report")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        let _ = shell_text(root, "mkdir one two two/a; cd one; dd if=/dev/urandom of=a bs=1048576 count=1 iflag=fullblock 2> /dev/null; ln a second; cp -c a third; cd ../two; /usr/bin/truncate -s 1m a/payload; ln a/payload second")?
+        choose_folder("$root/one")
+        same("a link and a clone", facts(report_of(home, usage_of(""))?, ["allocated_bytes", "logical_bytes"])?, "$MIB | ${2 * MIB}")
+        choose_folder("$root/two")
+        grow_old("$root/two/second", 400)?
+        same("an empty file with two names", says(report_of(home, usage_of(""))?, "logical_bytes")?, "$MIB")
+        // Only the second name is directly in the folder.
+        same("the old one of them", facts(report_of(home, .Downloads { all: false, output: json() })?, ["logical_bytes", "entries.0.name"])?, "$MIB | second")
+    }
+}

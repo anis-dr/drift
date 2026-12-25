@@ -1,0 +1,227 @@
+namespace drift
+
+// What Analyze ranks in real folders. proofs/gravity_tests.blood has every
+// small shape. These are whole situations that somebody would ask about.
+
+priv const SMALL_OBJECTS: str = "Work/tools/blood/scratch/arch/.blood/objs"
+
+// A build that left thousands of small objects far down, beside a film
+// project, photos, an archive and a few notes.
+priv fn ranked_home(root: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    for a in 0..32 { for b in 0..64 { sized("$root/$SMALL_OBJECTS/$a/$b.o", 8192)? } }
+    aged("$root/Movies/Summer edit/Proxies/first.mov", 6 * MIB, 40)?
+    aged("$root/Movies/Summer edit/Proxies/second.mov", 5 * MIB, 40)?
+    for i in 0..40 { aged("$root/Pictures/Library/$i.jpg", 100000, 90)? }
+    aged("$root/Downloads/old.zip", 3 * MIB, 3)?
+    for i in 0..20 { sized("$root/Documents/$i/note.txt", 900)? }
+}
+
+// APFS moves the creation time back with an earlier change time.
+priv fn aged(path: str, bytes: u64, days: i64) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    sized(path, bytes)?
+    grow_old(path, days)?
+}
+
+priv fn unsaved(depth: str = "", top: u64 = 10) -> Action {
+    analyze_with(GravityOptions { no_history: true, depth: if depth.is_empty() { .None } else { .Some(depth.clone()) }, top: .Some(top) })
+}
+
+test "many small files and single large ones are named where they are" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-ranks")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        ranked_home(root)?
+        choose_folder(root)
+        let report = report_of(home, unsaved())?
+        // Allocated sizes are whole blocks of 4,096 bytes.
+        same("rows", table(report, "locations", ["path", "kind", "files", "allocated_bytes", "remainder"])?, std.text.join([
+            "$SMALL_OBJECTS | folder | 2048 | ${2048u64 * 8192} | false",
+            "Movies/Summer edit/Proxies/first.mov | file | 1 | ${6 * MIB} | false",
+            "Movies/Summer edit/Proxies/second.mov | file | 1 | ${5 * MIB} | false",
+            "Pictures/Library | folder | 40 | ${40u64 * 102400} | false",
+            "Downloads/old.zip | file | 1 | ${3 * MIB} | false"], "\n"))
+        // Nothing is named twice, and with the rest the rows are everything.
+        for (row, other) in [("allocated_bytes", "allocated"), ("logical_bytes", "logical"), ("files", "files")] {
+            assert total_of(report, "locations", row)? + number(report, "other.$other")? == number(report, row)?
+        }
+        same("everything", facts(report, ["allocated_bytes", "files", "other.files", "depth.automatic", "complete"])?, "${disk_bytes(root)?} | 2111 | 20 | true | true")
+        // At a lower depth the same bytes belong to the folder at that depth.
+        same("the first level", table(report_of(home, unsaved("1"))?, "locations", ["path", "allocated_bytes"])?,
+            "Work | ${2048u64 * 8192}\nMovies | ${11 * MIB}\nPictures | ${40u64 * 102400}\nDownloads | ${3 * MIB}")
+        same("every level", says(report_of(home, unsaved("all"))?, "locations")?, says(report, "locations")?)
+        let text = text_from(home, .Analyze { gravity: GravityOptions { top: .Some(2) }, output: plain_text() })?
+        // The only thing Analyze writes is the history of its own scans.
+        same("the state folder", listed_in("$home/state")?, "history")
+        has(text, "$SMALL_OBJECTS/\n")
+        has(text, "first.mov")
+        lacks(text, "second.mov")
+        has(text, " 62  Everything else\n")
+    }
+}
+
+test "links are charged once to the same path however the scan is divided" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-ranks")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        ranked_home(root)?
+        std.os.link("$root/Movies/Summer edit/Proxies/first.mov", "$root/Downloads/alias.mov")?
+        std.os.link("$root/$SMALL_OBJECTS/0/1.o", "$root/$SMALL_OBJECTS/31/zz.o")?
+        choose_folder(root)
+        let first = ""
+        for (workers, mode) in ways_to_scan() {
+            scan_with(workers, mode)
+            for turn in 0..2 {
+                let report = report_of(home, unsaved("", 1000))?
+                assert says(report, "measured")?.ends_with("Z")
+                let answer = without(report, "measured")?
+                if first.is_empty() {
+                    first = answer.clone()
+                    assert says(report, "allocated_bytes")? == disk_bytes(root)?
+                    let rows = table(report, "locations", ["path", "allocated_bytes"])?
+                    // Downloads comes first in the order of the scan.
+                    has(rows, "Downloads/alias.mov | ${6 * MIB}")
+                    lacks(rows, "first.mov")
+                }
+                same("$workers workers, $mode, turn $turn", answer, first)
+            }
+        }
+        choose_folder("$root/Movies")
+        has(table(report_of(home, unsaved())?, "locations", ["path", "allocated_bytes"])?, "Summer edit/Proxies/first.mov | ${6 * MIB}")
+    }
+}
+
+test "periods count current files by their real times" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-ranks")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        sized("$root/new/film.mov", 2 * MIB)?
+        aged("$root/week/film.mov", 3 * MIB, 3)?
+        aged("$root/month/film.mov", 4 * MIB, 20)?
+        // Written again today, but created long ago.
+        aged("$root/again/film.mov", 5 * MIB, 20)?
+        assert commit_shell(root, "printf x >> again/film.mov")?
+        choose_folder(root)
+        for (created, period, wanted) in [(true, "", "again\nmonth\nweek\nnew"), (true, "24h", "new"), (true, "7d", "week\nnew"), (false, "24h", "again\nnew"), (false, "4w", "again\nmonth\nweek\nnew")] {
+            let time: Option<str> = if period.is_empty() { .None } else { .Some(period.clone()) }
+            let report = report_of(home, analyze_with(GravityOptions { depth: .Some("1"), no_history: true, created: if created { time.clone() } else { .None }, modified: if created { .None } else { time.clone() } }))?
+            same("${if created { "created" } else { "modified" }} in $period", table(report, "locations", ["path"])?, wanted)
+        }
+        let day = report_of(home, analyze_with(GravityOptions { created: .Some("24h") }))?
+        same("one day", facts(day, ["files", "allocated_bytes", "filter.field", "filter.period", "filter.undated_files"])?, "1 | ${2 * MIB} | created | 24h | 0")
+        has(text_from(home, .Analyze { gravity: GravityOptions { modified: .Some("7d") }, output: plain_text() })?, "their size now, not growth")
+        choose_folder("$root/month")
+        same("nothing new", facts(report_of(home, analyze_with(GravityOptions { created: .Some("1m") }))?, ["files", "locations", "complete"])?, "0 | [] | true")
+    }
+}
+
+test "a folder that cannot be read is named and its row is never complete" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-ranks")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        for name in ["open/film.mov", "work/shown.bin", "work/closed/secret.bin"] { sized("$root/$name", 2 * MIB)? }
+        defer { let _ = try commit_shell(home, "chmod 700 sample/work/closed") }
+        assert commit_shell(home, "chmod 0 sample/work/closed")?
+        choose_folder(root)
+        let report = report_of(home, unsaved("1"), 2)?
+        same("the scan", facts(report, ["complete", "skipped", "files"])?, "false | [work/closed (Permission denied)] | 2")
+        same("rows", table(report, "locations", ["path", "complete"])?, "open | true\nwork | false")
+        let text = text_from(home, .Analyze { gravity: GravityOptions { depth: .Some("1") }, output: plain_text() }, 2)?
+        has(text, "? work/")
+        has(text, "Skipped \u{b7} work/closed")
+    }
+}
+
+// A Rust checkout with its build output, a web project with its packages, a
+// film, and a folder that only looks like a project.
+priv fn project_folders(root: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    written("$root/Work/engine/Cargo.toml", "[package]\nname = \"engine\"\n")?
+    sized("$root/Work/engine/target/debug/engine", 6 * MIB)?
+    let _ = shell_text(root, "/usr/bin/git init -q --template= Work/engine")?
+    written("$root/Work/site/package.json", "{}")?
+    sized("$root/Work/site/node_modules/react/index.js", 3 * MIB)?
+    sized("$root/Work/site/media/intro.mov", 4 * MIB)?
+    sized("$root/Rust project/Cargo.toml.txt", 2 * MIB)?
+}
+
+test "projects are named the same everywhere and change no size" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-ranks")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        project_folders(root)?
+        choose_folder(root)
+        let first = ""
+        let named = ""
+        for (workers, mode) in ways_to_scan() {
+            scan_with(workers, mode)
+            let report = report_of(home, unsaved())?
+            if first.is_empty() {
+                first = without(report, "measured")?
+                named = table(report, "locations", ["path", "allocated_bytes", "logical_bytes"])?
+                assert says(report, "context")? == "null"
+                let rows: Vec<str> = []
+                for row in items_of(entry(report, "locations")?)? {
+                    let around = if says(row, "context")? == "null" { "null" } else { facts(row, ["context.path", "context.name", "context.part"])? }
+                    rows.push("${facts(row, ["path", "format"])?} | $around")
+                }
+                same("rows", std.text.join(rows, "\n"), std.text.join([
+                    "Work/engine/target/debug/engine | null | Work/engine | Rust project \u{b7} Git checkout | build output",
+                    "Work/site/media/intro.mov | Video | Work/site | JavaScript package | null",
+                    "Work/site/node_modules/react/index.js | null | Work/site | JavaScript package | dependencies",
+                    "Rust project/Cargo.toml.txt | null | null"], "\n"))
+            }
+            same("$workers workers, $mode", without(report, "measured")?, first)
+        }
+        let text = text_from(home, .Analyze { gravity: GravityOptions { no_history: true }, output: plain_text() })?
+        has(text, "Work/engine/target/debug/engine  [Build output in Rust project]\n")
+        has(text, "Work/site/media/intro.mov  [Video]\n")
+        has(text, "Rust project/Cargo.toml.txt\n")
+        choose_folder("$root/Work/engine")
+        has(text_from(home, .Analyze { gravity: GravityOptions { no_history: true }, output: plain_text() })?, "\nRust project \u{b7} Git checkout  (seen: Cargo.toml \u{b7} Git metadata)\n")
+        // Without the evidence the same files keep their places and sizes.
+        for path in ["Work/engine/Cargo.toml", "Work/site/package.json", "Work/engine/.git/HEAD"] { std.sys.Fs.rename("$root/$path", "$root/$path.txt")? }
+        choose_folder(root)
+        let bare = report_of(home, unsaved())?
+        same("without evidence", table(bare, "locations", ["context"])?, "null\nnull\nnull\nnull")
+        same("sizes without evidence", table(bare, "locations", ["path", "allocated_bytes", "logical_bytes"])?, named)
+    }
+}
+
+test "a folder that cannot be listed gives its files no project" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-ranks")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = sample_home(tmp.path())?
+        let root = "$home/sample"
+        project_folders(root)?
+        defer { let _ = try commit_shell(home, "chmod 700 sample/Work/site") }
+        assert commit_shell(home, "chmod 300 sample/Work/site")?
+        choose_folder(root)
+        let report = report_of(home, unsaved("2"), 2)?
+        has(says(report, "skipped")?, "Work/site (Permission denied)")
+        let named: Vec<str> = []
+        for row in items_of(entry(report, "locations")?)? { if says(row, "context")? != "null" { named.push(says(row, "context.path")?) } }
+        same("named rows", in_order(named), "Work/engine")
+    }
+}

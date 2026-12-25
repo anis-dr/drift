@@ -68,7 +68,7 @@ class DriftCLI(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
     def test_cli_rejects_invalid_requests_before_io(self):
-        for args in ("missing", "clean a b", "clean a --apply --json",
+        for args in ("missing", "clean a b", "clean a --apply --json", "apps --apply", "duplicates --apply",
                      "--json --apply clean a", "clean a --apply --apply", "storage --json --json",
                      "discover --docker --docker",
                      "scan --root", "scan --root --apply", "scan --root a --root b", "discover --detectors",
