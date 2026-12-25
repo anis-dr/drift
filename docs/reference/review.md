@@ -111,6 +111,9 @@ fi
 
 ## What each action covers
 
+These are the values of `drift clean PATH --kind`. Any other value is refused
+with the list of valid ones and exit 1, before Drift looks at the path.
+
 | Kind | Supported scope and cost |
 | --- | --- |
 | `installer` | Downloads or Desktop. A local ZIP with checked installer entries, a flat XAR package with distribution or package and payload metadata, or a single-segment UDIF v4 DMG with a block map. DMG requires a successful empty attachment list from `hdiutil info`. Even an unrelated attachment blocks it. No mounting or execution. A valid container may hold other files. Inspect them first. ISO, XIP, MPKG, package directories and ambiguous formats stay review-only. |

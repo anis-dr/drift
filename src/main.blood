@@ -83,7 +83,7 @@ priv fn run(options: Invocation) -> u8
     }
     if command is .Status { output } { return capacity_status(root_arg, output.json)? }
     if command is .Receipts { output } { return activity(state, output.json)? }
-    if command is .Clean { request } && (request.target.is_none() || request.kind == .Some("cache")) {
+    if command is .Clean { request } && (request.target.is_none() || request.kind is .Some(.Cache)) {
         let .Some(home) = std.sys.home_dir() else { fail std.sys.io(.Invalid, "HOME") }
         if !(std.sys.Fs.lstat(root_arg)?.kind is .Dir) { fail std.sys.io(.NotDir, root_arg) }
         let base = std.sys.Fs.resolve(home)?
