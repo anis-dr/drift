@@ -1,0 +1,132 @@
+namespace drift
+
+// Evidence for one folder of a ranked scan. Git's metadata is read only where
+// the listing already shows a .git entry.
+priv fn seen_folder(name: str, entries: Vec<std.sys.DirEntry>, fd: i32) -> Option<Recognition> needs { CatalogInfo } {
+    recognize(name, entries, if entries.any({ e => e.name == ".git" }) { CatalogInfo.checkout(fd) } else { 0 })
+}
+
+// The parts of a finished scan are sorted by name.
+priv fn part_named(mass: Mass, name: str) -> Option<u64> {
+    let low: u64 = 0
+    let high = mass.parts.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        match std.text.cmp(mass.parts[middle].name, name) {
+            .Less => low = middle + 1, .Greater => high = middle, .Equal => return .Some(middle),
+        }
+    }
+    .None
+}
+
+priv fn marks_to(mass: Mass, names: Vec<str>, at: u64, mut marks: Vec<ContextMark>) {
+    if mass.found is .Some(found) { marks.push(ContextMark { depth: at, found }) }
+    if at < names.len() && part_named(mass, names[at]) is .Some(next) { marks_to(mass.parts[next], names, at + 1, mut marks) }
+}
+
+// What the scan proved about one row, by its path below the scanned folder. A
+// row that is gone still belongs to the project that it was in.
+priv fn row_context(core: Mass, path: str) -> Option<ContextAnswer> {
+    let names: Vec<str> = if path.is_empty() { [] } else { path.split("/") }
+    let marks: Vec<ContextMark> = []
+    marks_to(core, names, 0, mut marks)
+    context_of(path, marks)
+}
+
+priv struct RowName {
+    // Empty when it says no more than the page itself.
+    brief: str = ""
+    full: str = ""
+    evidence: str = ""
+}
+
+priv fn short_label(r: Recognition) -> str {
+    if r.products[0] == .Repository { context_label(r) } else { product_label(r.products[0]) }
+}
+
+priv fn part_words(part: Part) -> str {
+    match part { .None => "In", .Dependencies => "Dependencies in", .Output => "Build output in", .EngineCache => "Engine cache in", .GitData => "Git data in" }
+}
+
+// The recognized folder's own name, then what it is.
+priv fn named(root: str, parts: Vec<str>, mark: ContextMark) -> str {
+    let name = if mark.depth > 0 { parts[mark.depth - 1].clone() } else if root == "/" { root.clone() } else { app_leaf(root) }
+    "${visible(name)} · ${short_label(mark.found)}"
+}
+
+// One name for every place that shows the row. The short one leaves out the
+// scanned folder's own project, which all rows have in common.
+priv fn row_name(core: Mass, root: str, path: str, folder: bool) -> RowName {
+    let parts: Vec<str> = if path.is_empty() { [] } else { path.split("/") }
+    let format = if folder || parts.is_empty() { "" } else { file_format(parts[parts.len() - 1]) }
+    let .Some(found) = row_context(core, path) else { return RowName { brief: format.clone(), full: format } }
+    let near = found.near
+    let name = RowName { evidence: context_evidence(near.found) }
+    if folder && near.depth == parts.len() {
+        name.brief = context_label(near.found)
+        name.full = name.brief.clone()
+        if found.outer is .Some(around) { name.full.push(" · in ${named(root, parts, around)}") }
+        return name
+    }
+    let place = named(root, parts, near)
+    name.full = if format.is_empty() { "${part_words(found.part)} $place" } else if found.part == .None { "$format · in $place" } else { "$format · ${part_words(found.part)} $place" }
+    name.brief = if !format.is_empty() { format } else if near.depth > 0 || found.part != .None { "${part_words(found.part)} ${short_label(near.found)}" } else { "" }
+    name
+}
+
+@derive(std.Json)
+priv struct AroundReport {
+    path: str
+    name: str
+    kind: str
+}
+
+@derive(std.Json)
+priv struct ContextReport {
+    // The recognized folder, below the scanned one. Empty for that one itself.
+    path: str
+    name: str
+    kind: str
+    // verified, strong or hint, and what was seen.
+    basis: str
+    evidence: str
+    // dependencies, build output, engine cache or Git data.
+    part: Option<str>
+    around: Option<AroundReport>
+}
+
+priv fn above(path: str, depth: u64) -> str {
+    if depth == 0 { return "" }
+    std.text.join(path.split("/").slice(0, depth), "/")
+}
+
+priv fn kind_text(r: Recognition) -> str {
+    match context_kind(r.products[0]) {
+        .Code => "code", .Repository => "repository", .Environment => "environment", .Packages => "packages", .Build => "build",
+        .Cache => "cache", .Music => "music", .Video => "video", .Photography => "photography", .Design => "design",
+        .Game => "game", .Models => "models", .Machine => "machine", .App => "app", .Library => "library", .Personal => "personal",
+    }
+}
+
+priv fn context_report(core: Mass, path: str) -> Option<ContextReport> {
+    let .Some(found) = row_context(core, path) else { return .None }
+    let near = found.near
+    let around: Option<AroundReport> = .None
+    if found.outer is .Some(mark) { around = .Some(AroundReport { path: above(path, mark.depth), name: context_label(mark.found), kind: kind_text(mark.found) }) }
+    .Some(ContextReport { path: above(path, near.depth), name: context_label(near.found), kind: kind_text(near.found)
+        basis: match near.found.basis { .Verified => "verified", .Strong => "strong", .Hint => "hint" }
+        evidence: context_evidence(near.found), part: some_text(part_label(found.part)), around })
+}
+
+priv fn format_report(path: str, folder: bool) -> Option<str> {
+    if folder { return .None }
+    let parts = path.split("/")
+    some_text(file_format(parts[parts.len() - 1]))
+}
+
+priv fn name_note(name: RowName) -> str { if name.brief.is_empty() { "" } else { "  [${name.brief}]" } }
+
+priv fn name_lines(name: RowName) -> Vec<str> {
+    if name.full.is_empty() { return [] }
+    if name.evidence.is_empty() { [name.full.clone()] } else { [name.full.clone(), "Seen: ${name.evidence}"] }
+}

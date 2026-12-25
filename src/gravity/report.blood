@@ -88,6 +88,10 @@ priv struct GravityRow {
     logical_bytes: i64
     files: u64
     share_percent: f64
+    // What the file is, by its name.
+    format: Option<str>
+    // The project, app or library that this is or belongs to.
+    context: Option<ContextReport>
     // Parts of this folder have rows of their own and are not in these sizes.
     remainder: bool
     complete: bool
@@ -108,6 +112,8 @@ priv struct GravityReport {
     complete: bool
     sharing_uncertain: bool
     depth: GravityDepth
+    // What the scanned folder itself is.
+    context: Option<ContextReport>
     locations: Vec<GravityRow>
     // Everything below the shown rows, so that rows and this add up.
     other: Tally
@@ -155,9 +161,15 @@ priv fn depth_text(ranking: Ranking) -> str {
     if ranking.automatic { "$level (automatic)" } else { level }
 }
 
+priv fn root_line(tree: UsageTree) -> str {
+    let name = row_name(tree.core, tree.root, "", true)
+    if name.full.is_empty() { "" } else { "${name.full}  (seen: ${name.evidence})\n" }
+}
+
 priv fn gravity_text(tree: UsageTree, ranking: Ranking, period: Option<Period>, lens: Lens) -> str {
     let all = amount(ranking.total, lens)
     let text = "drift analyze  ${visible(tree.root)}\n${readable(ranking.total.allocated, false)} allocated · ${readable(ranking.total.logical, false)} logical · ${file_count(ranking.total.files)}\n"
+    text.push(root_line(tree))
     if period is .Some(chosen) {
         text.push("Only files ${if chosen.created { "created" } else { "modified" }} in the last ${chosen.text} · their size now, not growth\n")
         if chosen.created && tree.core.undated > 0 { text.push("${file_count(tree.core.undated)} without a creation time\n") }
@@ -169,7 +181,7 @@ priv fn gravity_text(tree: UsageTree, ranking: Ranking, period: Option<Period>, 
         text.push("${if lens.logical { "Logical      " } else { "Allocated    " }}Share        Files  Location\n")
         for spot in ranking.spots {
             let files = commas(spot.size.files)
-            text.push("${fit(readable(amount(spot.size, lens), false), 13)}${fit(percent(portion(amount(spot.size, lens), all)), 6)}${std.text.repeat(" ", 12 - std.num.min(12, files.len()))}$files  ${spot_name(spot)}\n")
+            text.push("${fit(readable(amount(spot.size, lens), false), 13)}${fit(percent(portion(amount(spot.size, lens), all)), 6)}${std.text.repeat(" ", 12 - std.num.min(12, files.len()))}$files  ${spot_name(spot)}${name_note(row_name(tree.core, tree.root, spot.path, spot.folder))}\n")
         }
         let files = commas(ranking.other.files)
         if ranking.other.files > 0 { text.push("${fit(readable(amount(ranking.other, lens), false), 13)}${fit(percent(portion(amount(ranking.other, lens), all)), 6)}${std.text.repeat(" ", 12 - std.num.min(12, files.len()))}$files  ${if ranking.spots.is_empty() { "Only smaller files · drift usage lists them" } else { "Everything else" }}\n") }
@@ -189,7 +201,7 @@ priv fn gravity_report(tree: UsageTree, ranking: Ranking, period: Option<Period>
     for spot in ranking.spots {
         rows.push(GravityRow { path: spot.path.clone(), kind: if spot.folder { "folder" } else { "file" }, depth: spot.depth
             allocated_bytes: spot.size.allocated, logical_bytes: spot.size.logical, files: spot.size.files
-            share_percent: share(amount(spot.size, lens), all), remainder: spot.rest, complete: spot.complete, sharing_uncertain: spot.uncertain
+            share_percent: share(amount(spot.size, lens), all), format: format_report(spot.path, spot.folder), context: context_report(tree.core, spot.path), remainder: spot.rest, complete: spot.complete, sharing_uncertain: spot.uncertain
             created: file_moment(spot.folder, spot.created), modified: file_moment(spot.folder, spot.modified) })
     }
     GravityReport {
@@ -197,7 +209,7 @@ priv fn gravity_report(tree: UsageTree, ranking: Ranking, period: Option<Period>
         allocated_bytes: ranking.total.allocated, logical_bytes: ranking.total.logical, files: ranking.total.files
         complete: tree.skipped.is_empty(), sharing_uncertain: tree.core.uncertain
         depth: GravityDepth { limit: if ranking.limit == 0 { .None } else { .Some(ranking.limit) }, automatic: ranking.automatic, deepest: ranking.deepest }
-        locations: rows, other: ranking.other, skipped: tree.skipped.clone()
+        context: context_report(tree.core, ""), locations: rows, other: ranking.other, skipped: tree.skipped.clone()
         history: HistoryReport { saved: some_text(history.saved), reason: some_text(history.reason), earlier: scan_rows(history.earlier) }, growth
     }
 }
@@ -224,8 +236,8 @@ priv fn gravity(root: str, state: str, options: GravityOptions, json: bool) -> u
     keep_top(mut ranking, options.top ?? 10)
     let asked = options.growth || options.compare.is_some()
     let changed = if asked { growth_of(history, options.logical, depth, options.top ?? 10) } else { Growth {} }
-    let body = if json { "${std.json.encode(gravity_report(tree, ranking, period, lens, history, if asked { .Some(growth_report(history, changed, options.logical)) } else { .None }))}\n" }
-               else if asked { growth_text(root, history, changed, options.logical) } else { "${gravity_text(tree, ranking, period, lens)}${history_line(history)}" }
+    let body = if json { "${std.json.encode(gravity_report(tree, ranking, period, lens, history, if asked { .Some(growth_report(tree, history, changed, options.logical)) } else { .None }))}\n" }
+               else if asked { growth_text(tree, history, changed, options.logical) } else { "${gravity_text(tree, ranking, period, lens)}${history_line(history)}" }
     std.sys.Stdio.write_out(body)?
     if tree.skipped.is_empty() && (!asked || history.reference.is_some()) { 0 } else { 2 }
 }

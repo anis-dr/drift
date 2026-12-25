@@ -36,6 +36,7 @@ priv struct Folder {
     downloads: bool = false
     detected: Option<Rule> = .None
     signatures: Vec<str> = []
+    found: Option<Recognition> = .None
 }
 
 priv struct Aggregate {
@@ -69,7 +70,7 @@ priv fn excluded(output: Collector, name: str) -> bool {
 }
 
 priv fn enter(output: Collector, parent: Scope, path: str, name: str, entries: Vec<std.sys.DirEntry>, fd: i32) -> Folder needs { CatalogInfo } {
-    if output.mode is .Usage { return Folder { scope: parent } }
+    if output.mode is .Usage { return Folder { scope: parent, found: if output.weigh { seen_folder(name, entries, fd) } else { .None } } }
     let scope = parent
     let detected: Option<Rule> = .None
     if !parent.sealed {
@@ -163,7 +164,7 @@ priv layer ScanFiles: FileVisitor needs { BundleInfo, CloneInfo } {
 // A nested finding consumes its own bytes. Only residual bytes bubble up.
 priv fn leave(mut output: Collector, folder: Folder, path: str, name: str, meta: std.sys.Stat,
               move sum: Aggregate, complete: bool) -> Aggregate {
-    if output.mode is .Usage { return usage_folder(mut output, path, name, meta, move sum, complete) }
+    if output.mode is .Usage { sum.mass.found = folder.found; return usage_folder(mut output, path, name, meta, move sum, complete) }
     if restricted_child(output.detectors, path, true) { sum.restricted = true }
     let here = folder.scope.parent
     let manifest = here.package || here.swift || here.gradle || here.cargo || here.python

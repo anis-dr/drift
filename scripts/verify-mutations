@@ -56,6 +56,7 @@ RANKED = "drift.exhaustive rankings give each file to one location at every dept
 PERIODS = "drift.exhaustive periods include both ends and never a missing creation time"
 NESTED = "drift.exhaustive nested folders give each row its nearest project and never a home or dependency"
 LISTED = "drift.exhaustive listings rank projects before Git and Git before loose files"
+NAMED = "drift.a row is named by the scanned folders around it"
 ROWS = "drift.a row belongs to the nearest project and dependencies open none"
 UNKNOWN = "drift.names alone and shared names stay unknown"
 GROWTH = "drift.exhaustive comparisons count what changed and nothing that one scan could not read"
@@ -318,6 +319,12 @@ MUTANTS = (
     Mutant('a .git entry without verified metadata counts as a checkout', "src/context/recognize.blood",
            'let git = if checkout == 1 || checkout == 2 { checkout } else { 0 }', 'let git = checkout',
            "drift.only verified metadata names a Git checkout or worktree", ('"verified: Git checkout (Git metadata)" != "unknown"', 'assert told("x", ".git/ | notes.txt", 3) == "unknown"',)),
+    Mutant('every row repeats the project that was scanned', "src/context/rows.blood",
+           'if near.depth > 0 || found.part', 'if near.depth >= 0 || found.part',
+           "drift.the scanned folder itself can be the project", ('"In Rust project" != ""', 'assert row_name(tree, "/Users/me/engine", "src", true).brief == ""')),
+    Mutant('a folder is named by the format of a file', "src/context/rows.blood",
+           'if folder || parts.is_empty() { "" }', 'if parts.is_empty() { "" }',
+           NAMED, ('"drop/intro.mov: Video | Video" != "drop/intro.mov:  | "',)),
     Mutant('loose files outrank a Git checkout', "src/context/recognize.blood",
            'if e.products[0] == .None && git != 0 {', 'if e.products[0] == .None && git != 0 && e.signs.is_empty() {',
            LISTED, ('listings and its code disagree on input 1025:',)),

@@ -141,7 +141,7 @@ priv fn growth_body(mut out: Page, view: HistoryView, cursor: u64, logical: bool
     }
 }
 
-priv fn growth_foot(mut out: Page, view: HistoryView, cursor: u64, here: str, logical: bool, width: u64) {
+priv fn growth_foot(mut out: Page, view: HistoryView, cursor: u64, here: str, logical: bool, width: u64, name: RowName) {
     if view.past.reference.is_none() || cursor >= view.growth.changes.len() {
         newline(mut out)
         tint(mut out, .Dim, "Sizes say where, never which program")
@@ -153,8 +153,9 @@ priv fn growth_foot(mut out: Page, view: HistoryView, cursor: u64, here: str, lo
     newline(mut out)
     let step = step_of(change, logical)
     let sums = "${side(in_metric(change.before, logical), !change.fresh)} → ${side(in_metric(change.now, logical), !change.gone)}"
-    let note = if change.rough { " · one scan did not list it, so at least this" } else { "" }
-    tint(mut out, .Dim, fitting(width, ["$sums · ${readable(step, true)} ${metric(logical)}$note", "$sums · ${readable(step, true)}"]))
+    let notes: Vec<str> = if change.rough { ["one scan did not list it, so at least this", "at least"] } else { [] }
+    let foot = named_line(width, ["$sums · ${readable(step, true)} ${metric(logical)}", "$sums · ${readable(step, true)}"], notes, name)
+    tint(mut out, .Dim, "${foot.line}${foot.warning}${foot.name}")
 }
 
 priv fn history_body(mut out: Page, view: HistoryView, live: bool, width: u64, height: u64) needs { std.sys.Clock } {
@@ -201,12 +202,13 @@ priv fn history_foot(mut out: Page, view: HistoryView, width: u64) {
     tint(mut out, .Dim, cut(if view.past.reference is .Some(chosen) && chosen.meta.id == scan.id { "Growth compares with this scan" } else { "Enter compares with this scan" }, width))
 }
 
-priv fn change_info(change: Change, path: str, logical: bool) -> Vec<str> {
+priv fn change_info(change: Change, path: str, logical: bool, name: RowName) -> Vec<str> {
     let lines = [visible(path), if change.folder { "Folder" } else { "File" }, "", "${side(in_metric(change.before, logical), !change.fresh)} before", "${side(in_metric(change.now, logical), !change.gone)} now", "${readable(step_of(change, logical), true)} ${metric(logical)}"]
     if change.fresh { lines.push("Not in the earlier scan") }
     if change.gone { lines.push("No longer here. It may have been removed or replaced") }
     if !change.from.is_empty() { lines.push("Was ${visible(change.from)}") }
     if change.rough { lines.push("One scan did not list it, so the change is at least this") }
+    for line in name_lines(name) { lines.push(line.clone()) }
     lines.push("Read only · which program changed it is not known")
     lines
 }

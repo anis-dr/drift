@@ -141,6 +141,33 @@ priv fn spot_label(spot: Spot, width: u64) -> str {
     "$mark${tail_path(spot.path, width - used)}$end"
 }
 
+// The name of the row under the cursor, in Growth or in a ranking.
+priv fn chosen_name(view: GravityView, tree: UsageTree, root: str) -> RowName {
+    let growing = view.tab == GROWTH_TAB
+    if view.cursor >= (if growing { view.history.growth.changes.len() } else { view.ranking.spots.len() }) { return RowName {} }
+    let (path, folder) = if growing { (view.history.growth.changes[view.cursor].path.clone(), view.history.growth.changes[view.cursor].folder) }
+                         else { (view.ranking.spots[view.cursor].path.clone(), view.ranking.spots[view.cursor].folder) }
+    row_name(tree.core, root, std.path.join(view.scope, path), folder)
+}
+
+priv struct NamedLine { line: str, warning: str, name: str }
+
+// The fullest of these lines that fits, then the fullest warning in what is
+// left. A name comes last, and never where a warning found no room.
+priv fn named_line(width: u64, lines: Vec<str>, warnings: Vec<str>, name: RowName) -> NamedLine
+    requires !lines.is_empty() {
+    let line = fitting(width, lines)
+    let left = width - std.num.min(width, std.text.str_width(line))
+    let warning = ""
+    for text in warnings { if warning.is_empty() && std.text.str_width(text) + 3 <= left { warning = " · $text" } }
+    if !warnings.is_empty() && warning.is_empty() { return NamedLine { line, warning, name: "" } }
+    let what = ""
+    for text in [name.full.clone(), name.brief.clone()] {
+        if what.is_empty() && !text.is_empty() && std.text.str_width(text) + std.text.str_width(warning) + 3 <= left { what = " · $text" }
+    }
+    NamedLine { line, warning, name: what }
+}
+
 priv fn period_words(view: GravityView) -> str {
     "${if view.tab == CREATED_TAB { "Created" } else { "Modified" }} in the last ${view.periods[view.period]}"
 }
@@ -185,7 +212,7 @@ priv fn gravity_page(mut out: Page, tree: UsageTree, view: GravityView, root: st
         if growing { growth_body(mut out, view.history, view.cursor, view.logical, live, width, height) } else { history_body(mut out, view.history, live, width, height) }
         if out.x > 0 { newline(mut out) }
         divider(mut out, width)
-        if growing { growth_foot(mut out, view.history, view.cursor, here, view.logical, width) } else { history_foot(mut out, view.history, width) }
+        if growing { growth_foot(mut out, view.history, view.cursor, here, view.logical, width, chosen_name(view, tree, root)) } else { history_foot(mut out, view.history, width) }
         newline(mut out)
         tint(mut out, .Dim, if growing && view.history.past.reference.is_some() { growth_keys(width) } else { history_keys(width) })
         return
@@ -208,9 +235,8 @@ priv fn gravity_page(mut out: Page, tree: UsageTree, view: GravityView, root: st
     newline(mut out)
     newline(mut out)
     let bar = if width >= 82 { 14u64 } else if width >= 56 { 8u64 } else { 0u64 }
-    let level = width >= 56
-    let name = width - 13 - (if bar > 0 { bar + 2 } else { 0 }) - (if level { 7 } else { 0 })
-    tint(mut out, .Dim, "${fit("  LOCATION", name)}${if level { "  DEPTH" } else { "" }}${std.text.repeat(" ", (if bar > 0 { bar + 2 } else { 0 }))}${if lens.logical { "      LOGICAL" } else { "    ALLOCATED" }}")
+    let name = width - 13 - (if bar > 0 { bar + 2 } else { 0 })
+    tint(mut out, .Dim, "${fit("  LOCATION", name)}${std.text.repeat(" ", (if bar > 0 { bar + 2 } else { 0 }))}${if lens.logical { "      LOGICAL" } else { "    ALLOCATED" }}")
     newline(mut out)
     let room = height - 11
     let spots = view.ranking.spots
@@ -231,10 +257,6 @@ priv fn gravity_page(mut out: Page, tree: UsageTree, view: GravityView, root: st
         let label = if last && spots.is_empty() { "Only smaller files · b browse" } else if last { "Everything else" } else { spot_label(spots[i], name - 3) }
         let ink = if last { Ink.Dim } else if !spots[i].complete { Ink.Warning } else if selected { Ink.Bold } else if spots[i].folder { Ink.Blue } else { Ink.Plain }
         tint(mut out, ink, fit(label, name - 2))
-        if level {
-            let deep = if last { "" } else { "${spots[i].depth}" }
-            tint(mut out, .Dim, "${std.text.repeat(" ", 7 - deep.len())}$deep")
-        }
         if bar > 0 {
             put(mut out, "  ")
             size_bar(mut out, std.num.min(size, peak), peak, bar, selected)
@@ -250,8 +272,10 @@ priv fn gravity_page(mut out: Page, tree: UsageTree, view: GravityView, root: st
         newline(mut out)
         let share = percent(portion(amount(spot.size, lens), all))
         let kind = if !spot.folder { "file" } else if spot.rest { "${commas(spot.size.files)} other ${if spot.size.files == 1 { "file" } else { "files" }}" } else { file_count(spot.size.files) }
-        tint(mut out, .Dim, fitting(width, ["$share · ${readable(spot.size.allocated, false)} allocated · ${readable(spot.size.logical, false)} logical · $kind", "$share · ${readable(amount(spot.size, lens), false)} · $kind", share]))
-        if spot.uncertain { tint(mut out, .Warning, if out.x + 20 <= width { " · sharing uncertain" } else { "" }) }
+        let foot = named_line(width, ["$share · ${readable(spot.size.allocated, false)} allocated · ${readable(spot.size.logical, false)} logical · $kind", "$share · ${readable(amount(spot.size, lens), false)} · $kind", share], if spot.uncertain { ["sharing uncertain"] } else { [] }, chosen_name(view, tree, root))
+        tint(mut out, .Dim, foot.line)
+        tint(mut out, .Warning, foot.warning)
+        tint(mut out, .Dim, foot.name)
     } else {
         newline(mut out)
         tint(mut out, .Dim, "Recoverable space unknown")
@@ -260,11 +284,12 @@ priv fn gravity_page(mut out: Page, tree: UsageTree, view: GravityView, root: st
     tint(mut out, .Dim, gravity_keys(width, lens.window > 0))
 }
 
-priv fn spot_info(spot: Spot, path: str) -> Vec<str> needs { std.sys.Clock } {
+priv fn spot_info(spot: Spot, path: str, name: RowName) -> Vec<str> needs { std.sys.Clock } {
     let lines = [visible(path), if spot.folder { "Folder" } else { "File" }, "", "${readable(spot.size.allocated, false)} allocated", "${readable(spot.size.logical, false)} logical"]
     if spot.created > 0 { lines.push("Created ${stamp(moment(spot.created), "%Y-%m-%d %H:%M")}") } else if !spot.folder { lines.push("Creation time unknown") }
     if spot.modified > 0 { lines.push("Modified ${stamp(moment(spot.modified), "%Y-%m-%d %H:%M")}") }
     if spot.uncertain { lines.push("Sharing uncertain · allocated sizes may overlap") }
+    for line in name_lines(name) { lines.push(line.clone()) }
     lines.push("Read only · recoverable space unknown")
     lines
 }

@@ -148,6 +148,19 @@ class History(unittest.TestCase):
         self.assertRegex(text, r"-3 MiB +3 MiB +— +Downloads/old\.zip  \[gone\]\n")
         self.assertNotIn("Winter", text)
 
+    def test_growth_says_which_project_grew(self):
+        self.file("Work/engine/Cargo.toml").write_text("[package]\n")
+        self.file("Work/engine/target/debug/old", 2 * MIB)
+        name = self.report()["history"]["saved"]
+        self.file("Work/engine/target/debug/engine", 4 * MIB)
+        (self.root / "Work/engine/target/debug/old").unlink()
+        rows = self.changes(self.report("--compare", name, "--no-history"))
+        # What is gone was in the same project.
+        self.assertEqual({path: (row["change"], row["context"]["path"], row["context"]["name"], row["context"]["part"]) for path, row in rows.items()},
+                         {f"Work/engine/target/debug/{file}": (change, "Work/engine", "Rust project", "build output") for file, change in (("engine", "new"), ("old", "gone"))})
+        text = self.run_analyze("--compare", name, "--no-history").stdout
+        self.assertIn("Work/engine/target/debug/engine  [new]  [Build output in Rust project]\n", text)
+
     def test_every_way_to_scan_compares_the_same(self):
         self.home()
         os.link(self.root / "Movies/Summer edit/Proxies/first.mov", self.root / "Downloads/alias.mov")

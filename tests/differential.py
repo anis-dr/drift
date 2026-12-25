@@ -30,7 +30,7 @@ import subprocess
 import sys
 import tempfile
 
-from differential_oracle import MIB, contents, gravity, inventory, snapshot, usage
+from differential_oracle import MIB, NAMES, contents, gravity, inventory, snapshot, usage
 
 HERE = Path(__file__).resolve().parent
 WORKERS = (1, 2, 4, 8)
@@ -57,7 +57,7 @@ def write(path, length, sparse=False):
 
 
 def threshold_file(folder, rng):
-    name = rng.choice(["server.log", "archive.sqlite", "image"])
+    name = rng.choice(["server.log", "archive.sqlite", "image.vmdk"])
     threshold = (10 if name.endswith(".log") else 100) * MIB
     write(folder / name, threshold + rng.choice([-1, 0, 1]), sparse=True)
 
@@ -325,10 +325,14 @@ def ranking(binary, root, env, tree, clones, question, past, where):
     check_history(actual, [] if past is None else past, question, asked, gaps, finished, whole, where)
     expected["skipped"] = sorted(f"{n.path} ({n.error})" for n in contents(tree) if n.error)
     compare(expected, actual, where)
-    return result.stderr.strip(), len(actual["locations"])
+    found = [("scanned folder", actual["context"])] + [("row", row["context"]) for row in actual["locations"]]
+    named = Counter(kind for place, context in found if context for kind in (
+        place, context["name"], context["part"] or "no part", "around" if context["around"] else "alone"))
+    named.update(row["format"] for row in actual["locations"] if row["format"])
+    return result.stderr.strip(), len(actual["locations"]), named
 
 
-def verify(binary, root, probe, clones, partial, counts):
+def verify(binary, root, probe, clones, partial, counts, names):
     home = root.parent
     tree = snapshot(root)
     lengths = []
@@ -368,7 +372,7 @@ def verify(binary, root, probe, clones, partial, counts):
                 run_env = dict(env, DRIFT_USAGE_WORKERS=str(workers), DYLD_INSERT_LIBRARIES=str(probe))
                 if mode == "stat":
                     run_env["DRIFT_METADATA"] = mode
-                seen, _ = ranking(binary, root, run_env, tree, clones, question, past, label)
+                seen, _, _ = ranking(binary, root, run_env, tree, clones, question, past, label)
                 require(seen == witness, f"{label}: expected {witness}, got {seen[:256]}")
                 counts["runs"] += 1
                 counts["partial_runs"] += int(partial)
@@ -379,12 +383,14 @@ def verify(binary, root, probe, clones, partial, counts):
         index = int(child.name.removeprefix("case-"))
         question = (("allocated", "logical")[index % 2], (None, "all", 1, 3)[index // 2 % 4], (None, None, "created", "modified")[index // 8 % 4])
         run_env = dict(env, DRIFT_USAGE_WORKERS=str(WORKERS[index // 32 % 4]), DRIFT_METADATA=METADATA[index // 128 % 2])
-        return ranking(binary, root / child.name, run_env, snapshot(root / child.name), clones, question, None, f"{root.name}/{child.name}/{question}")[1]
+        return ranking(binary, root / child.name, run_env, snapshot(root / child.name), clones, question, None, f"{root.name}/{child.name}/{question}")[1:]
 
     with ThreadPoolExecutor(4) as pool:
         rows = list(pool.map(alone, [child for child in tree.children if child.name.startswith("case-")]))
     counts["ranked_trees"] += len(rows)
-    counts["ranked_rows"] += sum(rows)
+    counts["ranked_rows"] += sum(count for count, _ in rows)
+    for _, named in rows:
+        names.update(named)
     counts["previews"] += preview(binary, root, env, expected["scan"])
     counts["trees"] += sum(e["name"].startswith("case-") for e in expected["usage"]["entries"])
     counts["findings"] += len(expected["scan"]["findings"])
@@ -409,7 +415,7 @@ def main():
     print(f"Replay: python3 tests/differential.py --seed {args.seed} --binary {shlex.quote(str(binary))}",
           file=sys.stderr, flush=True)
     require(os.geteuid() != 0, "run as a non-root user to exercise directory refusals")
-    counts = Counter()
+    counts, names = Counter(), Counter()
     with tempfile.TemporaryDirectory(prefix="drift-oracle-") as tmp:
         home = Path(tmp).resolve()
         probe = home / "probe.dylib"
@@ -431,7 +437,7 @@ def main():
                 root = home / ("partial" if partial else "complete")
                 clones = populate(root, args.seed, partial, locked)
                 support.add(bool(clones))
-                lengths.extend(verify(binary, root, probe, clones, partial, counts))
+                lengths.extend(verify(binary, root, probe, clones, partial, counts, names))
         finally:
             for path in locked:
                 path.chmod(0o700)
@@ -441,8 +447,9 @@ def main():
         require(counts[key] == value, f"expected {value} {key}, got {counts[key]}")
     for key in ("ranked_rows", "findings", "fingerprints", "symlinks", "hard_link_paths", "sparse"):
         require(counts[key] > 0, f"missing {key} coverage")
+    require(names.keys() == NAMES, f"names that never occurred or are not expected: {sorted(names.keys() ^ NAMES)}")
     print(json.dumps(dict(ok=True, seed=args.seed, clones=support.pop(), commands=COMMANDS, workers=WORKERS,
-                          metadata=METADATA, **counts), sort_keys=True))
+                          metadata=METADATA, names=names, **counts), sort_keys=True))
 
 
 if __name__ == "__main__":

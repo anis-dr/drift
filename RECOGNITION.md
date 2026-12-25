@@ -1,7 +1,8 @@
 # How Drift names what it found
 
 These rules say what a large folder is: a Rust project, a Logic session, a
-Photos library, a virtual machine. No command shows the names yet. A name
+Photos library, a virtual machine. `drift analyze`
+[shows the names](docs/reference/analyze.md#names-of-projects-and-apps). A name
 describes the folder. It does not change sizes, ranking or what any cleanup may
 remove, and it never says who caused growth or that space can be freed. A
 folder that Drift does not know has no name.
@@ -101,12 +102,13 @@ No project was opened in its app.
 [Native cases](tests/native/context_tests.blood) hold a listing for every kind
 above, in every rotation and its reverse, with 61 that must stay unknown. They
 check nesting, home folders, real Git layouts on disk and that a folder without
-evidence uses no heap memory. [Two models](proofs/context_tests.blood) state
+evidence uses no heap memory. They also hold the short and full
+name of rows. [Two models](proofs/context_tests.blood) state
 the rules independently: 8,192 nestings of three folders and 3,072 listings
 with Git evidence. Taking the closest recognized folder as the owner must fail
 the first one. The models cover the rules for these inputs. They do not show
 that the list of formats is complete or that a name tells the truth.
-[Broken decisions](VERIFICATION.md#broken-decisions) include 13 of these rules.
+[Broken decisions](VERIFICATION.md#broken-decisions) include 15 of these rules.
 
 ## Cost
 

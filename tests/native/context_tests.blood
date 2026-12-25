@@ -399,3 +399,99 @@ test "a folder without evidence costs no heap memory" {
     assert !recognized_cheaply("plain", entries)
     assert !recognized_cheaply("Renamed.LOGICX", entries)
 }
+
+priv fn part_of_tree(name: str, listing: str, git: i32, move parts: Vec<Mass>) -> Mass {
+    Mass { name: name.clone(), found: recognize(name, listed(listing), git), parts }
+}
+
+// Parts are sorted by name, as a scan leaves them.
+priv fn named_tree() -> Mass {
+    part_of_tree("me", "Work/ | drop/", 0, [
+        part_of_tree("Work", "engine/ | engine.old/ | site/", 0, [
+            part_of_tree("engine", "Cargo.toml | target/", 1, [
+                part_of_tree("target", "debug/", 0, [part_of_tree("debug", "engine", 0, [])]),
+                part_of_tree("tools", "package.json", 0, []),
+            ]),
+            part_of_tree("engine.old", "notes.txt", 0, []),
+            part_of_tree("site", "package.json", 0, []),
+        ]),
+        part_of_tree("drop", "a.txt", 0, []),
+    ])
+}
+
+test "a row is named by the scanned folders around it" {
+    let tree = named_tree()
+    // The row, folder or file, then the short and the full name
+    let rows: Vec<(str, bool, str, str)> = [
+        ("", true, "", ""),
+        ("Work", true, "", ""),
+        ("Work/engine", true, "Rust project · Git checkout", "Rust project · Git checkout"),
+        ("Work/engine/src/deep", true, "In Rust project", "In engine · Rust project"),
+        ("Work/engine/target/debug", true, "Build output in Rust project", "Build output in engine · Rust project"),
+        ("Work/engine/target/debug/engine", false, "Build output in Rust project", "Build output in engine · Rust project"),
+        ("Work/engine/tools", true, "JavaScript package", "JavaScript package · in engine · Rust project"),
+        ("Work/site/intro.mov", false, "Video", "Video · in site · JavaScript package"),
+        ("Work/site/node_modules/x/a.mov", false, "Video", "Video · Dependencies in site · JavaScript package"),
+        ("drop/intro.mov", false, "Video", "Video"),
+        // A folder is never called by the format of a file
+        ("drop/intro.mov", true, "", ""),
+        // The name next to another one, and a row that this scan did not see
+        ("Work/engine.old/x", true, "", ""),
+        ("Work/engin", true, "", ""),
+        ("Work/engine/target/gone", true, "Build output in Rust project", "Build output in engine · Rust project"),
+    ]
+    for (path, folder, brief, full) in rows {
+        let name = row_name(tree, "/Users/me", path, folder)
+        assert "$path: ${name.brief} | ${name.full}" == "$path: $brief | $full"
+    }
+}
+
+test "the scanned folder itself can be the project" {
+    let tree = part_of_tree("engine", "Cargo.toml", 0, [part_of_tree("target", "debug/", 0, [])])
+    let own = row_name(tree, "/Users/me/engine", "", true)
+    assert "${own.brief} | ${own.full} | ${own.evidence}" == "Rust project | Rust project | Cargo.toml"
+    assert row_name(tree, "/Users/me/engine", "src", true).brief == ""
+    assert row_name(tree, "/Users/me/engine", "src", true).full == "In engine · Rust project"
+    assert row_name(tree, "/", "target", true).full == "Build output in / · Rust project"
+}
+
+test "text, details and JSON name a row alike" {
+    let tree = named_tree()
+    let .Some(tools) = context_report(tree, "Work/engine/tools/lib") else { return assert false }
+    assert std.json.encode(tools) == "{\"path\":\"Work/engine/tools\",\"name\":\"JavaScript package\",\"kind\":\"code\",\"basis\":\"strong\",\"evidence\":\"package.json\",\"part\":null,\"around\":{\"path\":\"Work/engine\",\"name\":\"Rust project · Git checkout\",\"kind\":\"code\"}}"
+    let .Some(built) = context_report(tree, "Work/engine/target/debug") else { return assert false }
+    assert (built.part ?? "") == "build output"
+    assert context_report(tree, "drop/a.txt").is_none()
+    assert format_report("drop/intro.mov", true).is_none()
+    let name = row_name(tree, "/Users/me", "Work/engine/target", true)
+    assert name_note(name) == "  [Build output in Rust project]"
+    assert std.text.join(name_lines(name), "|") == "Build output in engine · Rust project|Seen: Cargo.toml · Git metadata"
+    assert name_note(RowName {}) == "" && name_lines(RowName {}).is_empty()
+}
+
+priv fn footed(width: u64, warnings: Vec<str>, name: RowName) -> str {
+    let foot = named_line(width, ["12% · 5 MiB · file", "12%"], warnings, name)
+    "${foot.line}${foot.warning}${foot.name}"
+}
+
+test "a line gives up the name before the numbers and a warning" {
+    let name = RowName { brief: "In Rust project", full: "In engine · Rust project", evidence: "Cargo.toml" }
+    assert footed(60, [], name) == "12% · 5 MiB · file · In engine · Rust project"
+    assert footed(36, [], name) == "12% · 5 MiB · file · In Rust project"
+    assert footed(35, [], name) == "12% · 5 MiB · file"
+    assert footed(30, [], name) == "12% · 5 MiB · file"
+    assert footed(38, [], RowName { full: "In engine · Rust project" }) == "12% · 5 MiB · file"
+    assert footed(8, [], name) == "12%"
+    assert footed(60, [], RowName {}) == "12% · 5 MiB · file"
+    // The name takes only what the warning leaves, and no room of a lost one.
+    let doubt: Vec<str> = ["sharing uncertain"]
+    assert footed(65, doubt, name) == "12% · 5 MiB · file · sharing uncertain · In engine · Rust project"
+    assert footed(56, doubt, name) == "12% · 5 MiB · file · sharing uncertain · In Rust project"
+    assert footed(55, doubt, name) == "12% · 5 MiB · file · sharing uncertain"
+    assert footed(38, doubt, name) == "12% · 5 MiB · file · sharing uncertain"
+    assert footed(37, doubt, name) == "12% · 5 MiB · file"
+    let notes: Vec<str> = ["one scan did not list it, so at least this", "at least"]
+    assert footed(63, notes, name) == "12% · 5 MiB · file · one scan did not list it, so at least this"
+    assert footed(62, notes, name) == "12% · 5 MiB · file · at least · In engine · Rust project"
+    assert footed(29, notes, name) == "12% · 5 MiB · file · at least"
+}

@@ -74,6 +74,14 @@ class Clones(unittest.TestCase):
         self.assertFalse(rows["b"]["clone_shared"])
         self.assertTrue(rows["a"]["clone_shared"])
         self.assertEqual(rows["c"]["allocated_bytes"], 0)
+        # The name of the project never takes the place of this warning.
+        (self.root / "Cargo.toml").touch()
+        for cols, wanted in ((80, "file \u00b7 sharing uncertain\n"), (120, "sharing uncertain \u00b7 In sample \u00b7 Rust project\n")):
+            view = Terminal(self, self.env, BINARY, "analyze", "--no-history", cols=cols)
+            view(until=("[Size]", "Everything else", "q quit"))
+            page = view(b"\x1b[B", until="/sample/b\n")
+            self.assertIn(wanted, page)
+            view(b"q")
 
     def test_sparse_and_downloads_recompute_for_just_the_old_files(self):
         source = self.root / "a-new"

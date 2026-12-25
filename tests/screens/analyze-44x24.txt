@@ -11,7 +11,7 @@ Growth  [Size]  Created ›     Depth 2 · auto
 
 ────────────────────────────────────────────
 ~/files/Downloads/film.mp4
-91.6% · 2.9 MiB · file
+91.6% · 2.9 MiB · file · Video
 ↑↓ Enter  Tab view  d depth  q quit
 === d
 ≋ drift  Analyze  ~/files          Read only
@@ -39,7 +39,7 @@ Growth  [Size]  Created  Modified ›  Depth 1
 
 ────────────────────────────────────────────
 ~/files/Downloads/film.mp4
-93.7% · 2.9 MiB · file
+93.7% · 2.9 MiB · file · Video
 ↑↓ Enter  Tab view  d depth  q quit
 === \x1b
 ≋ drift  Analyze  ~/files          Read only
@@ -67,7 +67,7 @@ Created in the last 24h · 16 KiB
 
 ────────────────────────────────────────────
 ~/files/tool
-75.0% · 12 KiB · 3 files
+75.0% · 12 KiB · 3 files · Git checkout
 Enter  Tab  d depth  p time  q quit
 === pp
 ≋ drift  Analyze  ~/files          Read only
@@ -82,7 +82,7 @@ Created in the last 30d · 36 KiB
 
 ────────────────────────────────────────────
 ~/files/tool
-33.3% · 12 KiB · 3 files
+33.3% · 12 KiB · 3 files · Git checkout
 Enter  Tab  d depth  p time  q quit
 === \t
 ≋ drift  Analyze  ~/files          Read only

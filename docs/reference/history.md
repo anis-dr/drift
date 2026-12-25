@@ -47,6 +47,8 @@ and **Everything else** add up to the difference between the scans.
   scan could not read, a difference below that limit does not count.
 - A hard link or full clone is charged to its first path in name order. If that
   path is deleted, the charge moves to the next one. The total stays right.
+- A change has the [name of its project](analyze.md#names-of-projects-and-apps) as
+  this scan sees it. Names are not saved with a scan.
 - Drift shows where a change is. It does not know which program made it.
 
 In a terminal, the second scan of a folder opens on **Growth**. **h** opens

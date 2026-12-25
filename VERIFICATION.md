@@ -83,9 +83,9 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Registered | Count | Defined in |
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
-| Native tests | 103 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 240 | [verify-release](scripts/verify-release) |
-| Mutants | 86: 66 for proofs and native tests, 20 for the program | [verify-mutations](scripts/verify-mutations) |
+| Native tests | 107 | [verify-proofs](scripts/verify-proofs) |
+| Critical cases | 244 | [verify-release](scripts/verify-release) |
+| Mutants | 88: 68 for proofs and native tests, 20 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### What runs when
 
@@ -284,7 +284,7 @@ The final answer includes the completeness status and ownership of bytes.
 | 6. Only an approved, unchanged, eligible target can be acted on | `ready_for_review`, `scoped_approval`, `commit_batch`, `commit_sweep`, `sweep_system`, `apply_task`, `journal_item`, native claim or provider call | [Scoped approval](proofs/approval_tests.blood), [locked review](proofs/authority_tests.blood), [interleavings](proofs/interleavings_tests.blood), [journal](proofs/permanent_tests.blood), [cache removal and maintenance](proofs/sweep_tests.blood), [real cleanup commits](proofs/commit_tests.blood), [saved exclusions and exit statuses](proofs/outcome_tests.blood), [the choices of Clean](proofs/choice_tests.blood) and evidence models below | [CLI](tests/test_on_demand.py), [durability](tests/test_permanent.py), [claim race and open files](tests/test_entry.py), [files that open last](tests/test_busy.py), [provider doubles](tests/test_provider.py). The caller obtains human authorization. A phrase alone cannot establish intent. |
 | 7. Text, JSON and TUI use the same policy | `cache_refusal`, `governing_job`, `job_excluded`, `check_candidate`, `mark_candidate`, `clean`, `purge`, `review_selection`, terminal review and locked recheck | [Clean marks](proofs/clean_mark_tests.blood), [Consent](proofs/cleanup_tests.blood), [groups](proofs/group_consent_tests.blood), [quiet selection](proofs/review_tests.blood), [other apps](proofs/sweep_tests.blood), [protection](proofs/protection_tests.blood) | Compare project reason and eligibility in text, JSON, purge and PTY, then exercise stale scope and refusals. Terminal rendering and every possible combination of UI events remain outside the model. |
 | 8. A ranking gives every byte to one location | `weigh_file`, `merge_mass`, `settle`, `gather`, `natural_depth`, `rank_spots`, `in_window` | [Rankings and periods](proofs/gravity_tests.blood) | [Generated trees](tests/native/gravity_tests.blood), every tree of the differential matrix as a root of its own, and [whole situations](tests/test_gravity.py) in JSON, text and a terminal. |
-| 9. A folder gets a name only from evidence in it, and a row the nearest project | `sign_of`, `recognize`, `context_of`, `part_of` | [Nesting and rank](proofs/context_tests.blood) | [Listings with lookalikes](tests/native/context_tests.blood), every rotation, and real Git layouts. No command shows these names yet. [Folder recognition](RECOGNITION.md#what-the-rules-were-compared-with) lists what was compared with real folders. |
+| 9. A folder gets a name only from evidence in it, and a row the nearest project | `sign_of`, `recognize`, `context_of`, `part_of`, `row_name` | [Nesting and rank](proofs/context_tests.blood) | [Listings with lookalikes](tests/native/context_tests.blood), every rotation, real Git layouts, and [the same names](tests/test_gravity.py) in text, JSON and a terminal, and the names in every tree of the differential matrix. [Folder recognition](RECOGNITION.md#what-the-rules-were-compared-with) lists what was compared with real folders. |
 | 10. A comparison reports only what two finished scans show | `snapshot_of`, `join_scans`, `growth_in`, `default_reference`, `worth_keeping`, `save_scan`, `clear_scans` | [Comparisons, retention and references](proofs/history_tests.blood) | [Generated histories](tests/native/history_tests.blood) and [whole situations](tests/test_history.py): failed saves, overlapping and cancelled scans, unreadable folders, every answer that a volume can give about its file numbers, reused numbers, and all views in a terminal. The differential matrix finds no growth between scans of an unchanged tree. |
 
 ### Rankings of Analyze
@@ -627,7 +627,10 @@ including skips, complete flags, order, fingerprints and byte counts. Only
 the validated observation timestamp is removed. The trees never change, so
 every Analyze scan of a root also has to list the saved scans before it and
 report no growth, whatever the metadata path and worker limit of either
-scan, and the same places as not compared. Each of the 96 CLI launches
+scan, and the same places as not compared. It names projects,
+packages, environments, marked caches and folders with virtual disks by a
+separate statement of the rules, checks every field of each answer, and
+requires that each kind of name occurs. Each of the 96 CLI launches
 on the two roots must also return the expected exit code. A [native probe](tests/differential_probe.c)
 checks which metadata path actually ran. Six project previews test
 refusals. The oracle does not simulate a race, classify every application

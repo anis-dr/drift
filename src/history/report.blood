@@ -37,6 +37,8 @@ priv struct ChangeRow {
     before: Sizes
     now: Sizes
     change_bytes: i64
+    format: Option<str>
+    context: Option<ContextReport>
     // Other changes in this folder have rows of their own.
     remainder: bool
     // One of the scans did not list this location, so its size is a limit.
@@ -118,11 +120,12 @@ priv fn growth_of(history: ScanHistory, logical: bool, depth: Option<u64>, top: 
     growth
 }
 
-priv fn growth_report(history: ScanHistory, growth: Growth, logical: bool) -> GrowthReport {
+priv fn growth_report(tree: UsageTree, history: ScanHistory, growth: Growth, logical: bool) -> GrowthReport {
     let rows: Vec<ChangeRow> = []
     for change in growth.changes {
         rows.push(ChangeRow { path: change.path.clone(), kind: if change.folder { "folder" } else { "file" }, change: change_word(change, logical)
             moved_from: some_text(change.from), before: sizes(change.before), now: sizes(change.now), change_bytes: step_of(change, logical)
+            format: format_report(change.path, change.folder), context: context_report(tree.core, change.path)
             remainder: change.rest, approximate: change.rough })
     }
     let missed: Vec<MissedRow> = []
@@ -150,8 +153,8 @@ priv fn change_name(change: Change) -> str {
 
 priv fn side(size: i64, known: bool) -> str { if known { readable(size, false) } else { "—" } }
 
-priv fn growth_text(root: str, history: ScanHistory, growth: Growth, logical: bool) -> str needs { std.sys.Clock } {
-    let text = "drift analyze  ${visible(root)}\n"
+priv fn growth_text(tree: UsageTree, history: ScanHistory, growth: Growth, logical: bool) -> str needs { std.sys.Clock } {
+    let text = "drift analyze  ${visible(tree.root)}\n"
     let .Some(before) = history.reference else {
         text.push("${no_growth(history)} · nothing to compare\n")
         if !history.saved.is_empty() { text.push("This scan is saved. Run it again later to see what changed\n") }
@@ -166,7 +169,7 @@ priv fn growth_text(root: str, history: ScanHistory, growth: Growth, logical: bo
     else {
         text.push("Change       Before       Now          Location\n")
         for change in growth.changes {
-            text.push("${fit(readable(step_of(change, logical), true), 13)}${fit(side(in_metric(change.before, logical), !change.fresh), 13)}${fit(side(in_metric(change.now, logical), !change.gone), 13)}${change_name(change)}\n")
+            text.push("${fit(readable(step_of(change, logical), true), 13)}${fit(side(in_metric(change.before, logical), !change.fresh), 13)}${fit(side(in_metric(change.now, logical), !change.gone), 13)}${change_name(change)}${name_note(row_name(tree.core, tree.root, change.path, change.folder))}\n")
         }
         let rest = in_metric(growth.other_now, logical) - in_metric(growth.other_before, logical)
         if rest != 0 || growth.changes.is_empty() {

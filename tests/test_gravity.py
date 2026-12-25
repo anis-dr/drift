@@ -211,6 +211,84 @@ class Gravity(unittest.TestCase):
         view(b"\x1b", until="[Size]")
         view(b"q")
 
+    def project(self):
+        """A Rust checkout with its build output, a web project with its
+        packages, a film, and a folder that only looks like a project."""
+        self.file("Work/engine/Cargo.toml").write_text('[package]\nname = "engine"\n')
+        self.file("Work/engine/target/debug/engine", 6 * MIB)
+        subprocess.run(["/usr/bin/git", "init", "-q", "--template=", self.root / "Work/engine"], check=True, timeout=20)
+        self.file("Work/site/package.json").write_text("{}")
+        self.file("Work/site/node_modules/react/index.js", 3 * MIB)
+        self.file("Work/site/media/intro.mov", 4 * MIB)
+        self.file("Rust project/Cargo.toml.txt", 2 * MIB)
+
+    def test_projects_are_named_the_same_everywhere(self):
+        """One name per row, from every way to scan, in JSON, text and the
+        terminal. It changes no size and no order."""
+        self.project()
+        seen = set()
+        for workers in (1, 2, 4, 8):
+            for mode in ("bulk", "stat"):
+                report = self.report("--no-history", DRIFT_USAGE_WORKERS=str(workers), DRIFT_METADATA=mode)
+                report.pop("measured")
+                seen.add(json.dumps(report))
+        self.assertEqual(len(seen), 1)
+        report = json.loads(seen.pop())
+        self.assertIsNone(report["context"])
+        rows = {path: (row["format"], row["context"] and (row["context"]["path"], row["context"]["name"], row["context"]["part"])) for path, row in self.rows(report).items()}
+        self.assertEqual(rows, {
+            "Work/engine/target/debug/engine": (None, ("Work/engine", "Rust project \u00b7 Git checkout", "build output")),
+            "Work/site/media/intro.mov": ("Video", ("Work/site", "JavaScript package", None)),
+            "Work/site/node_modules/react/index.js": (None, ("Work/site", "JavaScript package", "dependencies")),
+            "Rust project/Cargo.toml.txt": (None, None)})
+        text = self.run_analyze("--no-history").stdout
+        self.assertIn("Work/engine/target/debug/engine  [Build output in Rust project]\n", text)
+        self.assertIn("Work/site/media/intro.mov  [Video]\n", text)
+        self.assertIn("Rust project/Cargo.toml.txt\n", text)
+        inside = self.run_analyze("--no-history", "--root", self.root / "Work/engine").stdout
+        self.assertIn("\nRust project \u00b7 Git checkout  (seen: Cargo.toml \u00b7 Git metadata)\n", inside)
+        # Without the evidence the same files keep their places and sizes.
+        for path in ("Work/engine/Cargo.toml", "Work/site/package.json"):
+            (self.root / path).rename(self.root / f"{path}.txt")
+        (self.root / "Work/engine/.git/HEAD").rename(self.root / "Work/engine/.git/HEAD.txt")
+        plain = self.report("--no-history")
+        self.assertEqual({row["context"] and row["context"]["name"] for row in plain["locations"]}, {None})
+        sizes = [[(row["path"], row["allocated_bytes"], row["logical_bytes"]) for row in r["locations"]] for r in (report, plain)]
+        self.assertEqual(*sizes)
+
+    def test_a_folder_that_cannot_be_listed_has_no_name(self):
+        self.project()
+        closed = self.root / "Work/site"
+        closed.chmod(0o300)
+        self.addCleanup(closed.chmod, 0o700)
+        report = self.report("--depth", 2, "--no-history", status=2)
+        self.assertIn("Work/site (Permission denied)", report["skipped"])
+        self.assertEqual([row["context"]["path"] for row in report["locations"] if row["context"]], ["Work/engine"])
+
+    def test_the_terminal_says_what_the_chosen_row_is(self):
+        self.project()
+        view = Terminal(self, self.env, BINARY, "analyze", cols=120, rows=30)
+        page = view(until=("[Size]", "Read only", "Everything else"))
+        self.assertIn("file \u00b7 Build output in engine \u00b7 Rust project", page)
+        page = view(b"\r", until="Read only \u00b7 recoverable space unknown")
+        self.assertIn("Build output in engine \u00b7 Rust project", page)
+        self.assertIn("Seen: Cargo.toml \u00b7 Git metadata", page)
+        page = view(b"\x1b", until=("[Size]", "Everything else"))
+        # Rows are paths and numbers at every width. Only the chosen one has a
+        # name, in the line at the bottom.
+        for cols in (120, 200, 100, 80, 60, 44):
+            # Nothing of the page at the last width is left behind this one.
+            view.resize(35, 20, until="Enlarge")
+            page = view.resize(cols, 20, until=("[Size]", "quit"))
+            self.assertRegex(page, r"\n  LOCATION +ALLOCATED\n")
+            self.assertIn("Depth ", page.splitlines()[2])
+            rows = page[page.index("LOCATION"):page.index("Everything else")].splitlines()[1:-1]
+            self.assertEqual(len(rows), 4, page)
+            for row in rows:
+                self.assertRegex(row, r"^[\u203a ] \S*(engine|index\.js|intro\.mov|Rust project/Cargo\.toml\.txt|\u2026/Cargo\.toml\.txt)( +[\u2588-\u258f]+)? +\d+ MiB$")
+            self.assertLessEqual(max(map(len, page.splitlines())), cols)
+        view(b"q")
+
     def test_a_narrow_terminal_shows_the_same_ranking(self):
         self.home()
         view = Terminal(self, self.env, BINARY, "analyze", cols=44, rows=16)
