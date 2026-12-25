@@ -1,0 +1,31 @@
+namespace drift
+
+@derive(Copy, TestMatrix)
+priv struct SmallMatrix {
+    @TestMatrix(values: "7,0,90000")
+    first: i32
+    second: bool
+    @TestMatrix(values: "5,6")
+    third: u64
+}
+
+priv fn refused_values(raw: str) -> str {
+    try { let _ = matrix_values("rest", raw)?; "accepted" } catch { std.meta.Refused { field, reason } => "$field: $reason" }
+}
+
+test "a test matrix lists every combination once with the first field fastest" {
+    let rows: Vec<str> = []
+    for i in 0..TestMatrix.count<SmallMatrix>() {
+        let row = TestMatrix.at<SmallMatrix>(i)
+        rows.push("${row.first} ${row.second} ${row.third}")
+    }
+    assert rows == [
+        "7 false 5", "0 false 5", "90000 false 5", "7 true 5", "0 true 5", "90000 true 5",
+        "7 false 6", "0 false 6", "90000 false 6", "7 true 6", "0 true 6", "90000 true 6",
+    ]
+    assert refused_values("0,1800") == "accepted"
+    assert refused_values("") == "rest: not a whole number: ''"
+    assert refused_values("0,,1") == "rest: not a whole number: ''"
+    assert refused_values("0,1800x") == "rest: not a whole number: '1800x'"
+    assert refused_values("0,1800,0") == "rest: 0 is given twice"
+}

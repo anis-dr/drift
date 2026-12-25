@@ -161,6 +161,7 @@ NATIVE = {
     "drift.generated folders give each file to one location at any depth",
     "drift.a file without a creation time is counted and in no period of creation",
     "drift.periods are whole numbers of a known unit within what a clock can hold",
+    "drift.a test matrix lists every combination once with the first field fastest",
     "drift.the depth key reaches every level and returns to automatic",
     "drift.folders of every supported kind are recognized with what was seen",
     "drift.loose files of every known format give a hint in either case",

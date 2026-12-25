@@ -61,8 +61,16 @@ test "exhaustive clean choices take only what they name after a deliberate retur
 // itself. The longest pause of a held key on macOS is 1.8 seconds.
 priv const RETURNS: u64 = 160
 
-@derive(Copy)
-priv struct ReturnKeyCases {}
+@derive(Copy, TestMatrix)
+priv struct ReturnKeyCases {
+    @TestMatrix(values: "0,1800,1999,2000,90000")
+    rest: i32
+    @TestMatrix(values: "0,499,500,90000")
+    shown: i32
+    @TestMatrix(values: "0,24,25,90000")
+    apart: i32
+    alone: bool
+}
 
 impl CaseRule for ReturnKeyCases {
     fn expect(i: u64) -> i64 { flag(i % 5 >= 3 && i / 5 % 4 >= 2 && i / 20 % 4 >= 2 && i / 80 == 1) + 2 * flag(i % 5 >= 3 && i / 5 % 4 >= 2) }
@@ -70,14 +78,11 @@ impl CaseRule for ReturnKeyCases {
 
 impl CaseDecision for ReturnKeyCases {
     fn decide(i: u64, _broken: bool) -> i64 {
-        let rest: [i32; 5] = [0, 1800, 1999, 2000, 90000]
-        let shown: [i32; 4] = [0, 499, 500, 90000]
-        let apart: [i32; 4] = [0, 24, 25, 90000]
-        let ready = return_ready(rest[i % 5], shown[i / 5 % 4])
-        flag(return_counts(rest[i % 5], shown[i / 5 % 4], apart[i / 20 % 4], i / 80 == 1)) + 2 * flag(ready)
+        let key = TestMatrix.at<ReturnKeyCases>(i)
+        flag(return_counts(key.rest, key.shown, key.apart, key.alone)) + 2 * flag(return_ready(key.rest, key.shown))
     }
 }
 
 test "exhaustive returns count only alone and after a rest longer than a held key" {
-    assert prove_cases<ReturnKeyCases>(RETURNS) == RETURNS + 1
+    assert prove_cases<ReturnKeyCases>(TestMatrix.count<ReturnKeyCases>()) == RETURNS + 1
 }
