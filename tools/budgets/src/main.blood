@@ -174,10 +174,8 @@ priv fn settings(vars: Vec<(str, str)>, base: str) -> Vec<str> {
         env.push("GIT_${role}_NAME=Benchmark")
         env.push("GIT_${role}_EMAIL=benchmark@example.invalid")
     }
-    // No signing, no hooks of the login and no question about trust. The settings
-    // of the Mac stay: they name the first branch of a repository, and the
-    // reviewed screens show the size of one.
-    for line in ["GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"] { env.push(line.clone()) }
+    // No signing, no hooks of the login and no question about trust.
+    for line in ["GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"] { env.push(line.clone()) }
     env.push("MISE_TRUSTED_CONFIG_PATHS=$base")
     env
 }

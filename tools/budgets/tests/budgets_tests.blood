@@ -193,10 +193,9 @@ test "a run that does not say when its wait ended has no known load" {
 }
 
 test "the settings of the login reach the command without its own switches" {
-    let env = settings([("PATH", "/bin"), ("GIT_DIR", "x"), ("GIT_CONFIG_NOSYSTEM", "1"), ("DRIFT_ROOT", "x"), ("BLOOD_CC", "clang"), ("BLOOD_NO_VERDICT_CACHE", "1"), ("BLOOD_TEST_VM", "1")], "/b")
+    let env = settings([("PATH", "/bin"), ("GIT_DIR", "x"), ("GIT_CONFIG_NOSYSTEM", "0"), ("GIT_CONFIG_GLOBAL", "/mine"), ("DRIFT_ROOT", "x"), ("BLOOD_CC", "clang"), ("BLOOD_NO_VERDICT_CACHE", "1"), ("BLOOD_TEST_VM", "1")], "/b")
     assert env.contains("PATH=/bin") && env.contains("BLOOD_CC=clang") && env.contains("MISE_TRUSTED_CONFIG_PATHS=/b")
-    // Apple's Git reads the name of the first branch there.
-    assert env.contains("GIT_CONFIG_GLOBAL=/dev/null") && !env.any(|line| line.starts_with("GIT_CONFIG_NOSYSTEM"))
+    assert env.contains("GIT_CONFIG_GLOBAL=/dev/null") && env.contains("GIT_CONFIG_NOSYSTEM=1")
     assert !env.any(|line| line.starts_with("GIT_DIR") || line.starts_with("DRIFT_") || line.starts_with("BLOOD_NO") || line.starts_with("BLOOD_TEST"))
 }
 

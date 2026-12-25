@@ -50,8 +50,8 @@ the proof of commits on real files ran uncached, the passing commit arrived and
 the broken one did not.
 
 The commands get the environment of your shell without its Git, Drift and Blood test
-switches, and without your own Git settings. The Git settings of the Mac stay, because
-a reviewed screen shows the size of a repository that they shape.
+switches, and without the Git settings of you and of the Mac. A test that fails only
+here may depend on one of them. Pin it in the test.
 
 If a wrong outcome ends the benchmark with status 1, look at that first, because
 its time means nothing and has no result against the budget. If an edit no longer fits the source, choose another one in
