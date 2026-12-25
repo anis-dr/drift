@@ -1,0 +1,247 @@
+namespace drift
+
+@derive(Copy, Eq, std.Json)
+priv enum ContextKind { Code, Repository, Environment, Packages, Build, Cache, Music, Video, Photography, Design, Game, Models, Machine, App, Library, Personal }
+
+@derive(Copy, Eq)
+priv enum Product {
+    None,
+    Home,
+    // Sealed: everything inside belongs to the format or the tool
+    MacApp, AudioPlugin, LogicPackage, BandPackage, FinalCutLibrary, IMovieLibrary, PhotosLibrary, CaptureOneCatalog
+    CamtasiaPackage, CoreMlPackage, CoreMlModel, MusicLibrary, TvLibrary, UtmMachine, ParallelsMachine, VmwareMachine
+    AndroidDevice, SimulatorDevice, SparseBundle, DeviceBackup, PythonEnvironment, CondaEnvironment, NpmCache, CargoRegistry
+    GoModules, GradleCache, Homebrew, GitStorage, OllamaStore, HubRepository, SteamLibrary, LimaMachine, TartMachine
+    BunCache, GemHome, SwiftDependencies, CargoGit, PubCache, RegistryPackages, EditorExtensions, XcodeData, CMakeBuild, MarkedCache
+    // Projects and collections that can hold other ones
+    Unity, Unreal, Godot, GameMaker, Defold
+    Ableton, AbletonFolder, LogicFolder, ProTools, Cubase, Kontakt
+    Premiere, AfterEffects, CapCut
+    Lightroom, CaptureOneSession, CameraCard
+    Maya, KiCad, InDesign
+    ModelFolder, DiffusionModels, HubStore
+    VirtualBoxMachine, DockerDisk
+    Calibre, Zotero, Obsidian
+    Xcode, Swift, Rust, Node, Deno, Python, Go, Ruby, Php, Maven, Gradle, Scala, Clojure, Dart, DotNet, Elixir, Erlang
+    CMake, Meson, Bazel, Zig, Haskell, OCaml, Julia, R, Blood, Nix, Terraform, Compose, PlatformIo
+    // Verified Git metadata without any other project evidence
+    Repository
+    // Files of a common format. They describe this folder and nothing below it
+    BlenderFiles, Cinema4DFiles, HoudiniFiles, ZBrushFiles, SketchUpFiles, RhinoFiles, FreeCadFiles, FusionFiles, CadFiles
+    PhotoshopFiles, IllustratorFiles, InDesignFiles, SketchFiles, AffinityFiles, ProcreateFiles
+    PremiereFiles, AfterEffectsFiles, ResolveFiles, FootageFiles, FlStudioFiles, CubaseFiles, ReaperFiles, BitwigFiles
+    KiCadFiles, TouchDesignerFiles, RawPhotos, RobloxFiles, SafetensorFiles, GgufFiles, NotebookFiles, VirtualDisks, DiskImages, VideoFiles, AudioFiles
+}
+
+@derive(Copy, Eq, std.Json)
+priv enum Basis { Verified, Strong, Hint }
+
+// What the name and the direct entries of one folder prove. Small enough to
+// keep for every recognized folder. The text is made when a row is shown.
+@derive(Copy, Eq)
+priv struct Recognition {
+    // The main one first. The others were found in the same folder.
+    products: [Product; 3] = [.None; 3]
+    seen: [Sign; 3] = [.None; 3]
+    basis: Basis
+    // As CatalogInfo.checkout reports it: 1 is a checkout, 2 a linked worktree.
+    git: i32 = 0
+}
+
+priv struct Evidence {
+    signs: Vec<Sign>
+    products: [Product; 3] = [.None; 3]
+    seen: [Sign; 3] = [.None; 3]
+}
+
+priv fn note(mut e: Evidence, sign: Sign) {
+    for i in 0..3 {
+        if e.seen[i] == sign { return }
+        if e.seen[i] == .None { e.seen[i] = sign; return }
+    }
+}
+
+priv fn claim(mut e: Evidence, product: Product) {
+    for i in 0..3 {
+        if e.products[i] == product { return }
+        if e.products[i] == .None { e.products[i] = product; return }
+    }
+}
+
+// Every sign must be there. One that is missing leaves the evidence as it was.
+priv fn shows(mut e: Evidence, product: Product, signs: [Sign]) -> bool {
+    for sign in signs { if !e.signs.contains(sign) { return false } }
+    claim(mut e, product)
+    for sign in signs { note(mut e, sign) }
+    true
+}
+
+priv fn either(mut e: Evidence, product: Product, needed: Sign, others: [Sign]) -> bool {
+    for other in others { if shows(mut e, product, [needed, other]) { return true } }
+    false
+}
+
+// A folder whose contents belong to one format or tool. A package needs both
+// its extension and the entries that its app writes, so a renamed folder or an
+// empty one stays unknown.
+priv fn sealed_product(mut e: Evidence, name: str) -> bool {
+    let ext = short_extension(name)
+    let package = match ext {
+        "app" => shows(mut e, .MacApp, [.Contents]) || shows(mut e, .MacApp, [.InfoPlist]),
+        "component" | "vst" | "vst3" | "aaxplugin" => shows(mut e, .AudioPlugin, [.Contents]),
+        "fcpbundle" => shows(mut e, .FinalCutLibrary, [.CurrentVersion]),
+        "imovielibrary" => shows(mut e, .IMovieLibrary, [.CurrentVersion]),
+        "photoslibrary" => either(mut e, .PhotosLibrary, .PhotoDatabase, [.Originals, .Masters]),
+        "cocatalog" => shows(mut e, .CaptureOneCatalog, [.CaptureCatalog]),
+        "cmproj" => shows(mut e, .CamtasiaPackage, [.Camtasia]),
+        "mlpackage" => shows(mut e, .CoreMlPackage, [.ManifestJson, .DataDir]),
+        "mlmodelc" => shows(mut e, .CoreMlModel, [.CoreMlData]),
+        "musiclibrary" => shows(mut e, .MusicLibrary, [.MusicDatabase]),
+        "tvlibrary" => shows(mut e, .TvLibrary, [.TvDatabase]),
+        "utm" => either(mut e, .UtmMachine, .ConfigPlist, [.DataDir, .UtmImages]),
+        "pvm" => shows(mut e, .ParallelsMachine, [.ParallelsConfig]),
+        "vmwarevm" => shows(mut e, .VmwareMachine, [.VmwareConfig]),
+        "avd" => shows(mut e, .AndroidDevice, [.AvdConfig]),
+        "sparsebundle" => shows(mut e, .SparseBundle, [.Bands, .InfoPlist]),
+        _ => false,
+    }
+    if package { return true }
+    if name == "models" && shows(mut e, .OllamaStore, [.Blobs, .Manifests]) { return true }
+    if name == "registry" && either(mut e, .CargoRegistry, .IndexDir, [.CacheDir, .SrcDir]) { return true }
+    if name == "git" && shows(mut e, .CargoGit, [.Checkouts, .GitDb]) { return true }
+    if name == "extensions" && shows(mut e, .EditorExtensions, [.ExtensionList]) { return true }
+    if name == "mod" && shows(mut e, .GoModules, [.CacheDir, .GitHubDir]) { return true }
+    if name == "steamapps" && either(mut e, .SteamLibrary, .SteamCommon, [.SteamManifest]) { return true }
+    if (name.starts_with("models--") || name.starts_with("datasets--")) &&
+       either(mut e, .HubRepository, .Blobs, [.Snapshots, .Refs]) { return true }
+    shows(mut e, .PythonEnvironment, [.PyVenv]) ||
+        shows(mut e, .CondaEnvironment, [.CondaMeta]) ||
+        shows(mut e, .NpmCache, [.CacacheContent, .CacacheIndex]) ||
+        shows(mut e, .BunCache, [.BunPackage]) ||
+        shows(mut e, .SwiftDependencies, [.WorkspaceState, .Checkouts]) ||
+        shows(mut e, .PubCache, [.Hosted, .HostedHashes]) ||
+        shows(mut e, .RegistryPackages, [.NpmRegistry]) ||
+        shows(mut e, .XcodeData, [.BuildDir, .IndexData]) ||
+        shows(mut e, .GradleCache, [.GradleModules]) ||
+        either(mut e, .Homebrew, .Cellar, [.Caskroom, .Opt]) ||
+        shows(mut e, .GitStorage, [.Head, .Objects, .Refs]) ||
+        shows(mut e, .DeviceBackup, [.BackupManifest, .BackupList, .BackupStatus]) ||
+        shows(mut e, .LimaMachine, [.LimaConfig, .LimaDisk]) ||
+        shows(mut e, .TartMachine, [.ModelConfig, .TartDisk, .TartMemory]) ||
+        shows(mut e, .SimulatorDevice, [.DevicePlist, .DeviceData])
+}
+
+// Logic and GarageBand write the same layout. Its entry names are too general
+// to be signs of their own, so they count only inside such a package.
+priv fn session_package(mut e: Evidence, name: str, entries: Vec<std.sys.DirEntry>) -> bool {
+    let product: Product = match short_extension(name) { "logicx" => .LogicPackage, "band" => .BandPackage, _ => return false }
+    for entry in entries {
+        if (entry.name == "Alternatives" && entry.kind is .Dir) || entry.name == "projectData" {
+            claim(mut e, product)
+            note(mut e, if product == .LogicPackage { .LogicProject } else { .GarageBand })
+            return true
+        }
+    }
+    false
+}
+
+priv fn manifest_product(sign: Sign) -> Product {
+    match sign {
+        .XcodeProject | .Podfile => .Xcode, .PackageSwift => .Swift, .CargoToml => .Rust, .PackageJson => .Node
+        .DenoJson => .Deno, .PyProject | .SetupPy | .Requirements => .Python, .GoMod => .Go, .Gemfile => .Ruby
+        .Composer => .Php, .Pom => .Maven, .Gradle => .Gradle, .Sbt => .Scala, .Clojure => .Clojure, .Pubspec => .Dart
+        .DotNet | .DotNetProject => .DotNet, .Mix => .Elixir, .Rebar => .Erlang, .CMake => .CMake, .Meson => .Meson, .Bazel => .Bazel
+        .Zig => .Zig, .Cabal | .Stack => .Haskell, .Dune => .OCaml, .Blood => .Blood, .Nix => .Nix
+        .Terraform => .Terraform, .Compose => .Compose, .PlatformIo => .PlatformIo
+        _ => .None,
+    }
+}
+
+priv fn files_product(sign: Sign) -> Product {
+    match sign {
+        .Blender => .BlenderFiles, .Cinema4D => .Cinema4DFiles, .Houdini => .HoudiniFiles, .ZBrush => .ZBrushFiles
+        .SketchUp => .SketchUpFiles, .Rhino => .RhinoFiles, .FreeCad => .FreeCadFiles, .Fusion => .FusionFiles, .Cad => .CadFiles
+        .Photoshop => .PhotoshopFiles, .Illustrator => .IllustratorFiles, .InDesign => .InDesignFiles, .Sketch => .SketchFiles
+        .Affinity => .AffinityFiles, .Procreate => .ProcreateFiles, .Premiere => .PremiereFiles, .AfterEffects => .AfterEffectsFiles
+        .ResolveProject => .ResolveFiles, .Footage => .FootageFiles, .FlStudio => .FlStudioFiles, .Cubase => .CubaseFiles
+        .Reaper => .ReaperFiles, .Bitwig => .BitwigFiles, .KiCadProject | .KiCadBoard => .KiCadFiles, .TouchDesigner => .TouchDesignerFiles, .CameraRaw => .RawPhotos
+        .Roblox => .RobloxFiles, .Safetensors => .SafetensorFiles, .Gguf => .GgufFiles, .Notebook => .NotebookFiles
+        .VirtualDisk => .VirtualDisks, .DiskImage => .DiskImages, .VideoFile => .VideoFiles, .AudioFile => .AudioFiles
+        _ => .None,
+    }
+}
+
+priv fn project_products(mut e: Evidence) {
+    let _ = shows(mut e, .Unity, [.UnityAssets, .UnitySettings])
+    let _ = shows(mut e, .Unreal, [.Unreal])
+    let _ = shows(mut e, .Godot, [.Godot])
+    let _ = shows(mut e, .GameMaker, [.GameMaker])
+    let _ = shows(mut e, .Defold, [.Defold])
+    let _ = shows(mut e, .Ableton, [.AbletonProject])
+    let _ = shows(mut e, .AbletonFolder, [.AbletonFolder])
+    let _ = shows(mut e, .LogicFolder, [.LogicProject, .AudioFiles])
+    let _ = either(mut e, .ProTools, .ProTools, [.AudioFiles, .SessionBackups, .WaveCache])
+    let _ = shows(mut e, .Cubase, [.Cubase, .AudioDir])
+    let _ = shows(mut e, .Kontakt, [.Kontakt])
+    let _ = either(mut e, .Premiere, .Premiere, [.PremiereSaves, .PremierePreviews])
+    let _ = shows(mut e, .AfterEffects, [.AfterEffects, .AfterEffectsSaves])
+    let _ = shows(mut e, .CapCut, [.CapCutDraft, .CapCutMeta])
+    let _ = shows(mut e, .Lightroom, [.LightroomCatalog])
+    let _ = shows(mut e, .CaptureOneSession, [.CaptureSession])
+    let _ = shows(mut e, .CameraCard, [.Dcim])
+    let _ = shows(mut e, .Maya, [.MayaWorkspace, .MayaScenes])
+    let _ = shows(mut e, .KiCad, [.KiCadProject, .KiCadBoard])
+    let _ = either(mut e, .InDesign, .InDesign, [.Links, .DocumentFonts])
+    let _ = shows(mut e, .ModelFolder, [.Safetensors, .ModelConfig])
+    let _ = shows(mut e, .DiffusionModels, [.Checkpoints, .Loras])
+    let _ = shows(mut e, .HubStore, [.HubModel])
+    let _ = shows(mut e, .VirtualBoxMachine, [.VirtualBox])
+    let _ = shows(mut e, .DockerDisk, [.DockerDisk])
+    let _ = shows(mut e, .Calibre, [.CalibreDatabase, .CalibreSettings])
+    let _ = shows(mut e, .Zotero, [.Zotero, .ZoteroStorage])
+    let _ = shows(mut e, .Obsidian, [.Obsidian])
+    // Two files that other software also uses alone.
+    let _ = either(mut e, .Julia, .JuliaProject, [.JuliaManifest, .SrcDir])
+    let _ = shows(mut e, .R, [.RDescription, .RNamespace])
+}
+
+// Pure, and the same for any order of the entries. Fixed rules come first and
+// the rest is sorted by its text, so the order of arrival never shows.
+priv fn recognize(name: str, entries: Vec<std.sys.DirEntry>, checkout: i32) -> Option<Recognition> {
+    let signs: Vec<Sign> = []
+    for entry in entries {
+        let sign = sign_of(entry.name, entry.kind)
+        if sign != .None && !signs.contains(sign) { signs.push(sign) }
+    }
+    if signs.is_empty() && checkout <= 0 && !name.contains(".") { return .None }
+    let e = Evidence { signs }
+    let git = if checkout == 1 || checkout == 2 { checkout } else { 0 }
+    let home = either(mut e, .Home, .Desktop, [.Documents, .Downloads]) || shows(mut e, .Home, [.Documents, .Downloads])
+    if home || session_package(mut e, name, entries) || sealed_product(mut e, name) {
+        return .Some(Recognition { products: e.products, seen: e.seen, basis: .Strong, git })
+    }
+    project_products(mut e)
+    let found = e.signs.clone()
+    found.sort_by { a, b => std.text.cmp(sign_text(a), sign_text(b)) }
+    for sign in found {
+        let product = manifest_product(sign)
+        if product != .None { claim(mut e, product); note(mut e, sign) }
+    }
+    let basis: Basis = .Strong
+    // Tools leave these in a folder of any name. A project with the same entries,
+    // such as one built inside its own sources, stays the project.
+    if e.products[0] == .None {
+        let _ = shows(mut e, .GemHome, [.Gems, .Specifications]) || shows(mut e, .CMakeBuild, [.CMakeCache]) ||
+                shows(mut e, .MarkedCache, [.CacheTag])
+    }
+    if e.products[0] == .None && git != 0 { claim(mut e, .Repository); basis = .Verified }
+    if e.products[0] == .None {
+        basis = .Hint
+        for sign in found {
+            let product = files_product(sign)
+            if product != .None { claim(mut e, product); note(mut e, sign) }
+        }
+    }
+    if e.products[0] == .None { return .None }
+    .Some(Recognition { products: e.products, seen: e.seen, basis, git })
+}
