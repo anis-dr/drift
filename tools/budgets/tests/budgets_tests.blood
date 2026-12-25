@@ -1,0 +1,197 @@
+namespace budgets
+
+priv fn ended(code: Option<u8>, output: str) -> Ended { Ended { code, output: output.clone(), ms: 1000, others: 0 } }
+
+test "an outcome is right only for the right reason" {
+    let passing = cases(.Test)[0]
+    let failing = cases(.Test)[4]
+    assert judge(passing, ended(.Some(0), "")) == "" && judge(passing, ended(.Some(3), "")) == "failed with status 3"
+    assert judge(failing, ended(.Some(0), CONSENT)) == "passed with a broken edit"
+    assert judge(failing, ended(.Some(1), "no compiler")) == "failed without naming $CONSENT"
+    assert judge(failing, ended(.Some(1), "FAIL $CONSENT")) == "" && judge(failing, ended(.None, CONSENT)) == "stopped before its end"
+    assert judge_push(passing, ended(.Some(0), REAL_FILES), true) == ""
+    assert judge_push(passing, ended(.Some(0), REAL_FILES), false) == "the commit did not arrive"
+    assert judge_push(passing, ended(.Some(0), REAL_FILES.replace("uncached", "reused")), true) == "the proof of commits on real files did not run"
+    assert judge_push(failing, ended(.Some(1), CONSENT), false) == "" && judge_push(failing, ended(.Some(1), CONSENT), true) == "a broken commit arrived"
+}
+
+test "the wait of an integration run is told or unknown and never guessed" {
+    assert waited("build: 9 s\n") == .Some(0)
+    assert waited("Waiting for another run of the program tests\nwaited: 41.5 s\ntotal: 9 s\n") == .Some(41500)
+    assert waited("waited: 7 s\n") == .Some(7000) && waited("waited: 0.05 s\n") == .Some(50)
+    assert waited("Waiting for another run of the program tests\n") == .None && waited("waited: long s\n") == .None && waited("waited: 1.2.3 s\n") == .None
+}
+
+priv fn row(ms: i64, queue: Option<i64>, wrong: str) -> Row { Row { task: .Test, case: "ordinary edit", ms, queue, others: 2, tests: Tests { fresh: 9, reused: 1 }, wrong: wrong.clone() } }
+
+test "medians keep every mistake and an unknown wait" {
+    let found = summary([row(14000, .Some(5), ""), row(40000, .None, "late"), row(16500, .Some(9), ""), Row { task: .Test, case: "cold", ms: 1, queue: .Some(3), others: 0, tests: Tests { fresh: 0, reused: 0 }, wrong: "" }])
+    assert found.len() == 2 && found[0].runs == 3 && found[0].ms == 16500 && found[0].wrong == "late" && found[0].queue == .None && found[1].queue == .Some(3)
+    let text = table(found)
+    assert text.contains("| test | ordinary edit | 16.5 s | 15.0 s | 1.5 s over | WRONG: late | 9 | 1 | unknown | 0.2 cores |")
+    assert text.contains("| test | cold | 0.0 s | 45.0 s | met | right | 0 | 0 | 0.0 s | 0.0 cores |")
+    assert median([4, 1, 3, 2]) == 2 && median([7]) == 7
+}
+
+test "the tests that ran are counted apart from the reused ones" {
+    assert ran("ok listed=0 picked=12 executed=7 passed=12 failed=0 skipped=0 refused=0 cached=5\n").fresh == 7 && ran("ok listed=0 picked=12 executed=7 passed=12 failed=0 skipped=0 refused=0 cached=5\n").reused == 5
+    assert ran("query-v2 test scope=workspace\nlisted=0 picked=9 executed=9 passed=8 failed=1\n").fresh == 9 && ran("query-v2 test scope=workspace\nlisted=0 picked=9 executed=9 passed=8 failed=1\n").reused == 0
+    assert ran("proofs/ 58 ran, 0 reused\ntests/native/ 55 ran, 52 reused\nok: check\n").fresh == 113 && ran("proofs/ 58 ran, 0 reused\ntests/native/ 55 ran, 52 reused\nok: check\n").reused == 52
+}
+
+test "only a miss on a busy Mac has to be repeated and a case without a goal has none" {
+    assert standing(14999, .Some(15000), 90) == "met" && standing(15000, .Some(15000), 0) == "0.0 s over"
+    assert standing(20000, .Some(15000), QUIET + 1) == "5.0 s over, busy Mac: repeat" && standing(20000, .None, 90) == "no target"
+    assert target(.Test, "no change") == .None && target(.Test, "shared edit") == .None && target(.Push, "broken edit") == .None
+    assert target(.Check, "shared edit") == .Some(2000) && target(.Integration, "cold") == .Some(180000)
+}
+
+test "the work of others leaves out the measured command and survives a full counter" {
+    // Three seconds of all cores in two, of which one was the command.
+    assert others(([0, 0, 0], 500), ([200, 100, 0], 1500), 2000) == 10
+    assert others(([4294967196, 0, 0], 0), ([100, 0, 0], 0), 1000) == 20
+    assert others(([0, 0, 0], 0), ([10, 0, 0], 900), 1000) == 0
+}
+
+test "the settings of the login reach the command without its own switches" {
+    let env = settings([("PATH", "/bin"), ("GIT_DIR", "x"), ("DRIFT_ROOT", "x"), ("BLOOD_CC", "clang"), ("BLOOD_NO_VERDICT_CACHE", "1"), ("BLOOD_TEST_VM", "1")], "/b")
+    assert env.contains("PATH=/bin") && env.contains("BLOOD_CC=clang") && env.contains("MISE_TRUSTED_CONFIG_PATHS=/b")
+    assert !env.any(|line| line.starts_with("GIT_DIR") || line.starts_with("DRIFT_") || line.starts_with("BLOOD_NO") || line.starts_with("BLOOD_TEST"))
+}
+
+// Drift itself, two folders above this package.
+priv fn drift() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = std.sys.Fs.resolve(".")?
+    while !std.sys.Fs.exists("$at/scripts/verify-mutations")? {
+        let above = std.path.parent(at) ?? at.clone()
+        if above == at { fail failed("the checkout of Drift") }
+        at = above
+    }
+    at
+}
+
+test "every edit fits the source once" {
+    provide { std.sys.Host } {
+        let root = drift()?
+        for task in [Task.Check, Task.Push] {
+            let bodies: Map<str, str> = Map.new()
+            for case in cases(task) {
+                let .Some(edit) = case.edit.clone() else { continue }
+                let body = bodies.get(edit.file) ?? std.sys.Fs.read_text("$root/${edit.file}")?
+                let next = edited(body, edit)
+                assert next.is_some()
+                bodies.insert(edit.file.clone(), next ?? "")
+            }
+        }
+        assert edited("a a", Edit { file: "", old: "a", new: "b" }) == .None && edited("c", Edit { file: "", old: "a", new: "b" }) == .None
+    }
+}
+
+// Below, the real Git, mise and shell on a stand-in for Drift, whose commands
+// take no time. It fails on the broken edits as Blood does.
+priv const TASKS: str = r#"
+[tasks.setup]
+run = "git config --local core.hooksPath .githooks"
+[tasks.check]
+run = "sh judge"
+[tasks.test]
+run = "sh judge; code=$?; echo listed=0 executed=$(git rev-parse -q --verify origin/main >/dev/null && echo 1 || echo 166); exit $code"
+[tasks.integration]
+run = "sh integration"
+raw_args = true
+"#
+priv const JUDGE: str = r#"grep -q 'reply.is_empty\|no_such_rule' src/cleanup/decisions.blood || exit 0
+echo 'no_such_rule CONSENT'
+exit 1
+"#
+priv const HOOK: str = r#"#!/bin/sh
+while read -r source oid rest; do
+    git show "$oid:src/cleanup/decisions.blood" | grep -q reply.is_empty && { echo 'CONSENT'; exit 1; }
+    echo 'REAL_FILES'
+done
+exit 0
+"#
+
+priv fn stand_in(base: str, replaced: Vec<(str, str)>) -> str needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let root = "$base/drift"
+    let files: Vec<(str, str)> = [("mise.toml", TASKS), ("judge", JUDGE), ("integration", "sleep .3; echo 'waited: 0.2 s'"), (".githooks/pre-push", HOOK),
+        (ordinary().file, ordinary().old), (shared_edit().file, "${shared_edit().old}\n${broken().old}\n")]
+    for pair in replaced { files.push(pair.clone()) }
+    for (name, body) in files {
+        let path = "$root/$name"
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? root)?
+        std.sys.write_text(path, body.replace("CONSENT", CONSENT).replace("REAL_FILES", REAL_FILES))?
+    }
+    let env = settings(std.sys.Env.vars(), base)
+    let _ = done(["chmod", "755", ".githooks/pre-push"], root, env)?
+    let _ = done(["git", "init", "--quiet"], root, env)?
+    let _ = done(["git", "add", "."], root, env)?
+    let _ = done(["git", "commit", "--quiet", "--message", "all"], root, env)?
+    root
+}
+
+priv fn rows_of(tasks: Vec<Task>, replaced: Vec<(str, str)>) -> Vec<Row> needs { Mac, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let tmp = std.test.TempDir.with_prefix("budgets-test")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let base = std.sys.Fs.resolve(tmp.path())?
+    let root = stand_in(base, replaced)?
+    let rows = trial(root, tasks, "HEAD", "$base/lock", "")?
+    // The measured checkout is as it was.
+    if !done(["git", "status", "--porcelain"], root, settings(std.sys.Env.vars(), base))?.is_empty() { fail failed("a changed checkout") }
+    rows
+}
+
+test "every case runs and a broken edit never arrives" {
+    provide { Mac, std.sys.Host } {
+        let rows = rows_of([.Check, .Test, .Push], [])?
+        let order: Vec<str> = []
+        for task in [Task.Check, Task.Test, Task.Push] { for case in cases(task) { order.push("${name_of(task)} ${case.name}") } }
+        assert order.len() == 18 && std.text.join(rows.map(|row| "${name_of(row.task)} ${row.case}"), ", ") == std.text.join(order, ", ")
+        for row in rows { assert row.wrong == "" && row.queue.is_some() }
+        // The whole suite when cold, and then a choice against main.
+        assert rows[6].tests.fresh == 166 && rows[7].tests.fresh == 1 && rows[9].tests.fresh == 1
+    }
+}
+
+test "a command that misses a broken edit is wrong" {
+    provide { Mac, std.sys.Host } {
+        let rows = rows_of([.Test], [("judge", "exit 0")])?
+        assert std.text.join(rows.map(|row| row.wrong.clone()), "|") == "||||passed with a broken edit|passed with a broken edit"
+    }
+}
+
+test "a push without the proof on real files is wrong and ends its cases" {
+    provide { Mac, std.sys.Host } {
+        let rows = rows_of([.Push], [(".githooks/pre-push", "#!/bin/sh\nexit 0\n")])?
+        assert rows.len() == 1 && rows[0].wrong == "the proof of commits on real files did not run"
+        let without = try rows_of([.Push], [("mise.toml", TASKS.replace(".githooks", "elsewhere"))])
+        let refused = match without { .Ok(_) => "", .Err(e) => e.path.clone() }
+        assert refused == "the clone does not push to its own repository through the hook"
+    }
+}
+
+test "an integration run takes its own turn and its wait is no run time" {
+    provide { Mac, std.sys.Host } {
+        let rows = rows_of([.Integration], [])?
+        assert rows.len() == 1 && rows[0].wrong == "" && rows[0].queue == .Some(200) && rows[0].ms > 100
+        let silent = rows_of([.Integration], [("integration", "echo 'Waiting for another run of the program tests'")])?
+        assert silent[0].wrong == "waited for an unknown time"
+    }
+}
+
+test "a command that never ends is stopped with everything it started" {
+    provide { Mac, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("budgets-test")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let folder = "${tmp.path()}/work"
+        std.sys.Fs.make_dir_all(folder)?
+        let env = settings(std.sys.Env.vars(), "")
+        let end = timed(["sh", "-c", "sleep 60 & echo $$!; wait"], Copy { folder: folder.clone(), remote: "", env: env.clone() }, 500000000)?
+        assert end.code == .None && end.ms < 30000
+        let child = end.output.trim().clone()
+        assert !child.is_empty()
+        // The process list may still hold it for a moment.
+        let gone = done(["sh", "-c", "for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 $child 2>/dev/null || { echo gone; exit; }; sleep .1; done"], folder, env)?
+        assert gone == "gone"
+    }
+}

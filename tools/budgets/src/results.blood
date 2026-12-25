@@ -1,0 +1,150 @@
+namespace budgets
+
+priv struct Ended {
+    // None when it was stopped at the time limit or by a signal.
+    code: Option<u8>
+    output: str
+    ms: i64
+    // Tenths of a core that everything else on this Mac used meanwhile.
+    others: i64
+}
+
+// Tests that ran, and tests that Blood answered from an earlier pass.
+@derive(std.Json, Copy)
+priv struct Tests { fresh: u64, reused: u64 }
+
+@derive(std.Json)
+priv struct Row {
+    task: Task
+    case: str
+    ms: i64
+    // Milliseconds in the queue for this Mac, and none when nobody said it.
+    queue: Option<i64>
+    others: i64
+    tests: Tests
+    // What is wrong with the outcome. Empty when it is right.
+    wrong: str
+}
+
+@derive(std.Json)
+priv struct Result {
+    task: Task
+    case: str
+    runs: u64
+    ms: i64
+    target: Option<i64>
+    queue: Option<i64>
+    others: i64
+    tests: Tests
+    wrong: str
+}
+
+// With more work than this by others, a miss may not be the command's.
+priv const QUIET: i64 = 10
+
+priv fn judge(case: Case, end: Ended) -> str {
+    let .Some(code) = end.code else { return "stopped before its end" }
+    if case.shows.is_empty() { return if code == 0 { "" } else { "failed with status $code" } }
+    if code == 0 { return "passed with a broken edit" }
+    if end.output.contains(case.shows) { "" } else { "failed without naming ${case.shows}" }
+}
+
+// Only a commit that passed may arrive, and only with the proof of removals.
+priv fn judge_push(case: Case, end: Ended, arrived: bool) -> str {
+    let wrong = judge(case, end)
+    if !wrong.is_empty() { return wrong }
+    if arrived != case.shows.is_empty() { return if arrived { "a broken commit arrived" } else { "the commit did not arrive" } }
+    if arrived && !end.output.contains(REAL_FILES) { "the proof of commits on real files did not run" } else { "" }
+}
+
+// "41.5" as milliseconds.
+priv fn millis(text: str) -> Option<i64> {
+    let parts = text.split(".")
+    if parts.len() > 2 { return .None }
+    let whole = std.num.parse_u64(parts[0]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let rest: u64 = 0
+    if parts.len() == 2 { rest = std.num.parse_u64("${parts[1]}000"[0..3]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None } }
+    if whole > 1000000 { return .None }
+    .Some((whole * 1000 + rest).to_i64())
+}
+
+// What an integration run says about its own wait for the lock. Older commits
+// only say that they wait, not for how long.
+priv fn waited(output: str) -> Option<i64> {
+    let told: Option<i64> = .Some(0)
+    for line in output.lines() {
+        if line.starts_with("Waiting for another run of the program tests") { told = .None }
+        if line.starts_with("waited: ") && line.ends_with(" s") { told = millis(line[8..line.len() - 2].clone()) }
+    }
+    told
+}
+
+priv fn number(text: str) -> u64 { std.num.parse_u64(text) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 } }
+
+// How many tests ran and how many Blood answered from an earlier pass. A faster
+// command that runs fewer tests has to show it. Blood says "executed=9 cached=2"
+// and the push check "9 ran, 2 reused" for each folder.
+priv fn ran(output: str) -> Tests {
+    let fresh: u64 = 0
+    let reused: u64 = 0
+    for line in output.lines() {
+        let words = line.split(" ")
+        if line.contains(" executed=") {
+            for word in words {
+                if word.starts_with("executed=") { fresh += number(word[9..word.len()].clone()) }
+                if word.starts_with("cached=") { reused += number(word[7..word.len()].clone()) }
+            }
+        } else if words.len() == 5 && words[2] == "ran," && words[4] == "reused" {
+            fresh += number(words[1])
+            reused += number(words[3])
+        }
+    }
+    Tests { fresh, reused }
+}
+
+priv fn median(values: Vec<i64>) -> i64 {
+    let sorted = values.clone()
+    std.slice.sort(mut sorted)
+    let half = sorted.len() / 2
+    if sorted.len() % 2 == 1 { sorted[half] } else { (sorted[half - 1] + sorted[half]) / 2 }
+}
+
+// One result for each case: medians, the longest wait and the first mistake.
+priv fn summary(rows: Vec<Row>) -> Vec<Result> {
+    let found: Vec<Result> = []
+    for row in rows {
+        if found.any(|seen| name_of(seen.task) == name_of(row.task) && seen.case == row.case) { continue }
+        let group = rows.filter(|other| name_of(other.task) == name_of(row.task) && other.case == row.case)
+        let queue: Option<i64> = .Some(0)
+        let wrong = ""
+        for one in group {
+            queue = match (queue, one.queue) { (.Some(a), .Some(b)) => .Some(std.num.max(a, b)), _ => .None }
+            if wrong.is_empty() { wrong = one.wrong.clone() }
+        }
+        found.push(Result { task: row.task, case: row.case.clone(), runs: group.len(), ms: median(group.map(|one| one.ms)),
+            target: target(row.task, row.case), queue, others: median(group.map(|one| one.others)), tests: row.tests, wrong })
+    }
+    found
+}
+
+priv fn tenths(value: i64) -> str { "${value / 10}.${value % 10}" }
+priv fn seconds(ms: i64) -> str { "${tenths((ms + 50) / 100)} s" }
+
+// How a time compares with its budget, and whether to measure it again.
+priv fn standing(ms: i64, goal: Option<i64>, others: i64) -> str {
+    let .Some(most) = goal else { return "no target" }
+    if ms < most { return "met" }
+    "${seconds(ms - most)} over${if others > QUIET { ", busy Mac: repeat" } else { "" }}"
+}
+
+priv fn table(found: Vec<Result>) -> str {
+    let lines: Vec<str> = ["| Command | Case | Time | Target | Result | Outcome | Tests run | Reused | Waited before | Other work |",
+        "| --- | --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: |"]
+    for one in found {
+        let goal = if one.target is .Some(most) { seconds(most) } else { "none" }
+        let queue = if one.queue is .Some(ms) { seconds(ms) } else { "unknown" }
+        let outcome = if one.wrong.is_empty() { "right" } else { "WRONG: ${one.wrong}" }
+        lines.push("| ${name_of(one.task)} | ${one.case} | ${seconds(one.ms)} | $goal | ${standing(one.ms, one.target, one.others)} | $outcome | ${one.tests.fresh} | ${one.tests.reused} | $queue | ${tenths(one.others)} cores |")
+    }
+    std.text.join(lines, "\n")
+}

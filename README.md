@@ -143,13 +143,15 @@ mise run test                     # proofs and native tests
 mise run integration              # main as it is on GitHub now
 mise run integration 1a2b3c4      # that commit, if your clone has it
 mise run integration --here       # your files as they are, shown nowhere
+mise run budgets                  # time check, test and push of HEAD
 ```
 
 Except for `setup`, whatever follows the name goes to the command, `--help` too.
 Tasks use Apple Clang unless you set `BLOOD_CC`.
 
 Everything works without mise too: [mise.toml](mise.toml) has the command of each
-task. [What runs when](VERIFICATION.md#what-runs-when) says when each one is due.
+task. [What runs when](VERIFICATION.md#what-runs-when) says when each one is due, and
+[Workflow budgets](docs/agents/workflow-budgets.md) how long they may take.
 
 ## Evidence and development
 

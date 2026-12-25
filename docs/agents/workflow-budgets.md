@@ -25,27 +25,32 @@ mise run budgets integration          # the whole integration run
 ```
 
 It measures a commit, never the files beside it. `--save DIR` keeps every
-figure and the output of each command.
+figure and the output of each command in an absolute folder.
+
+The [benchmark](../../tools/budgets/src/main.blood) is a Blood package of its own,
+so building it changes nothing that it measures. Drift's checks and tests leave it
+out. After a change to it, run `blood check && blood test` in `tools/budgets`.
 
 | Case | State before the command |
 | --- | --- |
 | cold | A new clone after `mise run setup`. Blood has compiled and passed nothing. macOS may have files in its cache |
 | no change | The same command just passed |
-| ordinary edit | One function of the Analyze ranking is rewritten |
-| shared edit | One function that most cleanup code calls is rewritten |
-| broken edit | A known [mutant](../../VERIFICATION.md#broken-decisions), or an unknown name for `check` |
+| ordinary edit | A function of the Analyze ranking is rewritten. 9 of 166 proofs and native tests reach its file |
+| shared edit | A function of the cleanup decisions is rewritten too. 44 of 166 reach its file |
+| broken edit | Any reply counts as consent. For `check`, an unknown name instead |
 | still broken | The same again, so an earlier failure cannot turn into a pass |
 
-Both edits keep the behavior, so everything has to pass. A broken edit has to
+The first two edits keep the behavior, so everything has to pass. A broken edit has to
 fail and name the test that noticed it. The push case runs `git push` through
 the real hook, to an empty repository beside the clone. It is right only when
 the proof of commits on real files ran uncached, the passing commit arrived and
 the broken one did not.
 
 If a wrong outcome ends the benchmark with status 1, look at that first, because
-its time means nothing. If an edit no longer fits the source, choose another one
-in [benchmark_workflow.py](../../tests/benchmark_workflow.py) and measure both
-sides of a comparison again.
+its time means nothing. If an edit no longer fits the source, choose another one in
+[cases.blood](../../tools/budgets/src/cases.blood) that leaves the text of every
+[mutant](../../VERIFICATION.md#broken-decisions) alone, or the push check stops
+there. Then measure both sides of a comparison again.
 
 ## Read the result
 

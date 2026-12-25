@@ -1,0 +1,83 @@
+namespace budgets
+
+@derive(cli.Value, Copy, std.Json)
+priv enum Task { Check, Test, Push, Integration }
+
+priv fn name_of(task: Task) -> str {
+    match task { .Check => "check", .Test => "test", .Push => "push", .Integration => "integration" }
+}
+
+priv struct Edit {
+    file: str
+    old: str
+    new: str
+}
+
+priv struct Case {
+    name: str
+    edit: Option<Edit>
+    // Text that the failure has to show. Empty when the command has to pass.
+    shows: str
+}
+
+// The first two change compiled code and keep its behavior, so every test still
+// passes. All of them leave the text of the registered mutants alone. Otherwise
+// the push check stops at that and never reaches a proof.
+priv fn ordinary() -> Edit {
+    Edit { file: "src/gravity/rank.blood",
+        old: "for spot in spots { if spot.depth <= depth { held += amount(spot.size, lens) } }",
+        new: "for spot in spots {\n            if spot.depth > depth { continue }\n            held += amount(spot.size, lens)\n        }" }
+}
+
+priv fn shared_edit() -> Edit {
+    Edit { file: "src/cleanup/decisions.blood",
+        old: "    FileKey { device: meta.dev, inode: meta.inode }",
+        new: "    let key = FileKey { device: meta.dev, inode: meta.inode }\n    key" }
+}
+
+// Any reply is then enough to remove something, and CONSENT has to notice it.
+priv fn broken() -> Edit {
+    let old = r#"reply == "${phrase}\n""#
+    Edit { file: "src/cleanup/decisions.blood", old, new: "$old || (tty && reviewed == current && !reply.is_empty())" }
+}
+
+priv const CONSENT: str = "drift.exhaustive cleanup consent and live eligibility"
+priv const MISSING: str = "no_such_rule"
+// Every push runs it afresh, because it holds the removal itself to every rule.
+priv const REAL_FILES: str = "PASS (uncached) drift.exhaustive commits on real files obey consent access expiry rules and identity"
+
+// In the order in which a developer meets them.
+priv fn cases(task: Task) -> Vec<Case> {
+    let cold = Case { name: "cold", edit: .None, shows: "" }
+    if task is .Integration { return [cold] }
+    // No proof runs in a check, so there a name that does not exist has to fail.
+    let (wrong, shows) = if task is .Check {
+        (Edit { file: broken().file, old: broken().old, new: "$MISSING(phrase)" }, MISSING)
+    } else { (broken(), CONSENT) }
+    [cold,
+        Case { name: "no change", edit: .None, shows: "" },
+        Case { name: "ordinary edit", edit: .Some(ordinary()), shows: "" },
+        Case { name: "shared edit", edit: .Some(shared_edit()), shows: "" },
+        Case { name: "broken edit", edit: .Some(wrong), shows: shows.clone() },
+        // The earlier failure must not have become a pass.
+        Case { name: "still broken", edit: .None, shows: shows.clone() }]
+}
+
+// Milliseconds, and none where nobody set a goal, so no figure looks like one.
+priv fn target(task: Task, name: str) -> Option<i64> {
+    if name == "broken edit" || name == "still broken" { return .None }
+    match task {
+        .Check => .Some(2000),
+        .Push => .Some(30000),
+        .Integration => .Some(180000),
+        .Test => if name == "cold" { .Some(45000) } else if name == "ordinary edit" { .Some(15000) } else { .None },
+    }
+}
+
+priv fn times(body: str, part: str) -> u64 { body.split(part).len() - 1 }
+
+// The edited text, or none when the original is not there exactly once.
+priv fn edited(body: str, edit: Edit) -> Option<str> {
+    if times(body, edit.old) != 1 { return .None }
+    .Some(body.replace(edit.old, edit.new))
+}
