@@ -184,23 +184,23 @@ priv fn check_names(home: str, c: NamesCase) -> u64 needs { Commands, std.test.A
 }
 
 test "any file name is shown safely and kept apart" {
-    // What Clean may offer was also decided by hand, name by name.
-    let corpus = std.sys.Fs.read("tests/fuzz_corpus.json")?
-    let decided = try {
-        let checked: u64 = 0
-        for row in items_of(entry(read_whole(corpus)?, "names")?)? {
-            let name = text_of(entry(row, "name")?)?
-            // The processes of this Mac decide that one. The binary gets it.
-            if name == "\u{feff}" { continue }
-            same(name, "${plain_name(name)}", if entry(row, "offered")? is .Some(.Flag { on }) && on { "true" } else { "false" })
-            checked += 1
-        }
-        checked
-    } catch { NotRead { .. } => 0 }
-    assert decided == 23
     let world = std.sync.Shared.new_mutex(World {})
     defer std.sync.Shared.release_mutex(move world)
     provide { TestMac, LaterClock(world), KnownActivity(world) } {
+        // What Clean may offer was also decided by hand, name by name.
+        let corpus = std.sys.Fs.read("tests/fuzz_corpus.json")?
+        let decided = try {
+            let checked: u64 = 0
+            for row in items_of(entry(read_whole(corpus)?, "names")?)? {
+                let name = text_of(entry(row, "name")?)?
+                // The processes of this Mac decide that one. The binary gets it.
+                if name == "\u{feff}" { continue }
+                same(name, "${plain_name(name)}", if entry(row, "offered")? is .Some(.Flag { on }) && on { "true" } else { "false" })
+                checked += 1
+            }
+            checked
+        } catch { NotRead { .. } => 0 }
+        assert decided == 23
         let removed: u64 = 0
         let long: u64 = 0
         verify.compare(.{ name: "names", seed: 2583, trials: 10 }, draw_names, { c =>

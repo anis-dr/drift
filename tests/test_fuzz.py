@@ -335,7 +335,7 @@ class Fuzz(unittest.TestCase):
         exact = "Library/Caches/one"
         machine.file(f"{exact}/data")
         before = machine.everything()
-        close = (f"{exact} ", f" {exact}", f"{exact}/", f"{exact}/.", f"{exact}/../one", "Library//Caches/one", "Library/Caches/*", f"{exact}\n", f"{exact}\x1b[2J", f"{exact}\u202e", exact.upper())
+        close = (f"{exact} ", f" {exact}", f"{exact}/", f"{exact}/.", f"{exact}/../one", "Library//Caches/one", "Library/Caches/*", f"{exact}\n", f"{exact}\x1b[2J", f"{exact}\u202e", exact.upper(), str(machine.home / exact))
         for path in (exact, *close):
             with self.subTest(path=path):
                 result = self.drift(machine, "clean", path, "--kind", "cache", "--json")
