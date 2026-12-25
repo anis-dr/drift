@@ -104,6 +104,55 @@ def usage(root, tree, clones):
                 recoverable_bytes=None, complete=not skipped, skipped=sorted(skipped), entries=entries)
 
 
+# Every answer that the names of the generated trees have to give at least once.
+NAMES = {"scanned folder", "row", "around", "alone", "no part", "dependencies", "build output", "Virtual disk", "Contains virtual disks",
+         "JavaScript package", "Python project", "Python environment", "Folder marked as a cache"}
+
+
+def evidence(folder):
+    """What the files directly in a folder show: a project that can hold others,
+    a store that owns all below it, or loose files that say nothing below."""
+    files = {c.name for c in folder.children if stat.S_ISREG(c.meta.st_mode)}
+    projects = [(file, label) for file, label in (("package.json", "JavaScript package"), ("pyproject.toml", "Python project")) if file in files]
+    if "pyvenv.cfg" in files:
+        return "store", dict(name="Python environment", kind="environment", basis="strong", evidence="pyvenv.cfg")
+    if projects:
+        return "project", dict(name=projects[0][1], kind="code", basis="strong", evidence=" \u00b7 ".join(file for file, _ in projects))
+    if "CACHEDIR.TAG" in files:
+        return "store", dict(name="Folder marked as a cache", kind="cache", basis="strong", evidence="CACHEDIR.TAG")
+    if any(file.endswith(".vmdk") for file in files):
+        return "files", dict(name="Contains virtual disks", kind="machine", basis="hint", evidence="virtual disks")
+    return None, None
+
+
+def context(tree, names):
+    """The project of a row by definition. Of the folders from the scanned one to
+    the row, those count that lie before the first store, and before the first
+    folder that a package manager fills or, right inside a project, its build.
+    The last of them is the answer and the one before it is around it."""
+    chain = [tree]
+    for name in names:
+        child = next(c for c in chain[-1].children if c.name == name)
+        if child.directory:
+            chain.append(child)
+    shown = [evidence(folder) for folder in chain]
+    stores = [i for i, (sort, _) in enumerate(shown) if sort == "store"]
+    filled = [(i, "dependencies" if chain[i].name in ("node_modules", "site-packages") else "build output") for i in range(1, len(chain))
+              if chain[i].name in ("node_modules", "site-packages") or shown[i - 1][0] == "project" and chain[i].name in ("dist", ".next")]
+    end, part = min(filled, default=(len(chain), None))
+    if stores and stores[0] < end:
+        end, part = stores[0] + 1, None
+    held = [i for i in range(end) if shown[i][0] in ("project", "store")]
+    if end == len(chain) == len(names) + 1 and shown[-1][0] == "files":
+        held.append(end - 1)
+    if not held:
+        return None
+    at = lambda i: "/".join(names[:i])
+    outer = shown[held[-2]][1] if len(held) > 1 else None
+    return dict(path=at(held[-1]), **shown[held[-1]][1], part=part,
+                around=dict(path=at(held[-2]), name=outer["name"], kind=outer["kind"]) if outer else None)
+
+
 def gravity(root, tree, clones, metric, depth, window=None):
     """Rank by definition from a flat list of files. Each inode and each shared
     fork is charged to its first path in scan order. A location stands alone
@@ -177,11 +226,12 @@ def gravity(root, tree, clones, metric, depth, window=None):
         folder = names not in large
         whole, uncertain = folders[names] if folder else (True, large[names])
         return dict(path="/".join(names), kind="folder" if folder else "file", depth=len(names), allocated_bytes=row[1],
+                    format="Virtual disk" if not folder and names[-1].endswith(".vmdk") else None, context=context(tree, names),
                     logical_bytes=row[0], files=row[2], share_percent=int(row[at] / total * 1000 + 0.5) / 10,
                     remainder=any(k[:len(names)] == names and k != names for k in rows), complete=whole, sharing_uncertain=uncertain)
 
     ordered = sorted(rows, key=lambda names: (-rows[names][at], "/".join(names).encode()))
-    return dict(root=str(root), metric=metric, allocated_bytes=sum(f[1][1] for f in files), logical_bytes=sum(f[1][0] for f in files),
+    return dict(root=str(root), context=context(tree, ()), metric=metric, allocated_bytes=sum(f[1][1] for f in files), logical_bytes=sum(f[1][0] for f in files),
                 files=len(files), complete=not complete, sharing_uncertain=doubtful,
                 depth=dict(limit=limit, automatic=depth is None, deepest=max(map(len, rows), default=0)),
                 locations=[item(names, rows[names]) for names in ordered],
