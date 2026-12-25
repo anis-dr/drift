@@ -75,6 +75,7 @@ REQUIRED = {
     "drift.exhaustive references are the newest earlier scan that can be read",
 }
 NATIVE = {
+    "drift.the documented jobs are exactly the jobs of clean",
     "drift.journal makes room by evicting only entire earlier batches",
     "drift.clone discounts require a valid matching data stream and file observation",
     "drift.only the data fork is shared and different stream IDs remain independent",
