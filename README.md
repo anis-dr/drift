@@ -139,7 +139,10 @@ Git hooks of your own alone and says [what to do then](VERIFICATION.md#the-hook)
 
 ```bash
 mise run dev analyze --top 5      # build for development and start Drift
-mise run test                     # proofs and native tests
+mise run check                    # does the source compile
+mise run test                     # the proofs and native tests that your changes affect
+mise run test -k journal          # those with this word in their name
+mise run proofs                   # all of them, with nothing reused
 mise run integration              # main as it is on GitHub now
 mise run integration 1a2b3c4      # that commit, if your clone has it
 mise run integration --here       # your files as they are, shown nowhere

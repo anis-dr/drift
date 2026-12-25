@@ -75,6 +75,9 @@ REQUIRED = {
     "drift.exhaustive references are the newest earlier scan that can be read",
 }
 NATIVE = {
+    "drift.dev.a change runs what reaches it and every test when that is unknown",
+    "drift.dev.an answer of Git is used whole or not at all",
+    "drift.dev.changes since main include commits, edits, new and removed files",
     "drift.the documented jobs are exactly the jobs of clean",
     "drift.journal makes room by evicting only entire earlier batches",
     "drift.clone discounts require a valid matching data stream and file observation",

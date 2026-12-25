@@ -1,0 +1,98 @@
+namespace drift.dev
+
+// Runs the proofs and native tests that can notice what differs from main. For
+// local work only, never for a push, merge or release.
+//
+//   blood run tests/affected.blood               the affected tests
+//   blood run tests/affected.blood -- ARGUMENTS  blood test with these arguments
+//
+// Blood finds the tests that reach a changed file. Nothing is remembered between
+// runs, so a test that failed or was interrupted runs again until the change is gone.
+
+// Always chosen as well. A choice without any test would be an error for Blood.
+const OWN: str = "tests/native/affected_tests.blood"
+
+// The files that Blood should ask about, or nothing when a change can reach
+// tests in a way that Blood does not follow. Then every test has to run.
+pub fn affected(changes: Vec<Change>) -> Option<Vec<str>> {
+    let files: Vec<str> = [OWN.clone()]
+    for change in changes {
+        let path = change.path
+        if path.ends_with(".blood") && path != "package.blood" {
+            // Nobody can ask who used code that is gone.
+            if change.gone { return .None }
+            if path != OWN { files.push(path.clone()) }
+        } else if !unread(path) { return .None }
+    }
+    .Some(files)
+}
+
+pub struct Change {
+    path: str
+    gone: bool = false
+}
+
+// Files that no proof or native test reads. Everything else counts, such as C
+// code, package settings and the documented jobs, which one test compares.
+fn unread(path: str) -> bool {
+    for folder in [".github/", ".githooks/", "docs/agents/", "scripts/", "skills/", "tests/screens/"] { if path.starts_with(folder) { return true } }
+    (path.ends_with(".md") && !path.contains("/")) || (path.starts_with("tests/") && path.ends_with(".py"))
+}
+
+// The answer of `git diff --name-status -z`: a letter and a path in turns.
+pub fn changes_of(diff: str, untracked: str) -> Option<Vec<Change>> {
+    let changes: Vec<Change> = []
+    let parts = diff.split("\0")
+    if parts.len() % 2 == 0 || !parts[parts.len() - 1].is_empty() { return .None }
+    for i in 0..parts.len() / 2 {
+        let letter = parts[2 * i]
+        if letter != "A" && letter != "M" && letter != "D" && letter != "T" { return .None }
+        changes.push(Change { path: parts[2 * i + 1].clone(), gone: letter == "D" })
+    }
+    for path in untracked.split("\0") { if !path.is_empty() { changes.push(Change { path: path.clone() }) } }
+    .Some(changes)
+}
+
+fn git(folder: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("git")
+    cmd.args = args.clone()
+    cmd.cwd = folder.clone()
+    std.sys.Process.run(cmd)?.stdout
+}
+
+// What the files here have that the last known main does not, committed or not.
+pub fn changes_since_main(folder: str) -> Option<Vec<Change>> needs { std.sys.Process } {
+    try {
+        let base = git(folder, ["merge-base", "HEAD", "origin/main"])?.trim()
+        let diff = git(folder, ["diff", "--name-status", "--no-renames", "-z", base.clone(), "--"])?
+        changes_of(diff, git(folder, ["ls-files", "--others", "--exclude-standard", "-z"])?)
+    } catch { std.sys.IoError { .. } => .None, std.sys.Nonzero { .. } => .None }
+}
+
+fn blood(args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("blood")
+    cmd.args = args.clone()
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    try { std.sys.Process.run_status(cmd)?.status == .Code(0) } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args: Vec<str> = ["test", "--timeout", "180"]
+        let given = std.os.args()
+        if given.is_empty() {
+            // Also finds a mistake in code that no test reaches.
+            if !blood(["check"]) { return 1 }
+            match changes_since_main("") {
+                .Some(changes) => match affected(changes) {
+                    .Some(files) => { args.push("--all-reaching"); for file in files { args.push(file.clone()) } },
+                    .None => (),
+                },
+                .None => (),
+            }
+        }
+        for arg in given { args.push(arg.clone()) }
+        if blood(args) { 0 } else { 1 }
+    }
+}

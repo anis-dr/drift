@@ -35,9 +35,9 @@ python3 -m unittest discover -s tests -v
 python3 tests/contracts.py
 ```
 
-While you work, `blood check`, `blood test --timeout 180` and the Python file of
-the command that you change answer soonest. Blood reuses verdicts there when it
-can. `--engine native` or `BLOOD_NO_VERDICT_CACHE=1` makes it run everything.
+While you work, `blood check`, [`mise run test`](#tests-while-you-work) and the
+Python file of the command that you change answer soonest. They are for you only.
+No push, pull request or release relies on their answer.
 
 Run suites that share a login serially: one fixture is a program nobody can
 identify, which changes the process checks of every other test.
@@ -83,7 +83,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Registered | Count | Defined in |
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
-| Native tests | 108 | [verify-proofs](scripts/verify-proofs) |
+| Native tests | 111 | [verify-proofs](scripts/verify-proofs) |
 | Critical cases | 245 | [verify-release](scripts/verify-release) |
 | Mutants | 88: 68 for proofs and native tests, 20 for the program | [verify-mutations](scripts/verify-mutations) |
 
@@ -91,6 +91,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 
 | When | Command | Work |
 | --- | --- | --- |
+| While you work | `mise run test` | The proofs and native tests that your changes affect. It [never counts as verification](#tests-while-you-work) |
 | Before a push | [`scripts/verify-push`](scripts/verify-push) in the [pre-push hook](.githooks/pre-push), on a Mac | The tests of the gate itself, the release build, all native tests and all proofs but one. It never starts the program |
 | Pull request, and `main` after a merge | [`scripts/verify-linux`](scripts/verify-linux) in [GitHub Actions](.github/workflows/proofs.yml), on Linux | The source with `blood check`, every proof and native test outside its `MAC_ONLY`, uncached, the list of registered names and the tests of the gate itself |
 | After merges into `main` that change the program | [`scripts/verify-integration`](scripts/verify-integration), on a Mac | A new build of `main`, the scanner matrix and all critical cases, with the screens and the scan budgets |
@@ -103,6 +104,29 @@ check leaves out only `drift.exhaustive catalog changes never open a personal
 place`, which runs on Linux for every pull request.
 
 A new proof or native test has to pass on Linux too, or be named in `MAC_ONLY`.
+
+#### Tests while you work
+
+`mise run test` checks the source and then runs the proofs and native tests that
+reach a file which differs from the last known `origin/main`, committed or not.
+[tests/affected.blood](tests/affected.blood) lists the files and Blood finds the
+tests, with `blood test --all-reaching`.
+
+| What differs from `main` | What runs |
+| --- | --- |
+| Blood files | Every test that reaches one of them, also through a constant, a layer or a contract |
+| C or Objective-C, `package.blood`, `package.lock`, `mise.toml`, a page in `docs/reference`, a removed or renamed Blood file, or any file that is not known to be harmless | Every test, because Blood does not follow these |
+| Other documents, Python tests, screens, scripts and workflows | None of them. Run the Python file yourself |
+| Git cannot tell | Every test |
+
+It remembers nothing between runs. A test that failed or was interrupted is
+chosen again for as long as the change is there. Blood still answers from an
+earlier pass where it [does so on its own](#reused-verdicts), and never saves a failure.
+
+It relies on `main` being verified, and a deleted function no longer leads to the
+tests that called it before. So it never stands in for the check of a push, a
+pull request or a release, and none of them uses it. `mise run proofs` runs everything
+afresh. Arguments go to `blood test`, for example `mise run test -k journal`.
 
 #### Before a merge
 
@@ -175,7 +199,7 @@ merges continue meanwhile.
 
 #### Reused verdicts
 
-The push check lets Blood answer from an earlier pass, and only there. Blood
+Of the required checks, only the push check lets Blood answer from an earlier pass. Blood
 does this for a test that has no effects and no fibers, and only while the
 compiler, its settings, the time limit and all the code that the test reaches
 are the same. It never saves a failure. About a quarter of the native tests

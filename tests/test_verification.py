@@ -232,18 +232,34 @@ class Verification(unittest.TestCase):
             RELEASE["main"]()
         self.assertEqual(done, [("prepare",), ("alone",), *((name, RELEASE["REQUIRED"]) if name == "run_cases" else (name,) for name in order[1:])])
         run_path = runpy.run_path
+        beside = []
+
+        @contextlib.contextmanager
+        def popen(command):
+            beside[:] = command
+            answer = SimpleNamespace(returncode=0)
+            yield answer
+            try:
+                fakes["run_cases"](set(command[5:]))
+            except ValueError:
+                answer.returncode = 1
 
         def start(script, *given):
             done.clear()
             program = run_path(str(ROOT / "scripts" / script))
             with mock.patch.object(runpy, "run_path", lambda path: {**RELEASE, **fakes} if path.endswith("verify-release") else run_path(path)), \
+                    mock.patch.object(subprocess, "Popen", popen), \
                     mock.patch.object(sys, "argv", [script, *given]), contextlib.redirect_stdout(io.StringIO()):
                 return program["main"]()
         # A push never starts the program. The separate run leaves out no case
         # and reuses nothing.
         start("verify-push")
         linux = run_path(str(ROOT / "scripts/verify-linux"))
-        self.assertEqual(done, [("prepare", True), ("run_cases", linux["GATE"]), ("build",), ("run_proofs", "--push")])
+        self.assertEqual(done, [("prepare", True), ("build",), ("run_proofs", "--push"), ("run_cases", linux["GATE"])])
+        # The process beside the proofs fails when one case is missing.
+        for case, code in (("test_drift_has_one_version", 0), ("test_that_is_missing", 1)):
+            run = subprocess.run([*beside[:5], f"test_release.Release.{case}"], capture_output=True)
+            self.assertEqual(run.returncode, code, run)
         self.assertEqual({name.split(".")[0] for name in linux["GATE"]}, {"test_release", "test_verification"})
         start("verify-integration", "--here")
         self.assertEqual(done, [("prepare",), ("alone",), ("build",), ("run_matrix",), ("run_cases", RELEASE["REQUIRED"])])
@@ -252,7 +268,8 @@ class Verification(unittest.TestCase):
                 raise ValueError(step)
             for script, given in (("verify-push", ()), ("verify-integration", ("--here",))):
                 if (script, step) not in (("verify-push", "run_matrix"), ("verify-integration", "run_proofs")):
-                    with self.subTest(script=script, step=step), mock.patch.dict(fakes, {step: fail}), self.assertRaisesRegex(ValueError, step):
+                    with self.subTest(script=script, step=step), mock.patch.dict(fakes, {step: fail}), \
+                            self.assertRaisesRegex((ValueError, SystemExit), "tests of the gate" if (script, step) == ("verify-push", "run_cases") else step):
                         start(script, *given)
         for script, given in (("verify-push", ("x",)), ("verify-integration", ("--all",)), ("verify-integration", ("HEAD", "x"))):
             with self.assertRaisesRegex(SystemExit, "Usage"):
