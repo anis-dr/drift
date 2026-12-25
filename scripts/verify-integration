@@ -7,7 +7,7 @@ that commit on GitHub.
     scripts/verify-integration COMMIT     a clean copy of COMMIT
     scripts/verify-integration --here     the files as they are, shown nowhere
 
-It needs a Mac and takes about four minutes. Run it after merges: one run covers
+It needs a Mac and takes less than five minutes. Run it after merges: one run covers
 all of them, and no push or merge waits for it. Runs on one Mac wait for each
 other. The proofs and tests that need no Mac ran on Linux. The mutants run only
 in scripts/verify-release."""
