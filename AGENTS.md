@@ -67,7 +67,8 @@ Neither starts the program. After a push that changes it, run
 `scripts/verify-integration` for the commit. No push waits for that run, and
 GitHub shows its result at the commit. See [What runs when](VERIFICATION.md#push-and-pull-request-checks).
 Run the full gate, `scripts/verify-release`, on a Mac before every release.
-Before a merge it is optional. It includes:
+Before a merge it is optional. Release only through `scripts/release`, see
+[Cut a release](VERIFICATION.md#cut-a-release). The gate includes:
 
 - `scripts/verify-proofs`, which runs every named proof and native test uncached
 - a new release build

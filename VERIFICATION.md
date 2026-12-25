@@ -61,7 +61,8 @@ identify, which changes the process checks of every other test.
    skips or expected failures. These include real terminal sessions,
    native probes, action and refusal tests, [stopped and overlapping runs](#stopped-and-overlapping-runs),
    [hostile input](#hostile-input), [whole screens](#whole-screens), [work and
-   memory budgets](#work-and-memory-of-a-scan) and [gate regressions](tests/test_verification.py).
+   memory budgets](#work-and-memory-of-a-scan), [gate regressions](tests/test_verification.py)
+   and the [release steps](tests/test_release.py).
    Run the broader suites above for the additional OS and category fixtures.
 4. [verify-mutations](scripts/verify-mutations) breaks one decision at a
    time and requires that the named test fails at the named place. See
@@ -83,7 +84,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | --- | ---: | --- |
 | Named proofs | 56: 50 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
 | Native tests | 96 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 216 | [verify-release](scripts/verify-release) |
+| Critical cases | 221 | [verify-release](scripts/verify-release) |
 | Mutants | 70: 56 for proofs and native tests, 14 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### Push and pull request checks
@@ -177,6 +178,64 @@ fetch or failed step blocks that push. Git can bypass local hooks with
 Other clones need their own setup. Only outgoing tips are verified.
 Neither runner can decide whether a human
 modeled every relevant hazard. Review the model and adapter together.
+
+### Cut a release
+
+Releases are made on an Apple silicon Mac with [`scripts/release`](scripts/release).
+Merge the pull request that changes the version first, then run this in a clean
+checkout of `main`, here for version 3.4.0:
+
+```bash
+export BLOOD_CC=/usr/bin/clang
+scripts/release check v3.4.0
+scripts/release build .scratchpad/v3.4.0
+git tag v3.4.0
+git push origin v3.4.0
+scripts/release publish v3.4.0 .scratchpad/v3.4.0
+```
+
+- `check` changes nothing. It requires that the tag is `v` and the stable
+  version of `package.blood`, that `src/` shows no other version, that `main` on
+  GitHub contains the commit and that the version is not published yet.
+- `build` refuses files that are not committed, runs the whole gate once and
+  packs the program that passed it. The folder then holds
+  `drift-3.4.0-macos-arm64.tar.gz` and `SHA256SUMS`. A failed gate leaves
+  nothing, and there is no tag yet that you would have to move.
+- `publish` makes the release. It requires that the tag on
+  GitHub is this commit and that the archive was built from it. It creates a
+  draft with generated notes, uploads both files, compares them with the
+  digests that GitHub reports, publishes the draft and reads it back.
+
+Run `publish` again after an error. It adds only what the draft lacks. It never
+replaces an uploaded file and never changes a published release. When a draft
+holds another file or a damaged upload, it stops. Look at that draft, delete it
+and run `publish` again. You can write a draft for the tag with your own notes
+before, and `publish` completes it.
+
+The program is signed ad hoc, not notarized. macOS stops a copy that a browser
+downloaded, but not one from `gh` or `curl`.
+
+#### Let GitHub make the release
+
+[The release workflow](.github/workflows/release.yml) runs the same three steps
+for a pushed tag, with the build on a hosted Mac. It is off. Until the repository variable
+`HOSTED_RELEASES` is `on`, a tag shows a skipped run, starts no machine and
+publishes nothing. To test it and turn it on:
+
+1. Start a manual run with `gh workflow run release.yml --ref main`. It needs no
+   variable. It runs the gate on a hosted Mac and never publishes.
+2. Look at its files with `gh run download RUN --name release`.
+3. Turn it on with `gh variable set HOSTED_RELEASES --body on`.
+4. Push the tag of the next version, and do not run `publish` yourself.
+5. Turn it off with `gh variable delete HOSTED_RELEASES`.
+
+When only the publication failed, `gh run rerun RUN --failed` repeats it without
+a Mac, from the files that passed. They are kept for 30 days. When the gate
+failed, nothing was published. Delete the tag, merge the fix and tag again.
+
+`python3 -m unittest discover -s tests -p test_release.py` runs the script
+against a stand-in for GitHub. It needs no network and stops a publication
+before and after each change. It cannot show that GitHub itself behaves like the stand-in.
 
 ## Coverage matrix
 
