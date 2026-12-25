@@ -54,6 +54,7 @@ MAC_ONLY = {
     "drift.only the recorded file of an interrupted save is removed",
     "drift.ordered inventory rejects lost depth gaps and misplaced hard link charges",
     "drift.provider refuses malformed paths before accessing any provider",
+    "drift.real checkouts, linked worktrees and broken metadata are told apart",
     "drift.rules that become unreadable under the lock stop every later job",
     "drift.rules that cannot be used stop reviewed items before the first removal",
     "drift.system jobs and tasks never share a name",
