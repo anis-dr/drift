@@ -1,5 +1,6 @@
 """Exercise the gate's failure paths without compiling a second copy of Drift."""
 
+import ast
 import contextlib
 import fcntl
 import io
@@ -55,7 +56,6 @@ sys.exit(dict({"caught quietly": 0, "crashes": 139, "caught twice": 3}).get(valu
 
 class Verification(unittest.TestCase):
     def test_proof_completion(self):
-        self.assertEqual({folder: len(names) for folder, names in PROOFS["SUITES"].items()}, {"proofs/": 56, "tests/native/": 96})
         for names in PROOFS["SUITES"].values():
             self.check_completion(names)
 
@@ -131,7 +131,6 @@ class Verification(unittest.TestCase):
 
     def test_case_completion(self):
         names = sorted(RELEASE["REQUIRED"])
-        self.assertEqual(len(names), 216)
         result = dict(wasSuccessful=lambda: True, skipped=[], expectedFailures=[],
                       passed=names, testsRun=len(names))
         check = RELEASE["check_cases"]
@@ -147,6 +146,25 @@ class Verification(unittest.TestCase):
         for wanted in (names[:1], names[1:3], names[:3]):
             with self.subTest(wanted=wanted), self.assertRaises(ValueError):
                 check(SimpleNamespace(**part), set(wanted))
+
+    def test_the_documented_counts_are_the_registered_ones(self):
+        """The table is written by hand, so a check cannot disappear unnoticed."""
+        proofs, native = (PROOFS["SUITES"][folder] for folder in ("proofs/", "tests/native/"))
+        positive = [name for name in proofs if name.startswith("drift.exhaustive ")]
+        mutants, program = MUTATIONS["MUTANTS"], list(filter(MUTATIONS["is_program"], MUTATIONS["MUTANTS"]))
+        counts = [
+            f"| Named proofs | {len(proofs)}: {len(positive)} positive graphs and {len(proofs) - len(positive)} required counterexamples |",
+            f"| Native tests | {len(native)} |",
+            f"| Critical cases | {len(RELEASE['REQUIRED'])} |",
+            f"| Mutants | {len(mutants)}: {len(mutants) - len(program)} for proofs and native tests, {len(program)} for the program |"]
+        table = (ROOT / "VERIFICATION.md").read_text().split("### Current counts\n")[1].split("\n### ")[0]
+        rows = [row.rsplit(" [", 1)[0] for row in table.splitlines() if "](scripts/" in row]
+        self.assertEqual(rows, counts, "VERIFICATION.md, Current counts")
+        # A critical case that was renamed or removed must not wait for a release.
+        defined = {f"{path.stem}.{group.name}.{case.name}" for path in (ROOT / "tests").glob("test_*.py")
+                   for group in ast.parse(path.read_text()).body if isinstance(group, ast.ClassDef)
+                   for case in group.body if isinstance(case, ast.FunctionDef)}
+        self.assertEqual(sorted(RELEASE["REQUIRED"] - defined), [])
 
     def test_the_routine_check_runs_all_that_linux_can(self):
         linux = runpy.run_path(str(ROOT / "scripts/verify-linux"))
@@ -225,7 +243,7 @@ class Verification(unittest.TestCase):
         start("verify-push")
         linux = run_path(str(ROOT / "scripts/verify-linux"))
         self.assertEqual(done, [("prepare", True), ("run_cases", linux["GATE"]), ("build",), ("run_proofs", "--push")])
-        self.assertEqual({name.split(".")[0] for name in linux["GATE"]}, {"test_verification"})
+        self.assertEqual({name.split(".")[0] for name in linux["GATE"]}, {"test_release", "test_verification"})
         start("verify-integration", "--here")
         self.assertEqual(done, [("prepare",), ("alone",), ("build",), ("run_matrix",), ("run_cases", RELEASE["REQUIRED"])])
         for step in ("run_cases", "build", "run_proofs", "run_matrix"):
@@ -352,7 +370,6 @@ class Verification(unittest.TestCase):
 
     def test_every_mutant_is_one_change_of_the_current_source(self):
         mutants = MUTATIONS["MUTANTS"]
-        self.assertEqual(len(mutants), 71)
         check = MUTATIONS["check_mutants"]
         check(mutants)
         first = mutants[0]
