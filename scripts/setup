@@ -1,0 +1,34 @@
+#!/bin/sh
+# Prepare a clone or worktree: fetch the packages and turn on the push check.
+# Safe to repeat. It never replaces hooks that somebody else set up.
+set -eu
+cd "$(dirname "$0")/.."
+blood pkg fetch
+if [ -n "$(git rev-parse --show-prefix)" ]; then
+    echo "This folder is not the root of a Git checkout" >&2
+    exit 1
+fi
+# An empty value counts as set: Git then runs no hooks, by choice.
+status=0
+git config --get core.hooksPath >/dev/null || status=$?
+[ "$status" -le 1 ] || exit "$status"
+folder="$(git rev-parse --git-path hooks)"
+
+# Git also runs a hook in a folder that nobody may list. So only a missing
+# folder, or a complete list without a hook, means that there is none.
+may_hold_hooks() {
+    # A link that leads nowhere may lead somewhere later, for example to a disk.
+    [ -e "$folder" ] || { [ -L "$folder" ]; return; }
+    found="$(find -L "$folder" -mindepth 1 -maxdepth 1 ! -name '*.sample')" || return 0
+    [ -n "$found" ]
+}
+
+if [ "$status" = 0 ] && [ "$folder" -ef .githooks ]; then
+    echo "The push check is on"
+elif [ "$status" = 0 ] || may_hold_hooks; then
+    echo "Left your Git hooks as they are, so setup did not turn on the push check."
+    echo "Start .githooks/pre-push from your pre-push hook. See VERIFICATION.md, The hook."
+else
+    git config --local core.hooksPath .githooks
+    echo "Turned on the push check for this clone and its worktrees"
+fi
