@@ -14,7 +14,7 @@ priv struct GravityOptions {
     logical: bool = false
     @cli.Command(help: "Show what grew and shrank since the newest earlier scan")
     growth: bool = false
-    @cli.Command(value_name: "ID", help: "Show what changed since this saved scan. --history lists them")
+    @cli.Command(value_name: "ID", complete: "none", help: "Show what changed since this saved scan. --history lists them")
     compare: Option<str> = .None
     @cli.Command(help: "List the saved scans of this folder without scanning")
     history: bool = false
