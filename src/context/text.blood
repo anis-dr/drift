@@ -1,0 +1,77 @@
+namespace drift
+
+priv fn product_label(product: Product) -> str {
+    match product {
+        .None => "", .Home => "Home folder", .MacApp => "Application", .AudioPlugin => "Audio plug-in"
+        .LogicPackage | .LogicFolder => "Logic project", .BandPackage => "GarageBand project"
+        .FinalCutLibrary => "Final Cut Pro library", .IMovieLibrary => "iMovie library", .PhotosLibrary => "Photos library"
+        .CaptureOneCatalog => "Capture One catalog", .CamtasiaPackage => "Camtasia project"
+        .CoreMlPackage | .CoreMlModel => "Core ML model", .MusicLibrary => "Music library", .TvLibrary => "TV library"
+        .UtmMachine => "UTM virtual machine", .ParallelsMachine => "Parallels virtual machine"
+        .VmwareMachine => "VMware virtual machine", .AndroidDevice => "Android virtual device"
+        .SimulatorDevice => "Apple simulator device", .SparseBundle => "Sparse disk image", .DeviceBackup => "iPhone or iPad backup"
+        .PythonEnvironment => "Python environment", .CondaEnvironment => "Conda environment", .NpmCache => "npm package cache"
+        .CargoRegistry => "Cargo package registry", .GoModules => "Go module cache", .GradleCache => "Gradle cache"
+        .BunCache => "Bun package cache", .GemHome => "Installed Ruby gems"
+        .SwiftDependencies => "Swift package dependencies", .CargoGit => "Cargo Git dependencies", .PubCache => "Dart package cache"
+        .RegistryPackages => "Packages from the npm registry", .EditorExtensions => "Code editor extensions", .XcodeData => "Xcode build data"
+        .CMakeBuild => "CMake build folder", .MarkedCache => "Folder marked as a cache"
+        .Homebrew => "Homebrew installation", .GitStorage => "Git repository data", .OllamaStore => "Ollama models"
+        .HubStore => "Hugging Face cache", .HubRepository => "Hugging Face repository", .SteamLibrary => "Steam library"
+        .LimaMachine => "Lima virtual machine", .TartMachine => "Tart virtual machine"
+        .Unity => "Unity project", .Unreal => "Unreal Engine project", .Godot => "Godot project", .GameMaker => "GameMaker project"
+        .Defold => "Defold project", .Ableton => "Ableton Live project", .AbletonFolder => "Folder used by Ableton Live"
+        .ProTools => "Pro Tools session", .Cubase => "Cubase project", .Kontakt => "Kontakt library"
+        .Premiere => "Premiere Pro project", .AfterEffects => "After Effects project", .CapCut => "CapCut project"
+        .Lightroom => "Lightroom Classic catalog", .CaptureOneSession => "Capture One session", .CameraCard => "Camera card layout"
+        .Maya => "Maya project", .KiCad => "KiCad project", .InDesign => "InDesign document folder"
+        .ModelFolder => "Model weights folder", .DiffusionModels => "Image generation models"
+        .VirtualBoxMachine => "VirtualBox virtual machine", .DockerDisk => "Docker disk"
+        .Calibre => "Calibre library", .Zotero => "Zotero library", .Obsidian => "Obsidian vault"
+        .Xcode => "Xcode project", .Swift => "Swift package", .Rust => "Rust project", .Node => "JavaScript package"
+        .Deno => "Deno project", .Python => "Python project", .Go => "Go module", .Ruby => "Ruby project", .Php => "PHP project"
+        .Maven => "Maven project", .Gradle => "Gradle project", .Scala => "Scala project", .Clojure => "Clojure project"
+        .Dart => "Dart or Flutter project", .DotNet => ".NET project", .Elixir => "Elixir project", .Erlang => "Erlang project"
+        .CMake => "CMake project", .Meson => "Meson project", .Bazel => "Bazel workspace or package", .Zig => "Zig project"
+        .Haskell => "Haskell project", .OCaml => "OCaml project", .Julia => "Julia project", .R => "R package"
+        .Blood => "Blood package", .Nix => "Nix flake", .Terraform => "Terraform configuration", .Compose => "Compose project"
+        .PlatformIo => "PlatformIO project", .Repository => "Git checkout"
+        .BlenderFiles => "Contains Blender files", .Cinema4DFiles => "Contains Cinema 4D files"
+        .HoudiniFiles => "Contains Houdini files", .ZBrushFiles => "Contains ZBrush files"
+        .SketchUpFiles => "Contains SketchUp models", .RhinoFiles => "Contains Rhino models"
+        .FreeCadFiles => "Contains FreeCAD documents", .FusionFiles => "Contains Fusion designs", .CadFiles => "Contains CAD drawings"
+        .PhotoshopFiles => "Contains Photoshop documents", .IllustratorFiles => "Contains Illustrator documents"
+        .InDesignFiles => "Contains InDesign documents", .SketchFiles => "Contains Sketch documents"
+        .AffinityFiles => "Contains Affinity documents", .ProcreateFiles => "Contains Procreate artwork"
+        .PremiereFiles => "Contains Premiere Pro projects", .AfterEffectsFiles => "Contains After Effects projects"
+        .ResolveFiles => "Contains DaVinci Resolve projects", .FootageFiles => "Contains camera footage"
+        .FlStudioFiles => "Contains FL Studio projects", .CubaseFiles => "Contains Cubase projects"
+        .ReaperFiles => "Contains Reaper projects", .BitwigFiles => "Contains Bitwig projects"
+        .KiCadFiles => "Contains KiCad files", .TouchDesignerFiles => "Contains TouchDesigner projects", .RawPhotos => "Contains camera RAW photos"
+        .RobloxFiles => "Contains Roblox places", .SafetensorFiles => "Contains safetensors model weights"
+        .GgufFiles => "Contains GGUF model weights", .NotebookFiles => "Contains Jupyter notebooks"
+        .VirtualDisks => "Contains virtual disks", .DiskImages => "Contains disk images", .VideoFiles => "Contains videos"
+        .AudioFiles => "Contains audio files"
+    }
+}
+
+// The main product, with verified Git metadata beside it.
+priv fn context_label(r: Recognition) -> str {
+    let product = r.products[0]
+    if product == .Repository { return if r.git == 2 { "Git worktree" } else { "Git checkout" } }
+    let label = product_label(product)
+    if r.git == 1 { return "$label · Git checkout" }
+    if r.git == 2 { return "$label · Git worktree" }
+    label
+}
+
+// What was seen, never what it might mean.
+priv fn context_evidence(r: Recognition) -> str {
+    let seen = [sign_text(sign) for sign in r.seen if sign != .None]
+    if r.git != 0 { seen.push(if r.git == 2 { "linked Git worktree metadata" } else { "Git metadata" }) }
+    std.text.join(seen, " · ")
+}
+
+priv fn part_label(part: Part) -> str {
+    match part { .None => "", .Dependencies => "dependencies", .Output => "build output", .EngineCache => "engine cache", .GitData => "Git data" }
+}
