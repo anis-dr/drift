@@ -231,18 +231,30 @@ medians with minimum–maximum. Every variant found the same total.
 
 ### Number of workers
 
-The default runs on these trees also show how much the number of workers
-matters. Drift chooses it once, from the load at launch: eight below the number
-of cores, here 10, and four from there up to twice that number.
+Drift chooses the number of workers once, from the load at launch: eight below
+the number of cores, here 10, and four from there up to twice that number. On
+large trees eight are slower than four and need about three times the CPU time.
 
-| Tree | Eight workers | Four workers |
-| --- | --- | --- |
-| 210,006 entries, 32 files in a folder | 0.65 s, 4.2 CPU s | 0.76 s, 2.6 CPU s |
-| 1 million entries, about 1,000 files in a folder | 2.31 s, 15.7 CPU s | 1.54 s, 4.7 CPU s |
+These are medians of 8 trials per count after one warmup, for Analyze with JSON
+and `--no-history` on `main` at 28a5584. Each cell has the time and the CPU time
+in seconds. The counts took turns, and `DRIFT_WORKERS` set them.
 
-These are medians of the full page over all versions. More workers help with
-many small folders and hurt with wide ones. Why the wide folders take three
-times the CPU time is not known yet.
+| Tree | Default | 2 | 4 | 6 | 8 |
+| --- | --- | --- | --- | --- | --- |
+| 1 million files, about 1,000 in a folder | 2.30 / 15.7 | 1.86 / 3.5 | 1.54 / 4.7 | 2.06 / 10.3 | 2.30 / 15.7 |
+| 986,200 files, 100 in a folder | 1.81 / 9.5 | 2.06 / 3.6 | 1.60 / 4.5 | 1.75 / 8.0 | 1.81 / 12.1 |
+| 330,322 files, shaped like a home folder | 0.94 / 5.6 | 1.55 / 2.8 | 1.04 / 3.7 | 0.91 / 4.5 | 0.88 / 5.4 |
+| 192,000 files, 32 in a folder | 0.62 / 4.3 | 1.04 / 1.9 | 0.78 / 2.7 | 0.70 / 3.5 | 0.67 / 4.3 |
+| 100,000 files in one folder | 0.18 / 0.9 | 0.20 / 0.3 | 0.17 / 0.5 | 0.16 / 0.7 | 0.18 / 0.9 |
+
+- The default chose eight workers in all of these trials.
+- Splitting a wide folder between workers is not the main cause. Drift splits
+  the files of a folder only from 128, so it never does in the second tree.
+- Nearly all of the time is system time. In profiles of both large trees with
+  eight workers, the busy threads were reading folder listings
+  (`getattrlistbulk`).
+- The disk cache was warm. More workers may still help when macOS has to read
+  from the disk, which was not measured.
 
 | Executable | SHA-256 |
 | --- | --- |
