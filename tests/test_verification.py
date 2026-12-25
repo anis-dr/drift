@@ -500,6 +500,25 @@ class Small(unittest.TestCase):
                 judge(exit, fault)
         with self.assertRaisesRegex(MISSED, "somewhere else"):
             judge(1, report, "assert other")
+        self.check_controls()
+
+    def check_controls(self):
+        """The unchanged copy counts only with every test complete and afresh."""
+        seen = dict(engine="native", stop="Complete", ran=1, budget_reached=False, detail="")
+        case = dict(name="a", engine="native", cached=False, refusal="", cases=1, observation=seen)
+        other = dict(case, name="b")
+        report = dict(choices=[other, case], picked=2, executed=2, passed=2, failed=0, cached=0, skipped=0, refused=0, omitted=0,
+                      exclusions=[], refusals=[], ok=True, exit_code=0, listing=False, requested_engine="native")
+        check = MUTATIONS["check_controls"]
+        check(report, ["a", "b"])
+        faults = [dict(choices=choices) for choices in ([], [case], [case, case], [case, other, other], [case, dict(case, name="c")])]
+        faults += [dict(choices=[other, dict(case, **wrong)]) for wrong in (dict(cached=True), dict(cached=0), dict(refusal="no"), dict(cases=0), dict(cases=2), dict(engine="interp"),
+                   *(dict(observation=dict(seen, **part)) for part in (dict(engine="interp"), dict(stop="Failed"), dict(ran=0), dict(ran=2), dict(budget_reached=True))))]
+        faults += [dict(picked=1), dict(executed=1), dict(passed=1), dict(failed=1), dict(cached=1), dict(skipped=1), dict(refused=1), dict(omitted=1), dict(exclusions=["x"]),
+                   dict(refusals=["x"]), dict(ok=False), dict(exit_code=1), dict(listing=True), dict(requested_engine="auto")]
+        for fault in faults:
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "did not all pass afresh"):
+                check(dict(report, **fault), ["a", "b"])
 
     def test_only_a_changed_program_and_the_named_assertion_count(self):
         mutant = MUTATIONS["Mutant"]("m", "src/a.blood", "a", "b", "test_a.A.test_b", ("self.assertIn(kept", "'x' not found"))
@@ -526,6 +545,10 @@ class Small(unittest.TestCase):
         mutants = MUTATIONS["MUTANTS"]
         check = MUTATIONS["check_mutants"]
         check(mutants)
+        # The table is written by hand, so a mutant cannot disappear unnoticed.
+        program = sum(map(MUTATIONS["is_program"], mutants))
+        self.assertIn(f"\n| Mutants | {len(mutants)}: {len(mutants) - program} for proofs and native tests, {program} for the program | ",
+                      (ROOT / "VERIFICATION.md").read_text())
         first = mutants[0]
         for fault in ((), (first, first), (first, first._replace(name="again")), (first._replace(file="tests/machine.py"),),
                       (first._replace(new=first.old),), (first._replace(at=()),), (first._replace(at=("", "x")),)):

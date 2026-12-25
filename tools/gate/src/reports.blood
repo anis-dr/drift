@@ -80,7 +80,9 @@ pub fn check_report(report: Report, wanted: Vec<Test>, reuse: bool) -> u64 fails
     let required = wanted.map(|one| one.name.clone())
     let (missing, more) = (without(required, names), without(names, required))
     if !missing.is_empty() || !more.is_empty() { fail refused("missing ${listed(missing)}, not registered ${listed(more)}, ${names.len()} in all") }
-    let cached = if reuse { report.choices.filter(|one| one.cached).len() } else { 0 }
+    if !reuse { for one in report.choices { if one.cached { fail refused("${one.name} was reused, and has to run") } } }
+    // Counted from the rows, so the totals have to agree with them.
+    let cached = report.choices.filter(|one| one.cached).len()
     let all = required.len()
     same("picked", report.picked, all)?
     same("executed", report.executed, all - cached)?
