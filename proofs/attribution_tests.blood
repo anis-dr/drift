@@ -2,33 +2,40 @@ namespace drift
 
 // Metadata, linked flag, deceptive name, unsealed, custom file rule,
 // grouped ancestor and a second (already charged) hard link.
-priv fn expect_attribution(i: u64) -> i64 {
-    let git = if !bit(i, 1) { 0 } else if bit(i, 2) { 2 } else { 1 }
-    let custom = bit(i, 8) && bit(i, 16) && !bit(i, 32)
-    let bytes: i64 = if bit(i, 64) { 3 } else { 7 }
-    git + 4 * flag(custom) + bytes * 8
+@derive(Copy)
+priv struct AttributionCases {}
+
+impl CaseRule for AttributionCases {
+    fn expect(i: u64) -> i64 {
+        let git = if !bit(i, 1) { 0 } else if bit(i, 2) { 2 } else { 1 }
+        let custom = bit(i, 8) && bit(i, 16) && !bit(i, 32)
+        let bytes: i64 = if bit(i, 64) { 3 } else { 7 }
+        git + 4 * flag(custom) + bytes * 8
+    }
 }
 
-priv fn observe_attribution(i: u64) -> i64 {
-    let path = if bit(i, 4) { "shelf/worktrees/book/volume" } else { "volume" }
-    let here = Markers { git: true, checkout: bit(i, 1), linked: bit(i, 2) }
-    let git: i64 = 0
-    if directory_rule(path, "volume", here, Markers {}, Markers {}) is .Some(info) {
-        let item = Finding { path: path.clone(), rule: info.clone(), logical_bytes: 3, modified_ns: 1 }
-        if !(info.kind is .Worktree) || info.risk != PROTECT || supported(item) { return -1 }
-        git = if info.owner == "Linked Git worktree" { 2 } else if info.owner == "Git worktree" { 1 } else { 3 }
+impl CaseDecision for AttributionCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let path = if bit(i, 4) { "shelf/worktrees/book/volume" } else { "volume" }
+        let here = Markers { git: true, checkout: bit(i, 1), linked: bit(i, 2) }
+        let git: i64 = 0
+        if directory_rule(path, "volume", here, Markers {}, Markers {}) is .Some(info) {
+            let item = Finding { path: path.clone(), rule: info.clone(), logical_bytes: 3, modified_ns: 1 }
+            if !(info.kind is .Worktree) || info.risk != PROTECT || supported(item) { return -1 }
+            git = if info.owner == "Linked Git worktree" { 2 } else if info.owner == "Git worktree" { 1 } else { 3 }
+        }
+        let output = Collector { mode: .Inventory }
+        if bit(i, 16) {
+            output.detectors.push(Detector { owner: "Art", suffix: ".paint", target: "file", kind: "data", impact: "Review" })
+        }
+        let scope = Scope { grouped: bit(i, 32), sealed: !bit(i, 8) }
+        let info = source_rule(output, scope, path, "a.paint", 3)
+        let sum = Aggregate { bytes: 3 }
+        combine(mut sum, Aggregate { bytes: if bit(i, 64) { 0 } else { 4 } })
+        git + 4 * flag(info is .Some(r) && r.owner == "Art") + 8 * sum.bytes
     }
-    let output = Collector { mode: .Inventory }
-    if bit(i, 16) {
-        output.detectors.push(Detector { owner: "Art", suffix: ".paint", target: "file", kind: "data", impact: "Review" })
-    }
-    let scope = Scope { grouped: bit(i, 32), sealed: !bit(i, 8) }
-    let info = source_rule(output, scope, path, "a.paint", 3)
-    let sum = Aggregate { bytes: 3 }
-    combine(mut sum, Aggregate { bytes: if bit(i, 64) { 0 } else { 4 } })
-    git + 4 * flag(info is .Some(r) && r.owner == "Art") + 8 * sum.bytes
 }
 
 test "exhaustive folder attribution requires metadata and conserves charged bytes" {
-    assert prove_cases(.Attribution, 128) == 129
+    assert prove_cases<AttributionCases>(128) == 129
 }

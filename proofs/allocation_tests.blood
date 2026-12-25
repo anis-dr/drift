@@ -1,38 +1,45 @@
 namespace drift
 
 // The same logical length can have zero, one or many allocated blocks.
-priv fn expect_allocation(i: u64) -> i64 {
-    let blocks: i64 = if bit(i, 1) { 0 } else { 8192 }
-    let copies: i64 = if bit(i, 2) { 1 } else { 2 }
-    let visual: i64 = if bit(i, 4) { 10000 } else { blocks }
-    let first = bit(i, 4) || !bit(i, 1)
-    visual * 10000000000 + copies * (10000 + blocks) + flag(first)
+@derive(Copy)
+priv struct AllocationCases {}
+
+impl CaseRule for AllocationCases {
+    fn expect(i: u64) -> i64 {
+        let blocks: i64 = if bit(i, 1) { 0 } else { 8192 }
+        let copies: i64 = if bit(i, 2) { 1 } else { 2 }
+        let visual: i64 = if bit(i, 4) { 10000 } else { blocks }
+        let first = bit(i, 4) || !bit(i, 1)
+        visual * 10000000000 + copies * (10000 + blocks) + flag(first)
+    }
 }
 
-priv fn observe_allocation(i: u64) -> i64 {
-    let blocks: i64 = if bit(i, 1) { 0 } else { 8192 }
-    let timestamp = "2026-01-01T00:00:00Z"
-    let item = Finding { path: "video", rule: keep("Video", "test"), logical_bytes: 10000,
-                         allocated_bytes: .Some(blocks), modified_ns: 1 }
-    let inv = Inventory { root: "/", timestamp, findings: [item], logical_bytes: 10000,
-                             allocated_bytes: .Some(blocks) }
-    let logical = bit(i, 4)
-    let value = finding_size(inv.findings[0], logical) ?? -1
-    inv.findings.push(Finding { path: "smaller", rule: keep("Data", "test"), logical_bytes: 3000,
-                                allocated_bytes: .Some(4096), modified_ns: 1 })
-    rank_inventory(mut inv, logical)
-    let totals = RootTotals { combine: true }
-    for j in 0..2 {
-        let account = Accounting { links: Set.new(), remaining: std.i64.MAX - 10000,
-                                   remaining_blocks_bytes: std.i64.MAX - blocks }
-        let key = FileKey { device: 1, inode: if bit(i, 2) { 1 } else { j + 1 } }
-        account.linked_sizes.insert(key, Charge { logical: 10000, allocated: blocks })
-        combine_root(mut totals, account) catch { std.sys.IoError { .. } => return -1 }
+impl CaseDecision for AllocationCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let blocks: i64 = if bit(i, 1) { 0 } else { 8192 }
+        let timestamp = "2026-01-01T00:00:00Z"
+        let item = Finding { path: "video", rule: keep("Video", "test"), logical_bytes: 10000,
+                             allocated_bytes: .Some(blocks), modified_ns: 1 }
+        let inv = Inventory { root: "/", timestamp, findings: [item], logical_bytes: 10000,
+                                 allocated_bytes: .Some(blocks) }
+        let logical = bit(i, 4)
+        let value = finding_size(inv.findings[0], logical) ?? -1
+        inv.findings.push(Finding { path: "smaller", rule: keep("Data", "test"), logical_bytes: 3000,
+                                    allocated_bytes: .Some(4096), modified_ns: 1 })
+        rank_inventory(mut inv, logical)
+        let totals = RootTotals { combine: true }
+        for j in 0..2 {
+            let account = Accounting { links: Set.new(), remaining: std.i64.MAX - 10000,
+                                       remaining_blocks_bytes: std.i64.MAX - blocks }
+            let key = FileKey { device: 1, inode: if bit(i, 2) { 1 } else { j + 1 } }
+            account.linked_sizes.insert(key, Charge { logical: 10000, allocated: blocks })
+            combine_root(mut totals, account) catch { std.sys.IoError { .. } => return -1 }
+        }
+        value * 10000000000 +
+            totals.bytes + totals.allocated + flag(inv.findings[0].path == "video")
     }
-    value * 10000000000 +
-        totals.bytes + totals.allocated + flag(inv.findings[0].path == "video")
 }
 
 test "exhaustive storage allocation separates logical sizes sparse blocks and shared identities" {
-    assert prove_cases(.Allocation, 8) == 9
+    assert prove_cases<AllocationCases>(8) == 9
 }

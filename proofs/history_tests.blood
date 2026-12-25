@@ -65,31 +65,36 @@ priv fn holds_unread(m: Moment, other: Moment, place: u64) -> Option<u64> {
 }
 
 // Growth and loss by definition, and how many places cannot be compared.
-priv fn expect_growth(i: u64) -> i64 {
-    let before = moment_of(i, true)
-    let now = moment_of(i, false)
-    let up: i64 = 0
-    let down: i64 = 0
-    let missed: i64 = 0
-    let unread: Vec<bool> = [false, false, false]
-    for place in 0..3 {
-        // An empty folder is not listed, so nothing says that it moved.
-        let was = seen_at(before, place) && listed_at(before, place)
-        let is_now = seen_at(now, place) && listed_at(now, place)
-        unread[place] = gap_at(before, place) || gap_at(now, place)
-        if unread[place] && !(before.around[place] == 1 && unread[1]) && !(now.around[place] == 1 && unread[1]) { missed += 1 }
-        let step = if was && is_now { now.sizes[place] - before.sizes[place] }
-            else if was && lone_counts(before, now, place) { 0 - before.sizes[place] }
-            else if is_now && lone_counts(now, before, place) { now.sizes[place] } else { 0 }
-        for gap in 1..3 {
-            if step < 0 && holds_unread(before, now, gap) == .Some(place) { step = 0 }
-            if step > 0 && holds_unread(now, before, gap) == .Some(place) { step = 0 }
+@derive(Copy)
+priv struct GrowthCases {}
+
+impl CaseRule for GrowthCases {
+    fn expect(i: u64) -> i64 {
+        let before = moment_of(i, true)
+        let now = moment_of(i, false)
+        let up: i64 = 0
+        let down: i64 = 0
+        let missed: i64 = 0
+        let unread: Vec<bool> = [false, false, false]
+        for place in 0..3 {
+            // An empty folder is not listed, so nothing says that it moved.
+            let was = seen_at(before, place) && listed_at(before, place)
+            let is_now = seen_at(now, place) && listed_at(now, place)
+            unread[place] = gap_at(before, place) || gap_at(now, place)
+            if unread[place] && !(before.around[place] == 1 && unread[1]) && !(now.around[place] == 1 && unread[1]) { missed += 1 }
+            let step = if was && is_now { now.sizes[place] - before.sizes[place] }
+                else if was && lone_counts(before, now, place) { 0 - before.sizes[place] }
+                else if is_now && lone_counts(now, before, place) { now.sizes[place] } else { 0 }
+            for gap in 1..3 {
+                if step < 0 && holds_unread(before, now, gap) == .Some(place) { step = 0 }
+                if step > 0 && holds_unread(now, before, gap) == .Some(place) { step = 0 }
+            }
+            if step > 0 { up += step } else { down -= step }
         }
-        if step > 0 { up += step } else { down -= step }
+        // With a short list only the sum is exact, and only when nothing is missing.
+        if i / 5376 == 1 { return if missed == 0 { 1000000 + up - down } else { 2000000 } }
+        up / 1000 + 10 * (down / 1000) + 100 * missed
     }
-    // With a short list only the sum is exact, and only when nothing is missing.
-    if i / 5376 == 1 { return if missed == 0 { 1000000 + up - down } else { 2000000 } }
-    up / 1000 + 10 * (down / 1000) + 100 * missed
 }
 
 priv fn moment_mass(m: Moment, place: u64) -> Mass {
@@ -115,24 +120,26 @@ priv fn growth_between(before: Snapshot, now: Snapshot) -> (Growth, i64) {
     (growth_in(spells, before, 0, false, .Some(0)), missed)
 }
 
-priv fn observe_growth(i: u64) -> i64 {
-    let short = i / 5376 == 1
-    let limit: u64 = if short { 1 } else { 100 }
-    let before = moment_scan(moment_of(i, true), limit)
-    let now = moment_scan(moment_of(i, false), limit)
-    let (growth, missed) = growth_between(before, now)
-    let (back, _) = growth_between(now, before)
-    let net_change = growth.now.allocated - growth.before.allocated
-    let rows = growth.other_now.allocated - growth.other_before.allocated
-    for change in growth.changes { rows += step_of(change, false) }
-    if rows != net_change || growth.gained - growth.lost != net_change || growth.gained < 0 || growth.lost < 0 { return -1 }
-    if back.gained != growth.lost || back.lost != growth.gained { return -2 }
-    if short { return if missed == 0 { 1000000 + net_change } else { 2000000 } }
-    growth.gained / 1000 + 10 * (growth.lost / 1000) + 100 * missed
+impl CaseDecision for GrowthCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let short = i / 5376 == 1
+        let limit: u64 = if short { 1 } else { 100 }
+        let before = moment_scan(moment_of(i, true), limit)
+        let now = moment_scan(moment_of(i, false), limit)
+        let (growth, missed) = growth_between(before, now)
+        let (back, _) = growth_between(now, before)
+        let net_change = growth.now.allocated - growth.before.allocated
+        let rows = growth.other_now.allocated - growth.other_before.allocated
+        for change in growth.changes { rows += step_of(change, false) }
+        if rows != net_change || growth.gained - growth.lost != net_change || growth.gained < 0 || growth.lost < 0 { return -1 }
+        if back.gained != growth.lost || back.lost != growth.gained { return -2 }
+        if short { return if missed == 0 { 1000000 + net_change } else { 2000000 } }
+        growth.gained / 1000 + 10 * (growth.lost / 1000) + 100 * missed
+    }
 }
 
 test "exhaustive comparisons count what changed and nothing that one scan could not read" {
-    assert prove_cases(.Growth, 10752) == 10753
+    assert prove_cases<GrowthCases>(10752) == 10753
 }
 
 // Fourteen scans, each six hours or twenty days before the next one.
@@ -148,54 +155,68 @@ priv fn scan_times(i: u64) -> Vec<i64> {
 
 // Each scan by itself: is it one of the last ten, or the newest of its day in
 // two weeks, or of its week in half a year?
-priv fn expect_keeping(i: u64) -> i64 {
-    let times = scan_times(i)
-    let kept: i64 = 0
-    for n in 0..times.len() {
-        let day = true
-        let week = true
-        for newer in 0..n {
-            if times[newer] / DAY == times[n] / DAY { day = false }
-            if times[newer] / (7 * DAY) == times[n] / (7 * DAY) { week = false }
+@derive(Copy)
+priv struct KeepingCases {}
+
+impl CaseRule for KeepingCases {
+    fn expect(i: u64) -> i64 {
+        let times = scan_times(i)
+        let kept: i64 = 0
+        for n in 0..times.len() {
+            let day = true
+            let week = true
+            for newer in 0..n {
+                if times[newer] / DAY == times[n] / DAY { day = false }
+                if times[newer] / (7 * DAY) == times[n] / (7 * DAY) { week = false }
+            }
+            let age = times[0] - times[n]
+            kept = 2 * kept + flag(n < 10 || (day && age <= 14 * DAY) || (week && age <= 182 * DAY))
         }
-        let age = times[0] - times[n]
-        kept = 2 * kept + flag(n < 10 || (day && age <= 14 * DAY) || (week && age <= 182 * DAY))
+        kept
     }
-    kept
 }
 
-priv fn observe_keeping(i: u64) -> i64 {
-    let kept: i64 = 0
-    for keep in worth_keeping(scan_times(i)) { kept = 2 * kept + flag(keep) }
-    kept
+impl CaseDecision for KeepingCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let kept: i64 = 0
+        for keep in worth_keeping(scan_times(i)) { kept = 2 * kept + flag(keep) }
+        kept
+    }
 }
 
 test "exhaustive retention keeps the last scans and one for each day and week" {
-    assert prove_cases(.Keeping, 8192) == 8193
+    assert prove_cases<KeepingCases>(8192) == 8193
 }
 
 // Three saved scans, each damaged, or finished before, at or after the moment
 // at which the new one began.
 priv fn chosen_times(i: u64) -> Vec<i64> { [i.to_i64() % 4, i.to_i64() / 4 % 4, i.to_i64() / 16 % 4] }
 
-priv fn expect_reference(i: u64) -> i64 {
-    let best: i64 = 0
-    for time in chosen_times(i) { if time == 1 || time == 2 { best = std.num.max(best, time) } }
-    best
+@derive(Copy)
+priv struct EarlierScanCases {}
+
+impl CaseRule for EarlierScanCases {
+    fn expect(i: u64) -> i64 {
+        let best: i64 = 0
+        for time in chosen_times(i) { if time == 1 || time == 2 { best = std.num.max(best, time) } }
+        best
+    }
 }
 
-priv fn observe_reference(i: u64) -> i64 {
-    let scans: Vec<SavedScan> = []
-    for time in chosen_times(i) {
-        let meta: Option<ScanMeta> = if time == 0 { .None } else { .Some(ScanMeta { id: "$time", finished: time }) }
-        scans.push(SavedScan { leaf: "", file: ScanFile { first: 0, second: 0, inode: 0, id: "$time" }, meta })
+impl CaseDecision for EarlierScanCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let scans: Vec<SavedScan> = []
+        for time in chosen_times(i) {
+            let meta: Option<ScanMeta> = if time == 0 { .None } else { .Some(ScanMeta { id: "$time", finished: time }) }
+            scans.push(SavedScan { leaf: "", file: ScanFile { first: 0, second: 0, inode: 0, id: "$time" }, meta })
+        }
+        scans.sort_by { a, b => if newer(a, b) { .Less } else { .Greater } }
+        let id = default_reference(scans, 2) ?? "0"
+        let found: Option<i64> = try std.num.parse_i64(id)
+        found ?? -1
     }
-    scans.sort_by { a, b => if newer(a, b) { .Less } else { .Greater } }
-    let id = default_reference(scans, 2) ?? "0"
-    let found: Option<i64> = try std.num.parse_i64(id)
-    found ?? -1
 }
 
 test "exhaustive references are the newest earlier scan that can be read" {
-    assert prove_cases(.EarlierScan, 64) == 65
+    assert prove_cases<EarlierScanCases>(64) == 65
 }

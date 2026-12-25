@@ -2,31 +2,38 @@ namespace drift
 
 // Three worker completions, each observing any subset of two inodes.
 // A repeated charge requires ordered replay before any result is final.
-priv fn expect_parallel(i: u64) -> i64 {
-    let a = flag(bit(i, 1)) + flag(bit(i, 4)) + flag(bit(i, 16))
-    let b = flag(bit(i, 2)) + flag(bit(i, 8)) + flag(bit(i, 32))
-    if a > 1 || b > 1 { return -1 }
-    (3 * a + 5 * b) * 100 + a * 8 + b * 16
+@derive(Copy)
+priv struct ParallelCases {}
+
+impl CaseRule for ParallelCases {
+    fn expect(i: u64) -> i64 {
+        let a = flag(bit(i, 1)) + flag(bit(i, 4)) + flag(bit(i, 16))
+        let b = flag(bit(i, 2)) + flag(bit(i, 8)) + flag(bit(i, 32))
+        if a > 1 || b > 1 { return -1 }
+        (3 * a + 5 * b) * 100 + a * 8 + b * 16
+    }
 }
 
-priv fn observe_parallel(i: u64) -> i64 {
-    let box = Deliveries {}
-    for pos in 0u64..3 {
-        let branch = if bit(i, 64) { 2 - pos } else { pos }
-        let weight = [1u64, 4, 16]
-        let walk = Walk { output: Collector { mode: .Inventory } }
-        for id in 1u64..3 {
-            if !bit(i, weight[branch] * id) { continue }
-            let _ = walk.account.links.insert(FileKey { device: 1, inode: id })
-            walk.account.remaining -= if id == 1 { 3 } else { 5 }
-            walk.account.remaining_blocks_bytes -= id.to_i64() * 8
+impl CaseDecision for ParallelCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let box = Deliveries {}
+        for pos in 0u64..3 {
+            let branch = if bit(i, 64) { 2 - pos } else { pos }
+            let weight = [1u64, 4, 16]
+            let walk = Walk { output: Collector { mode: .Inventory } }
+            for id in 1u64..3 {
+                if !bit(i, weight[branch] * id) { continue }
+                let _ = walk.account.links.insert(FileKey { device: 1, inode: id })
+                walk.account.remaining -= if id == 1 { 3 } else { 5 }
+                walk.account.remaining_blocks_bytes -= id.to_i64() * 8
+            }
+            let sum = Aggregate {}
+            publish(mut box, mut walk, mut sum)
         }
-        let sum = Aggregate {}
-        publish(mut box, mut walk, mut sum)
+        if box.duplicate { -1 } else { box.logical * 100 + box.allocated }
     }
-    if box.duplicate { -1 } else { box.logical * 100 + box.allocated }
 }
 
 test "exhaustive parallel inventory charges or requests ordered replay" {
-    assert prove_cases(.Parallel, 128) == 129
+    assert prove_cases<ParallelCases>(128) == 129
 }
