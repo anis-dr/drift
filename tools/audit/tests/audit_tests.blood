@@ -523,6 +523,9 @@ test "results belong to one source, one set of rules and one Blood" {
         let small = small(std.sys.Fs.resolve(tmp.path())?)?
         let (root, results) = (small.places.root.clone(), small.results.clone())
         put("$root/tests/test_a.py", CASES.split("    def test_alone")[0])?
+        // A program test runs these two, so they count although they are beside the tests of the gates.
+        let small_cases = ["$root/tools/gate/tests/small/test_small.py", "$root/tools/gate/tests/small/beside.py"]
+        for path in small_cases { put(path, "old")? }
         assert go(small, ["bad"]) == "0"
         let first = std.sys.Fs.read_text("$results/$ROWS")?
         // Another source, stopped before its control was written.
@@ -537,7 +540,7 @@ test "results belong to one source, one set of rules and one Blood" {
         let rows = rows_of(small)
         assert rows.len() == 2 && rows[0].source == rows[1].source && std.sys.Fs.read_text("$results/$ROWS")?.starts_with(first)
         // Each of these makes the rows old, and none of them removes any.
-        for (path, text) in [("$root/src/b.blood", "c"), ("${small.tools}/version", "blood 2\n")] {
+        for (path, text) in [("$root/src/b.blood", "c"), ("${small.tools}/version", "blood 2\n"), (small_cases[0].clone(), "changed"), (small_cases[1].clone(), "changed")] {
             let before = rows_of(small)
             put(path, text)?
             assert go(small, ["bad"]) == "0"
@@ -573,13 +576,13 @@ test "only files that change no answer are left out of the key" {
         put("$tools/other", "#!/bin/sh\necho same # but not the same program\n")?
         assert run(root, "/bin/chmod", ["+x", "$tools/cc", "$tools/other"], 5).code == 0
         let first = key_of(with(small, ["BLOOD_CC=$tools/cc"]))?
-        for path in ["docs/reference/test-audit.md", "tools/audit/src/report.blood", "tools/audit/src/probes.blood", "tools/gate/src/mutants.blood", "tools/audit/tests/a.blood"] {
+        for path in ["docs/reference/test-audit.md", "tools/audit/src/report.blood", "tools/audit/src/probes.blood", "tools/gate/src/mutants.blood", "tools/audit/tests/a.blood", "tools/gate/tests/a.blood"] {
             put("$root/$path", "new")?
             assert key_of(with(small, ["BLOOD_CC=$tools/cc"]))? == first
         }
         // Each of these is an input, also where its name is the one of a file above.
         let seen: Vec<str> = [first.clone()]
-        for path in ["src/apps/report.blood", "src/gravity/report.blood", "src/history/report.blood", "src/usage/report.blood", "src/probes.blood", "src/docs/a.blood", "src/README.md", "tests/native/mutants.blood", "tools/audit/src/judge.blood", "tools/gate/src/cases.blood", "tools/gate/src/report.blood", "tools/release/src/main.blood", ".github/workflows/release.yml", "skills/drift/SKILL.md", "docs/reference/clean-jobs.md", "docs/a.md", "README.md", "VERIFICATION.md", "AGENTS.md", "new"] {
+        for path in ["src/apps/report.blood", "src/gravity/report.blood", "src/history/report.blood", "src/usage/report.blood", "src/probes.blood", "src/docs/a.blood", "src/README.md", "tests/native/mutants.blood", "tools/audit/src/judge.blood", "tools/gate/src/cases.blood", "tools/gate/src/report.blood", "tools/gate/tests/small/test_small.py", "tools/gate/tests/small/beside.py", "tools/release/src/main.blood", ".github/workflows/release.yml", "skills/drift/SKILL.md", "docs/reference/clean-jobs.md", "docs/a.md", "README.md", "VERIFICATION.md", "AGENTS.md", "new"] {
             put("$root/$path", "new")?
             let now = key_of(with(small, ["BLOOD_CC=$tools/cc"]))?
             assert !seen.contains(now)

@@ -2,7 +2,7 @@ namespace gate
 
 // What the gates have in common. Each gate puts these steps in its own order.
 
-pub bundle Works = { Runs, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.os.Libc }
+pub bundle Works = { Runs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.os.Libc }
 
 // Where a gate starts. Only main asks the system for it.
 pub struct Start {
@@ -94,70 +94,6 @@ priv fn check_program(program: str, inside: [u8], simulated: bool) fails { Refus
     let called: Vec<str> = []
     for name in CALLS { if holds(inside, name) { called.push(name.clone()) } }
     if called.len() != (if simulated { 0 } else { CALLS.len }) { fail refused("$program asks macOS about other programs only with ${listed(called)}") }
-}
-
-// A command that runs beside the cases, and its limit in seconds.
-@derive(std.Json)
-pub struct Side { label: str, command: Vec<str>, seconds: u64 }
-
-// What tests/pool.py is asked to do, and what it saw.
-@derive(std.Json)
-priv struct Turn { name: str, alone: bool, parts: u64 }
-@derive(std.Json)
-priv struct Order {
-    cases: Vec<Turn>
-    workers: u64
-    // What the cases start in place of the release binary.
-    program: Option<str>
-    neighbors: Vec<str>
-    prepared: Vec<str>
-    beside: Vec<Side>
-    // The lock of the run. Every process keeps it until it ends.
-    held: Vec<i32>
-    // Where the evidence goes.
-    out: str
-}
-@derive(std.Json)
-pub struct Evidence {
-    ran: u64
-    passed: Vec<str>
-    failed: Vec<str>
-    skipped: Vec<str>
-    expected: Vec<str>
-    // What each command beside the cases wrote, in their order.
-    beside: Vec<str>
-}
-
-// Each Drift asks macOS about all programs of the login. With more at once they
-// keep each other from an answer, and Drift then refuses. Cases with simulated
-// programs mostly wait for a terminal.
-pub const FEW: u64 = 4
-pub const MANY: u64 = 20
-
-// Several cases at once, and what may run beside them. Answers what that wrote.
-pub fn run_cases(setup: Setup, chosen: Vec<Case>, workers: u64 = FEW, program: Option<str> = .None, beside: Vec<Side> = [], held: Option<i32> = .None) -> Vec<str>
-    needs { Runs, std.sys.Fs } fails { Refused, std.sys.IoError } {
-    let tmp = std.test.TempDir.new_in(setup.tmp, "drift-cases")?
-    defer std.test.TempDir.close_quiet(move tmp)
-    let out = tmp.join("evidence.json")?
-    let order = Order { cases: chosen.map(|one| Turn { name: one.name.clone(), alone: one.place is .Alone, parts: one.parts }), workers, program: program.clone(),
-        neighbors: chosen.filter(|one| one.place is .Neighbor).map(|one| one.name.clone()), prepared: [PREPARED.clone()], beside: beside.clone(),
-        held: if held is .Some(fd) { [fd] } else { [] }, out: out.clone() }
-    let end = Runs.run(Job { held, ..job(setup, ["python3", "-B", "tests/pool.py", "run", std.json.encode(order)]) })?
-    if !ok(end) { fail refused("the critical cases ended with ${how(end)}") }
-    let text = std.sys.Fs.read_text(out) catch { std.Malformed { .. } => fail refused("the evidence of the cases is no text"), e => fail e }
-    let seen = std.json.decode<Evidence>(text) catch { std.json.Bad { .. } => fail refused("the critical cases gave no evidence") }
-    check_cases(seen, chosen)?
-    if seen.beside.len() != beside.len() { fail refused("not every command beside the cases gave its answer") }
-    seen.beside
-}
-
-pub fn check_cases(seen: Evidence, chosen: Vec<Case>) fails { Refused } {
-    let names = chosen.map(|one| one.name.clone())
-    let (missing, more) = (without(names, seen.passed), without(seen.passed, names))
-    if !missing.is_empty() || !more.is_empty() || seen.ran != names.len() || !seen.failed.is_empty() || !seen.skipped.is_empty() || !seen.expected.is_empty() {
-        fail refused("critical cases missing or unsuccessful: ${listed(missing)}, not asked for: ${listed(more)}, ${seen.ran} ran")
-    }
 }
 
 // The independent scanner on 2,048 trees, and the coverage that it has to reach.

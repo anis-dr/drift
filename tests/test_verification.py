@@ -1,15 +1,12 @@
-"""Exercise what the gates start outside Blood: tests/pool.py with real processes,
-the hook, the setup and a commit in a clone. Nothing here compiles or starts Drift.
-The gates themselves have their tests in tools/gate/tests."""
+"""Exercise what the gates start outside Blood: the processes of
+tests/pool.py, the hook, the setup and a commit in a clone. Nothing here compiles
+or starts Drift. The gates themselves have their tests in tools/gate/tests."""
 
-import contextlib
 import fcntl
-import io
 import json
 import os
 from pathlib import Path
 import re
-import runpy
 import shutil
 import signal
 import subprocess
@@ -17,103 +14,37 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class Verification(unittest.TestCase):
-    def assert_all_passed(self, outcome, names):
-        """The rule of check_cases in tools/gate/src/steps.blood."""
-        self.assertEqual((sorted(outcome.passed), outcome.testsRun, outcome.failed, outcome.skipped, outcome.expectedFailures), (sorted(names), len(names), [], [], []))
-
-    def test_cases_in_several_processes_each_count_once(self):
-        """The real processes, on small cases beside a copy of tests/pool.py."""
+    def test_a_process_of_a_run_ends_soon_after_its_gate(self):
+        """Nobody can tell the processes of a gate that was killed. They notice it,
+        clean up and keep the lock until then. Control-C reaches them all at once.
+        tools/gate/tests/schedule_tests.blood has the other ends of a run."""
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name).resolve()
+            tests, made, log = folder / "tests", folder / "made", folder / "log"
+            shutil.copytree(ROOT / "tools/gate/tests/small", tests)
             for part in ("pool.py", "libraries.py"):
-                (folder / part).write_text((ROOT / "tests" / part).read_text())
-            made = folder / "made"
+                shutil.copy(ROOT / "tests" / part, tests)
             made.mkdir()
-            self.enterContext(mock.patch.dict(os.environ, TMPDIR=str(made)))
-            (folder / "test_small.py").write_text(f"""import contextlib, os, select, sys, threading, time, unittest
-from pathlib import Path
-from unittest import mock
-from libraries import library
-from pool import Share, mine
-LOG = Path({str(folder / "log")!r})
-def note(text):
-    with LOG.open("a") as log: log.write(text + "\\n")
-def keep_a_library():
-    # A real folder for the whole process, without a compiler.
-    with mock.patch("subprocess.run"): folder = library("").parent
-    assert folder.is_dir() and folder.parent == Path({str(made)!r})
-    note(f"library {{folder.name}}")
-def prepare():
-    if "UNPREPARED" in os.environ: sys.exit(5)
-    keep_a_library()
-class Small(unittest.TestCase):
-    def test_a(self): note("a"); print("printed by a")
-    def test_b(self): note("b")
-    def test_program(self):
-        # What every real case starts, and whether it takes it for the simulated one.
-        sys.path.append({str(ROOT / "tests")!r})
-        import test_cli
-        note(f"{{test_cli.BINARY}} {{test_cli.SIMULATED}}")
-    def test_shared(self):
-        for number in mine(range(7)): note(f"shared {{number}} {{os.getpid()}}")
-        for letter in mine("xyz"): note(f"shared {{letter}} {{os.getpid()}}")
-    def test_uneven(self):
-        for number in mine(range(3 + Share.part)): pass
-    def test_library(self): keep_a_library()
-    def test_one_part_fails(self):
-        for number in mine(range(4)):
-            with self.subTest(number): self.assertNotEqual(number, 2, "two is wrong")
-    def test_copies(self):
-        # A child closes its copies of all open files while it still waits for
-        # them, as when Drift looks at a program that has only just started.
-        child = os.fork()
-        if not child:
-            ends = [int(number) for number in os.listdir("/dev/fd") if int(number) > 2]
-            def wait(end):
-                with contextlib.suppress(OSError, ValueError): select.select([end], [], [])
-            for end in ends: threading.Thread(target=wait, args=(end,), daemon=True).start()
-            time.sleep(.1)
-            for end in ends:
-                with contextlib.suppress(OSError): os.close(end)
-            os._exit(0)
-        os.waitpid(child, 0)
-    def test_copies_then_another(self): pass
-    def test_fails(self): self.fail("on purpose")
-    def test_skips(self): self.skipTest("on purpose")
-    @unittest.expectedFailure
-    def test_expected(self): self.fail("on purpose")
-    def test_ends_the_process(self): os._exit(3)
-    def test_alone(self): note("alone begins"); time.sleep(.1); note("alone ends")
-    def test_waits(self):
-        self.addCleanup(note, "cleaned up")
-        keep_a_library()
-        for number in range(3):
-            with self.subTest(number): note(f"waits {{os.getpid()}}"); time.sleep(60)
+            # Starts both kinds of process as a gate does.
+            (folder / "gate.py").write_text("""import fcntl, json, os, signal, subprocess, sys
+# This test may run in the background, where Control-C is ignored.
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+lock = open("lock", "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+held, me = json.dumps([lock.fileno()]), str(os.getpid())
+def start(*words):
+    return subprocess.Popen([sys.executable, "-B", "tests/pool.py", *words], pass_fds=[lock.fileno()], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+beside, worker = start("beside", me, "60", held, sys.executable, "tests/beside.py", "waits"), start("work", me, held)
+for case in sys.argv[1:]:
+    print(json.dumps(dict(name=case, part=0, parts=1, watched=True)), file=worker.stdin, flush=True)
+signal.pause()
 """)
-            # Stands in for the scanner matrix, which starts programs too.
-            (folder / "beside.py").write_text(f"""import os, subprocess, sys, tempfile, time
-from pathlib import Path
-def note(text):
-    with Path({str(folder / "log")!r}).open("a") as log: log.write(text + "\\n")
-if sys.argv[1] == "child": note(f"child {{os.getpid()}}"); time.sleep(60)
-if sys.argv[1] == "ends": time.sleep(.5); note("beside ends"); print("printed beside")
-if sys.argv[1] == "fails": sys.exit(4)
-if sys.argv[1] == "leaves": subprocess.Popen([sys.executable, __file__, "child"], stdout=subprocess.DEVNULL); time.sleep(.5)
-if sys.argv[1] == "waits":
-    Path(tempfile.mkdtemp(), "locked").mkdir(0)
-    note(f"beside {{os.getpid()}}")
-    subprocess.check_output([sys.executable, __file__, "child"])
-""")
-
-            def beside(how, check=str, seconds=30):
-                return [([sys.executable, folder / "beside.py", how], check, seconds)]
 
             def gone(pid):
                 try:
@@ -121,107 +52,11 @@ if sys.argv[1] == "waits":
                 except ProcessLookupError:
                     return True
                 return False
-            pool, log = runpy.run_path(str(folder / "pool.py"), run_name="pool"), folder / "log"
-
-            def run(*cases, **options):
-                log.write_text("")
-                names = {f"test_small.Small.test_{case}" for case in cases}
-                said = io.StringIO()
-                with contextlib.redirect_stdout(said):
-                    outcome = pool["run"](names, **{"alone": set(), "parts": {}, **options})
-                return outcome, names, said.getvalue(), log.read_text().splitlines()
-            parts = {"test_small.Small.test_shared": 3}
-            outcome, names, said, notes = run("a", "b", "shared", "alone", alone={"test_small.Small.test_alone"}, parts=parts)
-            self.assert_all_passed(outcome, names)
-            self.assertEqual(notes[-2:], ["alone begins", "alone ends"])
-            shared = [note.split()[1] for note in notes if note.startswith("shared")]
-            self.assertEqual(sorted(shared), sorted("0123456xyz"))
-            self.assertRegex(said, r"(?m)^printed by a\ntest_small\.Small\.test_a \.\.\. ok \(\d+\.\d s, 0 starts of Drift\)$")
-            self.assertRegex(said, r"(?m)^test_small\.Small\.test_shared \.\.\. ok \(\d+\.\d s in 3 parts, 0 starts of Drift\)$")
-            # A process still hears its next case after that, five times.
-            for _ in range(5):
-                outcome, names, _, _ = run("copies", "copies_then_another", workers=1)
-                self.assert_all_passed(outcome, names)
-            # The release binary, unless the run names another program.
-            # What this process inherited never names one, for no kind of worker.
-            shipped, other = f"{ROOT / 'drift'} False", folder / "other"
-            for inherited in ({}, dict(TEST_PROGRAM="/usr/bin/false")):
-                for options in ({}, dict(alone={"test_small.Small.test_program"})):
-                    with self.subTest(inherited=inherited, options=options), mock.patch.dict(os.environ, inherited):
-                        self.assertEqual(run("program", **options)[3], [shipped])
-                        self.assertEqual(run("program", program=other, **options)[3], [f"{other} True"])
-            by_hand = subprocess.check_output([sys.executable, "-B", "-c", "import test_cli; print(test_cli.BINARY, test_cli.SIMULATED)"],
-                                              cwd=ROOT / "tests", env=dict(os.environ, TEST_PROGRAM="/usr/bin/false"), text=True)
-            self.assertEqual(by_hand.strip(), shipped)
-            # Whole, when nobody splits it.
-            self.assertEqual(len([note for note in run("shared")[3]]), 10)
-            for case, why, options in (("fails", "on purpose", {}), ("skips", "", {}), ("expected", "", {}), ("missing", "has no attribute", {}),
-                                       # Without inputs every part would run all of it, and with other inputs in each part some are lost.
-                                       ("b", "did not run each input once", dict(parts={"test_small.Small.test_b": 2})),
-                                       ("uneven", "did not run each input once", dict(parts={"test_small.Small.test_uneven": 2})),
-                                       ("one_part_fails", "two is wrong", dict(parts={"test_small.Small.test_one_part_fails": 2}))):
-                with self.subTest(case=case):
-                    outcome, names, said, _ = run("a", case, **options)
-                    self.assertIn(why, said)
-                    self.assertEqual(outcome.testsRun, 2)
-                    with self.assertRaises(AssertionError):
-                        self.assert_all_passed(outcome, names)
-            # Another command has ended before the first case that needs the Mac alone, and its failure counts.
-            said = []
-            notes = run("a", "alone", alone={"test_small.Small.test_alone"}, beside=beside("ends", said.append))[3]
-            self.assertEqual((sorted(notes[:-2]), notes[-2:], said), (["a", "beside ends"], ["alone begins", "alone ends"], ["printed beside\n"]))
-            # What it needs is made beside the others, by its own process.
-            options = dict(alone={"test_small.Small.test_library"}, prepared={"test_small"})
-            outcome, _, _, notes = run("a", "library", beside=beside("ends"), **options)
-            made_first, last = [row for row in notes if row.startswith("library")]
-            self.assertEqual((len(outcome.passed), made_first, notes[-1]), (2, last, last))
-            self.assertIn("beside ends", notes[:-1])
-            self.assertEqual(list(made.iterdir()), [])
-            with self.assertRaisesRegex(RuntimeError, "test_small ended with 5"), mock.patch.dict(os.environ, UNPREPARED="1"), open(os.devnull, "w") as quiet, contextlib.redirect_stderr(quiet):
-                run("a", "library", **options)
-            with self.assertRaisesRegex(ValueError, "invalid literal"):
-                run("a", beside=beside("ends", int))
-            with self.assertRaisesRegex(RuntimeError, "ended with 4"):
-                run("a", beside=beside("fails"))
-            with self.assertRaisesRegex(RuntimeError, "ended with 1"), mock.patch.dict(os.environ, PYTHONUNBUFFERED="1"):
-                run("a", beside=beside("waits", seconds=1.5))
-            for row in log.read_text().splitlines():
-                self.assertTrue(row == "a" or gone(int(row.split()[1])), row)
-            # Nothing that it started is left, even when it ended well.
-            child = [row for row in run("a", beside=beside("leaves"))[3] if row.startswith("child")]
-            self.assertTrue(child and gone(int(child[0].split()[1])), child)
-            self.assertEqual(list(made.iterdir()), [])
-            with self.assertRaisesRegex(RuntimeError, r"test_ends_the_process ended with 3\. Before that it ran (no case|test_small\.Small\.test_a)"):
-                run("a", "ends_the_process")
-            # What a process made for all its cases goes with it, after success and failure.
-            for options in ({}, dict(alone={"test_small.Small.test_library"})):
-                outcome, names, _, notes = run("library", "fails", **options)
-                self.assertEqual((outcome.passed, len(notes)), (["test_small.Small.test_library"], 1))
-                self.assertEqual(list(made.iterdir()), [])
-            with self.assertRaisesRegex(RuntimeError, "ended with 3"):
-                run("library", "ends_the_process", workers=2)
-            self.assertEqual(list(made.iterdir()), [])
-            # Nothing goes on after a run that was interrupted or killed, and
-            # nothing stays. The next run gets the lock when all have ended.
-            # Started like a gate does. "gone" is a gate that is killed, so only this
-            # command is left to notice it.
-            (folder / "gate.py").write_text(f"""import fcntl, json, os, signal, subprocess, sys
-# This test may run in the background, where Control-C is ignored.
-signal.signal(signal.SIGINT, signal.SIG_DFL)
-lock = open({str(folder / "lock")!r}, "w")
-fcntl.flock(lock, fcntl.LOCK_EX)
-order = dict(cases=[dict(name=name, alone=False, parts=0) for name in sys.argv[2:]], workers=4, program=None, neighbors=[], prepared=[], held=[lock.fileno()],
-             beside=[dict(label="beside", command=[sys.executable, {str(folder / "beside.py")!r}, "waits"], seconds=60)], out={str(folder / "evidence")!r})
-command = [sys.executable, "-B", {str(folder / "pool.py")!r}, "run", json.dumps(order)]
-os.set_inheritable(lock.fileno(), True)
-if sys.argv[1] == "gone": subprocess.run(command, pass_fds=[lock.fileno()])
-os.execv(sys.executable, command)
-""")
-            for how, number in (("asked", signal.SIGINT), ("asked", signal.SIGTERM), ("asked", signal.SIGKILL), ("gone", signal.SIGKILL)):
+            for number, send in ((signal.SIGKILL, os.kill), (signal.SIGINT, os.killpg)):
                 for cases in (("test_small.Small.test_waits",), ()):
-                    with self.subTest(how=how, signal=number, cases=cases):
+                    with self.subTest(signal=number, cases=cases):
                         log.write_text("")
-                        gate = subprocess.Popen([sys.executable, "-B", folder / "gate.py", how, *cases], cwd=folder, stderr=subprocess.DEVNULL)
+                        gate = subprocess.Popen([sys.executable, "-B", "gate.py", *cases], cwd=folder, env=dict(os.environ, TMPDIR=str(made)), stderr=subprocess.DEVNULL, start_new_session=True)
                         self.addCleanup(gate.wait)
                         self.addCleanup(gate.kill)
                         end, wanted = time.monotonic() + 20, {"beside", "child", *(["library", "waits"] if cases else [])}
@@ -229,11 +64,10 @@ os.execv(sys.executable, command)
                             self.assertLess(time.monotonic(), end)
                             time.sleep(.02)
                         started = [int(row.split()[1]) for row in log.read_text().splitlines() if not row.startswith("library")]
-                        with (folder / "lock").open("w") as lock:
+                        with (folder / "lock").open("a") as lock:
                             with self.assertRaises(BlockingIOError):
                                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            # To this process alone, as from another one and not from a terminal.
-                            gate.send_signal(number)
+                            send(gate.pid, number)
                             while True:
                                 try:
                                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -325,19 +159,23 @@ class Small(unittest.TestCase):
         os.waitpid(pid, 0)
         os.close(fd)
 """)
-            pool = runpy.run_path(str(tests / "pool.py"), run_name="pool")
             wrong = {**{f"held_{how}": "held .* open" for how in ("before", "append", "update", "folder", "inside", "later", "beside")},
                      **dict.fromkeys(("program", "program_later", "terminal"), "ran /bin/sleep"), "python": "ran .*[Pp]ython.*"}
-            fine = {f"test_small.Small.test_{case}" for case in ("plain", "harness")}
-            names = fine | {f"test_small.Small.test_{case}" for case in wrong}
+            fine = {"plain", "harness"}
             # Every process keeps the lock of the run, which is no file of a case.
             lock = self.enterContext(tempfile.NamedTemporaryFile())
-            for program, passed in ((None, names), (drift, fine)):
-                with self.subTest(program=program), contextlib.redirect_stdout(io.StringIO()) as said:
-                    outcome = pool["run"](names, alone=set(), parts={}, program=program, held=(lock.fileno(),))
-                self.assertEqual(set(outcome.passed), passed, said.getvalue())
+            for program, good in ((None, fine | set(wrong)), (drift, fine)):
+                command = [sys.executable, "-B", tests / "pool.py", "work", str(os.getpid()), json.dumps([lock.fileno()]), *([program] if program else [])]
+                with self.subTest(program=program), subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, pass_fds=[lock.fileno()]) as worker:
+                    answers = {}
+                    for case in sorted(fine | set(wrong)):
+                        print(json.dumps(dict(name=f"test_small.Small.test_{case}", part=0, parts=1, watched=True)), file=worker.stdin, flush=True)
+                        answers[case] = json.loads(worker.stdout.readline())
+                    worker.stdin.close()
+                    self.assertEqual(worker.wait(20), 0)
+                    self.assertEqual({case for case, answer in answers.items() if answer["good"]}, good, answers)
             for case, why in wrong.items():
-                self.assertRegex(said.getvalue(), rf"test_{case} {why} beside a program that cannot see it")
+                self.assertRegex(answers[case]["said"], rf"test_{case} {why} beside a program that cannot see it")
 
     def test_integration_tests_a_commit_and_shows_its_result(self):
         """The commit is tested, not the files beside it, and its result is
