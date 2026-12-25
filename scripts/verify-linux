@@ -32,6 +32,8 @@ MAC_ONLY = {
     "drift.a rule saved after the review counts at the removal",
     "drift.a rule that cannot be compared stops the run",
     "drift.a typed reply close to the words on the screen removes nothing",
+    "drift.the middle third of typed replies to an older kind removes nothing",
+    "drift.the last third of typed replies to an older kind removes nothing before the words",
     "drift.an app that starts during a removal stops it at the next entry",
     "drift.an exact path needs the stored name",
     "drift.an npx install is no project",

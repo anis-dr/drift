@@ -459,42 +459,63 @@ priv layer Typed(turn: u64): std.sys.Stdio needs { std.sys.Stdio, std.sys.Stdio.
     ..
 }
 
+// These replies one after the other in one home, each to a whole command that
+// asks. The number after the last near reply is the words themselves.
+priv fn check_typed(kind: CleanupKind, reader: str, ask: str, replies: u64, first: u64, end: u64) needs { Commands, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let tmp = std.test.TempDir.with_prefix("drift-typed")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let home = std.sys.Fs.resolve(tmp.path())?
+    make(home, VLC_LOG)?
+    let before = everything(home)?
+    std.sys.Stdio.Capture.set_tty(true)
+    for turn in first..end {
+        let request = cleaning()
+        request.target = .Some(VLC_LOG)
+        request.kind = .Some(kind)
+        request.apply = true
+        request.output = Output { json: false }
+        let said = provide { Typed(turn) } { drift(home, .Clean { request: move request })? }
+        let words = asked_words(said.out)
+        assert words.starts_with(ask) && std.sys.Stdio.Capture.stdin_left() == 0
+        let near = near_replies(words)
+        assert near.len() == replies
+        let there = std.sys.Fs.exists("$home/$VLC_LOG")?
+        if turn < replies {
+            same("$reader, reply $turn, \"${near[turn].replace(words, "WORDS")}\"", "code ${said.code} there $there", "code 1 there true")
+            assert in_order(changes(before, everything(home)?)) == "" && !std.sys.Fs.exists("$home/state/activity.json")?
+        } else {
+            // The words themselves do remove it.
+            same("$reader, the words, ${said.err}", "code ${said.code} there $there", "code 0 there false")
+        }
+    }
+}
+
+// An older kind asks the real lsof before each question, so its replies are
+// dealt to three tests, which run side by side.
+priv fn older_part(part: u64) needs { Commands, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let replies: u64 = 21
+    check_typed(.Junk, "an older kind", "DELETE ", replies, (replies + 1) * part / 3, (replies + 1) * (part + 1) / 3)?
+}
+
+// Clean reads its reply in clean/exact.blood, the older kinds read theirs in
+// cleanup/batch.blood.
 test "a typed reply close to the words on the screen removes nothing" {
     let world = std.sync.Shared.new_mutex(World {})
     defer std.sync.Shared.release_mutex(move world)
     provide { TestMac, LaterClock(world), KnownActivity(world) } {
-        let tmp = std.test.TempDir.with_prefix("drift-typed")?
-        defer std.test.TempDir.close_quiet(move tmp)
-        let home = std.sys.Fs.resolve(tmp.path())?
-        make(home, VLC_LOG)?
-        let before = everything(home)?
-        std.sys.Stdio.Capture.set_tty(true)
-        // Clean reads its reply in clean/exact.blood, the older kinds read
-        // theirs in cleanup/batch.blood.
-        for (kind, reader, ask, replies) in [(CleanupKind.Cache, "Clean", "yes", 17u64), (CleanupKind.Junk, "an older kind", "DELETE ", 21u64)] {
-            for turn in 0..replies + 1 {
-                let request = cleaning()
-                request.target = .Some(VLC_LOG)
-                request.kind = .Some(kind)
-                request.apply = true
-                request.output = Output { json: false }
-                let said = provide { Typed(turn) } { drift(home, .Clean { request: move request })? }
-                let words = asked_words(said.out)
-                assert words.starts_with(ask) && std.sys.Stdio.Capture.stdin_left() == 0
-                let near = near_replies(words)
-                assert near.len() == replies
-                let there = std.sys.Fs.exists("$home/$VLC_LOG")?
-                if turn < replies {
-                    same("$reader, reply $turn, \"${near[turn].replace(words, "WORDS")}\"", "code ${said.code} there $there", "code 1 there true")
-                    assert in_order(changes(before, everything(home)?)) == "" && !std.sys.Fs.exists("$home/state/activity.json")?
-                } else {
-                    // The words themselves do remove it.
-                    same("$reader, the words, ${said.err}", "code ${said.code} there $there", "code 0 there false")
-                }
-            }
-            std.sys.Fs.remove("$home/state/activity.json")?
-            make(home, VLC_LOG)?
-            before = everything(home)?
-        }
+        check_typed(.Cache, "Clean", "yes", 17, 0, 18)?
+        older_part(0)?
     }
+}
+
+test "the middle third of typed replies to an older kind removes nothing" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } { older_part(1)? }
+}
+
+test "the last third of typed replies to an older kind removes nothing before the words" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, LaterClock(world), KnownActivity(world) } { older_part(2)? }
 }
