@@ -1,0 +1,401 @@
+namespace drift
+
+// A listing as text. A trailing slash is a folder and a trailing @ a link.
+priv fn listed(text: str) -> Vec<std.sys.DirEntry> {
+    let out: Vec<std.sys.DirEntry> = []
+    if text.is_empty() { return out }
+    for item in text.split(" | ") {
+        let kind: std.sys.FileKind = if item.ends_with("/") { .Dir } else if item.ends_with("@") { .Symlink } else { .File }
+        out.push(std.sys.DirEntry { name: if kind is .File { item.clone() } else { item[0..item.len() - 1].clone() }, kind })
+    }
+    out
+}
+
+priv fn told(name: str, listing: str, checkout: i32) -> str {
+    let .Some(found) = recognize(name, listed(listing), checkout) else { return "unknown" }
+    let basis = match found.basis { .Verified => "verified", .Strong => "strong", .Hint => "hint" }
+    "$basis: ${context_label(found)} (${context_evidence(found)})"
+}
+
+priv struct ContextCase {
+    name: str
+    listing: str
+    told: str
+}
+
+priv fn context_cases() -> Vec<ContextCase> {
+    let rows: Vec<(str, str, str)> = [
+        // Code, wherever it is
+        ("web", "README.md | package.json | src/", "strong: JavaScript package (package.json)"),
+        ("api", "deno.json | main.ts", "strong: Deno project (deno.json)"),
+        ("tool", "Cargo.lock | Cargo.toml | src/", "strong: Rust project (Cargo.toml)"),
+        ("lab", "pyproject.toml | src/", "strong: Python project (pyproject.toml)"),
+        ("old", "requirements.txt | setup.py", "strong: Python project (requirements.txt · setup.py)"),
+        ("srv", "go.mod | go.sum", "strong: Go module (go.mod)"),
+        ("site", "Gemfile | Gemfile.lock", "strong: Ruby project (Gemfile or gem specification)"),
+        ("tool", "lib/ | tool.gemspec", "strong: Ruby project (Gemfile or gem specification)"),
+        ("shop", "composer.json", "strong: PHP project (composer.json)"),
+        ("kit", "Package.swift | Sources/", "strong: Swift package (Package.swift)"),
+        ("ios", "App.xcodeproj/ | App/", "strong: Xcode project (Xcode project or workspace)"),
+        ("ios", "App.xcworkspace/ | Podfile", "strong: Xcode project (Podfile · Xcode project or workspace)"),
+        ("java", "pom.xml | src/", "strong: Maven project (pom.xml)"),
+        ("droid", "app/ | settings.gradle.kts", "strong: Gradle project (Gradle build file)"),
+        ("sc", "build.sbt", "strong: Scala project (build.sbt)"),
+        ("clj", "deps.edn", "strong: Clojure project (Clojure project file)"),
+        ("app", "lib/ | pubspec.yaml", "strong: Dart or Flutter project (pubspec.yaml)"),
+        ("net", "Shop.sln | Shop/", "strong: .NET project (.NET solution)"),
+        ("Shop", "Shop.csproj | bin/ | obj/", "strong: .NET project (.NET project file)"),
+        ("ex", "mix.exs", "strong: Elixir project (mix.exs)"),
+        ("erl", "rebar.config", "strong: Erlang project (rebar.config)"),
+        ("cpp", "CMakeLists.txt | main.cpp", "strong: CMake project (CMakeLists.txt)"),
+        ("mes", "meson.build", "strong: Meson project (meson.build)"),
+        ("mono", "MODULE.bazel", "strong: Bazel workspace or package (Bazel workspace file)"),
+        ("zg", "build.zig", "strong: Zig project (build.zig)"),
+        ("hs", "app.cabal", "strong: Haskell project (Cabal package file)"),
+        ("ml", "dune-project", "strong: OCaml project (dune-project)"),
+        ("jl", "Project.toml | src/", "strong: Julia project (Project.toml · src)"),
+        ("stats", "DESCRIPTION | NAMESPACE | R/", "strong: R package (DESCRIPTION · NAMESPACE)"),
+        ("bl", "package.blood | src/", "strong: Blood package (package.blood)"),
+        ("nx", "flake.nix", "strong: Nix flake (flake.nix)"),
+        ("infra", "main.tf", "strong: Terraform configuration (Terraform files)"),
+        ("stack", "compose.yaml", "strong: Compose project (Compose file)"),
+        ("board", "platformio.ini", "strong: PlatformIO project (platformio.ini)"),
+        ("study", "one.ipynb | two.ipynb", "hint: Contains Jupyter notebooks (Jupyter notebooks)"),
+        ("mixed", "Cargo.toml | package.json", "strong: Rust project (Cargo.toml · package.json)"),
+        ("bare.git", "HEAD | config | objects/ | refs/", "strong: Git repository data (HEAD · objects · refs)"),
+        // Music
+        ("Song Project", "Ableton Project Info/ | Backup/ | Samples/ | Song.als", "strong: Ableton Live project (Ableton Project Info)"),
+        ("Drums", "Ableton Folder Info/ | Samples/", "strong: Folder used by Ableton Live (Ableton Folder Info)"),
+        ("Song.logicx", "Alternatives/ | Media/ | Resources/", "strong: Logic project (Logic project package)"),
+        ("Song", "Audio Files/ | Song.logicx/", "strong: Logic project (Logic project package · Audio Files)"),
+        ("Demo.band", "Alternatives/ | Media/ | Resources/", "strong: GarageBand project (GarageBand project package)"),
+        ("Mix", "Audio Files/ | Mix.ptx | Session File Backups/", "strong: Pro Tools session (Pro Tools session · Audio Files)"),
+        ("Score", "Audio/ | Score.cpr", "strong: Cubase project (Cubase files · Audio)"),
+        ("Piano", "Piano.nicnt | Samples/", "strong: Kontakt library (Kontakt library file)"),
+        ("beats", "one.flp", "hint: Contains FL Studio projects (FL Studio files)"),
+        ("rec", "take.RPP", "hint: Contains Reaper projects (Reaper files)"),
+        ("Synth.component", "Contents/", "strong: Audio plug-in (Contents)"),
+        ("stems", "bass.wav | drums.AIF", "hint: Contains audio files (audio files)"),
+        // Video
+        ("Film.fcpbundle", "CurrentVersion.flexolibrary | Settings.plist", "strong: Final Cut Pro library (CurrentVersion)"),
+        ("iMovie Library.imovielibrary", "CurrentVersion.imovielibrary | Settings.plist", "strong: iMovie library (CurrentVersion)"),
+        ("Ad", "Ad.prproj | Adobe Premiere Pro Auto-Save/", "strong: Premiere Pro project (Premiere Pro project file · Adobe Premiere Pro Auto-Save)"),
+        ("Titles", "Adobe After Effects Auto-Save/ | Titles.aep", "strong: After Effects project (After Effects project file · Adobe After Effects Auto-Save)"),
+        ("0712", "Resources/ | draft_info.json | draft_meta_info.json", "strong: CapCut project (CapCut draft file · draft_meta_info.json)"),
+        ("Demo.cmproj", "project.tscproj", "strong: Camtasia project (Camtasia project file)"),
+        ("cut", "cut.prproj", "hint: Contains Premiere Pro projects (Premiere Pro project file)"),
+        ("grade", "grade.drp", "hint: Contains DaVinci Resolve projects (DaVinci Resolve project file)"),
+        ("A001", "A001_C001.braw", "hint: Contains camera footage (camera footage)"),
+        ("clips", "a.mov | b.mp4", "hint: Contains videos (video files)"),
+        // Photography
+        ("Photos Library.photoslibrary", "database/ | originals/ | resources/", "strong: Photos library (database · originals)"),
+        ("Lightroom", "Catalog Previews.lrdata/ | Catalog.lrcat", "strong: Lightroom Classic catalog (Lightroom catalog file)"),
+        ("Work.cocatalog", "Work.cocatalogdb", "strong: Capture One catalog (Capture One catalog file)"),
+        ("Wedding", "Capture/ | Output/ | Wedding.cosessiondb", "strong: Capture One session (Capture One session file)"),
+        ("EOS", "DCIM/ | MISC/", "strong: Camera card layout (DCIM)"),
+        ("2026-05", "IMG_1.CR3 | IMG_1.JPG", "hint: Contains camera RAW photos (camera RAW files)"),
+        // Design and 3D
+        ("Ship", "scenes/ | workspace.mel", "strong: Maya project (workspace.mel · scenes)"),
+        ("pcb", "amp.kicad_pcb | amp.kicad_pro", "strong: KiCad project (KiCad project file · KiCad board or schematic)"),
+        ("pi", "pi.kicad_pcb | pi.pro | pi.sch", "hint: Contains KiCad files (KiCad board or schematic)"),
+        ("show", "show.toe | wave.tox", "hint: Contains TouchDesigner projects (TouchDesigner files)"),
+        ("Book", "Book.indd | Document fonts/ | Links/", "strong: InDesign document folder (InDesign document · Links)"),
+        ("robot", "robot.blend", "hint: Contains Blender files (Blender files)"),
+        ("poster", "Poster.PSD | logo.ai", "hint: Contains Illustrator documents (Illustrator files · Photoshop files)"),
+        ("house", "house.skp | plan.dwg", "hint: Contains CAD drawings (CAD drawings · SketchUp files)"),
+        // Games
+        ("Quest", "Assembly-CSharp.csproj | Assets/ | Library/ | Packages/ | ProjectSettings/", "strong: Unity project (Assets · ProjectSettings · .NET project file)"),
+        ("Arena", "Arena.uproject | Config/ | Content/", "strong: Unreal Engine project (Unreal project file)"),
+        ("Pong", ".godot/ | project.godot", "strong: Godot project (project.godot)"),
+        ("Maze", "Maze.yyp", "strong: GameMaker project (GameMaker project file)"),
+        ("Hop", "game.project", "strong: Defold project (game.project)"),
+        ("steamapps", "appmanifest_10.acf | common/", "strong: Steam library (common · Steam app manifests)"),
+        // Models
+        ("models", "blobs/ | manifests/", "strong: Ollama models (blobs · manifests)"),
+        ("hub", "datasets--org--set/ | models--org--name/ | version.txt", "strong: Hugging Face cache (model or dataset repositories)"),
+        ("models--org--name", "blobs/ | refs/ | snapshots/", "strong: Hugging Face repository (blobs · snapshots)"),
+        ("small", "config.json | model.safetensors | tokenizer.json", "strong: Model weights folder (safetensors weights · config.json)"),
+        ("models", "checkpoints/ | loras/ | vae/", "strong: Image generation models (checkpoints · loras)"),
+        ("chat", "chat.Q4_K_M.gguf", "hint: Contains GGUF model weights (GGUF weights)"),
+        ("Net.mlpackage", "Data/ | Manifest.json", "strong: Core ML model (Manifest.json · Data)"),
+        // Virtual machines and devices
+        ("Linux.utm", "Data/ | config.plist", "strong: UTM virtual machine (config.plist · Data)"),
+        ("Win.pvm", "config.pvs | harddisk.hdd/", "strong: Parallels virtual machine (config.pvs)"),
+        ("Win.vmwarevm", "Win.vmdk | Win.vmx", "strong: VMware virtual machine (VMware configuration)"),
+        ("Box", "Box.vbox | Box.vdi", "strong: VirtualBox virtual machine (VirtualBox machine file)"),
+        ("default", "diffdisk | lima.yaml", "strong: Lima virtual machine (lima.yaml · Lima disk)"),
+        ("mac", "config.json | disk.img | nvram.bin", "strong: Tart virtual machine (config.json · disk.img · nvram.bin)"),
+        ("data", "Docker.raw", "strong: Docker disk (Docker disk)"),
+        ("Pixel_8.avd", "config.ini | userdata-qemu.img", "strong: Android virtual device (config.ini)"),
+        ("4F0C", "data/ | device.plist", "strong: Apple simulator device (device.plist · data)"),
+        ("Vault.sparsebundle", "Info.plist | bands/ | token", "strong: Sparse disk image (bands · Info.plist)"),
+        // Apps, libraries, environments and package stores
+        ("Editor.app", "Contents/", "strong: Application (Contents)"),
+        ("Music Library.musiclibrary", "Library.musicdb", "strong: Music library (Library.musicdb)"),
+        ("TV Library.tvlibrary", "Library.tvdb", "strong: TV library (Library.tvdb)"),
+        ("Books", "Author/ | metadata.db | metadata_db_prefs_backup.json", "strong: Calibre library (metadata.db · metadata_db_prefs_backup.json)"),
+        ("Zotero", "storage/ | zotero.sqlite", "strong: Zotero library (zotero.sqlite · storage)"),
+        ("Notes", ".obsidian/ | Daily.md", "strong: Obsidian vault (.obsidian)"),
+        ("00008110", "Info.plist | Manifest.db | Manifest.plist | Status.plist", "strong: iPhone or iPad backup (Manifest.db · Manifest.plist · Status.plist)"),
+        (".venv", "bin/ | lib/ | pyvenv.cfg", "strong: Python environment (pyvenv.cfg)"),
+        ("envs", "bin/ | conda-meta/", "strong: Conda environment (conda-meta)"),
+        ("Net.mlmodelc", "coremldata.bin | weights/", "strong: Core ML model (coremldata.bin)"),
+        ("_cacache", "content-v2/ | index-v5/", "strong: npm package cache (content-v2 · index-v5)"),
+        ("registry", "cache/ | index/ | src/", "strong: Cargo package registry (index · cache)"),
+        ("mod", "cache/ | github.com/", "strong: Go module cache (cache · github.com)"),
+        ("caches", "jars-9/ | modules-2/", "strong: Gradle cache (modules-2)"),
+        ("cache", "left@1.0.0@@@1/ | right@2.0.0@@@1/", "strong: Bun package cache (Bun package folders)"),
+        ("3.4.0", "build_info/ | cache/ | gems/ | specifications/", "strong: Installed Ruby gems (gems · specifications)"),
+        (".build", "CACHEDIR.TAG | checkouts/ | repositories/ | workspace-state.json", "strong: Swift package dependencies (workspace-state.json · checkouts)"),
+        ("git", "CACHEDIR.TAG | checkouts/ | db/", "strong: Cargo Git dependencies (checkouts · db)"),
+        (".pub-cache", "hosted/ | hosted-hashes/", "strong: Dart package cache (hosted · hosted-hashes)"),
+        ("npm", "registry.npmjs.org/", "strong: Packages from the npm registry (registry.npmjs.org)"),
+        ("extensions", "extensions.json | someone.theme-1.0.0/", "strong: Code editor extensions (extensions.json)"),
+        ("App-abcdef", "Build/ | Index.noindex/ | info.plist", "strong: Xcode build data (Build · Index.noindex)"),
+        ("out", "CMakeCache.txt | CMakeFiles/ | Makefile", "strong: CMake build folder (CMakeCache.txt)"),
+        ("uv", "CACHEDIR.TAG | wheels-v5/", "strong: Folder marked as a cache (CACHEDIR.TAG)"),
+        // A tool's own mark does not hide the project that it was left in
+        ("src", "CMakeCache.txt | CMakeLists.txt", "strong: CMake project (CMakeLists.txt)"),
+        ("app", "CACHEDIR.TAG | package.json", "strong: JavaScript package (package.json)"),
+        ("mono", "Gemfile | gems/ | specifications/", "strong: Ruby project (Gemfile or gem specification)"),
+        ("homebrew", "Cellar/ | bin/ | opt/", "strong: Homebrew installation (Cellar · opt)"),
+        ("someone", "Desktop/ | Documents/ | package.json", "strong: Home folder (Desktop · Documents)"),
+    ]
+    [ContextCase { name: row.0.clone(), listing: row.1.clone(), told: row.2.clone() } for row in rows]
+}
+
+test "folders of every supported kind are recognized with what was seen" {
+    let wrong: Vec<str> = []
+    for case in context_cases() {
+        let got = told(case.name, case.listing, 0)
+        if got != case.told { wrong.push("${case.name}: $got, not ${case.told}") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "loose files of every known format give a hint in either case" {
+    let rows: Vec<(str, str)> = [
+        ("blend", "Blender files"), ("c4d", "Cinema 4D files"), ("hipnc", "Houdini files"), ("hiplc", "Houdini files"), ("toe", "TouchDesigner projects"), ("ztl", "ZBrush files"),
+        ("skp", "SketchUp models"), ("3dm", "Rhino models"), ("fcstd", "FreeCAD documents"), ("f3d", "Fusion designs"), ("dxf", "CAD drawings"),
+        ("psb", "Photoshop documents"), ("ai", "Illustrator documents"), ("indd", "InDesign documents"), ("sketch", "Sketch documents"),
+        ("afphoto", "Affinity documents"), ("procreate", "Procreate artwork"), ("prproj", "Premiere Pro projects"),
+        ("aep", "After Effects projects"), ("drp", "DaVinci Resolve projects"), ("r3d", "camera footage"), ("mxf", "camera footage"),
+        ("flp", "FL Studio projects"), ("cpr", "Cubase projects"), ("rpp", "Reaper projects"), ("bwproject", "Bitwig projects"),
+        ("kicad_pcb", "KiCad files"), ("nef", "camera RAW photos"), ("dng", "camera RAW photos"), ("rbxl", "Roblox places"),
+        ("safetensors", "safetensors model weights"), ("gguf", "GGUF model weights"), ("ipynb", "Jupyter notebooks"),
+        ("vmdk", "virtual disks"), ("qcow2", "virtual disks"), ("iso", "disk images"), ("mkv", "videos"), ("flac", "audio files"),
+    ]
+    for (ext, what) in rows {
+        for name in ["one.$ext", "one.${std.text.ascii_upper_str(ext)}"] {
+            let .Some(found) = recognize("stuff", listed(name), 0) else { assert name == "recognized"; continue }
+            assert found.basis is .Hint && context_label(found) == "Contains $what"
+        }
+    }
+}
+
+test "a listing in any order gives the same answer" {
+    for case in context_cases() {
+        let entries = listed(case.listing)
+        let first = recognize(case.name, entries, 0)
+        for i in 0..entries.len() {
+            let turned: Vec<std.sys.DirEntry> = []
+            for j in 0..entries.len() { turned.push(entries[(i + j) % entries.len()].clone()) }
+            assert recognize(case.name, turned, 0) == first
+            turned.reverse()
+            assert recognize(case.name, turned, 0) == first
+        }
+    }
+}
+
+test "names alone and shared names stay unknown" {
+    let rows: Vec<(str, str)> = [
+        ("empty", ""), ("Movies", "notes.txt | more/"), ("node", "index.js | lib/"),
+        // A package name without what its app writes
+        ("Song.logicx", ""), ("Song.logicx", "readme.txt"), ("Tool.app", "readme.txt"), ("Film.fcpbundle", "Media/"),
+        ("Photos.photoslibrary", "database/"), ("Win.pvm", "disk.img"), ("Net.mlpackage", "Data/"), ("a.sparsebundle", "bands/"),
+        // Half of a pair that means something only together
+        ("Song", "Audio Files/"), ("game", "Assets/"), ("game", "ProjectSettings/"), ("models", "blobs/"),
+        ("weights", "config.json"), ("data", "metadata.db"), ("env", "config.ini"), ("x", "Manifest.json"), ("x", "device.plist"),
+        ("x", "DESCRIPTION"), ("x", "Project.toml"), ("x", "HEAD | objects/"), ("x", "Info.plist | Manifest.plist"),
+        ("Desktop", "Documents/"), ("store", "blobs/ | manifests/"), ("project", "cache/ | index/ | src/"),
+        // The Alloy language also uses .als, and only Ableton writes its folder
+        ("specs", "model.als"),
+        // GPU compilers and their build files use the endings of Houdini and Pro Tools
+        ("kernels", "add.hip | sum.ptx"), ("Modules", "CMakeDetermineHIPCompiler.cmake | CMakeHIPInformation.hip.in | t.hip"),
+        // Web addresses and other names that end like a package
+        ("site.vercel.app", "index.html | static/"), ("test.app", "script | script.sh"), ("garage.band", "notes.txt"),
+        // Half of a package store, or its names somewhere else
+        ("ruby", "gems/"), ("git", "checkouts/"), ("repo", "checkouts/ | db/"), ("pub", "hosted/"), ("x", "workspace-state.json"),
+        ("App", "Build/"), (".vscode", "extensions.json"), ("extensions", "one/"), ("cache", "left@1.0.0/"), ("x", "a@@@1"),
+        ("x", "CACHEDIR.TAG/"), ("x", "CMakeFiles/"),
+        // The wrong kind of entry, links and other spellings
+        ("x", "package.json/"), ("x", "package.json@"), ("x", "Cargo.toml@"), ("x", "Ableton Project Info"), ("x", "conda-meta"),
+        ("x", "Package.json"), ("x", "xpackage.json"), ("x", "package.json.bak"), ("x", ".blend"), ("x", "blend"), ("x", "a.blend/"),
+        ("x", "App.xcodeproj"), ("x", "a.b c"), ("x", "a."), ("x", "a.averyverylongextension"), ("x", "é.é"),
+    ]
+    let wrong: Vec<str> = []
+    for (name, listing) in rows {
+        let got = told(name, listing, 0)
+        if got != "unknown" { wrong.push("$name [$listing]: $got") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "only verified metadata names a Git checkout or worktree" {
+    assert told("x", ".git/ | notes.txt", 0) == "unknown"
+    assert told("x", ".git/ | notes.txt", -1) == "unknown"
+    assert told("x", ".git/ | notes.txt", 3) == "unknown"
+    assert told("x", ".git/ | notes.txt", 1) == "verified: Git checkout (Git metadata)"
+    assert told("x", ".git | notes.txt", 2) == "verified: Git worktree (linked Git worktree metadata)"
+    assert told("x", ".git/ | a.psd", 1) == "verified: Git checkout (Git metadata)"
+    assert told("x", ".git/ | Cargo.toml", 1) == "strong: Rust project · Git checkout (Cargo.toml · Git metadata)"
+    assert told("x", ".git | Cargo.toml", 2) == "strong: Rust project · Git worktree (Cargo.toml · linked Git worktree metadata)"
+    // A submodule or damaged metadata leaves the manifest as the only evidence.
+    assert told("x", ".git | Cargo.toml", 0) == "strong: Rust project (Cargo.toml)"
+}
+
+// Folders from the root down as "name [listing]", and a third word for Git.
+priv fn placed(path: str, folders: Vec<(u64, str, str, i32)>) -> str {
+    let marks: Vec<ContextMark> = []
+    for (depth, name, listing, git) in folders {
+        let .Some(found) = recognize(name, listed(listing), git) else { return "no mark for $name" }
+        marks.push(ContextMark { depth, found })
+    }
+    let .Some(a) = context_of(path, marks) else { return "none" }
+    let text = "${a.near.depth}: ${context_label(a.near.found)}"
+    if a.part != .None { text.push(", ${part_label(a.part)}") }
+    if a.outer is .Some(o) { text.push(", in ${o.depth}: ${context_label(o.found)}") }
+    text
+}
+
+test "a row belongs to the nearest project and dependencies open none" {
+    let rows: Vec<(str, Vec<(u64, str, str, i32)>, str)> = [
+        ("", [(0, "repo", "Cargo.toml", 1)], "0: Rust project · Git checkout"),
+        ("", [], "none"),
+        ("some/where/else", [], "none"),
+        ("a/b/c.bin", [(1, "a", "Cargo.toml", 0)], "1: Rust project"),
+        ("a/target/debug", [(1, "a", "Cargo.toml", 0)], "1: Rust project, build output"),
+        ("a/b/target", [(1, "a", "Cargo.toml", 0)], "1: Rust project"),
+        ("a/.git/objects", [(1, "a", "Cargo.toml", 1), (2, ".git", "HEAD | objects/ | refs/", 0)], "1: Rust project · Git checkout, Git data"),
+        ("a/web/src", [(1, "a", "README", 1), (2, "web", "package.json", 0)], "2: JavaScript package, in 1: Git checkout"),
+        ("a/web/node_modules/x/lib", [(1, "a", "README", 1), (2, "web", "package.json", 0), (4, "x", "package.json", 0)], "2: JavaScript package, dependencies, in 1: Git checkout"),
+        ("lib/node_modules/x/lib", [(3, "x", "package.json", 0)], "none"),
+        ("a/trees/fix", [(1, "a", "Cargo.toml", 1), (3, "fix", "Cargo.toml", 2)], "3: Rust project · Git worktree, in 1: Rust project · Git checkout"),
+        ("a/lib/sub", [(1, "a", "CMakeLists.txt", 0), (2, "lib", "CMakeLists.txt", 0), (3, "sub", "CMakeLists.txt", 0)], "1: CMake project"),
+        ("a/crate/src", [(1, "a", "Cargo.toml", 0), (2, "crate", "Cargo.toml", 0)], "2: Rust project, in 1: Rust project"),
+        ("q/Library/PackageCache/p", [(1, "q", "Assets/ | ProjectSettings/", 0), (4, "p", "package.json", 0)], "1: Unity project, engine cache"),
+        // Many projects keep scripts, icons or release tools under these names
+        ("a/build/icons", [(1, "a", "package.json | build/", 0)], "1: JavaScript package"),
+        ("a/build/icons", [(1, "a", "pyproject.toml | build/", 0)], "1: Python project"),
+        ("a/.yarn/patches", [(1, "a", "package.json", 0)], "1: JavaScript package"),
+        ("a/bin", [(1, "a", "Shop.sln", 0)], "1: .NET project"),
+        ("a/bin/Debug", [(1, "a", "Shop.csproj", 0)], "1: .NET project, build output"),
+        ("a/dist/js", [(1, "a", "package.json", 0)], "1: JavaScript package, build output"),
+        ("a/build/libs", [(1, "a", "build.gradle", 0)], "1: Gradle project, build output"),
+        ("a/out/CMakeFiles", [(1, "a", "CMakeLists.txt", 0), (2, "out", "CMakeCache.txt", 0)], "2: CMake build folder, in 1: CMake project"),
+        // A store holds packages with manifests, which are not projects
+        ("cache/l@1@@@1/dist", [(1, "cache", "l@1@@@1/", 0), (2, "l@1@@@1", "package.json", 0)], "1: Bun package cache"),
+        ("g/gems/rack/lib", [(1, "g", "gems/ | specifications/", 0), (3, "rack", "rack.gemspec", 0)], "1: Installed Ruby gems"),
+        ("git/checkouts/x/1", [(1, "git", "checkouts/ | db/", 0), (4, "1", "Cargo.toml", 1)], "1: Cargo Git dependencies"),
+        ("p/hosted/pub.dev/x", [(1, "p", "hosted/ | hosted-hashes/", 0), (4, "x", "pubspec.yaml", 0)], "1: Dart package cache"),
+        ("n/registry.npmjs.org/x", [(1, "n", "registry.npmjs.org/", 0), (3, "x", "package.json", 0)], "1: Packages from the npm registry"),
+        ("extensions/x/out", [(1, "extensions", "extensions.json", 0), (2, "x", "package.json", 0)], "1: Code editor extensions"),
+        ("D/SourcePackages/checkouts/x", [(1, "D", "Build/ | Index.noindex/", 0), (4, "x", "Package.swift", 1)], "1: Xcode build data"),
+        ("c/env/x", [(1, "c", "CACHEDIR.TAG", 0), (3, "x", "setup.py", 0)], "1: Folder marked as a cache"),
+        ("s/.build/checkouts/x", [(1, "s", "Package.swift", 0), (2, ".build", "checkouts/ | workspace-state.json", 0), (4, "x", "Package.swift", 1)], "1: Swift package, build output"),
+        // Packages keep what is inside them
+        ("E.app/Contents/app", [(1, "E.app", "Contents/", 0), (3, "app", "package.json", 0)], "1: Application"),
+        ("E.app/Contents/H.app", [(1, "E.app", "Contents/", 0), (3, "H.app", "Contents/", 0)], "1: Application"),
+        ("p/.venv/lib/x", [(1, "p", "pyproject.toml", 0), (2, ".venv", "pyvenv.cfg", 0), (4, "x", "setup.py", 0)], "2: Python environment, in 1: Python project"),
+        ("conda/envs/ml/lib", [(1, "conda", "conda-meta/", 0), (3, "ml", "conda-meta/", 0)], "3: Conda environment, in 1: Conda environment"),
+        ("Song/Song.logicx/Media", [(1, "Song", "Audio Files/ | Song.logicx/", 0), (2, "Song.logicx", "Alternatives/", 0)], "1: Logic project"),
+        ("hub/models--o--n/blobs", [(1, "hub", "models--o--n/", 0), (2, "models--o--n", "blobs/ | refs/", 0)], "2: Hugging Face repository, in 1: Hugging Face cache"),
+        ("Loops/bank", [(1, "Loops", "Ableton Folder Info/", 0)], "none"),
+        // A hint describes its own folder and nothing below it
+        ("art", [(1, "art", "a.blend", 0)], "1: Contains Blender files"),
+        ("art/more", [(1, "art", "a.blend", 0)], "none"),
+        ("a/art", [(1, "a", "Cargo.toml", 0), (2, "art", "a.blend", 0)], "2: Contains Blender files, in 1: Rust project"),
+        ("a/art/more", [(1, "a", "Cargo.toml", 0), (2, "art", "a.blend", 0)], "1: Rust project"),
+        ("s/Backup", [(1, "s", "Ableton Project Info/", 0), (2, "Backup", "a.wav", 0)], "1: Ableton Live project"),
+    ]
+    let wrong: Vec<str> = []
+    for (path, folders, want) in rows {
+        let got = placed(path, folders)
+        if got != want { wrong.push("$path: $got, not $want") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "a home folder never claims shared caches or documents for a project" {
+    let home = "Desktop/ | Documents/ | Downloads/ | Library/ | package.json"
+    for git in [0i32, 1] {
+        let at: Vec<(u64, str, str, i32)> = [(0, "someone", home.clone(), git)]
+        assert placed("", at).starts_with("0: Home folder")
+        for path in ["Library", "Library/Caches/tool", ".cargo/registry", ".cache", "Documents/a", "node_modules/x", "stuff"] {
+            assert placed(path, at) == "none"
+        }
+        // A stray manifest in a folder of macOS describes only that folder.
+        let stray: Vec<(u64, str, str, i32)> = [(0, "someone", home.clone(), git), (1, "Documents", "package.json", 0)]
+        assert placed("Documents", stray) == "1: JavaScript package"
+        assert placed("Documents/letters", stray) == "none"
+        let real: Vec<(u64, str, str, i32)> = [(0, "someone", home.clone(), git), (1, "Documents", "package.json", 0), (2, "app", "package.json", 0)]
+        assert placed("Documents/app/src", real) == "2: JavaScript package"
+        let other: Vec<(u64, str, str, i32)> = [(0, "someone", home.clone(), git), (1, "work", "package.json", 0)]
+        assert placed("work/letters", other) == "1: JavaScript package"
+        assert placed(".git/objects", [(0, "someone", home.clone(), git), (1, ".git", "HEAD | objects/ | refs/", 0)]) == "1: Git repository data"
+    }
+}
+
+test "a single file is named by its format only" {
+    let rows: Vec<(str, str)> = [
+        ("Docker.raw", "Docker disk"), ("win.VMDK", "Virtual disk"), ("os.iso", "Disk image"), ("m.gguf", "Model weights (GGUF)"),
+        ("a.MOV", "Video"), ("A.braw", "Camera footage"), ("b.wav", "Audio"), ("P.psb", "Photoshop document"),
+        ("config.json", ""), ("package.json", ""), ("big.bin", ""), ("raw", ""), (".mov", ""), ("", ""), ("kernel.ptx", ""), ("add.hip", ""), ("specs.als", ""),
+    ]
+    for (name, want) in rows { assert file_format(name) == want }
+}
+
+// Real folders, with Git's own metadata layout, through the same evidence as a scan.
+priv fn on_disk(path: str) -> str needs { CatalogInfo, std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_nofollow(path)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let entries = dir.list_dir()?
+    let name = if (try path.rsplit_once("/")) is .Ok(pair) { pair.after.clone() } else { path.clone() }
+    let .Some(found) = recognize(name, entries, CatalogInfo.checkout(dir.raw_fd())) else { return "unknown" }
+    context_label(found)
+}
+
+test "real checkouts, linked worktrees and broken metadata are told apart" {
+    provide { std.sys.Host, std.os.Libc, CatalogInfo } {
+        let temp = std.r#test.TempDir.with_prefix("drift-context")?
+        defer { std.r#test.TempDir.close(move temp) ?? () }
+        // Git writes absolute paths here, and Drift follows no link in them.
+        let root = std.sys.pal_watch_darwin_canonical(temp.path()) ?? temp.path().clone()
+        for folder in ["main/.git/objects", "main/.git/refs", "main/.git/worktrees/fix", "fix", "broken/.git", "plain", "lost"] {
+            std.sys.Fs.make_dir_all("$root/$folder")?
+        }
+        let files: Vec<(str, str)> = [
+            ("main/.git/HEAD", "ref: refs/heads/main\n"), ("main/go.mod", "module x\n"),
+            ("main/.git/worktrees/fix/HEAD", "ref: refs/heads/fix\n"), ("main/.git/worktrees/fix/commondir", "../..\n"),
+            ("main/.git/worktrees/fix/gitdir", "$root/fix/.git\n"), ("fix/.git", "gitdir: $root/main/.git/worktrees/fix\n"),
+            ("lost/.git", "gitdir: $root/gone\n"), ("plain/letter.txt", "hello\n"),
+        ]
+        for (name, text) in files { std.sys.write_text("$root/$name", text)? }
+        assert on_disk("$root/main")? == "Go module · Git checkout"
+        assert on_disk("$root/fix")? == "Git worktree"
+        assert on_disk("$root/broken")? == "unknown"
+        assert on_disk("$root/lost")? == "unknown"
+        assert on_disk("$root/plain")? == "unknown"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn recognized_cheaply(name: str, entries: Vec<std.sys.DirEntry>) -> bool { recognize(name, entries, 0).is_some() }
+
+test "a folder without evidence costs no heap memory" {
+    let names = "a.jpg | B.JPEG | notes.txt | Makefile | src.d/ | .hidden | x@ | UPPER.TIFF | déjà.vu | some-long-name-that-says-nothing.html"
+    let entries: Vec<std.sys.DirEntry> = []
+    for _ in 0..200 { for entry in listed(names) { entries.push(entry.clone()) } }
+    assert !recognized_cheaply("plain", entries)
+    assert !recognized_cheaply("Renamed.LOGICX", entries)
+}

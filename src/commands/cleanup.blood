@@ -49,7 +49,7 @@ priv fn refusal(options: Cleanup, reason: str, failed: bool = false) -> u8 needs
         if options.apply {
             std.sys.Stdio.write_out("${std.json.encode(BatchResult { reason: reason.clone(), failed })}\n")?
         } else {
-            let blocked = Preview { target: options.target.clone() ?? "", category: options.kind.clone() ?? "project", reason: reason.clone() }
+            let blocked = Preview { target: options.target.clone() ?? "", category: kind_name(options.kind ?? .Project), reason: reason.clone() }
             std.sys.Stdio.write_out("${std.json.encode(blocked)}\n")?
         }
     } else { std.sys.Stdio.eprintln(reason) }
@@ -58,7 +58,7 @@ priv fn refusal(options: Cleanup, reason: str, failed: bool = false) -> u8 needs
 
 priv fn clean(inv: Inventory, options: Cleanup, state: str) -> u8
     needs { PathNames, ActivityInfo, KeeperInfo, RemovalIO, VolumeInfo, AppRemovalInfo, CloudIO, DuplicateIO, AppMetadata, BundleInfo, CloneInfo, CatalogInfo, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
-    let kind = options.kind ?? "project"
+    let kind = kind_name(options.kind ?? .Project)
     let .Some(item) = selected_item(inv, options.target ?? "", kind) else {
         return refusal(options, "Use an exact relative finding path or specify --kind")?
     }

@@ -1,9 +1,16 @@
 namespace drift
 
+// Every kind that catalog_match can report for files.
+@derive(cli.Value, std.arena.Ordinal, Copy)
+priv enum FileKind {
+    Photo, Raw, Video, Audio, Document, Archive, Installer, Log, Crash, Temporary,
+    DeviceBackup, SnapshotBackup, PhotoLibrary, File,
+}
+
 @derive(cli.Command)
 priv struct FileFilters {
-    @cli.Command(value_name: "TYPE", help: "Match a kind such as video, photo, archive, installer, document or raw")
-    kind: Option<str>
+    @cli.Command(value_name: "TYPE", help: "Match one kind of file")
+    kind: Option<FileKind>
     @cli.Command(value_name: "MIB", help: "Minimum standalone logical size, in MiB")
     min_mib: Option<u64>
     @cli.Command(value_name: "MIB", help: "Maximum standalone logical size, in MiB")
@@ -18,12 +25,12 @@ priv fn all_files() -> FileFilters {
     FileFilters { kind: .None, min_mib: .None, max_mib: .None, older: .None, newer: .None }
 }
 
-priv fn file_matches(f: FileFilters, item: CatalogEntry, now: i64, large_or_old: bool) -> bool {
+priv fn file_matches(f: FileFilters, kind: Option<str>, item: CatalogEntry, now: i64, large_or_old: bool) -> bool {
     let length = item.standalone_logical_bytes.to_u64()
     let known = item.modified_ns > 0 && item.modified_ns <= now
     let age = if known { (now - item.modified_ns).to_u64() } else { 0 }
     if large_or_old { return length >= LARGE.to_u64() || (known && age >= 90 * DAY.to_u64()) }
-    if f.kind is .Some(k) && k != item.kind { return false }
+    if kind is .Some(k) && k != item.kind { return false }
     if f.min_mib is .Some(low) && length < low * 1048576 { return false }
     if f.max_mib is .Some(high) && length > high * 1048576 { return false }
     if f.older is .Some(days) && (!known || age < days * DAY.to_u64()) { return false }
@@ -48,8 +55,9 @@ priv fn filtered_files(move data: Catalog, f: FileFilters, mode: str, now: i64) 
     let seen: Set<FileKey> = Set.new()
     let default_filter = mode == "files" && f.kind.is_none() && f.min_mib.is_none() &&
                          f.max_mib.is_none() && f.older.is_none() && f.newer.is_none()
+    let kind: Option<str> = if f.kind is .Some(k) { .Some(kind_name(k)) } else { .None }
     for item in mut data.entries {
-        if !file_matches(f, item, now, default_filter) { continue }
+        if !file_matches(f, kind, item, now, default_filter) { continue }
         if item.linked {
             let first = seen.insert(FileKey { device: item.device, inode: item.inode })
             item.logical_bytes = if first { item.standalone_logical_bytes } else { 0 }

@@ -40,7 +40,8 @@ class OnDemand(unittest.TestCase):
         self.assertFalse((self.home / ".config").exists())
         for text in (self.cli("--help"), self.cli("settings"), self.cli("usage", "--help"),
                      self.cli("--completions", "zsh"), self.cli("--json")):
-            self.assertNotRegex(text.lower(), r"\b(watch|monitor|daemon|history|alerts|mute|snapshot|compare|diff|growth|cached)\b")
+            # snapshot-backup is a kind of file, which the completions list.
+            self.assertNotRegex(text.lower(), r"\b(watch|monitor|daemon|history|alerts|mute|snapshot(?!-backup\b)|compare|diff|growth|cached)\b")
         view = Terminal(self, self.env, BINARY, rows=46)
         menu = view(until="Q Quit")
         self.assertIn("1. Clean", menu)
