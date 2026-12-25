@@ -190,10 +190,12 @@ second push waits for the first, also from another worktree.
 
 #### The hook
 
-To enable the hook in a new clone, inspect
-`git config --show-origin --get core.hooksPath` and existing hooks first.
-If you already use hooks, chain this hook from your existing pre-push
-handler with the same ref input. Otherwise run once from the checkout.
+`mise run setup` enables the hook in a new clone. It changes nothing if
+`core.hooksPath` is already set or the hooks folder of Git holds a hook. If you
+already use hooks, chain this hook from your existing pre-push handler with the
+same arguments and ref input. Without mise, inspect
+`git config --show-origin --get core.hooksPath` and existing hooks first, then
+run once from the checkout:
 
 ```bash
 git config --local core.hooksPath .githooks

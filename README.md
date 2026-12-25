@@ -124,45 +124,32 @@ stable checkout.
 
 ## Tasks
 
-[mise](https://mise.jdx.dev) runs the commands of this repository by name, as
-`npm run` does for a Node project. Install it with `brew install mise`, or
-`brew upgrade mise` if yours is older than 2026.4.16. Very old versions do not
-read `mise.toml` and show no tasks. Drift needs no mise settings. If mise says
-that it does not trust the file, run `mise trust` here. In a new clone, run
-`blood pkg fetch` once.
+[mise](https://mise.jdx.dev) is the way to work on this repository. Install it
+with `brew install mise`, or run `brew upgrade mise` if yours is older than
+2026.6.10. Blood 0.0.22 and the macOS Command Line Tools come separately.
 
 ```bash
-mise tasks                        # list them
-mise run dev                      # build for development and start Drift
-mise run dev analyze --top 5      # the same with arguments for Drift
+mise trust                        # once, so that mise reads mise.toml
+mise run setup                    # fetch packages, turn on the push check
+mise tasks                        # list every task
 ```
 
-| Task | Runs |
-| --- | --- |
-| `dev` | `blood run`. Arguments go to Drift |
-| `build` | `blood build --release` |
-| `check` | `blood check` |
-| `test` | `blood test --timeout 180` |
-| `integration` | `scripts/verify-integration`, on a Mac for about half an hour |
-| `proofs` | `scripts/verify-proofs`, everything uncached |
-| `mutations` | `scripts/verify-mutations`, after it gets the lock for program tests |
-| `verify` | `scripts/verify-release`, the full gate. For a release only |
-
-Whatever follows the name goes to the command, `--help` too. `mutations` and
-`verify` refuse any argument. `dev`, `build` and `test` use Apple Clang unless
-you set `BLOOD_CC`.
-
-`integration` tests `main` as it is on GitHub, not your files, and shows the
-result there. Name a commit to test another one:
+Run `setup` in every new clone or worktree. You can repeat it at any time. It leaves
+Git hooks of your own alone and says [what to do then](VERIFICATION.md#the-hook).
 
 ```bash
+mise run dev analyze --top 5      # build for development and start Drift
+mise run test                     # proofs and native tests
 mise run integration              # main as it is on GitHub now
 mise run integration 1a2b3c4      # that commit, if your clone has it
 mise run integration --here       # your files as they are, shown nowhere
 ```
 
-The scripts work without mise too. [What runs when](VERIFICATION.md#what-runs-when)
-says when each one is due.
+Except for `setup`, whatever follows the name goes to the command, `--help` too.
+Tasks use Apple Clang unless you set `BLOOD_CC`.
+
+Everything works without mise too: [mise.toml](mise.toml) has the command of each
+task. [What runs when](VERIFICATION.md#what-runs-when) says when each one is due.
 
 ## Evidence and development
 

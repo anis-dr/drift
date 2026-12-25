@@ -1,17 +1,47 @@
-# Shortcuts for commands of this repository, as npm scripts are elsewhere.
-# `mise tasks` lists them. What comes after a name goes to its command.
-# See README.md, "Tasks". raw_args also hands over --help instead of answering it.
-min_version = "2026.4.16"
+# The commands of this repository, as npm scripts are elsewhere. `mise tasks`
+# lists them. What comes after a name goes to its command. raw_args also hands
+# over --help instead of answering it. Scripts, hooks and CI never call mise.
+min_version = "2026.6.10"
+
+# Apple Clang keeps the linker and SDK together, also with Homebrew LLVM on PATH.
+# Your own BLOOD_CC wins. The scripts have the same default without mise.
+[env]
+BLOOD_CC = { default = "/usr/bin/clang" }
+
+# Safe to repeat. It never replaces hooks that somebody else set up.
+[tasks.setup]
+description = "Fetch packages and turn on the push check, once per clone or worktree"
+run = '''
+blood pkg fetch
+if [ -n "$(git rev-parse --show-prefix)" ]; then
+    echo "This folder is not the root of a Git checkout" >&2
+    exit 1
+fi
+# An empty value counts as set: Git then runs no hooks, by choice.
+status=0
+git config --get core.hooksPath >/dev/null || status=$?
+[ "$status" -le 1 ] || exit "$status"
+folder="$(git rev-parse --git-path hooks)"
+if [ "$status" = 0 ] && [ "$folder" -ef .githooks ]; then
+    echo "The push check is on"
+elif [ "$status" = 0 ] || [ -n "$(find -L "$folder" -mindepth 1 -maxdepth 1 ! -name '*.sample' 2>/dev/null)" ]; then
+    echo "Left your own Git hooks as they are, so setup did not turn on the push check."
+    echo "Start .githooks/pre-push from your pre-push hook. See VERIFICATION.md, The hook."
+else
+    git config --local core.hooksPath .githooks
+    echo "Turned on the push check for this clone and its worktrees"
+fi
+'''
 
 [tasks.dev]
 description = "Build Drift for development and start it"
-run = 'BLOOD_CC="${BLOOD_CC:-/usr/bin/clang}" blood run --'
+run = "blood run --"
 raw_args = true
 raw = true
 
 [tasks.build]
 description = "Build the release program, ./drift"
-run = 'BLOOD_CC="${BLOOD_CC:-/usr/bin/clang}" blood build --release'
+run = "blood build --release"
 raw_args = true
 
 [tasks.check]
@@ -21,7 +51,7 @@ raw_args = true
 
 [tasks.test]
 description = "Run proofs and native tests, reusing earlier passes"
-run = 'BLOOD_CC="${BLOOD_CC:-/usr/bin/clang}" blood test --timeout 180'
+run = "blood test --timeout 180"
 raw_args = true
 
 [tasks.integration]
