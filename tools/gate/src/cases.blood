@@ -3,7 +3,7 @@ namespace gate
 // Every critical case in Python, and how tests/pool.py runs it. Cases run side
 // by side in several processes, unless they are alone.
 
-@derive(Copy, std.Eq, std.Show)
+@derive(Copy, std.Eq, std.Show, std.Json)
 pub enum Place {
     // With the release binary beside the real programs of this Mac. A new case
     // belongs here until somebody has looked at what it needs.
@@ -24,6 +24,7 @@ pub enum Place {
     Gate
 }
 
+@derive(std.Json)
 pub struct Case {
     name: str
     place: Place

@@ -46,7 +46,48 @@ test "findings of one size are listed by path whatever order they came in" {
                 }
                 rank_inventory(mut inv, logical)
                 assert std.text.join(inv.findings.map { item => item.path.clone() }, "") == "abc"
+                // Clean lists the largest first, and then does the same.
+                let rows = [CacheTarget { relative: name.clone(), allocated_bytes: if name == "c" { 9 } else { 8 } } for name in order]
+                sort_targets(mut rows)
+                assert std.text.join(rows.map { row => row.relative.clone() }, "") == "cab"
             }
         }
+    }
+}
+
+test "a hard link has to be the same for every worker that met it" {
+    let size = Charge { logical: 8192, allocated: 8192 }
+    let file = LinkedFile { logical: 8192, allocated: 8192, info: sharing([7, 8192, 8192, 32, 2, 1], 7, size) }
+    let grown = LinkedFile { logical: 8193, ..file.clone() }
+    let denser = LinkedFile { allocated: 4096, ..file.clone() }
+    let unsure = LinkedFile { info: Sharing {}, ..file.clone() }
+    for (other, agrees) in [(file.clone(), true), (grown, false), (denser, false), (unsure, false)] {
+        let known: Map<u64, LinkedFile> = Map.new()
+        let found: Map<u64, LinkedFile> = Map.new()
+        known.insert(7, file.clone())
+        found.insert(7, other.clone())
+        found.insert(8, other.clone())
+        assert merge_links(mut known, found) == agrees
+        assert known.len() == 2
+    }
+}
+
+test "a download is old after ninety days" {
+    let now = 200 * DAY
+    let file = UsageEntry { name: "", directory: false, logical_bytes: 1, allocated_bytes: 1, standalone_logical_bytes: 1, complete: true }
+    let listing = Listing { path: "", logical_bytes: 0, allocated_bytes: 0, entries: [] }
+    for (name, changed) in [("yesterday", now - DAY), ("nearly", now - 90 * DAY + 1), ("just", now - 90 * DAY), ("long ago", DAY), ("unknown", 0)] {
+        listing.entries.push(UsageEntry { name: name.clone(), modified_ns: changed, ..file.clone() })
+    }
+    old_downloads(mut listing, now)
+    assert std.text.join(listing.entries.map { item => item.name.clone() }, ", ") == "just, long ago"
+}
+
+test "the load keeps both of its decimals" {
+    let reading = Reading { ns: 0, capacity_bytes: 0, used_bytes: 0, available_bytes: 0 }
+    for (load, wanted) in [(0u64, "0.00"), (5, "0.05"), (105, "1.05"), (150, "1.50"), (1234, "12.34")] {
+        let system = SystemReading { memory_bytes: 0, wired_bytes: 0, compressor_bytes: 0, app_bytes: 0, logical_cpus: 8, load_1m_hundredths: load, uptime_seconds: 0 }
+        let lines = status_lines(Capacity { volume: "", timestamp: "", current: reading, system: .Some(system) })
+        assert lines.contains("CPU      8 logical cores · $wanted load (1 min)")
     }
 }

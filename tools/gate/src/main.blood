@@ -3,7 +3,7 @@ namespace gate
 // scripts/verify-* start this from the root of the repository. The first word is
 // the gate, and the others are what the user gave to the script.
 
-pub enum Task { Push, Proofs { mode: Mode }, Linux, Here, Integration { commit: Option<str> }, Release, Mutations, Mutants }
+pub enum Task { Push, Proofs { mode: Mode }, Linux, Here, Integration { commit: Option<str> }, Release, Mutations, Mutants, Cases }
 
 pub fn task_of(words: Vec<str>) -> Task fails { Refused } {
     let name = if words.is_empty() { "" } else { words[0].clone() }
@@ -16,7 +16,8 @@ pub fn task_of(words: Vec<str>) -> Task fails { Refused } {
         "mutations" => {
             if given.is_empty() { return .Mutations }
             if first == "--list" { return .Mutants }
-            fail refused("Usage: scripts/verify-mutations [--list] (no filters)")
+            if first == "--cases" { return .Cases }
+            fail refused("Usage: scripts/verify-mutations [--list | --cases] (no filters)")
         },
         "proofs" => {
             if given.is_empty() { return .Proofs { mode: .Full } }
@@ -49,6 +50,7 @@ priv fn play(task: Task, start: Start) needs { Works } fails { Refused, std.sys.
         .Release => release(start)?,
         .Mutations => mutations(start)?,
         .Mutants => say(std.json.encode(mutants()))?,
+        .Cases => say(std.json.encode(cases()))?,
     }
 }
 

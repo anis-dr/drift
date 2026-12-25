@@ -91,7 +91,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Registered | Count | Defined in |
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [registry](tools/gate/src/registry.blood) |
-| Native tests | 207 | [registry](tools/gate/src/registry.blood) |
+| Native tests | 212 | [registry](tools/gate/src/registry.blood) |
 | Critical cases | 190 | [cases](tools/gate/src/cases.blood) |
 | Tests of the gates | 32 | [registry](tools/gate/src/registry.blood) |
 | Mutants | 96: 81 for proofs and native tests, 15 for the program | [mutants](tools/gate/src/mutants.blood) |
@@ -1093,7 +1093,8 @@ release binary must take exactly what its preview offered.
 [Fault tests](tests/test_faults.py) and [overlap tests](tests/test_overlap.py)
 run the release binary on a disposable home. [edges.c](tests/edges.c) is loaded
 into it with `DYLD_INSERT_LIBRARIES` and stands between Drift and the calls that
-lock, record, write, sync, replace, claim, remove, return, unlink and release. A rule
+lock, record, write, sync, replace, claim, remove, return, unlink and release.
+Reading the names in a folder is a step too, so a rule can hold a scan. A rule
 names one call by its kind, its path and its number and makes it fail, write
 only a part, end the process with SIGKILL or wait. The steps that were reached
 are read back in order. No disk is filled, and the program has no switch for
@@ -1330,6 +1331,75 @@ rule, add a mutant and pin its evidence from a run that you have read. If a
 contract stops the program first, change the contract in the same replacement.
 The chosen changes show that these tests notice these mistakes. They are
 not a mutation score for the rest of the source.
+
+### Which tests notice which mistake
+
+The [audit](tools/audit/src/main.blood) answers another question than the gate. The
+gate asks whether one named test notices a mutant. The audit runs every test
+that can reach the mistake and writes down who notices it: one test only,
+several, or none. It takes the mutants of the gate and the
+[probes](tools/audit/src/probes.blood) in places where the gate has none. It needs a Mac.
+
+```sh
+mise run audit /tmp/audit                       # everything, or what is left of it
+mise run audit /tmp/audit "a cancelled scan"    # mistakes with this in their name
+mise run audit /tmp/audit --report              # writes report.md again
+cd tools/audit && blood test                    # what counts as a detection
+```
+
+It is a Blood package of its own, so its tests are not registered and the
+program never contains it. `scripts/verify-mutations` gives it the mutants with
+`--list` and the places of the critical cases with `--cases`. Program tests run
+four at once, as the live cases of the gate do, and those that the gate runs
+alone run alone here too.
+
+The folder for the results has to be new, empty or from an earlier audit, and
+outside the repository. The audit marks it with `.drift-audit`, adds to it and
+replaces only its own report. It refuses links and files that are not its own.
+All copies of the source are in a temporary folder. If the audit is killed, that
+folder can stay behind.
+
+An answer counts only for the same files and tools. Every copied file counts,
+documents too, because tests read some of them. Left out are only the page with
+the last results, the tests and benchmark of the tools, the text of the report
+and the lists of mistakes. `NO_INPUT` in [main.blood](tools/audit/src/main.blood)
+names them by their whole path. The tools are Blood, Python, Git, macOS, the SDK
+and each compiler, including the one in `BLOOD_CC`, and the settings that change
+what they make. Answers for other ones stay in the file and are not used.
+If a tool crashes, or any run of a test gives no report, nothing is kept of that
+mistake and the next start tries it again. On the unchanged source this stops
+the audit. A test that skips itself is no such case. It is counted apart. Exit
+status 1 says that some are left.
+
+A detection is an assertion that fails twice at the same place, while the same
+test passes on the unchanged source under the same conditions. The report
+counts all other ends apart: a test that waited until its limit, an error that
+is no assertion, a broken contract, a time limit, an end that did not repeat and
+a changed source that does not build. A test that fails on the unchanged source
+is left out and named.
+
+Which tests can reach a mistake comes from two sources. Blood gives each native
+test and proof a digest of the code that it depends on. It leaves out C, so a
+mistake there runs all of them. A profiled build records which functions each
+program test calls. The compiler can merge a small function into its callers, so
+tests that call those count as well.
+
+Every program test runs when the way to a mistake is not certain: a layer calls
+the code, another C file does, the mistake is in no function, or a caller cannot
+be found. The same happens when the test that the gate names for a mutant is not
+among the chosen ones.
+
+A test runs for every mistake when its calls are not fully known: it has no
+profile or a damaged one, it never calls Drift, it failed in the profiled run,
+or it reads or compiles the source itself or starts a program without a profile.
+[watch.py](tools/audit/watch.py) notes what a test reads, compiles and starts. It is Python because only
+the process of the test can see them, list the tests as Python loads them, and
+end a test at its limit so that the test still cleans up.
+
+The audit decides nothing and replaces no check. A missed mistake is a question:
+the assertion may be weak, or the change may make no difference. Two tests that
+notice the same mistakes can still hold different rules, so overlap alone is
+never a reason to remove one. See [the last results](docs/reference/test-audit.md).
 
 ## Runtime contracts
 

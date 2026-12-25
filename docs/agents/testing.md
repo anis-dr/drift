@@ -51,6 +51,20 @@ production. Add every input that ever failed to `tests/fuzz_corpus.json`. See
 [Generated cases](../../VERIFICATION.md#generated-cases) and
 [Hostile input](../../VERIFICATION.md#hostile-input).
 
+Never check only what an output must not hold. Printing nothing passes that
+too, so also require what the page has to show.
+
+## Weak and repeated tests
+
+Hold a run at a known step before you say what it must not have done, and show
+in the same test that it does so when nobody stops it. Never accept two results
+because the order is unknown.
+
+Remove a test only when you can name the test that holds each of its rules, and
+have seen that one fail without them. Noticing the same mistakes in
+the audit is a hint and no proof. See
+[Which tests notice which mistake](../../VERIFICATION.md#which-tests-notice-which-mistake).
+
 ## Faults, order and terminal sessions
 
 To fail, stop or hold the release binary at one step, use the rules of

@@ -55,6 +55,12 @@ description = "Run the full gate, for a release only (Mac)"
 run = "scripts/verify-release"
 raw_args = true
 
+[tasks.audit]
+description = "Show which tests notice which mistake, in turns with other runs (Mac, hours)"
+dir = "tools/audit"
+run = "blood run --release --"
+raw_args = true
+
 [tasks.budgets]
 description = "Time check, test and push against their budgets (Mac, waits its turn)"
 dir = "tools/budgets"

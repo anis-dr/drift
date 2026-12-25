@@ -1,0 +1,128 @@
+namespace audit
+
+// The folder that somebody chose for the results. It holds the marker, the
+// results and nothing that the audit ever deletes. Every file is opened by its
+// name in the open folder and never through a link, so what stands at the path
+// later does not matter. All copies of the source are in a new folder elsewhere.
+
+pub struct Broken { why: str }
+
+pub const MARKER: str = ".drift-audit"
+pub const ROWS: str = "results.jsonl"
+pub const REPORT: str = "report.md"
+const MARK: str = "Results of the audit of Drift\n"
+pub const TITLE: str = "# Which tests notice which mistake\n"
+
+priv fn broken(code: i32, what: str) -> Broken { Broken { why: "$what: ${std.sys.io_of(code, what).kind}" } }
+
+// Without a slash at its end, which would lead through a link.
+pub fn folder_name(out: str) -> str {
+    let name = out.clone()
+    for _ in 0..out.len() { if name.len() > 1 && name.ends_with("/") { name = name[0..name.len() - 1].clone() } }
+    name
+}
+
+// A new or an empty folder gets the marker. Any other one must have it. In the
+// repository it would be a part of what is copied and measured.
+pub fn open_results(out: str, root: str, create: bool) -> std.os.DirFd needs { std.sys.Fs, std.os.Libc } fails { Broken, std.sys.IoError } {
+    let path = folder_name(out)
+    let parent = std.path.parent(path) catch { NotFound { .. } => "/" }
+    let inside = Broken { why: "$path is in the repository. Name a folder outside of it" }
+    if within(path, root) { fail inside }
+    if create {
+        std.sys.Fs.make_dir_all(parent)?
+        if within("${std.sys.Fs.resolve(parent)?}${path[path.rfind("/") ?? 0..path.len()]}", root) { fail inside }
+        std.sys.Fs.create_dir_mode(path, 0x1edu32) catch { std.sys.IoError { .. } => {} }
+    }
+    let dir = std.os.DirFd.open_dir_nofollow(path) catch { std.os.Errno { code } => fail broken(code, path) }
+    claim(dir, path, create) catch { e => { std.os.DirFd.close_quiet(move dir); fail e } }
+    dir
+}
+
+priv fn within(path: str, folder: str) -> bool { path == folder || path.starts_with("$folder/") }
+
+priv fn claim(dir: std.os.DirFd, path: str, create: bool) needs { std.sys.Fs, std.os.Libc } fails { Broken, std.sys.IoError } {
+    let names = dir.list_dir() catch { std.os.Errno { code } => fail broken(code, path) }
+    if names.is_empty() && create {
+        add_file(dir, MARKER, MARK)?
+        return
+    }
+    if read_file(dir, MARKER)? != .Some(MARK) { fail Broken { why: "$path holds no results of an audit. Name a new or an empty folder" } }
+}
+
+priv fn open_file(dir: std.os.DirFd, name: str, flags: i32) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let key = std.bytes.Bytes.new()
+    key.push_str(name)
+    dir.open_at_bytes(key.view_of(), flags | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC, 0x1a4u32)?
+}
+
+// The text of a plain file that has no second name. None when there is no file.
+priv fn text_of(fd: std.os.Fd, name: str) -> str needs { std.sys.Fs } fails { Broken, std.sys.IoError } {
+    let st = std.sys.Fs.stat_fd(fd)?
+    if !(st.kind is .File) || st.nlink != 1 { fail Broken { why: "$name is a link or no file, so it stays as it is" } }
+    let bytes = std.bytes.Bytes.new()
+    for _ in 0..st.len + 1 { if std.sys.Fs.read_some(fd, mut bytes)? == 0 { break } }
+    std.text.from_utf8(bytes.view_of().to_vec()) catch { _ => fail Broken { why: "$name is not text, so it stays as it is" } }
+}
+
+pub fn read_file(dir: std.os.DirFd, name: str) -> Option<str> needs { std.sys.Fs, std.os.Libc } fails { Broken, std.sys.IoError } {
+    let fd = open_file(dir, name, std.os.O_RDONLY) catch { std.os.Errno { code } => { if code == std.os.ENOENT { return .None }; fail broken(code, name) } }
+    defer std.os.close_quiet(move fd)
+    .Some(text_of(fd, name)?)
+}
+
+// Only a name that nothing has yet.
+pub fn add_file(dir: std.os.DirFd, name: str, text: str) needs { std.sys.Fs, std.os.Libc } fails { Broken, std.sys.IoError } {
+    let fd = open_file(dir, name, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL) catch { std.os.Errno { code } => fail broken(code, name) }
+    defer std.os.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
+}
+
+// The rows of all sources stay. A line that a sudden end cut off stays too and is measured again.
+pub fn read_rows(dir: std.os.DirFd, source: str) -> Vec<Row> needs { std.sys.Fs, std.os.Libc } fails { Broken, std.sys.IoError } {
+    let rows: Vec<Row> = []
+    for line in (read_file(dir, ROWS)? ?? "").split("\n") {
+        let row = std.json.decode<Row>(line) catch { std.json.Bad { .. } => continue }
+        if row.source == source { rows.push(row) }
+    }
+    rows
+}
+
+pub fn add_row(dir: std.os.DirFd, row: Row) needs { std.sys.Fs, std.os.Libc } fails { Broken, std.sys.IoError } {
+    let fd = open_file(dir, ROWS, std.os.O_RDWR | std.os.O_CREAT | std.os.O_APPEND) catch { std.os.Errno { code } => fail broken(code, ROWS) }
+    defer std.os.close_quiet(move fd)
+    let before = text_of(fd, ROWS)?
+    if !before.is_empty() && !before.starts_with("{\"source\":") { fail Broken { why: "$ROWS holds something else, so it stays as it is" } }
+    let start = if before.is_empty() || before.ends_with("\n") { "" } else { "\n" }
+    std.sys.Fs.write_all(fd, std.bytes.of_str("$start${std.json.encode(row)}\n").view_of())?
+}
+
+// Writes into the file that was looked at, so nothing else can be replaced.
+pub fn write_report(dir: std.os.DirFd, text: str) needs { std.sys.Fs, std.os.Libc } fails { Broken, std.sys.IoError } {
+    let fd = open_file(dir, REPORT, std.os.O_RDWR | std.os.O_CREAT) catch { std.os.Errno { code } => fail broken(code, REPORT) }
+    defer std.os.close_quiet(move fd)
+    let before = text_of(fd, REPORT)?
+    if !before.is_empty() && !before.starts_with(TITLE) { fail Broken { why: "$REPORT holds something else, so it stays as it is" } }
+    let bytes = std.bytes.of_str(text)
+    let done: u64 = 0
+    for _ in 0..bytes.len() {
+        if done == bytes.len() { break }
+        done += std.sys.Fs.write_at(fd, done, bytes.view_of()[done..bytes.len()])?
+    }
+    std.sys.Fs.truncate(fd, bytes.len())?
+}
+
+// Before hours of work: what cannot be written later stops the audit now.
+pub fn check_results(dir: std.os.DirFd) needs { std.sys.Fs, std.os.Libc } fails { Broken, std.sys.IoError } {
+    for (name, start) in [(ROWS, "{\"source\":"), (REPORT, TITLE)] {
+        let text = read_file(dir, name)? ?? ""
+        if !text.is_empty() && !text.starts_with(start) { fail Broken { why: "$name holds something else, so it stays as it is" } }
+    }
+}
+
+// The lock of this folder. It goes with the audit, and no program of it has it.
+pub fn hold_results(dir: std.os.DirFd) -> std.os.Fd needs { std.sys.Fs, std.os.Libc } fails { Broken } {
+    let fd = open_file(dir, MARKER, std.os.O_RDONLY) catch { std.os.Errno { code } => fail broken(code, MARKER) }
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch { _ => { std.os.close_quiet(move fd); fail Broken { why: "Another audit writes to this folder" } } }
+    fd
+}

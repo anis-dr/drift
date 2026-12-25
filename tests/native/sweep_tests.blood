@@ -95,7 +95,7 @@ test "no pattern may reach every app or a private part of a container" {
 
 test "personal content is recognized by name at any depth" {
     for name in [".git", ".env.local", "login.keychain-db", "server.pem", "id_ed25519", "vault.kdbx", "Docker.raw", "Tool.app", "Photos Library.photoslibrary", "Cookies", "Cookies-journal",
-        "com.app.binarycookies", "Login Data", "Web Data", "key4.db", "logins.json", "Report.docx", "Budget.xlsx", "~$$draft.doc", "scan.PDF", "Talk.key", "song.m4a", "movie.mp4", "offline",
+        "com.app.binarycookies", "Login Data", "Web Data", "key4.db", "logins.json", "Report.docx", "Budget.xlsx", "~$$draft.doc", "~$$notes.txt", "scan.PDF", "Talk.key", "song.m4a", "movie.mp4", "offline",
         "AutoRecovery save of Report", "notes.bak", "places.sqlite", "Bookmarks", "disk.vmdk", "mail.emlx", "a\nb"] { assert !personal_name(name, false).is_empty() }
     for name in ["Local Storage", "IndexedDB", "Service Worker", "CacheStorage", "Session Storage", "databases", "File System", "WebsiteData", "Drafts", "Recordings", "Attachments"] {
         assert !personal_name(name, true).is_empty()

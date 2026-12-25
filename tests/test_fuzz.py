@@ -181,6 +181,25 @@ class Fuzz(unittest.TestCase):
         found = {c for c in output.decode("utf-8") if hidden(c) and c != "\n"}
         self.assertEqual(found, set())
 
+    def printed(self, machine, *argv, status=0):
+        """The lines of a page for people. Printing nothing is not safe, it is
+        broken, so every caller also says what the page has to hold."""
+        result = self.drift(machine, *argv)
+        self.assertEqual((result.returncode, result.stderr), (status, b""), argv)
+        self.quiet(result.stdout)
+        # Python also ends a line at characters that a name can hold.
+        return result.stdout.decode().split("\n")
+
+    def names_shown(self, machine, names, ready, status):
+        """Usage names every folder, and the dry run of Clean every one it would
+        take, with a mark for each hidden character. Up to twelve of them have
+        a line of their own."""
+        shown = lambda names: sorted("".join("?" if hidden(c) else c for c in name) for name in names)
+        rows = [re.fullmatch(r".{34}[\u25ae\u00b7]{12}  (.*)/", line) for line in self.printed(machine, "usage", "Library/Caches")]
+        self.assertEqual(sorted(row[1] for row in rows if row), shown(names))
+        rows = [re.fullmatch(r" {6}~/Library/Caches/(.*) \u00b7 \S+", line) for line in self.printed(machine, "clean", "--dry-run", status=status)]
+        self.assertEqual(sorted(row[1] for row in rows if row), shown(ready))
+
     def untouched(self, machine, before):
         self.assertEqual(machine.everything(), before)
         self.assertFalse((machine.home / "state/activity.json").exists())
@@ -292,9 +311,10 @@ class Fuzz(unittest.TestCase):
         machine = self.machine()
         for row in CORPUS["names"]:
             machine.file(f"Library/Caches/{row['name']}/data")
-        self.quiet(self.drift(machine, "clean", "--dry-run").stdout)
-        seen = {entry["relative"].removeprefix("Library/Caches/") for entry in json.loads(self.drift(machine, "clean", "--json").stdout)["entries"] if entry["eligible"]}
+        listed = self.drift(machine, "clean", "--json")
+        seen = {entry["relative"].removeprefix("Library/Caches/") for entry in json.loads(listed.stdout)["entries"] if entry["eligible"]}
         self.assertEqual(seen, {row["name"] for row in CORPUS["names"] if row["offered"]})
+        self.names_shown(machine, os.listdir(machine.home / "Library/Caches"), seen, listed.returncode)
 
     def test_a_path_is_taken_as_it_was_typed(self):
         """Native tests start after the arguments were read."""
