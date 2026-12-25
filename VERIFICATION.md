@@ -952,7 +952,7 @@ test a second time, from the documentation and without code from Drift.
 | `paths` | 400 | Paths with parts inserted, removed or repeated | Only the exact spelling of an offered place is eligible |
 | `answers` | 30 sessions with 278 groups of keys | Keys at the question of Clean, each group sent at once | The mark is where the keys put it. Only a Return by itself chooses, and only on **Clean now** does it remove |
 | `phrases` | 40 | Words close to the exact confirmation, typed and as an option | Refused, and nothing changes |
-| `keys` | 40 | Random keys on ten screens, half of them before the screen is there | Nothing changes, the screen can be left and no program starts that does more than answer a question |
+| `keys` | 40 | Random keys on ten screens, half of them before the screen is there | Nothing changes, the screen can be left, the terminal works afterwards and no program starts that does more than answer a question |
 
 [The corpus](tests/fuzz_corpus.json) holds 81 single inputs with the answer
 written beside each. Settings are also tried at their limits of 2 MiB and 64
