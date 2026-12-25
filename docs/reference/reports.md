@@ -13,7 +13,8 @@
 | `drift media` | Photos, RAW, photo library members, exports, video, recordings, audio, documents, MobileSync backups and visible backup trees. |
 
 **Filters** use `--kind`, `--min-mib`, `--max-mib`, `--older DAYS` and
-`--newer DAYS`. Size means standalone logical length. Dates mean last
+`--newer DAYS`. `drift files -h` lists every value of `--kind`. Any other value
+is refused with that list and exit 1. Size means standalone logical length. Dates mean last
 modification. Unknown and future times cannot satisfy age filters.
 Cloud path recognition includes iCloud, Dropbox, Google Drive, OneDrive
 and CloudStorage. A dataless flag indicates a placeholder. Provider paths

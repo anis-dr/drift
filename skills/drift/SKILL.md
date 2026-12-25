@@ -106,7 +106,8 @@ drift clean "$relative" --root "$root" --kind "$kind" --json
 ```
 
 Use `project` (default), `cache`, `installer`, `junk`, `personal`, `app`, `app-data`,
-`duplicate` or `cloud`. Add `--keep "$keeper"` for duplicates, relative to the
+`duplicate` or `cloud`. Any other kind exits 1 and prints the valid ones on
+stderr, without JSON. Add `--keep "$keeper"` for duplicates, relative to the
 same root. Inspect `target`, `category`, `keeper`, `members`, `logical_bytes`,
 `reason`, `consequence`, `eligible`, `unknown` and `confirmation`. A
 successful preview may be ineligible. Exit 2 means that a check gave no
