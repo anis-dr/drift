@@ -1,7 +1,7 @@
 # Clean caches and logs
 
 Press **Enter** on **Clean** or run `drift clean`. Output stays in the
-terminal's scrollback. Drift checks 89 named jobs in fixed locations
+terminal's scrollback. Drift checks [named jobs](clean-jobs.md) in fixed locations
 under your home folder and never walks the rest of it. Named jobs cover app
 caches and logs, browsers, cloud and office apps, developer tools, package
 managers, utilities and virtual machines. Four more jobs look for the caches,
