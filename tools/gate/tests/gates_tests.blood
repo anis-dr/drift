@@ -19,6 +19,9 @@ priv struct Fault {
     reused: Vec<str> = []
     // This test fails.
     fails: str = ""
+    // A step that ends well and leaves something wrong behind: "shipped",
+    // "simulated", "case", "evidence", "beside" or "matrix".
+    leaves: str = ""
 }
 
 priv fn all_names() -> Vec<str> {
@@ -76,13 +79,18 @@ priv layer Scripted(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>, fault: Fault
         }
         if words[0] == "blood" && words[1] == "build" {
             let simulated = words.contains("-o")
-            std.sys.write_text(if simulated { words[words.len() - 1] } else { "${job.cwd}/drift" }, if simulated { "TEST_CLOCK" } else { std.text.join(CALLS.to_vec(), " ") })?
+            let (shipped, other) = (std.text.join(CALLS.to_vec(), " "), "TEST_CLOCK")
+            let inside = if simulated != (fault.leaves == (if simulated { "simulated" } else { "shipped" })) { other } else { shipped }
+            std.sys.write_text(if simulated { words[words.len() - 1] } else { "${job.cwd}/drift" }, inside)?
         }
         if words.contains("tests/pool.py") {
             let order = std.json.decode<Order>(words[words.len() - 1]) catch { _ => return Ended { exit: .Code { code: 9 } } }
             let names = order.cases.map(|one| one.name.clone())
-            std.sys.write_text(order.out, std.json.encode(Evidence { ran: names.len(), passed: names, failed: [], skipped: [], expected: [],
-                beside: order.beside.map(|one| if one.label == "scanner matrix" { MATRIX } else { "" }) }))?
+            let passed = if fault.leaves == "case" { names[1..names.len()].to_vec() } else { names.clone() }
+            let matrix = if fault.leaves == "matrix" { MATRIX.replace("\"trees\":2048", "\"trees\":2047") } else { MATRIX.clone() }
+            let beside: Vec<str> = if fault.leaves == "beside" { [] } else { order.beside.map(|one| if one.label == "scanner matrix" { matrix.clone() } else { "" }) }
+            let evidence = std.json.encode(Evidence { ran: names.len(), passed, failed: [], skipped: [], expected: [], beside })
+            std.sys.write_text(order.out, if fault.leaves == "evidence" { "{}" } else { evidence })?
         }
         good
     }
@@ -222,6 +230,27 @@ test "every gate fails with each of its steps" {
         for (words, list) in steps {
             for step in list { std.r#test.assert_eq("${words[0]} without $step", played(tmp, words, Fault { step: step.clone() })?.wrong.is_empty(), false) }
         }
+        // A step can also end well and leave something wrong. Each gate looks.
+        let left: Vec<(Vec<str>, Vec<str>)> = [(["push"], ["shipped", "case", "evidence"]), (["linux"], ["case", "evidence"]),
+            (["integration", "--here"], ["shipped", "simulated", "case", "evidence", "beside", "matrix"]), (["release"], ["shipped", "case", "evidence", "beside", "matrix"])]
+        for (words, list) in left {
+            for leaves in list {
+                let why = match leaves {
+                    "shipped" => "/drift reads the clock of a test", "simulated" => "/drift does not read the clock of a test", "case" => "critical cases missing or unsuccessful: [test_",
+                    "evidence" => "the critical cases gave no evidence", "beside" => "not every command beside the cases gave its answer", _ => "expected trees=2048, received 2047",
+                }
+                std.r#test.assert_eq("${words[0]} with a wrong $leaves", played(tmp, words, Fault { leaves: leaves.clone() })?.wrong.contains(why), true)
+            }
+        }
+        // Both checks before a merge stop at a misplaced test, before Blood runs any of them.
+        let moved = tmp.join("proofs/moved_tests.blood")?
+        std.sys.write_text(moved, "namespace drift\n\ntest \"nobody registered this\" {}\n")?
+        for gate in ["push", "linux"] {
+            let seen = played(tmp, [gate.clone()], Fault {})?
+            assert seen.wrong.contains("a test is not where it is registered: proofs/ lacks [], declares unregistered [drift.nobody registered this]")
+            assert !seen.did.any(|line| line.starts_with("blood test"))
+        }
+        std.sys.Fs.remove(moved)?
         // One step that fails does not hide another one that runs beside it.
         assert played(tmp, ["push"], Fault { fails: named(own().tests)[0].clone() })?.wrong.contains("tools/gate/tests/")
     }
