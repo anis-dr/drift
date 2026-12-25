@@ -48,10 +48,14 @@ priv fn plain_home(tmp: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
 
 priv fn drop_home(home: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(home) }
 
+// Nothing here has to survive a power loss, so no file of a test waits for the
+// disk. write_text would, twice for each file.
+priv fn write_fixture(path: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(path, body)? }
+
 // A file under this home that was last changed so many days ago.
 priv fn make(home: str, path: str, days: i64 = 40, body: str = "cache") needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.parent("$home/$path") ?? home)?
-    std.sys.write_text("$home/$path", body)?
+    write_fixture("$home/$path", body)?
     grow_old("$home/$path", days)?
 }
 
@@ -107,7 +111,7 @@ priv fn save_rules_of(home: str, rules: Vec<str>) needs { std.sys.Fs } fails { s
 
 priv fn save_settings(home: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$home/.config/drift")?
-    std.sys.write_text("$home/.config/drift/rules.json", body)?
+    write_fixture("$home/.config/drift/rules.json", body)?
 }
 
 // One location in the JSON of Clean or of an exact path, read by the reader
