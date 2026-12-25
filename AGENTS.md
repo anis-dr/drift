@@ -36,6 +36,7 @@ decision changes.
 | One location per byte | Rankings at every depth, metric and period, links and clones, residuals, 1/2/4/8 workers |
 | Honest coverage | Depth 96/97, permissions, placeholders, mounts, churn and cancellation |
 | Stable classification | Detection, Git evidence and canonical package fingerprints |
+| Names only from evidence | Listings and lookalikes in any order, nesting, package stores, home folders, Git metadata |
 | Explicit scoped cleanup | Eligibility, exact consent, expiry, locked live checks, intent, identity and keeper |
 | Caches and logs only | Named jobs before other apps, reserved folders, kept apps, databases and personal names at any depth, container metadata, owner programs, `--kind junk` parity |
 | No answer is not an answer | Unreadable folders and settings, process and open-file failures, tool errors, exit 2 and `unknown` |
@@ -65,10 +66,9 @@ Never take the proof of commits on real files out of the push check.
 Neither starts the program. After a push that changes it, run
 `scripts/verify-integration` for the commit. No push waits for that run, and
 GitHub shows its result at the commit. See [What runs when](VERIFICATION.md#push-and-pull-request-checks).
-Merge only after `scripts/ready-to-merge NUMBER` says that the pull request is
-ready. Run the full gate, `scripts/verify-release`, on a Mac before every
-release. Before a merge it is optional. Release only through `scripts/release`,
-see [Cut a release](VERIFICATION.md#cut-a-release). The gate includes:
+Run the full gate, `scripts/verify-release`, on a Mac before every release.
+Before a merge it is optional. Release only through `scripts/release`, see
+[Cut a release](VERIFICATION.md#cut-a-release). The gate includes:
 
 - `scripts/verify-proofs`, which runs every named proof and native test uncached
 - a new release build

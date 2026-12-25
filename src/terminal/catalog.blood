@@ -34,7 +34,7 @@ priv fn choose_filters() -> Option<FileFilters>
     needs { std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
     let filters = all_files()
     loop {
-        let kind = filters.kind ?? "All kinds"
+        let kind = if filters.kind is .Some(k) { kind_name(k) } else { "All kinds" }
         let low = filters.min_mib ?? 0
         let days = filters.older ?? 0
         let rows: Vec<Choice> = [option("Show files", if filters.kind.is_none() && filters.min_mib.is_none() && filters.older.is_none() {
@@ -44,11 +44,11 @@ priv fn choose_filters() -> Option<FileFilters>
         let .Some(i) = choose("Large & Old Files", "Dates show last modification, not last use", rows, 0, .None)? else { return .None }
         if i == 0 { return .Some(filters) }
         if i == 1 {
-            let kinds = ["All", "photo", "raw", "video", "audio", "document", "archive", "installer", "log", "device-backup", "photo-library"]
-            let choices: Vec<Choice> = []
-            for k in kinds { choices.push(option(k, "")) }
+            let kinds: Vec<FileKind> = [.Photo, .Raw, .Video, .Audio, .Document, .Archive, .Installer, .Log, .DeviceBackup, .PhotoLibrary]
+            let choices: Vec<Choice> = [option("All", "")]
+            for k in kinds { choices.push(option(kind_name(k), "")) }
             if choose("Kind", "Choose a file category", choices, 0, .None)? is .Some(k) {
-                filters.kind = if k == 0 { .None } else { .Some(kinds[k].clone()) }
+                filters.kind = if k == 0 { .None } else { .Some(kinds[k - 1]) }
             }
         } else if i == 2 || i == 3 {
             let values: Vec<u64> = if i == 2 { [0, 10, 100, 500, 1024, 4096] } else { [0, 7, 30, 90, 180, 365] }

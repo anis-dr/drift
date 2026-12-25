@@ -81,10 +81,10 @@ this table. The gate requires exactly these numbers.
 
 | Registered | Count | Defined in |
 | --- | ---: | --- |
-| Named proofs | 53: 48 positive graphs and 5 required counterexamples | [verify-proofs](scripts/verify-proofs) |
-| Native tests | 86 | [verify-proofs](scripts/verify-proofs) |
+| Named proofs | 56: 50 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
+| Native tests | 96 | [verify-proofs](scripts/verify-proofs) |
 | Critical cases | 220 | [verify-release](scripts/verify-release) |
-| Mutants | 57: 43 for proofs and native tests, 14 for the program | [verify-mutations](scripts/verify-mutations) |
+| Mutants | 70: 56 for proofs and native tests, 14 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### Push and pull request checks
 
@@ -120,10 +120,16 @@ and the output still say it.
 
 Program tests see every process of the login. So this command and the full gate
 take one lock and wait for each other, from any worktree. Pushes need no such
-lock. Test files that you start by hand do not take it.
+lock. For test files, mutants and benchmarks that you start by hand, take it
+yourself:
 
-Nothing requires this run or the full gate before a merge. Without them, these
-mistakes can reach `main`:
+```bash
+lockf -k "$TMPDIR/drift-program-tests.lock" python3 -m unittest discover -s tests -p test_clean.py
+```
+
+GitHub requires only the `Required checks` job before a merge into `main`, and
+not that the branch is up to date. Without the integration tests and the full
+gate, these mistakes can reach `main`:
 
 - Without integration tests, a program that builds and behaves wrongly: a failed
   critical case, a screen, a scan budget or a difference between scanners.
@@ -149,26 +155,6 @@ folder of the clone. It replaces each file whose content differs, removes what
 the commit does not have and keeps `.blood`. One changed file is enough for Blood
 to run a test again when the test reaches it. Delete the folder to start fresh. A
 second push waits for the first, also from another worktree.
-
-#### Before you merge
-
-```bash
-scripts/ready-to-merge 12
-```
-
-[It](scripts/ready-to-merge) changes nothing. It prints the merge command only
-when pull request 12 is open, contains all of its base branch, and the newest
-verification of its current commit passed with its `Required checks` job. In any
-other case, also when GitHub does not answer, it says why and exits 1. A branch
-that is behind its base has to be updated and verified again, because its run
-tested another merge. The same holds after a pull request gets another base.
-It also names the result of the integration tests. If they failed for this
-commit, it says no. If they did not run, it says so and leaves the decision to
-you. It does not ask for the full gate.
-
-GitHub enforces this only with a rule for `main`, and there is none now. To add
-one, require a pull request, the status check `Required checks` and branches
-that are up to date.
 
 #### The hook
 
@@ -266,6 +252,7 @@ The final answer includes the completeness status and ownership of bytes.
 | 6. Only an approved, unchanged, eligible target can be acted on | `ready_for_review`, `scoped_approval`, `commit_batch`, `commit_sweep`, `sweep_system`, `apply_task`, `journal_item`, native claim or provider call | [Scoped approval](proofs/approval_tests.blood), [locked review](proofs/authority_tests.blood), [interleavings](proofs/interleavings_tests.blood), [journal](proofs/permanent_tests.blood), [cache removal and maintenance](proofs/sweep_tests.blood), [real cleanup commits](proofs/commit_tests.blood), [saved exclusions and exit statuses](proofs/outcome_tests.blood), [the choices of Clean](proofs/choice_tests.blood) and evidence models below | [CLI](tests/test_on_demand.py), [durability](tests/test_permanent.py), [claim race and open files](tests/test_entry.py), [files that open last](tests/test_busy.py), [provider doubles](tests/test_provider.py). The caller obtains human authorization. A phrase alone cannot establish intent. |
 | 7. Text, JSON and TUI use the same policy | `cache_refusal`, `governing_job`, `job_excluded`, `check_candidate`, `mark_candidate`, `clean`, `purge`, `review_selection`, terminal review and locked recheck | [Clean marks](proofs/clean_mark_tests.blood), [Consent](proofs/cleanup_tests.blood), [groups](proofs/group_consent_tests.blood), [quiet selection](proofs/review_tests.blood), [other apps](proofs/sweep_tests.blood), [protection](proofs/protection_tests.blood) | Compare project reason and eligibility in text, JSON, purge and PTY, then exercise stale scope and refusals. Terminal rendering and every possible combination of UI events remain outside the model. |
 | 8. A ranking gives every byte to one location | `weigh_file`, `merge_mass`, `settle`, `gather`, `natural_depth`, `rank_spots`, `in_window` | [Rankings and periods](proofs/gravity_tests.blood) | [Generated trees](tests/native/gravity_tests.blood), every tree of the differential matrix as a root of its own, and [whole situations](tests/test_gravity.py) in JSON, text and a terminal. |
+| 9. A folder gets a name only from evidence in it, and a row the nearest project | `sign_of`, `recognize`, `context_of`, `part_of` | [Nesting and rank](proofs/context_tests.blood) | [Listings with lookalikes](tests/native/context_tests.blood), every rotation, and real Git layouts. No command shows these names yet. [Folder recognition](RECOGNITION.md#what-the-rules-were-compared-with) lists what was compared with real folders. |
 
 ### Rankings of Analyze
 
@@ -630,15 +617,18 @@ A bounded, sampled or unknown result fails the proof gate.
 | [Returns that choose](proofs/choice_tests.blood) | 161 | 160 | Proved | Proved |
 | [Rankings by size, depth and period](proofs/gravity_tests.blood) | 15,553 | 15,552 | Proved | Proved |
 | [Ends of a period](proofs/gravity_tests.blood) | 73 | 72 | Proved | Proved |
+| [Project of a nested row](proofs/context_tests.blood) | 8,193 | 8,192 | Proved | Proved |
+| [Name of a listing](proofs/context_tests.blood) | 3,073 | 3,072 | Proved | Proved |
 | [Sweep journal and crashes](proofs/sweep_tests.blood) | 23 | 184 | Proved | Proved |
 
 The positive graphs include [one-step tables](proofs/cases_tests.blood)
-with a distinct terminal point for each finite input. Five additional
+with a distinct terminal point for each finite input. Six additional
 named tests and controls within positive tests require counterexamples
 for unsorted signatures, lost gaps, wrong ownership, changed approval,
 system files that nobody chose,
 interrupted consent, stale rules, invalid keepers, missing upload and
-competing ownership. Failure to detect the modeled fault fails verification.
+competing ownership, and for the closest recognized folder as the owner of a
+row. Failure to detect the modeled fault fails verification.
 No claim extends beyond these explicit domains.
 
 ### Traversal and attribution
@@ -1027,7 +1017,8 @@ the checkout or an installed Drift, and all targets are disposable. They cover
 consent, changed and expired reviews, overlapping items, running programs and
 open files, saved rules under the lock, the journal, unfinished saves, linked
 lock files, reviews of several groups, lines of keys, protection, accounting,
-rankings and periods, unknown sizes, provider evidence, browser settings, exit statuses, the answer
+rankings and periods, names of folders, unknown sizes, provider evidence,
+browser settings, exit statuses, the answer
 at the end of input and control characters in file names.
 
 First every named test must pass on an unchanged copy. A mutant then counts as

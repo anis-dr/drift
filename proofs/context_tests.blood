@@ -1,0 +1,197 @@
+namespace drift
+
+// Three folders below each other. Every one has one of eight kinds of
+// evidence, and the two lower ones have one of four names.
+// 0 nothing, 1 home, 2 Rust, 3 Rust with Git, 4 Blender files, 5 an app,
+// 6 CMake, 7 Conda.
+priv const NESTED: u64 = 8192
+// Ten entries, each there or not, and three answers about Git.
+priv const LISTINGS: u64 = 3072
+
+priv fn kind_at(i: u64, depth: u64) -> u64 { match depth { 0 => i % 8, 1 => i / 8 % 8, _ => i / 64 % 8 } }
+
+// 0 plain, 1 node_modules, 2 target, 3 Documents
+priv fn name_at(i: u64, depth: u64) -> u64 { match depth { 0 => 0, 1 => i / 512 % 4, _ => i / 2048 % 4 } }
+
+// The specification asks about one folder at a time, from the row upwards.
+priv fn spec_opens(i: u64, depth: u64) -> bool {
+    let kind = kind_at(i, depth)
+    if kind == 0 { return false }
+    let around = if depth == 0 { 0 } else { spec_around(i, depth - 1) }
+    if around == 0 { return true }
+    match kind_at(i, around - 1) { 5 => false, 6 => kind != 6, 7 => kind == 7, _ => true }
+}
+
+priv fn spec_reaches(i: u64, depth: u64) -> bool {
+    let kind = kind_at(i, depth)
+    let personal = depth > 0 && kind_at(i, depth - 1) == 1 && name_at(i, depth) == 3
+    kind != 0 && kind != 1 && kind != 4 && !personal
+}
+
+// One more than the depth of the lowest folder at or above this one whose
+// project holds what is below. Zero when there is none.
+priv fn spec_around(i: u64, depth: u64) -> u64 {
+    if spec_opens(i, depth) && spec_reaches(i, depth) { return depth + 1 }
+    if depth == 0 { 0 } else { spec_around(i, depth - 1) }
+}
+
+// The answer for the row in the lowest folder, as digits: the nearest
+// context, the one around it and whether it lies in a folder that a tool fills.
+priv fn expect_nested(i: u64) -> i64 {
+    for depth in 1..3u64 {
+        let around = spec_around(i, depth - 1)
+        let packages = name_at(i, depth) == 1
+        if around == 0 { if packages { return 0 } else { continue } }
+        let holder = kind_at(i, around - 1)
+        let beside = kind_at(i, depth - 1)
+        let built = name_at(i, depth) == 2 && around == depth && (beside == 2 || beside == 3)
+        if holder != 5 && holder != 7 && (packages || built) {
+            return spec_digits(i, around) + (if packages { 100 } else { 200 })
+        }
+    }
+    spec_digits(i, if spec_opens(i, 2) { 3 } else { spec_around(i, 2) })
+}
+
+priv fn spec_digits(i: u64, near: u64) -> i64 {
+    if near == 0 { return 0 }
+    (near + 10 * (if near == 1 { 0 } else { spec_around(i, near - 2) })).to_i64()
+}
+
+priv fn evidence_of(kind: u64) -> Option<Recognition> {
+    let git: i32 = if kind == 3 { 1 } else { 0 }
+    match kind {
+        0 => .None,
+        1 => recognize("someone", context_entries(["Desktop"], ["Documents"], []), 0),
+        4 => recognize("art", context_entries([], [], ["a.blend"]), 0),
+        5 => recognize("Tool.app", context_entries(["Contents"], [], []), 0),
+        6 => recognize("lib", context_entries([], [], ["CMakeLists.txt"]), 0),
+        7 => recognize("env", context_entries(["conda-meta"], [], []), 0),
+        _ => recognize("tool", context_entries([], [], ["Cargo.toml"]), git),
+    }
+}
+
+priv fn context_entries(folders: Vec<str>, more: Vec<str>, files: Vec<str>) -> Vec<std.sys.DirEntry> {
+    let out: Vec<std.sys.DirEntry> = []
+    for name in folders { out.push(std.sys.DirEntry { name: name.clone(), kind: .Dir }) }
+    for name in more { out.push(std.sys.DirEntry { name: name.clone(), kind: .Dir }) }
+    for name in files { out.push(std.sys.DirEntry { name: name.clone(), kind: .File }) }
+    out
+}
+
+priv fn observe_nested(i: u64, closest: bool) -> i64 {
+    let marks: Vec<ContextMark> = []
+    for depth in 0..3u64 {
+        if evidence_of(kind_at(i, depth)) is .Some(found) { marks.push(ContextMark { depth, found }) }
+    }
+    // The tempting rule: whatever was recognized last holds the row.
+    if closest { return if marks.is_empty() { 0 } else { (marks[marks.len() - 1].depth + 1).to_i64() } }
+    let names: Vec<str> = ["plain", "node_modules", "target", "Documents"]
+    let .Some(a) = context_of("${names[name_at(i, 1)]}/${names[name_at(i, 2)]}", marks) else { return 0 }
+    let outer: u64 = if a.outer is .Some(mark) { mark.depth + 1 } else { 0 }
+    let part: i64 = match a.part { .None => 0, .Dependencies => 100, .Output => 200, _ => 900 }
+    (a.near.depth + 1 + 10 * outer).to_i64() + part
+}
+
+// 1 home, 2 Unity, 3 Ableton, 4 Logic, 5 code, 6 Git alone, 7 only files.
+// Bits: Desktop, Documents, Assets, ProjectSettings, Ableton Project Info,
+// Audio Files, a Logic package, package.json, Cargo.toml, a Blender file.
+priv fn expect_listing(i: u64) -> i64 {
+    let git = (i / 1024).to_i64()
+    let home = bit(i, 1) && bit(i, 2)
+    let creative = (bit(i, 4) && bit(i, 8)) || bit(i, 16) || (bit(i, 32) && bit(i, 64))
+    let code = bit(i, 128) || bit(i, 256)
+    let main: i64 = if home { 1 }
+               else if bit(i, 4) && bit(i, 8) { 2 }
+               else if bit(i, 16) { 3 }
+               else if bit(i, 32) && bit(i, 64) { 4 }
+               else if code { 5 } else if git > 0 { 6 } else if bit(i, 512) { 7 } else { 0 }
+    if main == 0 { return 0 }
+    let basis: i64 = if home || creative || code { 1 } else if git > 0 { 2 } else { 3 }
+    main + 10 * basis + 100 * git
+}
+
+priv fn observe_listing(i: u64) -> i64 {
+    let entries: Vec<std.sys.DirEntry> = []
+    let names: Vec<str> = ["Desktop", "Documents", "Assets", "ProjectSettings", "Ableton Project Info", "Audio Files", "a.logicx", "package.json", "Cargo.toml", "a.blend"]
+    let place: u64 = 1
+    for k in 0..10u64 {
+        if bit(i, place) { entries.push(std.sys.DirEntry { name: names[k].clone(), kind: if k < 7 { .Dir } else { .File } }) }
+        place *= 2
+    }
+    let .Some(found) = recognize("folder", entries, (i / 1024).to_i32()) else { return 0 }
+    let main: i64 = match found.products[0] {
+        .Home => 1, .Unity => 2, .Ableton => 3, .LogicFolder => 4, .Node | .Rust => 5, .Repository => 6, .BlenderFiles => 7, _ => 9,
+    }
+    let basis: i64 = match found.basis { .Strong => 1, .Verified => 2, .Hint => 3 }
+    main + 10 * basis + 100 * found.git.to_i64()
+}
+
+@derive(Copy)
+priv struct ContextModel {
+    listings: bool
+}
+
+impl verify.Model<CasePoint, u64> for ContextModel {
+    fn init(_m: Self, mut out: Vec<CasePoint>) { out.push(CasePoint {}) }
+    fn actions(m: Self, s: CasePoint, mut out: Vec<u64>) {
+        if s.index == 0 { for i in 0..(if m.listings { LISTINGS } else { NESTED }) { out.push(i) } }
+    }
+    fn step(m: Self, s: CasePoint, i: u64) -> Option<CasePoint> {
+        if s.index != 0 { return .None }
+        .Some(CasePoint { index: i + 1, value: if m.listings { expect_listing(i) } else { expect_nested(i) } })
+    }
+}
+
+impl verify.Named<u64> for ContextModel {
+    fn action_name(_m: Self, i: u64) -> str { "input $i" }
+}
+
+@derive(Copy)
+priv struct ContextAdapter {
+    listings: bool
+    closest: bool = false
+    point: CasePoint = CasePoint {}
+}
+
+impl verify.Sut<CasePoint, u64> for ContextAdapter {
+    fn reset(mut sut: Self) { sut.point = CasePoint {} }
+    fn observe(sut: Self) -> CasePoint { sut.point }
+    fn apply(mut sut: Self, i: u64) fails { verify.Refused } {
+        if sut.point.index != 0 { fail verify.Refused {} }
+        let value = if sut.listings { observe_listing(i) } else { observe_nested(i, sut.closest) }
+        sut.point = CasePoint { index: i + 1, value }
+    }
+}
+
+test "exhaustive nested folders give each row its nearest project and never a home or dependency" {
+    let sp = verify.spec<ContextModel, CasePoint, u64>(ContextModel { listings: false })
+    let graph = sp.try_explore(.{ name: "contexts" })
+    graph.verdict.assert_proved()
+    assert graph.space.states_len() == NESTED + 1 && graph.space.generated_edges() == NESTED
+    let sut = ContextAdapter { listings: false }
+    let proof = sp.try_conform(graph.space, mut sut, .{ name: "contexts" })
+    proof.assert_proved()
+}
+
+test "nested folders reject the closest recognized folder as the owner" {
+    let sp = verify.spec<ContextModel, CasePoint, u64>(ContextModel { listings: false })
+    let graph = sp.try_explore(.{ name: "contexts" })
+    graph.verdict.assert_proved()
+    let broken = ContextAdapter { listings: false, closest: true }
+    let rejected = sp.try_conform(graph.space, mut broken, .{ name: "contexts" })
+    // The first input that differs is a home folder two levels above the row.
+    assert match rejected {
+        .Violated { witness: .Edge { steps, .. }, .. } => steps.len() == 1 && steps[0] == 1,
+        _ => false,
+    }
+}
+
+test "exhaustive listings rank projects before Git and Git before loose files" {
+    let sp = verify.spec<ContextModel, CasePoint, u64>(ContextModel { listings: true })
+    let graph = sp.try_explore(.{ name: "listings" })
+    graph.verdict.assert_proved()
+    assert graph.space.states_len() == LISTINGS + 1 && graph.space.generated_edges() == LISTINGS
+    let sut = ContextAdapter { listings: true }
+    let proof = sp.try_conform(graph.space, mut sut, .{ name: "listings" })
+    proof.assert_proved()
+}
