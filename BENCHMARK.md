@@ -231,18 +231,77 @@ medians with minimum–maximum. Every variant found the same total.
 
 ### Number of workers
 
-The default runs on these trees also show how much the number of workers
-matters. Drift chooses it once, from the load at launch: eight below the number
-of cores, here 10, and four from there up to twice that number.
+Drift chooses the number of workers once, from the load at launch: eight below
+the number of cores, here 10, and four from there up to twice that number. On
+large trees eight are slower than four. With a warm disk cache Analyze also
+needs about three times the CPU time.
 
-| Tree | Eight workers | Four workers |
-| --- | --- | --- |
-| 210,006 entries, 32 files in a folder | 0.65 s, 4.2 CPU s | 0.76 s, 2.6 CPU s |
-| 1 million entries, about 1,000 files in a folder | 2.31 s, 15.7 CPU s | 1.54 s, 4.7 CPU s |
+These are medians of 8 trials per count after one warmup, for Analyze with JSON
+and `--no-history` on `main` at 28a5584. Each cell has the time and the CPU time
+in seconds. The counts took turns, and `DRIFT_WORKERS` set them.
 
-These are medians of the full page over all versions. More workers help with
-many small folders and hurt with wide ones. Why the wide folders take three
-times the CPU time is not known yet.
+| Tree | Default | 2 | 4 | 6 | 8 |
+| --- | --- | --- | --- | --- | --- |
+| 1 million files, about 1,000 in a folder | 2.30 / 15.7 | 1.86 / 3.5 | 1.54 / 4.7 | 2.06 / 10.3 | 2.30 / 15.7 |
+| 986,200 files, 100 in a folder | 1.81 / 9.5 | 2.06 / 3.6 | 1.60 / 4.5 | 1.75 / 8.0 | 1.81 / 12.1 |
+| 330,322 files, shaped like a home folder | 0.94 / 5.6 | 1.55 / 2.8 | 1.04 / 3.7 | 0.91 / 4.5 | 0.88 / 5.4 |
+| 192,000 files, 32 in a folder | 0.62 / 4.3 | 1.04 / 1.9 | 0.78 / 2.7 | 0.70 / 3.5 | 0.67 / 4.3 |
+| 100,000 files in one folder | 0.18 / 0.9 | 0.20 / 0.3 | 0.17 / 0.5 | 0.16 / 0.7 | 0.18 / 0.9 |
+
+- The default chose eight workers in all of these trials.
+- Splitting a wide folder of files between workers is not the main cause. Drift
+  splits a folder without subfolders only from 128 entries, so the second tree
+  avoids those splits. Folders with subfolders are still split there.
+- Nearly all of the time is system time. In profiles of both large trees with
+  eight workers, the busy threads were reading folder listings
+  (`getattrlistbulk`).
+- Every tree was scanned once before the trials, so the disk cache was warm.
+
+#### Cold disk cache
+
+Reading from the disk does not make eight workers worthwhile. On the home tree
+four to eight take the same time, and on the large tree four are still faster
+than eight.
+
+The trees were copies on a disposable APFS disk image. The image was detached
+and attached again before every run, and macOS was told to drop the image file
+from its cache in between. These are medians of 5 trials per count, laid out as
+above, for the JSON output of each command.
+
+| Tree and command | Default | 2 | 4 | 6 | 8 |
+| --- | --- | --- | --- | --- | --- |
+| Home, Analyze | 2.05 / 3.4 | 2.66 / 2.8 | 2.03 / 3.4 | 2.02 / 3.9 | 2.08 / 4.1 |
+| Home, Storage | 2.17 / 3.4 | 2.72 / 2.8 | 2.15 / 3.5 | 2.13 / 3.9 | 2.11 / 4.2 |
+| Home, Review | 2.03 / 3.9 | 2.70 / 2.8 | 2.11 / 3.4 | 2.05 / 3.7 | 1.99 / 4.0 |
+| 1 million files, Analyze | 3.83 / 3.6 | 4.07 / 3.2 | 3.88 / 3.6 | 4.07 / 3.9 | 4.38 / 3.7 |
+| 1 million files, Storage | 4.31 / 3.8 | 4.09 / 3.2 | 3.87 / 3.8 | 4.19 / 3.8 | 4.35 / 3.7 |
+
+- The disk counters support a cache that was close to cold. In every run the
+  internal disk delivered at least as many bytes as were read from the image:
+  103 MB for the home tree and 315 MB for the large one. The counters include
+  other activity on the Mac, so they do not prove that every byte came from the
+  disk. Single trials that only attached the image again gave similar amounts.
+- Other work ran on the Mac. The load at launch was 5 to 19, so the default was
+  sometimes four workers and sometimes eight.
+- A disk image adds work to every read. A cold scan directly on the internal
+  disk was not measured, because emptying its cache needs administrator rights.
+
+#### Other commands
+
+The same choice sets the workers for Analyze, Usage, Gravity, Storage, Review
+and Purge. The Clean list does not use this scan. With a warm cache, four
+workers are also the fastest for Storage on the large tree. On the home tree
+eight save less than 0.1 s in Storage and Review. These are medians of 5 trials
+after one warmup, on the internal disk, where the median run read 1 MB or less.
+
+| Tree and command | Default | 2 | 4 | 6 | 8 |
+| --- | --- | --- | --- | --- | --- |
+| Home, Storage | 0.92 / 5.7 | 1.37 / 2.5 | 0.99 / 3.5 | 0.91 / 4.6 | 0.93 / 5.7 |
+| Home, Review | 0.88 / 5.7 | 1.44 / 2.6 | 1.00 / 3.5 | 0.95 / 4.6 | 0.91 / 5.6 |
+| 1 million files, Analyze | 2.31 / 15.7 | 1.78 / 3.3 | 1.49 / 4.6 | 2.04 / 10.2 | 2.33 / 15.7 |
+| 1 million files, Storage | 1.84 / 4.5 | 1.76 / 3.3 | 1.47 / 5.6 | 2.14 / 11.9 | 1.88 / 4.6 |
+
+- Purge, Gravity and the terminal views were not timed with different counts.
 
 | Executable | SHA-256 |
 | --- | --- |
