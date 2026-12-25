@@ -84,7 +84,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
 | Native tests | 107 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 244 | [verify-release](scripts/verify-release) |
+| Critical cases | 245 | [verify-release](scripts/verify-release) |
 | Mutants | 88: 68 for proofs and native tests, 20 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### What runs when
@@ -190,12 +190,12 @@ second push waits for the first, also from another worktree.
 
 #### The hook
 
-`mise run setup` enables the hook in a new clone. It changes nothing if
-`core.hooksPath` is already set or the hooks folder of Git holds a hook. If you
-already use hooks, chain this hook from your existing pre-push handler with the
-same arguments and ref input. Without mise, inspect
-`git config --show-origin --get core.hooksPath` and existing hooks first, then
-run once from the checkout:
+`mise run setup`, or `scripts/setup` without mise, enables the hook in a new clone.
+It changes nothing if `core.hooksPath` is already set, or if the hooks folder of
+Git holds a hook or cannot be listed. If you already use hooks, chain this hook
+from your existing pre-push handler with the same arguments and ref input.
+To enable it by hand, inspect `git config --show-origin --get core.hooksPath` and
+existing hooks first, then run once from the checkout:
 
 ```bash
 git config --local core.hooksPath .githooks

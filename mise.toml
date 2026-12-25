@@ -8,30 +8,9 @@ min_version = "2026.6.10"
 [env]
 BLOOD_CC = { default = "/usr/bin/clang" }
 
-# Safe to repeat. It never replaces hooks that somebody else set up.
 [tasks.setup]
 description = "Fetch packages and turn on the push check, once per clone or worktree"
-run = '''
-blood pkg fetch
-if [ -n "$(git rev-parse --show-prefix)" ]; then
-    echo "This folder is not the root of a Git checkout" >&2
-    exit 1
-fi
-# An empty value counts as set: Git then runs no hooks, by choice.
-status=0
-git config --get core.hooksPath >/dev/null || status=$?
-[ "$status" -le 1 ] || exit "$status"
-folder="$(git rev-parse --git-path hooks)"
-if [ "$status" = 0 ] && [ "$folder" -ef .githooks ]; then
-    echo "The push check is on"
-elif [ "$status" = 0 ] || [ -n "$(find -L "$folder" -mindepth 1 -maxdepth 1 ! -name '*.sample' 2>/dev/null)" ]; then
-    echo "Left your own Git hooks as they are, so setup did not turn on the push check."
-    echo "Start .githooks/pre-push from your pre-push hook. See VERIFICATION.md, The hook."
-else
-    git config --local core.hooksPath .githooks
-    echo "Turned on the push check for this clone and its worktrees"
-fi
-'''
+run = "scripts/setup"
 
 [tasks.dev]
 description = "Build Drift for development and start it"

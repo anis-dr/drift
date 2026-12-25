@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -465,6 +466,68 @@ class Verification(unittest.TestCase):
             with mock.patch.object(sys, "argv", ["verify-mutations", "one"]), self.assertRaises(SystemExit) as end:
                 scope["main"]()
             self.assertIn("no filters", end.exception.code)
+
+    def test_setup_keeps_every_hook_that_may_exist(self):
+        """An unreadable answer about hooks is not the answer that there are none."""
+        def own(hooks):
+            (hooks / "pre-commit").write_text("#!/bin/sh\necho ran >> hook-ran\n")
+            (hooks / "pre-commit").chmod(0o755)
+
+        def closed(hooks):
+            own(hooks)
+            hooks.chmod(0o111)
+            # Root reads every folder, so the case would show nothing there.
+            with self.assertRaises(PermissionError):
+                os.listdir(hooks)
+
+        def missing(hooks):
+            shutil.rmtree(hooks)
+
+        def dangling(hooks):
+            shutil.rmtree(hooks)
+            hooks.symlink_to("gone")
+
+        def samples(hooks):
+            (hooks / "pre-commit.sample").write_text("")
+
+        cases = [(None, samples, True, False), (None, missing, True, False), (None, own, False, True), (None, closed, False, True),
+                 (None, dangling, False, False), (".own", samples, False, False), ("", samples, False, False), (".githooks", samples, True, False)]
+        for path, prepare, turned_on, runs in cases:
+            with self.subTest(path=path, folder=prepare.__name__), tempfile.TemporaryDirectory() as tmp:
+                repo, tools = Path(tmp) / "repo", Path(tmp) / "tools"
+                tools.mkdir()
+                (tools / "blood").write_text("#!/bin/sh\necho \"$@\"\n")
+                (tools / "blood").chmod(0o755)
+                env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+                env.update(HOME=tmp, XDG_CONFIG_HOME=tmp, GIT_CONFIG_NOSYSTEM="1", PATH=f"{tools}:{env['PATH']}")
+
+                def git(*args, check=True):
+                    return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+                                          cwd=repo, env=env, check=check, text=True, capture_output=True).stdout
+                subprocess.run(["git", "init", "-q", repo], env=env, check=True)
+                for name in ("scripts/setup", ".githooks/pre-push"):
+                    (repo / name).parent.mkdir()
+                    shutil.copy2(ROOT / name, repo / name)
+                hooks = repo / ".git/hooks"
+                hooks.mkdir(exist_ok=True)
+                prepare(hooks)
+                self.addCleanup(lambda hooks=hooks: hooks.is_dir() and hooks.chmod(0o755))
+                if path is not None:
+                    git("config", "core.hooksPath", path)
+                before = git("config", "--list", "--local")
+                for _ in range(2):
+                    done = subprocess.run([repo / "scripts/setup"], cwd=tmp, env=env, text=True, capture_output=True)
+                    self.assertEqual(done.returncode, 0, done)
+                    self.assertIn("pkg fetch\n", done.stdout)
+                    self.assertEqual("Left your Git hooks" in done.stdout, not turned_on, done)
+                    if turned_on:
+                        self.assertEqual(git("config", "core.hooksPath"), ".githooks\n")
+                    else:
+                        self.assertEqual(git("config", "--list", "--local"), before)
+                git("commit", "-q", "--allow-empty", "-m", "one")
+                self.assertEqual((repo / "hook-ran").exists(), runs)
+                if hooks.is_dir():
+                    hooks.chmod(0o755)
 
     def test_hook_exports_outgoing_commit(self):
         with tempfile.TemporaryDirectory() as tmp:
