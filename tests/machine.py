@@ -179,7 +179,10 @@ class Session:
     STATUS = re.compile(rb"\x1b\]7501;state=([a-z]+(?::kind=[a-z]+)?):app=drift\x1b\\")
     CONTROL = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x1b]*\x1b\\")
 
-    def __init__(self, case, env, *argv, rows=40, cols=100, limit=120):
+    def __init__(self, case, env, *argv, rows=40, cols=100, limit=120, unread=False):
+        """In a usual terminal a ^C throws away what the program wrote and nobody
+        has read yet. unread keeps that, for a test that sends one at any time.
+        Drift finds the terminal like this and leaves it so."""
         self.raw = b""
         self.at = 0
         self.answered = 0
@@ -190,6 +193,10 @@ class Session:
         self.clock = Clock(case, env)
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
+            if unread:
+                mode = termios.tcgetattr(0)
+                mode[3] |= termios.NOFLSH
+                termios.tcsetattr(0, termios.TCSANOW, mode)
             os.execve(argv[0], [str(a) for a in argv], env)
         case.addCleanup(self.stop)
         os.set_blocking(self.fd, False)

@@ -268,7 +268,7 @@ class Fuzz(unittest.TestCase):
         # Optimize only works on a whole account, which here is the fixture.
         env = machine.environment(**({} if screen == ("optimize",) else {"DRIFT_ROOT": str(machine.home)}))
         edges = Edges(case, env, rule("spawn", "/open", 0, "refuse", errno.ENOENT))
-        run = Session(case, edges.env, BINARY, *screen, rows=30, cols=100, limit=LIMIT_RUN)
+        run = Session(case, edges.env, BINARY, *screen, rows=30, cols=100, limit=LIMIT_RUN, unread=True)
         stopped = type_until_it_ends(run, shown, chunks)
         self.assertTrue(ended_well(run.code, run.raw, stopped), (run.code, stopped, run.raw[-2000:]))
         self.untouched(machine, before)
@@ -374,6 +374,30 @@ class Limit(unittest.TestCase):
         sleeps = "trap '' INT HUP TERM; stty raw -isig -echo; echo ready; while :; do sleep 9; done"
         self.ends(sleeps, lambda run: run.expect("ready").send(b"j" * 100000))
         self.ends(sleeps, lambda run: type_until_it_ends(run, "ready", [b"j"]))
+
+    def test_a_late_control_c_hides_no_missing_restoration(self):
+        """A ^C after the program gave the terminal back, and before anybody
+        read that. With unread, only a program that did not do it fails."""
+        back = r"printf '\033[?25h\033[?1049l'; "
+        for given, unread, good in ((back, True, True), ("", True, False), (back, False, False)):
+            with self.subTest(given=given, unread=unread), scope() as case, tempfile.TemporaryDirectory() as folder:
+                def after(name):
+                    return f'while [ ! -e "{folder}/{name}" ]; do sleep .01; done; '
+
+                def until(done):
+                    while not done():
+                        self.assertGreater(run.left(), 0)
+                        time.sleep(.005)
+                script = rf"""trap "" INT; printf '\033[?1049h\033[?25lframe'; {after("read")}{given}: > "{folder}/written"; {after("typed")}"""
+                run = Session(case, dict(os.environ), "/bin/sh", "-c", script, unread=unread)
+                run.expect("frame")
+                Path(folder, "read").touch()
+                until(Path(folder, "written").exists)
+                run.send(b"\x03")
+                until(lambda: not run.waiting)
+                Path(folder, "typed").touch()
+                self.assertEqual(run.finish(), 0)
+                self.assertEqual(ended_well(run.code, run.raw, True), good, run.raw)
 
     def test_a_program_that_closes_its_terminal_and_stays(self):
         self.ends("trap '' HUP; exec 0<&- 1>&- 2>&-; while :; do /bin/sleep 9; done", lambda run: run.finish())

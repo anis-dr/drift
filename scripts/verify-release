@@ -237,6 +237,7 @@ REQUIRED = {
     "test_fuzz.Limit.test_a_program_that_closes_its_terminal_and_stays",
     "test_fuzz.Limit.test_a_program_that_never_reads_or_answers",
     "test_fuzz.Limit.test_a_program_that_never_stops_drawing",
+    "test_fuzz.Limit.test_a_late_control_c_hides_no_missing_restoration",
     "test_screens.Screens.test_every_screen_is_the_reviewed_one",
     "test_screens.Screens.test_only_the_line_about_this_mac_is_replaced",
     "test_performance.Performance.test_a_scan_stays_within_its_work_and_memory",
