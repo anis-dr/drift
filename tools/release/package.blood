@@ -1,0 +1,6 @@
+// A package of its own: a release never depends on the program that it packs.
+// It has no dependencies, so its launcher needs only Blood and no download.
+Package {
+    name: "release"
+    entry: "release.main"
+}
