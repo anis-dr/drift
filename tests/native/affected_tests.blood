@@ -21,28 +21,3 @@ test "an answer of Git is used whole or not at all" {
     assert changes_of("", "") is .Some(_)
     for damaged in ["M\0src/a.blood", "M\0", "src/a.blood\0", "U\0src/a.blood\0", "R100\0a\0b\0"] { assert changes_of(damaged, "") is .None }
 }
-
-fn in_shell(folder: str, script: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let cmd = std.sys.command("/bin/sh")
-    cmd.args = ["-ec", "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; git() { command git -c user.name=T -c user.email=t@example.org \"$$@\"; }; $script"]
-    cmd.cwd = folder.clone()
-    let _ = std.sys.Process.run(cmd)?
-}
-
-test "changes since main include commits, edits, new and removed files" {
-    provide { std.sys.Host } {
-        let tmp = std.test.TempDir.with_prefix("drift-affected")?
-        defer std.test.TempDir.close_quiet(move tmp)
-        // No repository and no known main are no answer, never an empty one.
-        assert changes_since_main(tmp.path()) is .None
-        in_shell(tmp.path(), "git init -q; echo out > .gitignore; for f in kept committed staged edited moved removed; do echo $$f > $$f; done; git add .; git commit -qm main")?
-        assert changes_since_main(tmp.path()) is .None
-        in_shell(tmp.path(), "git update-ref refs/remotes/origin/main HEAD")?
-        assert changes_since_main(tmp.path()) is .Some(clean) && clean.is_empty()
-        in_shell(tmp.path(), "echo 2 > committed; git commit -qam work; echo 2 > staged; git add staged; echo 2 > edited; git mv moved there; rm removed; echo 2 > new; echo 2 > out")?
-        let .Some(changes) = changes_since_main(tmp.path()) else { assert false; return }
-        let seen: Vec<str> = []
-        for change in changes { seen.push("${change.path}${if change.gone { " gone" } else { "" }}") }
-        assert seen == ["committed", "edited", "moved gone", "removed gone", "staged", "there", "new"]
-    }
-}

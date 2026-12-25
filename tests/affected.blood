@@ -9,7 +9,8 @@ namespace drift.dev
 // Blood finds the tests that reach a changed file. Nothing is remembered between
 // runs, so a test that failed or was interrupted runs again until the change is gone.
 
-// Always chosen as well. A choice without any test would be an error for Blood.
+// Always chosen as well, because a choice without any test is an error for Blood.
+// Its tests have no effects, so Blood reuses their passes.
 const OWN: str = "tests/native/affected_tests.blood"
 
 // The files that Blood should ask about, or nothing when a change can reach
