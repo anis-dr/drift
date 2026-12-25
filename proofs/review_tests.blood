@@ -1,20 +1,27 @@
 namespace drift
 
-priv fn expect_review(i: u64) -> i64 {
-    let quiet = i % 2 == 1 && i / 2 % 6 >= 4
-    let local = i / 12 == 0
-    flag(quiet) + 2 * flag(local)
+@derive(Copy)
+priv struct ReviewCases {}
+
+impl CaseRule for ReviewCases {
+    fn expect(i: u64) -> i64 {
+        let quiet = i % 2 == 1 && i / 2 % 6 >= 4
+        let local = i / 12 == 0
+        flag(quiet) + 2 * flag(local)
+    }
 }
 
-priv fn observe_review(i: u64) -> i64 {
-    let now = 20 * DAY
-    let times: Vec<i64> = [0, now + 1, now, now - 7 * DAY + 1, now - 7 * DAY, 1]
-    let quiet = quiet_artifact(bit(i, 1), times[i / 2 % 6], now)
-    let paths = ["/demo", "/Dropbox", "/Library/CloudStorage/Provider", "/Library/Mobile Documents"]
-    let allowed = !protected_path("${paths[i / 12]}/project/.pytest_cache")
-    flag(quiet) + 2 * flag(allowed)
+impl CaseDecision for ReviewCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let now = 20 * DAY
+        let times: Vec<i64> = [0, now + 1, now, now - 7 * DAY + 1, now - 7 * DAY, 1]
+        let quiet = quiet_artifact(bit(i, 1), times[i / 2 % 6], now)
+        let paths = ["/demo", "/Dropbox", "/Library/CloudStorage/Provider", "/Library/Mobile Documents"]
+        let allowed = !protected_path("${paths[i / 12]}/project/.pytest_cache")
+        flag(quiet) + 2 * flag(allowed)
+    }
 }
 
 test "exhaustive quiet group selection and cloud refusals" {
-    assert prove_cases(.Review, 48) == 49
+    assert prove_cases<ReviewCases>(48) == 49
 }

@@ -2,137 +2,158 @@ namespace drift
 
 // A and B share an inode. C is a full clone. D has unknown sharing.
 // Each data fork uses 6 blocks, with 2 independent blocks per inode.
-priv fn expect_accounting(i: u64) -> i64 {
-    let linked = i % 4 != 0
-    let clone = bit(i, 4)
-    let unknown = bit(i, 8)
-    let unique = flag(linked) + flag(clone) + flag(unknown)
-    let allocated = 2 * unique + 6 * flag(linked || clone) + 6 * flag(unknown)
-    let pair = 10 * unique * 100 + allocated
-    3018 * 100000000 + pair * 10000 + pair
+@derive(Copy)
+priv struct AccountingCases {}
+
+impl CaseRule for AccountingCases {
+    fn expect(i: u64) -> i64 {
+        let linked = i % 4 != 0
+        let clone = bit(i, 4)
+        let unknown = bit(i, 8)
+        let unique = flag(linked) + flag(clone) + flag(unknown)
+        let allocated = 2 * unique + 6 * flag(linked || clone) + 6 * flag(unknown)
+        let pair = 10 * unique * 100 + allocated
+        3018 * 100000000 + pair * 10000 + pair
+    }
 }
 
-priv fn observe_accounting(i: u64) -> i64 {
-    let sum = Aggregate {}
-    let order = i / 16
-    let available: Vec<u64> = [0, 1, 2, 3]
-    let weights: Vec<u64> = [1, 2, 4, 8]
-    while !available.is_empty() {
-        let pos = order % available.len()
-        order /= available.len()
-        let id = available[pos]
-        available = available.filter { value => value != id }
-        let inode: u64 = if id < 2 { 1 } else { id + 1 }
-        let info = if id == 3 { Sharing {} } else {
-            sharing([inode, 10, 6, 9, 2, 1], inode, Charge { logical: 10, allocated: 8 })
+impl CaseDecision for AccountingCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let sum = Aggregate {}
+        let order = i / 16
+        let available: Vec<u64> = [0, 1, 2, 3]
+        let weights: Vec<u64> = [1, 2, 4, 8]
+        while !available.is_empty() {
+            let pos = order % available.len()
+            order /= available.len()
+            let id = available[pos]
+            available = available.filter { value => value != id }
+            let inode: u64 = if id < 2 { 1 } else { id + 1 }
+            let info = if id == 3 { Sharing {} } else {
+                sharing([inode, 10, 6, 9, 2, 1], inode, Charge { logical: 10, allocated: 8 })
+            }
+            let file = LinkedFile { logical: 10, allocated: 8, info }
+            add_observation(mut sum, "$id", inode, if bit(i, weights[id]) { 1 } else { 0 }, id < 2, file, true)
         }
-        let file = LinkedFile { logical: 10, allocated: 8, info }
-        add_observation(mut sum, "$id", inode, if bit(i, weights[id]) { 1 } else { 0 }, id < 2, file, true)
+        let listing = Listing { path: "", logical_bytes: sum.bytes, allocated_bytes: sum.allocated,
+                                entries: sum.entries, members: sum.members }
+        let _ = account_streams(mut listing, "")
+        let total = listing.logical_bytes * 100 + listing.allocated_bytes
+        let explorer = Explorer {}
+        for row in listing.entries {
+            if row.modified_ns == 1 { toggle_entry(mut explorer, row.name, row, listing) }
+        }
+        let selected = marked_total(explorer, true) * 100 + marked_total(explorer, false)
+        old_downloads(mut listing, 10000000000000000)
+        total * 100000000 + selected * 10000 + listing.logical_bytes * 100 + listing.allocated_bytes
     }
-    let listing = Listing { path: "", logical_bytes: sum.bytes, allocated_bytes: sum.allocated,
-                            entries: sum.entries, members: sum.members }
-    let _ = account_streams(mut listing, "")
-    let total = listing.logical_bytes * 100 + listing.allocated_bytes
-    let explorer = Explorer {}
-    for row in listing.entries {
-        if row.modified_ns == 1 { toggle_entry(mut explorer, row.name, row, listing) }
-    }
-    let selected = marked_total(explorer, true) * 100 + marked_total(explorer, false)
-    old_downloads(mut listing, 10000000000000000)
-    total * 100000000 + selected * 10000 + listing.logical_bytes * 100 + listing.allocated_bytes
 }
 
 test "exhaustive accounting agrees across orders filters and marks" {
-    assert prove_cases(.Accounting, 384) == 385
+    assert prove_cases<AccountingCases>(384) == 385
 }
 
 // Four completed folders arrive in any order. A/B alias one inode, C
 // shares their data fork and D is independent. Compare every prefix.
-priv fn expect_delivery(i: u64) -> i64 {
-    let order = i / 4
-    let available: Vec<u64> = [0, 1, 2, 3]
-    let present: Set<u64> = Set.new()
-    for _ in 0..(1 + i % 4) {
-        let id = available[order % available.len()]
-        order /= available.len()
-        let _ = present.insert(id)
-        available = available.filter { value => value != id }
+@derive(Copy)
+priv struct DeliveryCases {}
+
+impl CaseRule for DeliveryCases {
+    fn expect(i: u64) -> i64 {
+        let order = i / 4
+        let available: Vec<u64> = [0, 1, 2, 3]
+        let present: Set<u64> = Set.new()
+        for _ in 0..(1 + i % 4) {
+            let id = available[order % available.len()]
+            order /= available.len()
+            let _ = present.insert(id)
+            available = available.filter { value => value != id }
+        }
+        let result: i64 = 0
+        for id in 0u64..4 {
+            let owns_inode = present.contains(id) && (id != 1 || !present.contains(0))
+            let owns_data = owns_inode && (id != 2 || (!present.contains(0) && !present.contains(1)))
+            result = result * 100 + 12 * flag(owns_inode) + 6 * flag(owns_data)
+        }
+        result
     }
-    let result: i64 = 0
-    for id in 0u64..4 {
-        let owns_inode = present.contains(id) && (id != 1 || !present.contains(0))
-        let owns_data = owns_inode && (id != 2 || (!present.contains(0) && !present.contains(1)))
-        result = result * 100 + 12 * flag(owns_inode) + 6 * flag(owns_data)
-    }
-    result
 }
 
-priv fn observe_delivery(i: u64) -> i64 {
-    let tree = empty_tree("/")
-    let pages = LivePages {}
-    let inbox = std.sync.Mutex.new(Deliveries {})
-    defer { let _ = std.sync.Mutex.into_inner(move inbox) }
-    let order = i / 4
-    let available: Vec<u64> = [0, 1, 2, 3]
-    for _ in 0..(1 + i % 4) {
-        let id = available[order % available.len()]
-        order /= available.len()
-        available = available.filter { value => value != id }
-        let name = "$id"
-        let sum = Aggregate { bytes: 10, allocated: 8 }
-        sum.entries.push(UsageEntry { name: name.clone(), directory: true, complete: true,
-            logical_bytes: 10, standalone_logical_bytes: 10, allocated_bytes: 8, standalone_allocated_bytes: 8 })
-        if id < 3 {
-            sum.members.push(Membership { name: name.clone(), stream: Stream { id: 7, length: 10, allocated: 6 } })
+impl CaseDecision for DeliveryCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let tree = empty_tree("/")
+        let pages = LivePages {}
+        let inbox = std.sync.Mutex.new(Deliveries {})
+        defer { let _ = std.sync.Mutex.into_inner(move inbox) }
+        let order = i / 4
+        let available: Vec<u64> = [0, 1, 2, 3]
+        for _ in 0..(1 + i % 4) {
+            let id = available[order % available.len()]
+            order /= available.len()
+            available = available.filter { value => value != id }
+            let name = "$id"
+            let sum = Aggregate { bytes: 10, allocated: 8 }
+            sum.entries.push(UsageEntry { name: name.clone(), directory: true, complete: true,
+                logical_bytes: 10, standalone_logical_bytes: 10, allocated_bytes: 8, standalone_allocated_bytes: 8 })
+            if id < 3 {
+                sum.members.push(Membership { name: name.clone(), stream: Stream { id: 7, length: 10, allocated: 6 } })
+            }
+            if id < 2 {
+                sum.members.push(Membership { name: name.clone(), stream: Stream {
+                    id: 3, hard_link: true, logical: 10, length: 10, allocated: 2 } })
+            }
+            inbox.with { mut slot => slot.sum = sum.clone() }
+            let _ = collect_usage(inbox, mut tree, mut pages, .Some(false)) catch { std.sys.IoError { .. } => return -1 }
         }
-        if id < 2 {
-            sum.members.push(Membership { name: name.clone(), stream: Stream {
-                id: 3, hard_link: true, logical: 10, length: 10, allocated: 2 } })
-        }
-        inbox.with { mut slot => slot.sum = sum.clone() }
-        let _ = collect_usage(inbox, mut tree, mut pages, .Some(false)) catch { std.sys.IoError { .. } => return -1 }
-    }
-    let listing = tree.folders[0]
-    let result: i64 = 0
-    let logical = listing.logical_bytes
-    let allocated = listing.allocated_bytes
-    for id in 0u64..4 {
-        result *= 100
-        for row in listing.entries {
-            if row.name == "$id" {
-                result += row.logical_bytes + row.allocated_bytes
-                logical -= row.logical_bytes
-                allocated -= row.allocated_bytes
+        let listing = tree.folders[0]
+        let result: i64 = 0
+        let logical = listing.logical_bytes
+        let allocated = listing.allocated_bytes
+        for id in 0u64..4 {
+            result *= 100
+            for row in listing.entries {
+                if row.name == "$id" {
+                    result += row.logical_bytes + row.allocated_bytes
+                    logical -= row.logical_bytes
+                    allocated -= row.allocated_bytes
+                }
             }
         }
+        if logical == 0 && allocated == 0 { result } else { -1 }
     }
-    if logical == 0 && allocated == 0 { result } else { -1 }
 }
 
 test "exhaustive progressive ownership agrees at every completion prefix" {
-    assert prove_cases(.Delivery, 96) == 97
+    assert prove_cases<DeliveryCases>(96) == 97
 }
 
 // Two identities can appear in any subset of three worker results.
 // A repeated directory invalidates the scan, even across delivery frames.
-priv fn expect_directories(i: u64) -> i64 {
-    let first = flag(bit(i, 1)) + flag(bit(i, 4)) + flag(bit(i, 16))
-    let second = flag(bit(i, 2)) + flag(bit(i, 8)) + flag(bit(i, 32))
-    if first > 1 || second > 1 { -1 } else { first + second }
+@derive(Copy)
+priv struct DirectoryJoinCases {}
+
+impl CaseRule for DirectoryJoinCases {
+    fn expect(i: u64) -> i64 {
+        let first = flag(bit(i, 1)) + flag(bit(i, 4)) + flag(bit(i, 16))
+        let second = flag(bit(i, 2)) + flag(bit(i, 8)) + flag(bit(i, 32))
+        if first > 1 || second > 1 { -1 } else { first + second }
+    }
 }
 
-priv fn observe_directories(i: u64) -> i64 {
-    let seen: Set<FileKey> = Set.new()
-    for weight in [1u64, 4, 16] {
-        let branch: Set<FileKey> = Set.new()
-        for id in 1u64..3 {
-            if bit(i, weight * id) { let _ = branch.insert(FileKey { device: 1, inode: id }) }
+impl CaseDecision for DirectoryJoinCases {
+    fn decide(i: u64, _broken: bool) -> i64 {
+        let seen: Set<FileKey> = Set.new()
+        for weight in [1u64, 4, 16] {
+            let branch: Set<FileKey> = Set.new()
+            for id in 1u64..3 {
+                if bit(i, weight * id) { let _ = branch.insert(FileKey { device: 1, inode: id }) }
+            }
+            if !merge_directories(mut seen, move branch) { return -1 }
         }
-        if !merge_directories(mut seen, move branch) { return -1 }
+        seen.len().to_i64()
     }
-    seen.len().to_i64()
 }
 
 test "exhaustive worker joins reject repeated directories" {
-    assert prove_cases(.DirectoryJoin, 64) == 65
+    assert prove_cases<DirectoryJoinCases>(64) == 65
 }
