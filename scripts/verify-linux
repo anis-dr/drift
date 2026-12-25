@@ -50,6 +50,7 @@ MAC_ONLY = {
     "drift.catalog roots and links are isolated and cancellation is explicit",
     "drift.databases of apps that no job names stay",
     "drift.duplicate verification rejects digest collisions and stale snapshots",
+    "drift.every home keeps its own records unless a test chooses the folder",
     "drift.every name of one place is the same rule",
     "drift.every rule keeps exactly its own places and rules add up in any order",
     "drift.exclusions reach apps that no job names",

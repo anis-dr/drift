@@ -100,6 +100,7 @@ NATIVE = {
     "drift.the folder of Deno is kept wherever it is",
     "drift.an unknown app is kept while one file is young and leaves by its exact path",
     "drift.every rule keeps exactly its own places and rules add up in any order",
+    "drift.every home keeps its own records unless a test chooses the folder",
     "drift.every name of one place is the same rule",
     "drift.only the exact path of an offered place is accepted",
     "drift.a typed reply close to the words on the screen removes nothing",
