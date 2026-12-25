@@ -1,0 +1,6 @@
+// A package of its own, so building it never warms or changes what it measures.
+Package {
+    name: "budgets"
+    entry: "budgets.main"
+    ffi: Ffi { symbols: ["getrusage", "host_statistics", "mach_host_self"] }
+}

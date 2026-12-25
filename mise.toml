@@ -54,3 +54,9 @@ raw_args = true
 description = "Run the full gate, for a release only (Mac)"
 run = "scripts/verify-release"
 raw_args = true
+
+[tasks.budgets]
+description = "Time check, test and push against their budgets (Mac, waits its turn)"
+dir = "tools/budgets"
+run = "blood run --release --"
+raw_args = true
