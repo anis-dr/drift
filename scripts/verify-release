@@ -103,6 +103,7 @@ REQUIRED = {
     "test_verification.Verification.test_the_routine_check_runs_all_that_linux_can",
     "test_verification.Verification.test_hook_exports_outgoing_commit",
     "test_verification.Verification.test_setup_keeps_every_hook_that_may_exist",
+    "test_usage_workers.UsageWorkers.test_automatic_cap_and_fixed_number_in_every_scan",
     "test_usage_workers.UsageWorkers.test_storage_and_usage_split_inside_a_wide_root",
     "test_clones.Clones.test_hard_link_and_its_clone_are_counted_once_per_selection",
     "test_worktrees.Worktrees.test_git_evidence_and_misleading_paths",

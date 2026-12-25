@@ -13,7 +13,7 @@ priv struct BulkRow {
 
 priv shareable extern service BulkInfo {
     fn ticks() -> u64 = "drift_ticks"
-    fn capacity() -> u64 = "drift_capacity"
+    fn load() -> f64 = "drift_load"
     fn read(fd: i32, mut buffer: [u8], mut rows: [BulkRow]) -> i32 = "drift_bulk"
 }
 

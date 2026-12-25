@@ -85,8 +85,8 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Registered | Count | Defined in |
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
-| Native tests | 140 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 224 | [verify-release](scripts/verify-release) |
+| Native tests | 141 | [verify-proofs](scripts/verify-proofs) |
+| Critical cases | 225 | [verify-release](scripts/verify-release) |
 | Mutants | 96: 77 for proofs and native tests, 19 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### What runs when
@@ -885,6 +885,10 @@ Three late-delivery tests require the cleared filter, changed metric or
 marked row while scanning. A signal outside the scanned root then ends
 the artificial delays. Each test requires the final screen and focus.
 Independent cases cover replacement, eviction and live navigation.
+One test gives every command that scans a load of its choice. It requires at most
+four workers on an idle Mac, two on a very busy one, more than four with a fixed
+eight, and the same answer each time. A [native test](tests/native/workers_tests.blood)
+checks the number itself for each load, fixed number and size of the task pool.
 A delayed sibling fixture occupies every slot before a large child starts.
 It checks that both commands can divide the remaining work as capacity
 returns without double charging the prefix. The metadata test compares
@@ -1232,10 +1236,10 @@ that of a plain walk over the same files, which takes turns with it. Peak memory
 is what macOS reports for the process. The lowest of five runs counts, because
 other programs can only add to it.
 
-Without a fixed number, Drift takes two, four or eight workers by the load of the
-Mac and adapts during the scan. On an idle Mac it ends sooner and costs more CPU
-time, so that figure says more about the Mac than about Drift. It is printed and
-has no budget. A fixed number switches both off.
+Without a fixed number, Drift takes four workers, or two on a very busy Mac, and
+adapts during the scan. With four it ends sooner and costs more CPU time, so that
+figure says more about the Mac than about Drift. It is printed and has no budget.
+A fixed number switches both off.
 
 | Measure | Seen | Budget | With a mistake |
 | --- | ---: | ---: | ---: |
@@ -1249,8 +1253,8 @@ has no budget. A fixed number switches both off.
 | Memory for three times the entries | up to 1.5 MiB more | 6 MiB more | over 6 MiB |
 
 The figures are from 24 December 2026: an M1 Max with a system load between 3 and
-40, and CI runs. The number of workers is also limited by the Mac, so two need at
-least two cores.
+40, and CI runs. The usual workers were up to eight then, and are up to four now.
+The number of workers is also limited by the Mac, so two need at least two cores.
 
 [slower.c](tests/slower.c) makes the mistakes in the release binary: it asks about every entry again, costs more with every entry, keeps memory for
 every entry or leaves out a folder. Each must break exactly its own budgets, the
