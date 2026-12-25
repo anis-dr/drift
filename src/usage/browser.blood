@@ -38,7 +38,7 @@ priv fn buffer_keys(mut host: terminal.Host, mut out: Page, deadline: u64, editi
 }
 
 priv fn background_usage(root: str, workers: Workers, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>, weighing: Weighing)
-    needs { BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } {
+    needs { HistoryPlace, BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } {
     defer { progress.done.store(true, .Release) }
     dispatch_usage(root, workers, progress, inbox, weighing) catch { e => {
         inbox.with { mut box => box.error = .Some(e.clone()) }
@@ -46,7 +46,7 @@ priv fn background_usage(root: str, workers: Workers, progress: WalkProgress, in
 }
 
 priv fn browse_usage(root: str, logical: bool, gravity: GravityView) -> u8
-    needs { BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    needs { HistoryPlace, BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     let end = try browse_tree(root, logical, gravity)
     // A cancelled scan ends idle, so no terminal keeps showing it as busy.
@@ -55,7 +55,7 @@ priv fn browse_usage(root: str, logical: bool, gravity: GravityView) -> u8
 }
 
 priv fn browse_tree(root: str, logical: bool, chosen: GravityView) -> u8
-    needs { BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    needs { HistoryPlace, BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     let status: u8 = 130
     let workers = usage_workers()
@@ -70,6 +70,11 @@ priv fn browse_tree(root: str, logical: bool, chosen: GravityView) -> u8
             let weighing = Weighing { enabled: analyzing }
             if analyzing { weighing.windows = view_windows(gravity, std.sys.Clock.wall().ns) }
             let tree = empty_tree(root)
+            gravity.history.plan.started = std.sys.Clock.wall().ns
+            gravity.history.past = ScanHistory {}
+            gravity.history.done = false
+            gravity.history.at = .None
+            gravity.history.row = 0
             let identity = std.sys.Fs.lstat(root)?
             tree.windows = weighing.windows.clone()
             tree.device = identity.dev
@@ -229,7 +234,7 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
 
 priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, mut resume: AnalyzeResume, analyzing: bool, mut gravity: GravityView,
                    progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>) -> bool
-    needs { BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, SearchText, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
+    needs { HistoryPlace, BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, SearchText, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
     let root = short_root(tree.root)
     let logical = resume.logical
     let root_metric = logical
@@ -280,6 +285,7 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
                 tree.measured = std.time.format_rfc3339(std.sys.Clock.wall())
                 signal_state(true, .Done)
                 tree.core.complete = tree.skipped.is_empty()
+                if gravity.active || gravity.history.plan.scope.is_some() || !gravity.history.plan.state.is_empty() { finish_view(mut gravity, mut tree, std.sys.Clock.wall().ns) }
                 ask_view(mut gravity)
             }
             update = host.now() + 24000000
@@ -290,7 +296,11 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
                 .Quit => return false,
                 .Refresh => { resume = AnalyzeResume { logical: loc.logical }; return true },
                 .Locations => { menu.active = true; ranked = true },
-                .Info => {
+                .Unreadable => ui.detail = ["This saved scan is gone or damaged", "Press r to scan again and list the ones that are left"],
+                .Info => if gravity.tab == GROWTH_TAB {
+                    let change = gravity.history.growth.changes[gravity.cursor]
+                    ui.detail = change_info(change, std.path.join(root, std.path.join(gravity.scope, change.path)), gravity.logical)
+                } else {
                     let spot = gravity.ranking.spots[gravity.cursor]
                     ui.detail = spot_info(spot, std.path.join(root, std.path.join(gravity.scope, spot.path)))
                 },

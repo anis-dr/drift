@@ -70,6 +70,9 @@ REQUIRED = {
     "drift.exhaustive nested folders give each row its nearest project and never a home or dependency",
     "drift.nested folders reject the closest recognized folder as the owner",
     "drift.exhaustive listings rank projects before Git and Git before loose files",
+    "drift.exhaustive comparisons count what changed and nothing that one scan could not read",
+    "drift.exhaustive retention keeps the last scans and one for each day and week",
+    "drift.exhaustive references are the newest earlier scan that can be read",
 }
 NATIVE = {
     "drift.the documented jobs are exactly the jobs of clean",
@@ -169,6 +172,12 @@ NATIVE = {
     "drift.a single file is named by its format only",
     "drift.real checkouts, linked worktrees and broken metadata are told apart",
     "drift.a folder without evidence costs no heap memory",
+    "drift.generated histories add up and never claim more than what changed",
+    "drift.a scan without its own history is read back exactly and a damaged one never",
+    "drift.columns that are not one tree are refused with a correct checksum too",
+    "drift.scans are kept by folder, thinned out and cleared without touching anything else",
+    "drift.the oldest scans of any folder make room and the new one always stays",
+    "drift.a folder that was replaced during the scan never gets the history of the other one",
 }
 SUITES = {"proofs/": REQUIRED, "tests/native/": NATIVE}
 # A push goes without these. The proof of commits on real files takes longer, but

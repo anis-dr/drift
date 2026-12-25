@@ -68,6 +68,17 @@ priv fn gravity_keys(width: u64, timed: bool) -> str {
         "↑↓ Enter  Tab view  d depth$period  q quit", "Enter  Tab  d depth${if timed { "  p time" } else { "" }}  q quit"])
 }
 
+priv fn growth_keys(width: u64) -> str {
+    fitting(width, ["↑↓ move  Enter open  Tab view  d depth  h history  b browse  a size  r refresh  Esc back  q quit",
+        "↑↓ move  Enter open  Tab view  d depth  h history  Esc back  q quit",
+        "↑↓ Enter  Tab view  d depth  h history  q quit", "↑↓ Enter  Tab  d depth  q quit"])
+}
+
+priv fn history_keys(width: u64) -> str {
+    fitting(width, ["↑↓ move  Enter choose  Tab view  c created  r refresh  Esc back  q quit",
+        "↑↓ Enter choose  Tab view  Esc back  q quit", "↑↓ Enter  Tab view  Esc  q quit"])
+}
+
 priv fn review_keys(width: u64, tabs: bool, marked: bool) -> str {
     let group = if tabs { "Tab group  " } else { "" }
     let rest = "${group}Space mark  Enter ${if marked { "review" } else { "info" }}"

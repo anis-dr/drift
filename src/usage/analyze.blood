@@ -1,12 +1,15 @@
 namespace drift
 
 priv fn analyze(root: str, state: str, options: GravityOptions, json: bool) -> u8
-    needs { BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
+    needs { HistoryPlace, BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
-    // Like usage, measurement never creates state or offers cleanup.
-    let _ = state
-    if json || !interactive() { return gravity(usage_directory(root)?, options, json)? }
-    browse_usage(usage_directory(root)?, options.logical, gravity_view(options))?
+    // The only thing this writes is the history of its own scans.
+    let base = usage_directory(root)?
+    if options.history { return show_history(base, state, json)? }
+    if json || !interactive() { return gravity(base, state, options, json)? }
+    let plan = history_plan(base, state, options)?
+    if !known_reference(plan)? { return 1 }
+    browse_usage(base, options.logical, gravity_view(options, move plan))?
 }
 
 priv struct AnalyzePlace {

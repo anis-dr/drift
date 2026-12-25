@@ -90,7 +90,7 @@ priv fn choose_root(roots: Vec<str>) -> Option<str>
 }
 
 priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
-    needs { PathNames, BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, ActivityInfo, CacheRemoval, TtySession, ProbeIO }
+    needs { HistoryPlace, PathNames, BulkInfo, DuplicateIO, AppMetadata, CatalogInfo, SearchText, VolumeInfo, BundleInfo, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.sys.Clock, std.sys.Process, std.os.Libc, KeeperInfo, RemovalIO, AppRemovalInfo, CloudIO, ActivityInfo, CacheRemoval, TtySession, ProbeIO }
     fails { std.sys.IoError } {
     let sections = launch_actions()
     let more: Vec<Choice> = [
@@ -177,7 +177,7 @@ priv fn overview(fallback: str, state: str, json: bool, defaults: bool) -> u8
                         browse_storage(inv, focus.logical, state, focus)?
                     }
                 },
-                "Analyze" => { let _ = analyze(root, state, GravityOptions { top: .None, depth: .None, created: .None, modified: .None, logical: false }, false)? },
+                "Analyze" => { let _ = analyze(root, state, GravityOptions {}, false)? },
                 "Uninstall" => { let _ = uninstall(root, state, false, defaults && preferences()?.locations.is_empty())? },
                 "Status" => { let _ = capacity_status(root, false)? },
                 "Review" | "Projects" => { let _ = clean_browser(root, state, locations, if section == "Projects" { .Projects } else { .Review })? },

@@ -1,0 +1,162 @@
+namespace drift
+
+// What one finished scan leaves behind: the sizes of its largest locations and
+// what it could not read. Never a file's content, and no name of a small file.
+priv const HISTORY_FORMAT: u64 = 1
+priv const SNAPSHOT_LOCATIONS: u64 = 10000
+// A scan with more gaps than this says too little about what it left out.
+priv const SNAPSHOT_GAPS: u64 = 1000
+
+@derive(Copy, Eq, std.Show)
+priv enum PlaceKind { Folder, File, Unread }
+
+@derive(std.Show)
+priv struct Node {
+    name: str
+    // The index of the folder around it. The root is its own.
+    up: u64
+    kind: PlaceKind
+    inode: u64
+    size: Tally
+}
+
+@derive(std.Json, std.Show)
+priv struct ScanMeta {
+    id: str = ""
+    root: str = ""
+    // Nanoseconds since 1970, from the clock of this Mac.
+    started: i64 = 0
+    finished: i64 = 0
+    files: u64 = 0
+    allocated_bytes: i64 = 0
+    logical_bytes: i64 = 0
+    unread: u64 = 0
+    sharing_uncertain: bool = false
+    // Every location with more than this is listed. A location that is not
+    // listed had at most as much.
+    floor: i64 = 0
+}
+
+// Parents come before their children, and children in the order of the scan.
+priv struct Snapshot {
+    meta: ScanMeta = ScanMeta {}
+    nodes: Vec<Node> = []
+}
+
+priv fn weight_of(size: Tally) -> i64 { std.num.max(size.allocated, size.logical) }
+
+// The path of a gap that hides something. What is only in the cloud takes no
+// space here, so a later download is real growth and not a gap.
+priv fn hidden_path(skipped: str) -> Option<str> {
+    let at: Option<u64> = .None
+    for i in 0..std.num.max(1, skipped.len()) - 1 { if skipped.byte(i) == ' ' && skipped.byte(i + 1) == '(' { at = .Some(i) } }
+    let .Some(end) = at else { return .Some(skipped.clone()) }
+    if skipped[end..skipped.len()] == " (online only)" { return .None }
+    .Some(skipped[0..end].clone())
+}
+
+// The gaps below one name, without it.
+priv fn below(gaps: Vec<Vec<str>>, name: str) -> Vec<Vec<str>> {
+    let rest: Vec<Vec<str>> = []
+    for gap in gaps { if gap.len() > 0 && gap[0] == name { rest.push(gap.slice(1, gap.len())) } }
+    rest
+}
+
+priv fn is_gap(gaps: Vec<Vec<str>>) -> bool { gaps.any { gap => gap.is_empty() } }
+
+// The size of a folder without what is not compared: folders with a gap of
+// their own and the history that Drift itself writes.
+priv fn left_out(mass: Mass, gaps: Vec<Vec<str>>, own: Vec<Vec<str>>) -> Tally {
+    if is_gap(gaps) || is_gap(own) { return net(mass.whole, mass.cut) }
+    let sum = Tally {}
+    if gaps.is_empty() && own.is_empty() { return sum }
+    for part in mass.parts {
+        let inner = below(gaps, part.name)
+        let mine = below(own, part.name)
+        if !inner.is_empty() || !mine.is_empty() { add_tally(mut sum, left_out(part, inner, mine)) }
+    }
+    sum
+}
+
+priv fn listed_size(mass: Mass, gaps: Vec<Vec<str>>, own: Vec<Vec<str>>) -> Tally {
+    let size = net(mass.whole, mass.cut)
+    take_tally(mut size, left_out(mass, gaps, own))
+    size
+}
+
+priv fn gather_weights(mass: Mass, gaps: Vec<Vec<str>>, own: Vec<Vec<str>>, mut weights: Vec<i64>) {
+    for file in mass.heavy { weights.push(weight_of(net(file.size, file.cut))) }
+    for part in mass.parts {
+        let inner = below(gaps, part.name)
+        let mine = below(own, part.name)
+        if is_gap(inner) || is_gap(mine) { continue }
+        weights.push(weight_of(listed_size(part, inner, mine)))
+        gather_weights(part, inner, mine, mut weights)
+    }
+}
+
+// The largest size that is no longer listed, so that at most limit are.
+priv fn listing_floor(move weights: Vec<i64>, limit: u64) -> i64 {
+    if weights.len() <= limit { return 0 }
+    weights.sort()
+    weights[weights.len() - limit - 1]
+}
+
+priv fn list_places(mass: Mass, up: u64, gaps: Vec<Vec<str>>, own: Vec<Vec<str>>, floor: i64, mut nodes: Vec<Node>) {
+    for file in mass.heavy {
+        let size = net(file.size, file.cut)
+        if weight_of(size) > floor { nodes.push(Node { name: file.name.clone(), up, kind: .File, inode: file.inode, size }) }
+    }
+    let missing: Vec<str> = []
+    for gap in gaps { if gap.len() == 1 { missing.push(gap[0].clone()) } }
+    for name in missing { nodes.push(Node { name: name.clone(), up, kind: .Unread, inode: 0, size: Tally {} }) }
+    for part in mass.parts {
+        let inner = below(gaps, part.name)
+        let mine = below(own, part.name)
+        if is_gap(inner) || is_gap(mine) { continue }
+        let size = listed_size(part, inner, mine)
+        // A folder around a gap is always listed, so the gap has its place.
+        if weight_of(size) <= floor && inner.is_empty() { continue }
+        let at = nodes.len()
+        nodes.push(Node { name: part.name.clone(), up, kind: .Folder, inode: part.inode, size })
+        list_places(part, at, inner, mine, floor, mut nodes)
+    }
+}
+
+// Take the snapshot of a finished scan. None when it could not read its root
+// or has too many gaps. The path of Drift's own history is left out.
+priv fn snapshot_of(mut tree: UsageTree, history: str, started: i64, finished: i64, limit: u64) -> Option<Snapshot> {
+    let gaps: Vec<Vec<str>> = []
+    for text in tree.skipped {
+        let .Some(path) = hidden_path(text) else { continue }
+        if path.is_empty() || gaps.len() == SNAPSHOT_GAPS { return .None }
+        gaps.push(path.split("/"))
+    }
+    let own: Vec<Vec<str>> = []
+    let base = if tree.root == "/" { "/" } else { "${tree.root}/" }
+    if history.starts_with(base) { own.push(history[base.len()..history.len()].clone().split("/")) }
+    let seen: Set<Stream> = Set.new()
+    settle(mut tree.core, Lens {}, [], mut seen)
+    let weights: Vec<i64> = []
+    gather_weights(tree.core, gaps, own, mut weights)
+    let floor = listing_floor(move weights, limit)
+    let size = listed_size(tree.core, gaps, own)
+    let nodes: Vec<Node> = [Node { name: "", up: 0, kind: .Folder, inode: tree.inode, size }]
+    list_places(tree.core, 0, gaps, own, floor, mut nodes)
+    .Some(Snapshot { nodes: move nodes, meta: ScanMeta { root: tree.root.clone(), started, finished, files: size.files, allocated_bytes: size.allocated, logical_bytes: size.logical
+        unread: gaps.len(), sharing_uncertain: tree.core.uncertain, floor } })
+}
+
+priv fn node_path(nodes: Vec<Node>, at: u64) -> str {
+    let names: Vec<str> = []
+    let i = at
+    while i != 0 { names.push(nodes[i].name.clone()); i = nodes[i].up }
+    names.reverse()
+    std.text.join(names, "/")
+}
+
+// The largest amount that a location of this kind may have without a place in
+// this snapshot.
+priv fn unlisted(meta: ScanMeta, kind: PlaceKind) -> i64 {
+    if kind is .File { std.num.max(meta.floor, HEAVY - 1) } else { meta.floor }
+}

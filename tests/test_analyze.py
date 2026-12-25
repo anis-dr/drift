@@ -29,6 +29,12 @@ class Analyze(unittest.TestCase):
         path.write_bytes(os.urandom(size))
         return path
 
+    def only_scans(self):
+        """Marks, pages and shortcuts save nothing. Finished scans are kept."""
+        self.assertEqual([p.name for p in self.state.iterdir()], ["history"])
+        for path in (self.state / "history").iterdir():
+            self.assertRegex(path.name, r"^(history\.lock|scan-[\d-]+\.drift)$")
+
     def test_scoped_locations_and_old_downloads(self):
         self.env["HOME"] = str(self.root)
         for name in ("Library/Caches/cache", "Applications/demo", "System/Library/item",
@@ -62,7 +68,7 @@ class Analyze(unittest.TestCase):
         self.assertIn("new", all_files)
         self.assertIn("2 selected", all_files)
         view(b"q")
-        self.assertFalse(self.state.exists())
+        self.only_scans()
 
     def test_drill_mark_preview_filter_and_refresh(self):
         self.file("Library/nested/data", 16384)
@@ -92,7 +98,7 @@ class Analyze(unittest.TestCase):
         self.assertNotIn("selected", refreshed)
         self.assertIn("› nested/", view(b"\x7f", until="› nested/"))
         view(b"q")
-        self.assertFalse(self.state.exists())
+        self.only_scans()
 
     def test_shortcuts_never_reopen_external_paths(self):
         outside = self.base / "outside"
@@ -110,7 +116,8 @@ class Analyze(unittest.TestCase):
         view(b"q")
         self.file("ordinary")
         view = Terminal(self, self.env, BINARY, "analyze", cols=80, rows=18)
-        view(until=("Only smaller files · b browse", "Read only"))
+        view(until=("[Growth]", "Library/ · gone", "Read only"))
+        view(b"\t", until=("Only smaller files · b browse", "Read only"))
         page = view(b"l", until="Select a location")
         self.assertIn("Current root", page)
         self.assertNotIn("Library", page)
@@ -124,4 +131,4 @@ class Analyze(unittest.TestCase):
         self.assertEqual(report["root"], str(self.root))
         self.assertEqual(report["files"], 1)
         self.assertEqual((report["locations"], report["other"]["files"]), ([], 1))
-        self.assertFalse(self.state.exists())
+        self.only_scans()

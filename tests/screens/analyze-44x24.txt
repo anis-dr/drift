@@ -1,7 +1,7 @@
 === start
 ≋ drift  Analyze  ~/files          Read only
 ────────────────────────────────────────────
-[Size]  Created  Modified ›   Depth 2 · auto
+Growth  [Size]  Created ›     Depth 2 · auto
 3.1 MiB allocated · 11 files
 
   LOCATION                         ALLOCATED
@@ -16,7 +16,7 @@
 === d
 ≋ drift  Analyze  ~/files          Read only
 ────────────────────────────────────────────
-[Size]  Created  Modified  Browse    Depth 1
+Growth  [Size]  Created  Modified ›  Depth 1
 3.1 MiB allocated · 11 files
 
   LOCATION                         ALLOCATED
@@ -30,7 +30,7 @@
 === \r
 ≋ drift  Analyze  …/Downloads      Read only
 ────────────────────────────────────────────
-[Size]  Created  Modified  Browse    Depth 1
+Growth  [Size]  Created  Modified ›  Depth 1
 3.1 MiB allocated · 2 files
 
   LOCATION                         ALLOCATED
@@ -44,7 +44,7 @@
 === \x1b
 ≋ drift  Analyze  ~/files          Read only
 ────────────────────────────────────────────
-[Size]  Created  Modified  Browse    Depth 1
+Growth  [Size]  Created  Modified ›  Depth 1
 3.1 MiB allocated · 11 files
 
   LOCATION                         ALLOCATED
@@ -58,7 +58,7 @@
 === \t
 ≋ drift  Analyze  ~/files          Read only
 ────────────────────────────────────────────
-Size  [Created]  Modified  Browse    Depth 1
+Growth  Size  [Created]  Modified ›  Depth 1
 Created in the last 24h · 16 KiB
 
   LOCATION                         ALLOCATED
@@ -72,7 +72,7 @@ Enter  Tab  d depth  p time  q quit
 === pp
 ≋ drift  Analyze  ~/files          Read only
 ────────────────────────────────────────────
-Size  [Created]  Modified  Browse    Depth 1
+Growth  Size  [Created]  Modified ›  Depth 1
 Created in the last 30d · 36 KiB
 
   LOCATION                         ALLOCATED
@@ -87,7 +87,7 @@ Enter  Tab  d depth  p time  q quit
 === \t
 ≋ drift  Analyze  ~/files          Read only
 ────────────────────────────────────────────
-Size  Created  [Modified]  Browse    Depth 1
+‹ Created  [Modified]  History ›     Depth 1
 Modified in the last 30d · 36 KiB
 
   LOCATION                         ALLOCATED
@@ -99,6 +99,22 @@ Modified in the last 30d · 36 KiB
 ~/files/Documents
 55.6% · 20 KiB · 1 file
 Enter  Tab  d depth  p time  q quit
+=== \t
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+‹ Created  Modified  [History]  Browse
+No earlier scan of this folder
+
+This scan is saved as the first one.
+Nothing runs between scans.
+
+› Enter shows current sizes
+  c shows files new in the last 24h
+
+────────────────────────────────────────────
+
+Read only
+↑↓ Enter choose  Tab view  Esc back  q quit
 === \t
 ≋ drift  Analyze  ~/files
 ────────────────────────────────────────────
@@ -117,7 +133,23 @@ Tab views  / find  t map  a size  q quit
 === \t
 ≋ drift  Analyze  ~/files          Read only
 ────────────────────────────────────────────
-[Size]  Created  Modified  Browse    Depth 1
+[Growth]  Size  Created  Modified ›
+No earlier scan of this folder
+
+This scan is saved. Run Analyze again later
+to see changes.
+
+› Enter shows current sizes
+  c shows files new in the last 24h
+
+────────────────────────────────────────────
+
+Sizes say where, never which program
+↑↓ Enter choose  Tab view  Esc back  q quit
+=== \r
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+Growth  [Size]  Created  Modified ›  Depth 1
 3.1 MiB allocated · 11 files
 
   LOCATION                         ALLOCATED

@@ -3,15 +3,25 @@ namespace drift
 @derive(cli.Command)
 priv struct GravityOptions {
     @cli.Command(value_name: "N", help: "Show at most N locations, 1 to 1000 (default 10)")
-    top: Option<u64>
+    top: Option<u64> = .None
     @cli.Command(value_name: "N|all", help: "Rank no deeper than N levels below the root. all follows every level (default: chosen for this folder)")
-    depth: Option<str>
+    depth: Option<str> = .None
     @cli.Command(value_name: "PERIOD", help: "Count only files created in the last 30m, 24h, 7d or 2w")
-    created: Option<str>
+    created: Option<str> = .None
     @cli.Command(value_name: "PERIOD", help: "Count only files modified in the last 30m, 24h, 7d or 2w")
-    modified: Option<str>
+    modified: Option<str> = .None
     @cli.Command(help: "Rank by file length instead of allocated disk blocks")
-    logical: bool
+    logical: bool = false
+    @cli.Command(help: "Show what grew and shrank since the newest earlier scan")
+    growth: bool = false
+    @cli.Command(value_name: "ID", complete: "none", help: "Show what changed since this saved scan. --history lists them")
+    compare: Option<str> = .None
+    @cli.Command(help: "List the saved scans of this folder without scanning")
+    history: bool = false
+    @cli.Command(help: "Do not save this scan")
+    no_history: bool = false
+    @cli.Command(help: "Remove the saved scans of the folder in --root, or of all folders without it")
+    clear_history: bool = false
 }
 
 priv struct Period {
@@ -102,6 +112,9 @@ priv struct GravityReport {
     // Everything below the shown rows, so that rows and this add up.
     other: Tally
     skipped: Vec<str>
+    history: HistoryReport
+    // Only when asked for.
+    growth: Option<GrowthReport>
 }
 
 priv fn moment(ns: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns }) }
@@ -165,7 +178,7 @@ priv fn gravity_text(tree: UsageTree, ranking: Ranking, period: Option<Period>, 
     text
 }
 
-priv fn gravity_report(tree: UsageTree, ranking: Ranking, period: Option<Period>, lens: Lens) -> GravityReport {
+priv fn gravity_report(tree: UsageTree, ranking: Ranking, period: Option<Period>, lens: Lens, history: ScanHistory, move growth: Option<GrowthReport>) -> GravityReport {
     let all = amount(ranking.total, lens)
     let filter: Option<GravityFilter> = .None
     if period is .Some(chosen) && !tree.windows.is_empty() {
@@ -185,23 +198,34 @@ priv fn gravity_report(tree: UsageTree, ranking: Ranking, period: Option<Period>
         complete: tree.skipped.is_empty(), sharing_uncertain: tree.core.uncertain
         depth: GravityDepth { limit: if ranking.limit == 0 { .None } else { .Some(ranking.limit) }, automatic: ranking.automatic, deepest: ranking.deepest }
         locations: rows, other: ranking.other, skipped: tree.skipped.clone()
+        history: HistoryReport { saved: some_text(history.saved), reason: some_text(history.reason), earlier: scan_rows(history.earlier) }, growth
     }
 }
 
-priv fn gravity(root: str, options: GravityOptions, json: bool) -> u8
-    needs { BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.os.Libc }
+priv fn gravity(root: str, state: str, options: GravityOptions, json: bool) -> u8
+    needs { HistoryPlace, std.sys.Fs, BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.os.Libc }
     fails { std.sys.IoError } {
     if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("Measuring ${visible(root)} · Ctrl-C cancels") }
+    let plan = history_plan(root, state, options)?
+    if !known_reference(plan)? { return 1 }
+    let inode = std.sys.Fs.lstat(root)?.inode
+    plan.started = std.sys.Clock.wall().ns
     let period = chosen_period(options)
     let weighing = Weighing { enabled: true }
     if period is .Some(chosen) { weighing.windows.push(window_of(chosen, std.sys.Clock.wall().ns)) }
     let tree = measure_usage(root, usage_workers(), WalkProgress {}, weighing)?
-    tree.measured = std.time.format_rfc3339(std.sys.Clock.wall())
+    let finished = std.sys.Clock.wall()
+    tree.measured = std.time.format_rfc3339(finished)
+    tree.inode = inode
+    let history = finish_history(plan, mut tree, finished.ns)
     let lens = Lens { window: weighing.windows.len(), logical: options.logical }
     let depth: Option<u64> = if options.depth is .Some(text) { depth_limit(text) } else { .None }
     let ranking = rank_spots(mut tree.core, lens, tree.windows, depth)
     keep_top(mut ranking, options.top ?? 10)
-    let body = if json { "${std.json.encode(gravity_report(tree, ranking, period, lens))}\n" } else { gravity_text(tree, ranking, period, lens) }
+    let asked = options.growth || options.compare.is_some()
+    let changed = if asked { growth_of(history, options.logical, depth, options.top ?? 10) } else { Growth {} }
+    let body = if json { "${std.json.encode(gravity_report(tree, ranking, period, lens, history, if asked { .Some(growth_report(history, changed, options.logical)) } else { .None }))}\n" }
+               else if asked { growth_text(root, history, changed, options.logical) } else { "${gravity_text(tree, ranking, period, lens)}${history_line(history)}" }
     std.sys.Stdio.write_out(body)?
-    if tree.skipped.is_empty() { 0 } else { 2 }
+    if tree.skipped.is_empty() && (!asked || history.reference.is_some()) { 0 } else { 2 }
 }

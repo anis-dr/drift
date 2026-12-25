@@ -107,12 +107,15 @@ class Usage(unittest.TestCase):
         self.assertEqual(json.loads(self.run_usage("--json"))["root"], str(self.home))
         view = Terminal(self, self.env, BINARY)
         self.assertIn("Analyze", view(until="Q Quit"))
+        self.assertFalse(self.state.exists())
         view(b"4", until="Read only")
         view(b"b", until="› sample/  ")
         view(b"\r", until="› data/  ")
         view(b"q", until="Analyze")
         view(b"q")
-        self.assertFalse(self.state.exists())
+        # Analyze leaves its own finished scan and nothing else.
+        self.assertEqual([p.name for p in self.state.iterdir()], ["history"])
+        self.assertEqual(sorted(p.suffix for p in (self.state / "history").iterdir()), [".drift", ".lock"])
 
     def test_relative_paths_and_overrides_from_a_different_directory(self):
         (self.root / "Downloads").mkdir()

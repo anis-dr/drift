@@ -1,0 +1,212 @@
+namespace drift
+
+// The Growth and History views of Analyze. Both read what one finished scan
+// and the saved ones already know. Looking at them never scans or saves.
+priv struct HistoryView {
+    plan: HistoryPlan = HistoryPlan {}
+    past: ScanHistory = ScanHistory {}
+    // The scan has finished and was compared.
+    done: bool = false
+    growth: Growth = Growth {}
+    // The location whose changes are shown, among those of both scans.
+    at: Option<u64> = .None
+    // The chosen row of the saved scans.
+    row: u64 = 0
+}
+
+// Compare with another saved scan. False when it can no longer be read.
+priv fn choose_reference(mut view: HistoryView, id: str) -> bool needs { std.sys.Fs } {
+    let .Some(scope) = view.plan.scope else { return false }
+    let .Some(reference) = load_scan(view.plan.state, scope, id) else { return false }
+    compare_with(mut view.past, reference)
+    true
+}
+
+// The place of a folder that another view shows, by its path now.
+priv fn spell_at(spells: Vec<Spell>, path: str) -> Option<u64> {
+    if spells.is_empty() { return .None }
+    let at: u64 = 0
+    if path.is_empty() { return .Some(at) }
+    for name in path.split("/") {
+        let next: Option<u64> = .None
+        for i in at + 1..spells.len() { if spells[i].up == at && spells[i].name == name && (next.is_none() || spells[i].new != NOWHERE) { next = .Some(i) } }
+        let .Some(found) = next else { return .None }
+        at = found
+    }
+    .Some(at)
+}
+
+// The saved scans that can be shown, the newest first.
+priv fn usable_scans(past: ScanHistory) -> Vec<ScanMeta> {
+    let rows: Vec<ScanMeta> = []
+    for scan in past.earlier { if scan.meta is .Some(meta) { rows.push(meta.clone()) } }
+    rows
+}
+
+priv fn change_label(change: Change, width: u64) -> str {
+    let end = if !change.folder { "" } else if change.rest { "/ · other changes" } else { "/" }
+    let note = if change.fresh { " · new" } else if change.gone { " · gone" } else if !change.from.is_empty() { " · moved" } else { "" }
+    let used = std.text.str_width(end) + std.text.str_width(note)
+    if used + 8 > width { return cut(tail_path(change.path, width), width) }
+    "${tail_path(change.path, width - used)}$end$note"
+}
+
+priv fn growth_ink(step: i64) -> Ink { if step > 0 { .Warning } else if step < 0 { .Mint } else { .Dim } }
+
+priv fn put_right(mut out: Page, ink: Ink, text: str, width: u64) {
+    let size = std.num.min(width, std.text.str_width(text))
+    tint(mut out, ink, "${std.text.repeat(" ", width - size)}${cut(text, width)}")
+}
+
+// Empty rows give way first, so the page keeps its last lines at any height.
+priv fn notice(mut out: Page, title: str, lines: Vec<str>, width: u64, height: u64) {
+    let rows: Vec<str> = []
+    wrapped(mut rows, title, width)
+    let bold = rows.len()
+    rows.push("")
+    // The reason can be the title already.
+    for line in lines { if line.is_empty() { rows.push("") } else if line != title { wrapped(mut rows, line, width) } }
+    let room = height - std.num.min(height, 8)
+    let spare = rows.len() - std.num.min(rows.len(), room)
+    for i in 0..rows.len() {
+        if spare > 0 && rows[i].is_empty() { spare -= 1; continue }
+        if i + spare >= rows.len() { break }
+        tint(mut out, if i < bold { .Bold } else { .Dim }, rows[i])
+        newline(mut out)
+    }
+}
+
+priv fn growth_body(mut out: Page, view: HistoryView, cursor: u64, logical: bool, live: bool, width: u64, height: u64) needs { std.sys.Clock } {
+    let .Some(before) = view.past.reference else {
+        if live { notice(mut out, "Scanning first", ["What changed is shown when the scan finishes.", "Tab shows current sizes already."], width, height) }
+        else { notice(mut out, no_growth(view.past), [if view.past.saved.is_empty() { view.past.reason.clone() } else { "This scan is saved. Run Analyze again later to see changes." }, "", "› Enter shows current sizes", "  c shows files new in the last 24h"], width, height) }
+        return
+    }
+    let .Some(now) = view.past.current else { return }
+    let growth = view.growth
+    let net_change = growth.gained - growth.lost
+    // The sum of all changes stays on the line, and the dates give way to it.
+    let sum = readable(net_change, true)
+    let from = moment(before.meta.finished)
+    let to = moment(now.meta.finished)
+    let span = span_text(now.meta.finished - before.meta.finished)
+    let short = "${stamp(from, "%m-%d %H:%M")} → ${stamp(to, "%m-%d %H:%M")}"
+    tint(mut out, .Bold, fitting(width - sum.len() - 2, ["${stamp(from, "%Y-%m-%d %H:%M")} → ${stamp(to, "%Y-%m-%d %H:%M")} · $span", "$short · $span", short, "$span"]))
+    right(mut out, growth_ink(net_change), sum, width)
+    newline(mut out)
+    if view.at.is_none() {
+        newline(mut out)
+        notice(mut out, "Both scans know too little about this folder", ["It was too small to be listed. Esc goes back."], width, height)
+        return
+    }
+    let missed = missed_in(view.past.spells, view.at ?? 0).len()
+    let gap = if missed == 0 { "" } else if missed == 1 { " · 1 place not compared" } else { " · $missed places not compared" }
+    tint(mut out, .Dim, fitting(width, ["Grew ${readable(growth.gained, false)} · Shrank ${readable(growth.lost, false)} · ${readable(in_metric(growth.before, logical), false)} → ${readable(in_metric(growth.now, logical), false)} ${metric(logical)}$gap"
+        "Grew ${readable(growth.gained, false)} · Shrank ${readable(growth.lost, false)}$gap", "Grew ${readable(growth.gained, false)} · Shrank ${readable(growth.lost, false)}${if missed > 0 { " · $missed unread" } else { "" }}", "Grew ${readable(growth.gained, false)} · Shrank ${readable(growth.lost, false)}"]))
+    newline(mut out)
+    if growth.gained == 0 && growth.lost == 0 { newline(mut out); tint(mut out, .Bold, "Nothing changed here"); return }
+    let bar = if width >= 82 { 14u64 } else if width >= 56 { 8u64 } else { 0u64 }
+    let old = if width >= 72 { 12u64 } else { 0u64 }
+    let new = if width >= 48 { 12u64 } else { 0u64 }
+    let name = width - 13 - (if bar > 0 { bar + 2 } else { 0 }) - old - new
+    tint(mut out, .Dim, fit("  LOCATION", name))
+    if old > 0 { put_right(mut out, .Dim, "BEFORE", old) }
+    if new > 0 { put_right(mut out, .Dim, "NOW", new) }
+    if bar > 0 { put(mut out, std.text.repeat(" ", bar + 2)) }
+    put_right(mut out, .Dim, "CHANGE", 13)
+    newline(mut out)
+    let room = height - 11
+    let rest = in_metric(growth.other_now, logical) - in_metric(growth.other_before, logical)
+    let rows = growth.changes.len() + (if rest != 0 || growth.changes.is_empty() { 1 } else { 0 })
+    let start = if cursor + 1 >= room { std.num.max(room, std.num.min(cursor + 2, rows)) - room } else { 0 }
+    let peak: i64 = 1
+    for change in growth.changes { let step = step_of(change, logical); peak = std.num.max(peak, std.num.max(step, 0 - step)) }
+    for i in start..std.num.min(rows, start + room) {
+        let last = i == growth.changes.len()
+        let selected = !last && i == cursor
+        let step = if last { rest } else { step_of(growth.changes[i], logical) }
+        let was = in_metric(if last { growth.other_before } else { growth.changes[i].before }, logical)
+        let is_now = in_metric(if last { growth.other_now } else { growth.changes[i].now }, logical)
+        tint(mut out, .Mint, if selected { "› " } else { "  " })
+        let label = if last { "Everything else" } else { change_label(growth.changes[i], name - 3) }
+        tint(mut out, if last { .Dim } else if selected { .Bold } else if growth.changes[i].folder { .Blue } else { .Plain }, fit(label, name - 2))
+        if old > 0 { put_right(mut out, .Dim, side(was, last || !growth.changes[i].fresh), old) }
+        if new > 0 { put_right(mut out, .Plain, side(is_now, last || !growth.changes[i].gone), new) }
+        if bar > 0 {
+            put(mut out, "  ")
+            size_bar(mut out, std.num.min(peak, std.num.max(step, 0 - step)), peak, bar, selected)
+        }
+        put_right(mut out, if last { .Dim } else { growth_ink(step) }, readable(step, true), 13)
+        newline(mut out)
+    }
+}
+
+priv fn growth_foot(mut out: Page, view: HistoryView, cursor: u64, here: str, logical: bool, width: u64) {
+    if view.past.reference.is_none() || cursor >= view.growth.changes.len() {
+        newline(mut out)
+        tint(mut out, .Dim, "Sizes say where, never which program")
+        return
+    }
+    let change = view.growth.changes[cursor]
+    let path = std.path.join(here, visible(change.path))
+    tint(mut out, .Dim, cut(if change.from.is_empty() { path } else { "$path · was ${visible(change.from)}" }, width))
+    newline(mut out)
+    let step = step_of(change, logical)
+    let sums = "${side(in_metric(change.before, logical), !change.fresh)} → ${side(in_metric(change.now, logical), !change.gone)}"
+    let note = if change.rough { " · one scan did not list it, so at least this" } else { "" }
+    tint(mut out, .Dim, fitting(width, ["$sums · ${readable(step, true)} ${metric(logical)}$note", "$sums · ${readable(step, true)}"]))
+}
+
+priv fn history_body(mut out: Page, view: HistoryView, live: bool, width: u64, height: u64) needs { std.sys.Clock } {
+    let scans = usable_scans(view.past)
+    if live { notice(mut out, "Scanning first", ["Saved scans can be compared when this one finishes."], width, height); return }
+    if scans.is_empty() {
+        notice(mut out, "No earlier scan of this folder", [if view.past.saved.is_empty() { view.past.reason.clone() } else { "This scan is saved as the first one." }, "Nothing runs between scans.", "", "› Enter shows current sizes", "  c shows files new in the last 24h"], width, height)
+        return
+    }
+    let .Some(now) = view.past.current else { notice(mut out, view.past.reason, [], width, height); return }
+    tint(mut out, .Bold, "Compare this scan with an earlier one")
+    right(mut out, .Dim, "${readable(now.meta.allocated_bytes, false)} now", width)
+    newline(mut out)
+    tint(mut out, .Dim, if view.past.saved.is_empty() { cut(view.past.reason, width) } else { fitting(width, ["Saved scans of this folder · nothing runs between them", "Nothing runs between scans"]) })
+    newline(mut out)
+    let wide = width >= 56
+    let date = width - 28 - (if wide { 14 } else { 0 })
+    tint(mut out, .Dim, fit("  FINISHED", date))
+    if wide { put_right(mut out, .Dim, "EARLIER BY", 14) }
+    put_right(mut out, .Dim, "ALLOCATED", 14)
+    put_right(mut out, .Dim, "SINCE THEN", 14)
+    newline(mut out)
+    let room = height - 11
+    let start = if view.row + 1 > room { view.row + 1 - room } else { 0 }
+    for i in start..std.num.min(scans.len(), start + room) {
+        let scan = scans[i]
+        let selected = i == view.row
+        tint(mut out, .Mint, if selected { "› " } else { "  " })
+        tint(mut out, if selected { .Bold } else { .Plain }, fit(stamp(moment(scan.finished), if width >= 48 { "%Y-%m-%d %H:%M" } else { "%m-%d %H:%M" }), date - 2))
+        if wide { put_right(mut out, .Dim, if scan.finished <= now.meta.finished { span_text(now.meta.finished - scan.finished) } else { "clock changed" }, 14) }
+        put_right(mut out, .Plain, readable(scan.allocated_bytes, false), 14)
+        let step = now.meta.allocated_bytes - scan.allocated_bytes
+        put_right(mut out, growth_ink(step), readable(step, true), 14)
+        newline(mut out)
+    }
+}
+
+priv fn history_foot(mut out: Page, view: HistoryView, width: u64) {
+    let scans = usable_scans(view.past)
+    if view.row >= scans.len() { newline(mut out); tint(mut out, .Dim, "Read only"); return }
+    let scan = scans[view.row]
+    tint(mut out, .Dim, cut("Scan ${scan.id} · ${file_count(scan.files)}${if scan.unread > 0 { " · ${scan.unread} not read" } else { "" }}", width))
+    newline(mut out)
+    tint(mut out, .Dim, cut(if view.past.reference is .Some(chosen) && chosen.meta.id == scan.id { "Growth compares with this scan" } else { "Enter compares with this scan" }, width))
+}
+
+priv fn change_info(change: Change, path: str, logical: bool) -> Vec<str> {
+    let lines = [visible(path), if change.folder { "Folder" } else { "File" }, "", "${side(in_metric(change.before, logical), !change.fresh)} before", "${side(in_metric(change.now, logical), !change.gone)} now", "${readable(step_of(change, logical), true)} ${metric(logical)}"]
+    if change.fresh { lines.push("Not in the earlier scan") }
+    if change.gone { lines.push("No longer here. It may have been removed or replaced") }
+    if !change.from.is_empty() { lines.push("Was ${visible(change.from)}") }
+    if change.rough { lines.push("One scan did not list it, so the change is at least this") }
+    lines.push("Read only · which program changed it is not known")
+    lines
+}

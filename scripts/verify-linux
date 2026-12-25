@@ -19,6 +19,7 @@ PROOFS = runpy.run_path(str(ROOT / "scripts/verify-proofs"))
 # These call macOS, or expect its answer. Linux refuses to link most of them.
 MAC_ONLY = {
     "drift.a file that opens during a removal stops it at that file",
+    "drift.a folder that was replaced during the scan never gets the history of the other one",
     "drift.a journal that cannot be written stops the run and hides nothing",
     "drift.a location is known by every name and by its identity",
     "drift.a location that cannot be looked at is never free",
@@ -57,7 +58,9 @@ MAC_ONLY = {
     "drift.real checkouts, linked worktrees and broken metadata are told apart",
     "drift.rules that become unreadable under the lock stop every later job",
     "drift.rules that cannot be used stop reviewed items before the first removal",
+    "drift.scans are kept by folder, thinned out and cleared without touching anything else",
     "drift.system jobs and tasks never share a name",
+    "drift.the oldest scans of any folder make room and the new one always stays",
 }
 # The parts of the gate that work without macOS.
 GATE = {

@@ -28,14 +28,16 @@ under `skipped`, and the command ends with exit code 2.
 
 `--created` and `--modified` take a period such as `30m`, `24h`, `7d` or `2w`.
 They show how much space the files with a timestamp in that period use now.
-That is not growth: Drift cannot see what was deleted or replaced. Where a
+That is not growth: Drift cannot see what was deleted or replaced. For that,
+[compare two scans](history.md). Where a
 file system keeps no creation time, those files are counted as undated and are
 never guessed from another time.
 
 ### Views and keys
 
-In a terminal, **Tab** switches between **Size**, **Created**, **Modified** and
-**Browse**. **d** changes the depth, **p** the period and **a** the size metric.
+In a terminal, **Tab** switches between **Growth**, **Size**, **Created**,
+**Modified**, **History** and **Browse**. The first scan of a folder opens on
+**Size** and later ones on **Growth**. **d** changes the depth, **p** the period and **a** the size metric.
 **Enter** opens a location with its own ranking and **Esc** goes back. All of
 this comes from one scan, so no view reads the disk again. **r** does. Analyze
 never deletes anything.

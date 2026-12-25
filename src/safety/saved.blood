@@ -1,6 +1,6 @@
 namespace drift
 
-// Receipts and settings are the only files that Drift keeps. Each of them is
+// Receipts, settings and the history of scans are the only files that Drift keeps. Each of them is
 // written under one lock, so one process at a time has a new version of it.
 
 // The answers of macOS that the standard library shows as a bare number.
@@ -83,6 +83,7 @@ priv fn staged_name(leaf: str, number: u64) -> str { ".$leaf.drift-new-$number" 
 // The files that are saved under each lock, and no others.
 priv fn saved_under(lock: str, leaf: str) -> bool {
     if lock == "activity.lock" { return leaf == "activity.json" }
+    if lock == "history.lock" { return scan_file(leaf).is_some() }
     if lock != "operations.lock" { return false }
     if leaf == "rules.json" { return true }
     if !leaf.starts_with("detectors-") || !leaf.ends_with(".json") || leaf.len() < 16 { return false }

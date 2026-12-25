@@ -1,0 +1,370 @@
+namespace drift
+
+// What happened to the space between two finished scans of one folder. It says
+// where sizes changed, never which program changed them.
+
+priv const NOWHERE: u64 = std.u64.MAX
+
+// A location of either scan. What it holds itself is everything in it that has
+// no place of its own in the same scan.
+priv struct Spell {
+    name: str
+    up: u64
+    folder: bool
+    before: Tally = Tally {}
+    now: Tally = Tally {}
+    // Its place in each scan, or NOWHERE.
+    old: u64 = NOWHERE
+    new: u64 = NOWHERE
+    moved: bool = false
+    // Only bounded, because one scan did not list this location.
+    rough: bool = false
+    // One scan could not read it, so neither side counts.
+    dark: bool = false
+    seen_before: bool = false
+    seen_now: bool = false
+}
+
+priv struct Missed {
+    path: str
+    // Which of the scans could read it.
+    before: bool
+    now: bool
+}
+
+priv struct Change {
+    path: str
+    // Where it was before it moved.
+    from: str
+    folder: bool
+    before: Tally = Tally {}
+    now: Tally = Tally {}
+    at: u64
+    // Other changes in this folder have rows of their own.
+    rest: bool
+    rough: bool = false
+    // Present in one of the scans only.
+    fresh: bool
+    gone: bool
+}
+
+priv struct Growth {
+    before: Tally = Tally {}
+    now: Tally = Tally {}
+    // Sums of what grew and of what shrank, in the chosen metric.
+    gained: i64 = 0
+    lost: i64 = 0
+    changes: Vec<Change> = []
+    // The changes that no row is large enough to hold.
+    other_before: Tally = Tally {}
+    other_now: Tally = Tally {}
+    limit: u64 = 0
+    automatic: bool = false
+}
+
+// Places of a snapshot by inode, without the ones that have several names.
+priv fn by_inode(nodes: Vec<Node>) -> Map<u64, u64> {
+    let found: Map<u64, u64> = Map.new()
+    for i in 1..nodes.len() {
+        if nodes[i].kind is .Unread || nodes[i].inode == 0 { continue }
+        found.insert(nodes[i].inode, if found.contains(nodes[i].inode) { NOWHERE } else { i })
+    }
+    found
+}
+
+priv fn same_kind(a: PlaceKind, b: PlaceKind) -> bool { a == b && !(a is .Unread) }
+
+// For each location now, its place before. A folder or file that kept its
+// identity is the same one wherever it went. Only volumes that never give an
+// identity to another file have scans. Otherwise the name in the same folder
+// decides.
+priv fn match_places(before: Vec<Node>, now: Vec<Node>) -> Vec<u64> {
+    let found: Vec<u64> = Vec.filled(now.len(), NOWHERE)
+    let taken: Vec<bool> = Vec.filled(before.len(), false)
+    found[0] = 0
+    taken[0] = true
+    let old = by_inode(before)
+    let new = by_inode(now)
+    for i in 1..now.len() {
+        if now[i].kind is .Unread || now[i].inode == 0 || new.lookup(now[i].inode) != .Some(i) { continue }
+        let at = old.lookup(now[i].inode) ?? NOWHERE
+        if at != NOWHERE && same_kind(before[at].kind, now[i].kind) { found[i] = at; taken[at] = true }
+    }
+    let named: Map<(u64, str), u64> = Map.new()
+    for i in 1..before.len() { if !taken[i] { named.insert((before[i].up, before[i].name.clone()), i) } }
+    // Parents come first, so the folder around a location is settled by now.
+    for i in 1..now.len() {
+        let around = found[now[i].up]
+        if found[i] != NOWHERE || around == NOWHERE { continue }
+        if named.lookup((around, now[i].name.clone())) is .Some(at) { found[i] = at; taken[at] = true }
+    }
+    found
+}
+
+priv fn lesser(a: Tally, b: Tally) -> Tally { Tally { files: 0, allocated: std.num.min(a.allocated, b.allocated), logical: std.num.min(a.logical, b.logical) } }
+
+priv fn lower(mut left: Tally, part: Tally) { left.allocated -= part.allocated; left.logical -= part.logical }
+
+priv fn nothing(size: Tally) -> bool { size.allocated == 0 && size.logical == 0 }
+
+// What a listed location holds itself.
+priv fn own_sizes(nodes: Vec<Node>) -> Vec<Tally> {
+    let own: Vec<Tally> = []
+    for node in nodes { own.push(node.size) }
+    for i in 1..nodes.len() { take_tally(mut own[nodes[i].up], nodes[i].size) }
+    own
+}
+
+// Both scans as one list of locations in which every folder comes before what
+// is in it. It has the shape of the later scan. What is gone hangs in the
+// folder that it was in.
+priv fn join_scans(before: Snapshot, now: Snapshot) -> Vec<Spell> {
+    let found = match_places(before.nodes, now.nodes)
+    let old = own_sizes(before.nodes)
+    let new = own_sizes(now.nodes)
+    let place: Vec<u64> = Vec.filled(before.nodes.len(), NOWHERE)
+    let spells: Vec<Spell> = []
+    for i in 0..now.nodes.len() {
+        let node = now.nodes[i]
+        let spell = Spell { name: node.name.clone(), up: node.up, folder: node.kind is .Folder, now: new[i], new: i, old: found[i], dark: node.kind is .Unread, seen_now: !(node.kind is .Unread) }
+        if found[i] != NOWHERE {
+            let prior = before.nodes[found[i]]
+            place[found[i]] = i
+            spell.before = old[found[i]]
+            spell.dark = spell.dark || prior.kind is .Unread
+            spell.seen_before = !(prior.kind is .Unread)
+            spell.moved = i > 0 && (prior.name != node.name || found[node.up] != prior.up)
+        }
+        spells.push(move spell)
+    }
+    for i in 1..before.nodes.len() {
+        if place[i] != NOWHERE { continue }
+        let node = before.nodes[i]
+        place[i] = spells.len()
+        spells.push(Spell { name: node.name.clone(), up: place[node.up], folder: node.kind is .Folder, before: old[i], old: i, dark: node.kind is .Unread, seen_before: !(node.kind is .Unread) })
+    }
+    // Below a folder that one scan could not read, only what the other scan
+    // saw somewhere else can be compared.
+    for i in 1..spells.len() {
+        let inherits = spells[spells[i].up].dark && (spells[i].old == NOWHERE || spells[i].new == NOWHERE)
+        if inherits { spells[i].dark = true }
+    }
+    let parts: Vec<Vec<u64>> = []
+    for _ in spells { parts.push([]) }
+    for i in 1..spells.len() { parts[spells[i].up].push(i) }
+    let was = sums_of(spells, true)
+    let is_now = sums_of(spells, false)
+    let hidden_before = hides_unread(spells, true)
+    let hidden_now = hides_unread(spells, false)
+    for i in 0..spells.len() {
+        share_unlisted(mut spells, parts[i], i, before.meta, true, is_now)
+        share_unlisted(mut spells, parts[i], i, now.meta, false, was)
+        discount_unread(mut spells, i, veiled(spells, parts[i], hidden_before, before.meta), veiled(spells, parts[i], hidden_now, now.meta))
+    }
+    spells
+}
+
+// What each location holds on one side together with everything in it that
+// the other side does not list either.
+priv fn sums_of(spells: Vec<Spell>, earlier: bool) -> Vec<Tally> {
+    let sums: Vec<Tally> = []
+    for spell in spells { sums.push(if spell.dark { Tally {} } else if earlier { spell.before } else { spell.now }) }
+    for n in 1..spells.len() {
+        let i = spells.len() - n
+        if (if earlier { spells[i].new } else { spells[i].old }) != NOWHERE { continue }
+        let part = sums[i]
+        add_tally(mut sums[spells[i].up], part)
+    }
+    sums
+}
+
+// What a scan held in a folder without listing its place may have belonged to
+// locations that only the other scan lists. Hand each of them as much of it
+// as it can have had, the smallest first. Then a location that only grew past
+// the listed size is not reported as new here and as lost beside it. The sum
+// stays the same.
+priv fn share_unlisted(mut spells: Vec<Spell>, parts: Vec<u64>, at: u64, meta: ScanMeta, earlier: bool, other: Vec<Tally>) {
+    let left = if earlier { spells[at].before } else { spells[at].now }
+    if nothing(left) { return }
+    let files = left.files
+    let open: Vec<u64> = []
+    for i in parts { if !spells[i].dark && (if earlier { spells[i].old } else { spells[i].new }) == NOWHERE { open.push(i) } }
+    if open.is_empty() { return }
+    let kept = Tally { files }
+    if (if earlier { spells[at].old } else { spells[at].new }) == NOWHERE {
+        // Only a share itself, so what is here now comes first.
+        let own = lesser(left, if earlier { spells[at].now } else { spells[at].before })
+        lower(mut left, own)
+        kept.allocated = own.allocated
+        kept.logical = own.logical
+    }
+    open.sort_by { a, b =>
+        let x = other[a]
+        let y = other[b]
+        if x.allocated != y.allocated { if x.allocated < y.allocated { .Less } else { .Greater } }
+        else if x.logical != y.logical { if x.logical < y.logical { .Less } else { .Greater } }
+        else if a < b { .Less } else { .Greater }
+    }
+    for i in open {
+        let most = unlisted(meta, if spells[i].folder { .Folder } else { .File })
+        let part = lesser(lesser(left, Tally { allocated: most, logical: most }), other[i])
+        if nothing(part) { continue }
+        lower(mut left, part)
+        if earlier { spells[i].before = part } else { spells[i].now = part }
+        spells[i].rough = true
+    }
+    kept.allocated += left.allocated
+    kept.logical += left.logical
+    if earlier { spells[at].before = kept } else { spells[at].now = kept }
+}
+
+// The part of a difference that a place can explain which one scan could not
+// read and the other holds in its folder without listing it.
+priv fn unexplained(before: i64, now: i64, in_before: i64, in_now: i64) -> (i64, i64) {
+    if now > before { (before, std.num.max(before, now - in_now)) } else { (std.num.max(now, before - in_before), now) }
+}
+
+// Locations that a scan did not list and that are, or have in them, a place
+// that the other scan could not read.
+priv fn hides_unread(spells: Vec<Spell>, earlier: bool) -> Vec<bool> {
+    let hides: Vec<bool> = Vec.filled(spells.len(), false)
+    for n in 1..spells.len() {
+        let i = spells.len() - n
+        if (if earlier { spells[i].old } else { spells[i].new }) != NOWHERE { hides[i] = false; continue }
+        if spells[i].dark { hides[i] = true }
+        if hides[i] { hides[spells[i].up] = true }
+    }
+    hides
+}
+
+// The most that such locations can add to the folder around them. Whether an
+// unread place is a folder or a file is not known.
+priv fn veiled(spells: Vec<Spell>, parts: Vec<u64>, hides: Vec<bool>, meta: ScanMeta) -> i64 {
+    let most: i64 = 0
+    for i in parts { if hides[i] { most += unlisted(meta, if spells[i].dark { .File } else { .Folder }) } }
+    most
+}
+
+// A folder does not grow because a place in it became readable. What such a
+// place may have added is taken off the side that is larger.
+priv fn discount_unread(mut spells: Vec<Spell>, at: u64, in_before: i64, in_now: i64) {
+    if in_before == 0 && in_now == 0 { return }
+    let (a, b) = unexplained(spells[at].before.allocated, spells[at].now.allocated, in_before, in_now)
+    let (c, d) = unexplained(spells[at].before.logical, spells[at].now.logical, in_before, in_now)
+    if b != spells[at].now.allocated || a != spells[at].before.allocated || c != spells[at].before.logical || d != spells[at].now.logical { spells[at].rough = true }
+    spells[at].before.allocated = a
+    spells[at].now.allocated = b
+    spells[at].before.logical = c
+    spells[at].now.logical = d
+}
+
+priv fn spell_path(spells: Vec<Spell>, at: u64, scope: u64) -> str {
+    let names: Vec<str> = []
+    let i = at
+    while i != scope { names.push(spells[i].name.clone()); i = spells[i].up }
+    names.reverse()
+    std.text.join(names, "/")
+}
+
+priv fn moved_by(spell: Spell) -> Tally {
+    let allocated = spell.now.allocated - spell.before.allocated
+    let logical = spell.now.logical - spell.before.logical
+    Tally { files: if allocated == 0 && logical == 0 { 0 } else { 1 }, allocated: std.num.max(allocated, 0 - allocated), logical: std.num.max(logical, 0 - logical) }
+}
+
+// Every change as a size, whether it is up or down, so the ranking of sizes
+// also ranks changes. Each location is named by its place in the list.
+priv fn movement(spells: Vec<Spell>, at: u64) -> Mass {
+    let masses: Vec<Mass> = []
+    for i in 0..spells.len() { masses.push(Mass { name: "$i", whole: if spells[i].dark { Tally {} } else { moved_by(spells[i]) } }) }
+    for n in 1..spells.len() {
+        let i = spells.len() - n
+        if i == at || masses[i].whole.files == 0 { continue }
+        let part = std.mem.take(mut masses[i])
+        let up = spells[i].up
+        add_tally(mut masses[up].whole, part.whole)
+        if part.parts.is_empty() && part.heavy.is_empty() && !spells[i].folder {
+            masses[up].heavy.push(Heavy { name: part.name.clone(), inode: 0, size: part.whole, created: 0, modified: 0, uncertain: false })
+        } else { masses[up].parts.push(move part) }
+    }
+    std.mem.take(mut masses[at])
+}
+
+priv fn step_of(change: Change, logical: bool) -> i64 {
+    if logical { change.now.logical - change.before.logical } else { change.now.allocated - change.before.allocated }
+}
+
+priv fn fold_last(mut growth: Growth) {
+    if (try growth.changes.pop()) is .Ok(last) {
+        add_tally(mut growth.other_before, last.before)
+        add_tally(mut growth.other_now, last.now)
+    }
+}
+
+// What one of the scans could not read below a folder. It is in no number.
+priv fn missed_in(spells: Vec<Spell>, at: u64) -> Vec<Missed> {
+    let list: Vec<Missed> = []
+    let inside: Vec<bool> = Vec.filled(spells.len(), false)
+    inside[at] = true
+    for i in at + 1..spells.len() {
+        inside[i] = inside[spells[i].up]
+        if !inside[i] || !spells[i].dark { continue }
+        if !spells[spells[i].up].dark { list.push(Missed { path: spell_path(spells, i, at), before: spells[i].seen_before, now: spells[i].seen_now }) }
+    }
+    list
+}
+
+// Where the space of a folder changed, by the same rule that ranks sizes. All
+// rows and the rest add up to the difference between the two scans.
+priv fn growth_in(spells: Vec<Spell>, before: Snapshot, at: u64, logical: bool, depth: Option<u64>) -> Growth
+    requires at < spells.len() {
+    let lens = Lens { logical }
+    let mass = movement(spells, at)
+    let ranking = rank_spots(mut mass, lens, [], depth)
+    let growth = Growth { limit: ranking.limit, automatic: ranking.automatic }
+    let row: Vec<u64> = Vec.filled(spells.len(), NOWHERE)
+    for spot in ranking.spots {
+        let names = spot.path.split("/")
+        let number: Option<u64> = try std.num.parse_u64(names[names.len() - 1])
+        let .Some(i) = number else { continue }
+        row[i] = growth.changes.len()
+        let spell = spells[i]
+        growth.changes.push(Change { path: "", from: if spell.moved { node_path(before.nodes, spell.old) } else { "" }, folder: spot.folder, rest: spot.rest, at: i
+            gone: spell.new == NOWHERE && !spell.rough, fresh: spell.old == NOWHERE && !spell.rough })
+    }
+    let inside: Vec<bool> = Vec.filled(spells.len(), false)
+    inside[at] = true
+    for i in at..spells.len() {
+        if i > at {
+            if !inside[spells[i].up] { continue }
+            inside[i] = true
+            if row[i] == NOWHERE { row[i] = row[spells[i].up] }
+        }
+        let spell = spells[i]
+        if spell.dark { continue }
+        add_tally(mut growth.before, spell.before)
+        add_tally(mut growth.now, spell.now)
+        let step = if logical { spell.now.logical - spell.before.logical } else { spell.now.allocated - spell.before.allocated }
+        if step > 0 { growth.gained += step } else { growth.lost -= step }
+        if row[i] == NOWHERE {
+            add_tally(mut growth.other_before, spell.before)
+            add_tally(mut growth.other_now, spell.now)
+        } else {
+            let n = row[i]
+            add_tally(mut growth.changes[n].before, spell.before)
+            add_tally(mut growth.changes[n].now, spell.now)
+            if spell.rough { growth.changes[n].rough = true }
+        }
+    }
+    for change in mut growth.changes { change.path = spell_path(spells, change.at, at) }
+    growth.changes.sort_by { a, b =>
+        let x = step_of(a, logical)
+        let y = step_of(b, logical)
+        let p = std.num.max(x, 0 - x)
+        let q = std.num.max(y, 0 - y)
+        if p > q { .Less } else if p < q { .Greater } else if a.path != b.path { std.text.cmp(a.path, b.path) } else if a.at < b.at { .Less } else { .Greater }
+    }
+    // Changes inside a folder can cancel out. Then there is nothing to name.
+    while !growth.changes.is_empty() && step_of(growth.changes[growth.changes.len() - 1], logical) == 0 { fold_last(mut growth) }
+    growth
+}

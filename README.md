@@ -55,7 +55,8 @@ Run `drift`, then press **Enter** to open Clean. Use the arrow keys and
 3. **Optimize** checks maintenance tasks, then applies the ones that are
    needed after one confirmation. It explains every task it skips.
 4. **Analyze** names the places that hold the most, at whatever depth they
-   are. Change the depth, look at recent files only or browse the whole tree.
+   are, and from the second scan on what grew. Change the depth, look at recent
+   files only or browse the whole tree.
 5. **Status** shows current volume use, available space, CPU load, memory
    and uptime. **R** refreshes the readings. No background process runs.
 
@@ -65,13 +66,15 @@ version and **Q** quits. Each action also has a direct command.
 
 ## Find what takes space
 
-These commands only measure.
+These commands only measure. `drift analyze` also saves its sizes on this Mac, so
+that the next scan can show what grew.
 
 ```bash
 drift status --json                                # free space now
 drift analyze                                      # largest places at any depth
 drift analyze --top 5
 drift analyze --created 24h                        # files created in the last day
+drift analyze --growth                             # what changed since the last scan
 drift usage .                                      # children of one folder
 drift scan --root "$HOME/Projects" --json          # grouped by tool and project
 drift files --kind video --min-mib 100 --older 90
@@ -106,6 +109,7 @@ or location with `drift clean --exclusions`.
 | Topic | Read |
 | --- | --- |
 | Rankings, periods, folder sizes, clones and hard links | [Analyze and usage](docs/reference/analyze.md) |
+| Growth between scans, saved scans and what they hold | [Growth between scans](docs/reference/history.md) |
 | Installers, downloads, files, media, duplicates, Scan and your own detectors | [Storage reports](docs/reference/reports.md) |
 | Caches and logs, exclusions, system files, Docker and exit codes | [Clean](docs/reference/clean.md) |
 | Personal files, exact paths, JSON approval, action limits and receipts | [Review and remove items](docs/reference/review.md) |
