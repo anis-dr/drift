@@ -6,7 +6,7 @@ The rules for a change are in [AGENTS.md](AGENTS.md) and
 
 | To find | Read |
 | --- | --- |
-| Commands, the gate, the hook and CI | [Required checks](#required-checks), [current counts](#current-counts), [push and pull request checks](#push-and-pull-request-checks) |
+| Commands, the gate, the hook and CI | [Required checks](#required-checks), [current counts](#current-counts), [what runs when](#what-runs-when) |
 | Which code, model and test covers a rule | [Coverage matrix](#coverage-matrix) |
 | Decisions of one command | [Analyze rankings](#rankings-of-analyze), [Clean discovery](#clean-discovery-and-selection), [cache cleanup and maintenance](#cache-cleanup-and-maintenance), [focus during a scan](#analyze-focus-during-a-scan) |
 | Comparison with an independent scanner | [Differential tests](#differential-tests) |
@@ -31,7 +31,6 @@ blood check
 blood lint src/ tests/native/ proofs/
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --release
-scripts/verify-release
 python3 -m unittest discover -s tests -v
 python3 tests/contracts.py
 ```
@@ -43,7 +42,8 @@ can. `--engine native` or `BLOOD_NO_VERDICT_CACHE=1` makes it run everything.
 Run suites that share a login serially: one fixture is a program nobody can
 identify, which changes the process checks of every other test.
 
-[The release gate](scripts/verify-release) runs four mandatory stages.
+[The release gate](scripts/verify-release), `scripts/verify-release`, is for
+releases only. It runs four mandatory stages.
 
 1. [verify-proofs](scripts/verify-proofs) checks the compiler version, fetches
    locked dependencies and runs every registered proof and native test with
@@ -87,14 +87,14 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Critical cases | 240 | [verify-release](scripts/verify-release) |
 | Mutants | 86: 66 for proofs and native tests, 20 for the program | [verify-mutations](scripts/verify-mutations) |
 
-### Push and pull request checks
+### What runs when
 
 | When | Command | Work |
 | --- | --- | --- |
 | Before a push | [`scripts/verify-push`](scripts/verify-push) in the [pre-push hook](.githooks/pre-push), on a Mac | The tests of the gate itself, the release build, all native tests and all proofs but one. It never starts the program |
 | Pull request, and `main` after a merge | [`scripts/verify-linux`](scripts/verify-linux) in [GitHub Actions](.github/workflows/proofs.yml), on Linux | The source with `blood check`, every proof and native test outside its `MAC_ONLY`, uncached, the list of registered names and the tests of the gate itself |
-| Separately, when somebody starts it | [`scripts/verify-integration`](scripts/verify-integration), on a Mac | A new build of one commit, the scanner matrix and all critical cases, with the screens and the scan budgets |
-| Before a release, and whenever you want | [`scripts/verify-release`](scripts/verify-release), on a Mac | Everything above in full, uncached, and the mutants |
+| After merges into `main` that change the program | [`scripts/verify-integration`](scripts/verify-integration), on a Mac | A new build of `main`, the scanner matrix and all critical cases, with the screens and the scan budgets |
+| For a release only | [`scripts/verify-release`](scripts/verify-release), on a Mac | Everything above in full, uncached, and the mutants |
 
 Every push runs `drift.exhaustive commits on real files obey consent access
 expiry rules and identity`. It is the slowest proof and holds the removal itself
@@ -104,43 +104,70 @@ place`, which runs on Linux for every pull request.
 
 A new proof or native test has to pass on Linux too, or be named in `MAC_ONLY`.
 
-#### Integration tests
+#### Before a merge
 
-```bash
-scripts/verify-integration          # the commit at HEAD
-scripts/verify-integration 1a2b3c4  # any other commit
-scripts/verify-integration --here   # the files as they are, shown nowhere
-```
+A pull request is ready to merge when all of these are done:
 
-A push does not wait for them, so a branch and the branches on top of it can be
-published first. Start them after the push. They test a clean copy of the
-commit, never the files beside it, and reuse nothing. GitHub shows the result
-as `Integration tests (Mac)` at the commit and its pull request: running,
-passed or failed, with the time. Without an answer from GitHub, the exit status
-and the output still say it.
+- The `Required checks` job passed. GitHub requires only this one, and not that
+  the branch is up to date.
+- The tests of what it changes passed on a Mac: the Python file of each changed
+  command, the [differential tests](#differential-tests) for a change to
+  scanning, and `tests/test_performance.py` for a change to its speed or memory.
+  A new or changed [mutant](#broken-decisions) was caught in a run of its own.
+- The code was reviewed.
 
-Program tests see every process of the login. So this command and the full gate
-take one lock and wait for each other, from any worktree. Pushes need no such
-lock. For test files, mutants and benchmarks that you start by hand, take it
-yourself:
+Name the tests that you ran in the pull request. No merge waits for integration
+tests, the other mutants or the full gate.
+
+Program tests see every process of the login, so only one run may go on at a
+time. The integration tests and the full gate take a lock and wait for each
+other, from any worktree. Pushes need no such lock. For test files, mutants and
+benchmarks that you start by hand, take it yourself:
 
 ```bash
 lockf -k "$TMPDIR/drift-program-tests.lock" python3 -m unittest discover -s tests -p test_clean.py
 ```
 
-GitHub requires only the `Required checks` job before a merge into `main`, and
-not that the branch is up to date. Without the integration tests and the full
-gate, these mistakes can reach `main`:
+#### Integration tests
 
-- Without integration tests, a program that builds and behaves wrongly: a failed
-  critical case, a screen, a scan budget or a difference between scanners.
-- Without the full gate, a mutant that no test catches any more.
+```bash
+scripts/verify-integration          # main as it is on GitHub now
+scripts/verify-integration 1a2b3c4  # any other commit
+scripts/verify-integration --here   # the files as they are, shown nowhere
+```
+
+Start them on the local Mac after a merge that changes the program. Hosted Macs
+cost money, so no workflow starts them. One run covers every merge before it. When
+several pull requests are about to merge, run once after the last one. The run
+keeps the commit that it started with. If `main` moved on meanwhile, start another
+run afterwards. Other work, pushes and merges do not wait for it.
+
+They test a clean copy of the commit, never the files beside it, and reuse
+nothing. GitHub shows the result as `Integration tests (Mac)` at the commit:
+running, passed or failed, with the time. Without an answer from GitHub, the exit
+status and the output still say it.
+
+#### When a run fails
+
+`main` has the mistake then, so somebody has to take it on right away:
+
+1. Find the failed case in the output and run it alone on the same commit. Then
+   look for the merge that caused it.
+2. Fix the cause in a new pull request, with a test that fails without the fix. If
+   the fix takes long, propose to revert the merge.
+3. After the fix is merged, run the integration tests on `main` again.
+
+A case that passes when it is repeated still needs a cause. Independent work and
+merges continue meanwhile.
+
+#### What can reach main
+
+- Until the integration tests ran, a program that builds and behaves wrongly in
+  a way that the chosen tests do not show: a failed critical case, a screen, a
+  scan budget or a difference between scanners.
+- Until the next release, a mutant that no test catches any more.
 - With a push that skipped the hook, also a program that does not build and
   whatever the tests in `MAC_ONLY` check.
-
-Run the integration tests for every change of the program, and the full gate
-before you merge a change to removal, consent, saved records, macOS calls or
-scan speed.
 
 #### Reused verdicts
 
@@ -172,8 +199,8 @@ This config applies to the clone and its linked worktrees. The hook checks a
 Git archive of every distinct outgoing branch tip (`refs/heads/*`),
 even if HEAD or local edits differ. It skips deletions and non-branch refs.
 Two branches pointing at the same commit share one check within that push. A
-commit without a push check gets the full gate. A missing tool, failed package
-fetch or failed step blocks that push. Git can bypass local hooks with
+commit from before the push check is refused, so merge a newer `main` into it
+first. A missing tool, failed package fetch or failed step blocks that push. Git can bypass local hooks with
 `--no-verify`, a different hooks path or a checkout without the hook.
 Other clones need their own setup. Only outgoing tips are verified.
 Neither runner can decide whether a human

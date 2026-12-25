@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Verify the exported tree. Never reuse a local executable or test report.
 
-This is the whole gate. It is required for a release and can be run at any
-other time. scripts/verify-push runs a part of it before each push, and
-scripts/verify-integration another part whenever somebody asks."""
+This is the whole gate, for releases only. scripts/verify-push runs a part of it
+before each push, and scripts/verify-integration another part after merges."""
 
 import contextlib
 import fcntl

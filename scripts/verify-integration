@@ -2,11 +2,13 @@
 """Run the program of one commit against the scanner matrix and all critical
 cases, and show the result at that commit on GitHub.
 
-    scripts/verify-integration [COMMIT]   a clean copy of COMMIT, or of HEAD
+    scripts/verify-integration            a clean copy of main as it is on GitHub
+    scripts/verify-integration COMMIT     a clean copy of COMMIT
     scripts/verify-integration --here     the files as they are, shown nowhere
 
-It takes minutes and needs a Mac. No push waits for it. Runs on one Mac wait for
-each other. The mutants and uncached proofs run only in scripts/verify-release."""
+It needs a Mac and takes about half an hour. Run it after merges: one run covers
+all of them, and no push or merge waits for it. Runs on one Mac wait for each
+other. The mutants and uncached proofs run only in scripts/verify-release."""
 
 import os
 from pathlib import Path
@@ -40,6 +42,13 @@ def show(commit, state, text):
         print(f"Not shown on GitHub: {(run.stderr.strip() or 'no answer').splitlines()[0]}", file=sys.stderr)
 
 
+def merged():
+    """What is on main now, not what this clone last saw of it."""
+    if subprocess.run(["git", "fetch", "--quiet", "origin", "main"], cwd=ROOT).returncode:
+        sys.exit("Cannot get main from GitHub. Name a commit to test that one")
+    return "FETCH_HEAD"
+
+
 def run_commit(name):
     commit = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", f"{name}^{{commit}}"], cwd=ROOT, text=True).strip()
     if subprocess.run(["git", "cat-file", "-e", f"{commit}:scripts/verify-integration"], cwd=ROOT, capture_output=True).returncode:
@@ -66,7 +75,7 @@ def main():
         sys.exit("Usage: scripts/verify-integration [COMMIT | --here]")
     if sys.argv[1:] == ["--here"]:
         return run_here()
-    return run_commit(*sys.argv[1:] or ["HEAD"])
+    return run_commit(sys.argv[1] if sys.argv[1:] else merged())
 
 
 if __name__ == "__main__":
