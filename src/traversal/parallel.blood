@@ -47,11 +47,14 @@ priv struct ScanPlan {
     clean_root: str = ""
     exclude: Option<std.sys.FileId> = .None
     detectors: Vec<Detector> = []
+    weigh: bool = false
+    windows: Vec<Window> = []
 }
 
 priv fn branch_walk(plan: ScanPlan, live: bool) -> Walk {
     let walk = Walk { exclude: plan.exclude
-        output: Collector { mode: plan.mode, clean_root: plan.clean_root.clone(), lazy: live && plan.mode is .Usage, detectors: plan.detectors.clone() } }
+        output: Collector { mode: plan.mode, clean_root: plan.clean_root.clone(), lazy: live && plan.mode is .Usage, detectors: plan.detectors.clone(),
+                            weigh: plan.weigh, windows: plan.windows.clone() } }
     walk.account.track_blocks = true
     walk
 }
@@ -70,7 +73,8 @@ priv fn publish(mut box: Deliveries, mut walk: Walk, mut sum: Aggregate) {
         box.error = .Some(std.sys.io(.Invalid, "Directory moved or repeated during scan"))
         return
     }
-    if sum.bytes > std.i64.MAX - box.sum.bytes || sum.allocated > std.i64.MAX - box.sum.allocated {
+    if sum.bytes > std.i64.MAX - box.sum.bytes || sum.allocated > std.i64.MAX - box.sum.allocated ||
+       sum.mass.whole.logical > std.i64.MAX - box.sum.mass.whole.logical || sum.mass.whole.allocated > std.i64.MAX - box.sum.mass.whole.allocated {
         box.error = .Some(std.sys.io(.Invalid, "Usage total exceeds range"))
         return
     }
@@ -95,6 +99,7 @@ priv fn publish(mut box: Deliveries, mut walk: Walk, mut sum: Aggregate) {
         box.sum.restricted = box.sum.restricted || sum.restricted
         box.sum.signatures.append_move(std.mem.take(mut sum.signatures))
     }
+    merge_mass(mut box.sum.mass, std.mem.take(mut sum.mass))
     box.sum.direct_files += sum.direct_files
     box.sum.fingerprint = box.sum.fingerprint ^ sum.fingerprint
     box.sum.bytes += sum.bytes
@@ -267,7 +272,13 @@ priv fn scan_folder(dir: std.os.DirFd, path: str, name: str, meta: std.sys.Stat,
     up
 }
 
-priv fn dispatch_usage(root: str, workers: Workers, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
+// Ranking needs the weight of every folder, and Usage only the listings.
+priv struct Weighing {
+    enabled: bool = false
+    windows: Vec<Window> = []
+}
+
+priv fn dispatch_usage(root: str, workers: Workers, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>, weighing: Weighing)
     needs { BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError }
     requires workers.count >= 1 && workers.count <= 8 {
     let prior = CatalogInfo.policy(1)
@@ -291,7 +302,7 @@ priv fn dispatch_usage(root: str, workers: Workers, progress: WalkProgress, inbo
 
     let shared = std.sync.Mutex.new(ScanState {})
     defer { let _ = std.sync.Mutex.into_inner(move shared) }
-    let plan = ScanPlan { bulk: workers.bulk, mode: .Usage, adaptive: workers.adaptive }
+    let plan = ScanPlan { bulk: workers.bulk, mode: .Usage, adaptive: workers.adaptive, weigh: weighing.enabled, windows: weighing.windows.clone() }
     run_level(dir, meta, "", Folder { scope: Scope {} }, listing, plan, shared, progress, 0, extra, inbox)
 }
 
@@ -325,6 +336,8 @@ priv fn collect_usage(inbox: std.sync.Mutex<Deliveries>, mut tree: UsageTree, mu
     }
     if results.error is .Some(e) { fail e.clone() }
     tree.skipped.append_move(results.skipped)
+    merge_mass(mut tree.core, std.mem.take(mut results.sum.mass))
+    sort_mass(mut tree.core)
     pages.stamps.append_move(results.stamps)
     tree.folders.append_move(results.folders)
     if results.sum.entries.is_empty() { return false }
@@ -351,15 +364,17 @@ priv fn empty_tree(root: str) -> UsageTree {
     UsageTree { root: root.clone(), folders: [listing], skipped: [] }
 }
 
-priv fn measure_usage(root: str, workers: Workers, progress: WalkProgress) -> UsageTree
+priv fn measure_usage(root: str, workers: Workers, progress: WalkProgress, weighing: Weighing) -> UsageTree
     needs { BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
     let inbox = std.sync.Mutex.new(Deliveries {})
     defer { let _ = std.sync.Mutex.into_inner(move inbox) }
-    dispatch_usage(root, workers, progress, inbox)?
+    dispatch_usage(root, workers, progress, inbox, weighing)?
     let tree = empty_tree(root)
     let pages = LivePages {}
     let _ = collect_usage(inbox, mut tree, mut pages, .None)?
     tree.skipped.sort()
+    tree.core.complete = tree.skipped.is_empty()
+    tree.windows = weighing.windows.clone()
     tree.folders.swap(0, tree.folders.len() - 1)
     tree
 }

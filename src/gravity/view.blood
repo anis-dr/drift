@@ -1,0 +1,307 @@
+namespace drift
+
+// The ranked views of Analyze. Everything here is measured by one scan, so a
+// change of view, depth, time or folder only ranks again.
+priv struct GravityView {
+    active: bool = false
+    tab: u64 = 0
+    periods: Vec<str> = []
+    period: u64 = 0
+    // None is the chosen depth and zero every level.
+    depth: Option<u64> = .None
+    logical: bool = false
+    scope: str = ""
+    trail: Vec<GravityStep> = []
+    cursor: u64 = 0
+    anchor: str = ""
+    ranking: Ranking = Ranking {}
+    // Set when the scan delivered more, or when the view asks something else.
+    stale: bool = true
+    ready: bool = false
+    missing: bool = false
+    next_rank: u64 = 0
+}
+
+priv struct GravityStep {
+    scope: str
+    depth: Option<u64>
+    anchor: str
+}
+
+@derive(Copy)
+priv enum GravityAction { Wait, Quit, Refresh, Browse, Locations, Info }
+
+priv const GRAVITY_TABS: Vec<str> = ["Size", "Created", "Modified", "Browse"]
+priv const BROWSE_TAB: u64 = 3
+
+priv fn gravity_view(options: GravityOptions) -> GravityView {
+    let view = GravityView { active: true, logical: options.logical, periods: ["24h", "7d", "30d"] }
+    if options.depth is .Some(text) { view.depth = depth_limit(text) }
+    if chosen_period(options) is .Some(period) {
+        view.tab = if period.created { 1 } else { 2 }
+        view.period = view.periods.len()
+        for i in 0..view.periods.len() { if view.periods[i] == period.text { view.period = i } }
+        if view.period == view.periods.len() { view.periods.push(period.text.clone()) }
+    }
+    view
+}
+
+// Every period for creation times, then every period for modification times.
+priv fn view_windows(view: GravityView, now: i64) -> Vec<Window> {
+    let windows: Vec<Window> = []
+    for created in [true, false] {
+        for text in view.periods {
+            windows.push(window_of(Period { created, text: text.clone(), ns: period_length(text) ?? 1 }, now))
+        }
+    }
+    windows
+}
+
+priv fn view_lens(view: GravityView) -> Lens {
+    Lens { window: if view.tab == 0 || view.tab == BROWSE_TAB { 0 } else { 1 + (view.tab - 1) * view.periods.len() + view.period }, logical: view.logical }
+}
+
+priv fn rank_at(mut mass: Mass, names: Vec<str>, at: u64, lens: Lens, windows: Vec<Window>, depth: Option<u64>) -> Option<Ranking>
+    requires lens.window <= windows.len() {
+    if at == names.len() { return .Some(rank_spots(mut mass, lens, windows, depth)) }
+    for i in 0..mass.parts.len() {
+        if mass.parts[i].name == names[at] { return rank_at(mut mass.parts[i], names, at + 1, lens, windows, depth) }
+    }
+    .None
+}
+
+priv fn rank_view(mut view: GravityView, mut tree: UsageTree) {
+    let names: Vec<str> = if view.scope.is_empty() { [] } else { view.scope.split("/") }
+    if view.cursor < view.ranking.spots.len() && view.anchor.is_empty() { view.anchor = view.ranking.spots[view.cursor].path.clone() }
+    let found = rank_at(mut tree.core, names, 0, view_lens(view), tree.windows, view.depth)
+    view.missing = found.is_none()
+    if move found is .Some(ranking) { view.ranking = move ranking }
+    view.cursor = 0
+    for i in 0..view.ranking.spots.len() { if view.ranking.spots[i].path == view.anchor { view.cursor = i } }
+    view.anchor = ""
+    view.stale = false
+    view.ready = !view.missing
+}
+
+// Keep the end of a long path, which tells more than its start.
+priv fn tail_path(path: str, width: u64) -> str {
+    let text = visible(path)
+    if std.text.str_width(text) <= width { return text }
+    let names = text.split("/")
+    for first in 1..names.len() {
+        let rest = "…/${std.text.join(names.slice(first, names.len()), "/")}"
+        if std.text.str_width(rest) <= width { return rest }
+    }
+    cut(names[names.len() - 1], width)
+}
+
+priv fn spot_label(spot: Spot, width: u64) -> str {
+    let mark = if spot.complete { "" } else { "? " }
+    let end = if !spot.folder { "" } else if spot.rest { "/ · other files" } else { "/" }
+    let used = std.text.str_width(mark) + std.text.str_width(end)
+    if used + 8 > width { return cut("$mark${tail_path(spot.path, width)}", width) }
+    "$mark${tail_path(spot.path, width - used)}$end"
+}
+
+priv fn period_words(view: GravityView) -> str {
+    "${if view.tab == 1 { "Created" } else { "Modified" }} in the last ${view.periods[view.period]}"
+}
+
+priv fn right(mut out: Page, ink: Ink, text: str, width: u64) {
+    let size = std.text.str_width(text)
+    if out.x + size + 1 > width { return }
+    tint(mut out, .Plain, std.text.repeat(" ", width - size - out.x))
+    tint(mut out, ink, text)
+}
+
+priv fn depth_label(view: GravityView) -> str {
+    let ranking = view.ranking
+    if ranking.limit == 0 { if ranking.automatic { "Depth auto" } else { "Depth All" } } else if ranking.automatic { "Depth ${ranking.limit} · auto" } else { "Depth ${ranking.limit}" }
+}
+
+priv fn gravity_page(mut out: Page, tree: UsageTree, view: GravityView, root: str, visited: u64) {
+    begin_page(mut out)
+    let width = std.num.min(150, out.screen.cols.to_u64())
+    let height = out.screen.rows.to_u64()
+    if width < 36 || height < 12 { put(mut out, "Enlarge terminal · q quit"); return }
+    let live = tree.measured.is_empty()
+    let lens = view_lens(view)
+    let here = if view.scope.is_empty() { root.clone() } else { std.path.join(root, visible(view.scope)) }
+    let state = if live { if width >= 60 { "Scanning · ${commas(visited)} entries" } else { "Scanning" } }
+                else if !tree.skipped.is_empty() { "Partial · ${tree.skipped.len()} skipped" } else { "Read only" }
+    tint(mut out, .Mint, "≋ drift  ")
+    tint(mut out, .Bold, "Analyze  ")
+    tint(mut out, .Dim, tail_path(here, width - 20 - std.text.str_width(state)))
+    right(mut out, if live || !tree.skipped.is_empty() { .Warning } else { .Dim }, state, width)
+    divider(mut out, width)
+    let depth = depth_label(view)
+    let tabs = tab_line(GRAVITY_TABS, view.tab, width - std.text.str_width(depth) - 2)
+    tint(mut out, .Dim, tabs.before)
+    tint(mut out, .Mint, tabs.chosen)
+    tint(mut out, .Dim, tabs.after)
+    right(mut out, .Dim, depth, width)
+    newline(mut out)
+    let total = view.ranking.total
+    let all = amount(total, lens)
+    if lens.window > 0 {
+        tint(mut out, .Bold, "${period_words(view)} · ")
+        tint(mut out, .Mint, readable(all, false))
+        if width >= 72 { tint(mut out, .Dim, " ${metric(lens.logical)} · ${file_count(total.files)}") }
+        if width >= 96 && view.tab == 1 && tree.core.undated > 0 { tint(mut out, .Warning, " · ${commas(tree.core.undated)} undated") }
+    } else if width >= 72 {
+        tint(mut out, .Mint, "${readable(total.allocated, false)} allocated")
+        tint(mut out, .Dim, " · ${readable(total.logical, false)} logical · ${file_count(total.files)}")
+    } else {
+        tint(mut out, .Mint, "${readable(all, false)} ${metric(lens.logical)}")
+        tint(mut out, .Dim, " · ${file_count(total.files)}")
+    }
+    newline(mut out)
+    newline(mut out)
+    let bar = if width >= 82 { 14u64 } else if width >= 56 { 8u64 } else { 0u64 }
+    let level = width >= 56
+    let name = width - 13 - (if bar > 0 { bar + 2 } else { 0 }) - (if level { 7 } else { 0 })
+    tint(mut out, .Dim, "${fit("  LOCATION", name)}${if level { "  DEPTH" } else { "" }}${std.text.repeat(" ", (if bar > 0 { bar + 2 } else { 0 }))}${if lens.logical { "      LOGICAL" } else { "    ALLOCATED" }}")
+    newline(mut out)
+    let room = height - 11
+    let spots = view.ranking.spots
+    // The last row is what no other one holds, or that nothing was found.
+    let rows = spots.len() + (if spots.is_empty() || view.ranking.other.files > 0 { 1 } else { 0 })
+    let start = if view.cursor + 1 >= room { std.num.min(view.cursor + 2, rows) - room } else { 0 }
+    let peak: i64 = if spots.is_empty() { 0 } else { amount(spots[0].size, lens) }
+    for i in start..std.num.min(rows, start + room) {
+        let last = i == spots.len()
+        let selected = !last && i == view.cursor
+        if last && all == 0 {
+            put(mut out, if live { "  Nothing found yet" } else if lens.window > 0 { "  No files in this period" } else { "  No measurable files" })
+            newline(mut out)
+            break
+        }
+        let size = amount(if last { view.ranking.other } else { spots[i].size }, lens)
+        tint(mut out, .Mint, if selected { "› " } else { "  " })
+        let label = if last && spots.is_empty() { "Only smaller files · b browse" } else if last { "Everything else" } else { spot_label(spots[i], name - 3) }
+        let ink = if last { Ink.Dim } else if !spots[i].complete { Ink.Warning } else if selected { Ink.Bold } else if spots[i].folder { Ink.Blue } else { Ink.Plain }
+        tint(mut out, ink, fit(label, name - 2))
+        if level {
+            let deep = if last { "" } else { "${spots[i].depth}" }
+            tint(mut out, .Dim, "${std.text.repeat(" ", 7 - deep.len())}$deep")
+        }
+        if bar > 0 {
+            put(mut out, "  ")
+            size_bar(mut out, std.num.min(size, peak), peak, bar, selected)
+        }
+        let text = readable(size, false)
+        tint(mut out, if last { .Dim } else if selected { .Mint } else { .Bold }, "${std.text.repeat(" ", 13 - text.len())}$text")
+        newline(mut out)
+    }
+    divider(mut out, width)
+    if view.cursor < spots.len() {
+        let spot = spots[view.cursor]
+        tint(mut out, .Dim, cut(std.path.join(here, visible(spot.path)), width))
+        newline(mut out)
+        let share = percent(portion(amount(spot.size, lens), all))
+        let kind = if !spot.folder { "file" } else if spot.rest { "${commas(spot.size.files)} other ${if spot.size.files == 1 { "file" } else { "files" }}" } else { file_count(spot.size.files) }
+        tint(mut out, .Dim, fitting(width, ["$share · ${readable(spot.size.allocated, false)} allocated · ${readable(spot.size.logical, false)} logical · $kind", "$share · ${readable(amount(spot.size, lens), false)} · $kind", share]))
+        if spot.uncertain { tint(mut out, .Warning, if out.x + 20 <= width { " · sharing uncertain" } else { "" }) }
+    } else {
+        newline(mut out)
+        tint(mut out, .Dim, "Recoverable space unknown")
+    }
+    newline(mut out)
+    tint(mut out, .Dim, gravity_keys(width, lens.window > 0))
+}
+
+priv fn spot_info(spot: Spot, path: str) -> Vec<str> needs { std.sys.Clock } {
+    let lines = [visible(path), if spot.folder { "Folder" } else { "File" }, "", "${readable(spot.size.allocated, false)} allocated", "${readable(spot.size.logical, false)} logical"]
+    if spot.created > 0 { lines.push("Created ${stamp(moment(spot.created), "%Y-%m-%d %H:%M")}") } else if !spot.folder { lines.push("Creation time unknown") }
+    if spot.modified > 0 { lines.push("Modified ${stamp(moment(spot.modified), "%Y-%m-%d %H:%M")}") }
+    if spot.uncertain { lines.push("Sharing uncertain · allocated sizes may overlap") }
+    lines.push("Read only · recoverable space unknown")
+    lines
+}
+
+priv const DEPTHS: Vec<u64> = [1, 2, 3, 4, 6, 8, 12]
+
+// Automatic, then each step below the deepest row, then every level.
+priv fn next_depth(depth: Option<u64>) -> Option<u64> {
+    let .Some(now) = depth else { return .Some(DEPTHS[0]) }
+    if now == 0 { return .None }
+    for step in DEPTHS { if step > now { return .Some(step) } }
+    .Some(0)
+}
+
+priv fn ask_view(mut view: GravityView) { view.stale = true; view.next_rank = 0 }
+
+priv fn show_tab(mut view: GravityView, tab: u64) {
+    view.tab = tab
+    view.anchor = ""
+    view.cursor = 0
+    view.ranking.spots = []
+    ask_view(mut view)
+}
+
+priv fn pick_gravity(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, mut view: GravityView, root: str, visited: u64, deadline: u64) -> GravityAction
+    needs { terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
+    let live = tree.measured.is_empty()
+    if view.stale && (!live || host.now() >= view.next_rank) {
+        let began = host.now()
+        rank_view(mut view, mut tree)
+        // A large tree may take longer to rank than to draw.
+        view.next_rank = began + std.num.max(100000000, (host.now() - began) * 10)
+        if view.missing && !live {
+            view.scope = ""
+            view.trail = []
+            rank_view(mut view, mut tree)
+        }
+    }
+    let waiting = live && (!view.ready || view.missing || view.ranking.total.files == 0)
+    if waiting { scanning(mut out, root, visited) } else { gravity_page(mut out, tree, view, root, visited) }
+    present(mut host, mut out)?
+    if live && out.next == out.pending.len() {
+        out.pending = input_codes(mut host, mut out, deadline)
+        out.next = 0
+        if out.pending.is_empty() { return .Wait }
+    }
+    let .Some(key) = next_key(mut host, mut out, false) else { return .Wait }
+    if key == CANCEL_KEY || key == 'q' || key == 'Q' { return .Quit }
+    if out.screen.cols < 36 || out.screen.rows < 12 { return .Wait }
+    if key == 'l' || key == 'L' { return .Locations }
+    if key == 'r' || key == 'R' { return .Refresh }
+    if key == 'b' || key == 'B' { return .Browse }
+    if key == '\t' {
+        // Browse returns here on Esc, and Tab goes on from it to the first view.
+        if view.tab + 1 == BROWSE_TAB { return .Browse }
+        show_tab(mut view, view.tab + 1)
+        return .Wait
+    }
+    if key == 27 || key == 127 || key == terminal.KEY_LEFT {
+        let step = try view.trail.pop()
+        if step is .Ok(last) {
+            view.scope = last.scope.clone()
+            view.depth = last.depth
+            view.anchor = last.anchor.clone()
+            ask_view(mut view)
+            return .Wait
+        }
+        return if key == 27 { .Quit } else { .Wait }
+    }
+    if key == 'd' || key == 'D' { view.depth = next_depth(view.depth); ask_view(mut view) }
+    if key == 'a' { view.logical = !view.logical; ask_view(mut view) }
+    if key == 'p' && view.tab > 0 { view.period = (view.period + 1) % view.periods.len(); ask_view(mut view) }
+    let count = view.ranking.spots.len()
+    if waiting || view.stale || count == 0 { return .Wait }
+    if key == 'j' && view.cursor + 1 < count { view.cursor += 1 }
+    if key == 'k' && view.cursor > 0 { view.cursor -= 1 }
+    if key >= '1' && key <= '9' && (key - '1').to_u64() < count { view.cursor = (key - '1').to_u64(); key = '\r' }
+    if key == '\r' || key == terminal.KEY_RIGHT || key == 'o' || key == 'O' {
+        let spot = view.ranking.spots[view.cursor].clone()
+        if !spot.folder { return .Info }
+        view.trail.push(GravityStep { scope: view.scope.clone(), depth: view.depth, anchor: spot.path.clone() })
+        view.scope = std.path.join(view.scope, spot.path)
+        view.depth = .Some(1)
+        view.anchor = ""
+        view.cursor = 0
+        view.ranking.spots = []
+        ask_view(mut view)
+    }
+    .Wait
+}

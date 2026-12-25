@@ -24,10 +24,12 @@
 //
 // The kernel refuses for a moment while a process starts, replaces its program
 // or exits. That says nothing about the process, so it is asked again a few
-// times before its answer counts as missing.
+// times before its answer counts as missing. A service that launchd starts can
+// refuse for a third of a second. Waiting for it here would age what is known
+// about all others, so the whole view is then taken anew.
 typedef struct { char **items; size_t count, room; } Names;
 typedef struct { uint64_t dev, ino; } Id;
-typedef struct { Names paths, programs, scripts; Id *ids; size_t count, room; uint64_t started; int ready, unnamed, unidentified; } View;
+typedef struct { Names paths, programs, scripts; Id *ids; size_t count, room; uint64_t started; int ready, unnamed, unidentified; pid_t blocked; } View;
 static View view;
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t turn = PTHREAD_MUTEX_INITIALIZER;
@@ -314,6 +316,7 @@ static int snapshot(View *whole) {
         whole->room = ids;
         if (!whole->ids) ok = 0;
         for (size_t i = 0; ok && i < count; i++) {
+            if (!parts[i].ready && !whole->blocked) whole->blocked = pids[i];
             ok = parts[i].ready && join(&whole->paths, &parts[i].paths) && join(&whole->programs, &parts[i].programs) && join(&whole->scripts, &parts[i].scripts);
             if (ok && parts[i].count) memcpy(whole->ids + whole->count, parts[i].ids, parts[i].count * sizeof *whole->ids);
             if (ok) whole->count += parts[i].count;
@@ -331,6 +334,10 @@ static int snapshot(View *whole) {
     return 1;
 }
 
+// Nanoseconds to wait for a process that refuses. One that never answers costs
+// this only once.
+#define PATIENCE 3000000000
+
 // The snapshot in use afterwards always began after this call did. Callers
 // that arrive while one is being taken share the next one.
 int drift_activity_refresh(void) {
@@ -340,8 +347,14 @@ int drift_activity_refresh(void) {
     int current = view.started > asked, ok = view.ready;
     pthread_mutex_unlock(&gate);
     if (!current) {
-        View next = {.started = moment()};
-        ok = next.ready = snapshot(&next);
+        static pid_t silent;
+        View next;
+        for (;; discard(&next), usleep(50000)) {
+            next = (View){.started = moment()};
+            ok = next.ready = snapshot(&next);
+            if (ok || !next.blocked || next.blocked == silent || moment() - asked > PATIENCE) break;
+        }
+        silent = ok ? 0 : next.blocked;
         pthread_mutex_lock(&gate);
         View old = view;
         view = next;

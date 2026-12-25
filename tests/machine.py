@@ -8,6 +8,7 @@ import pty
 import re
 import select
 import signal
+import socket
 import sqlite3
 import stat
 import struct
@@ -15,6 +16,10 @@ import termios
 import time
 
 DAY = 86400
+# The question of Clean says so once a Return counts.
+READY = "Enter choose"
+DOCKER = (("Images", "12", "18.4GB", "10.2GB (55%)"), ("Containers", "3", "120MB", "0B (0%)"), ("Local Volumes", "5", "2.1GB", "512.3MB (24%)"), ("Build Cache", "40", "3GB", "3GB"))
+CHOICES = ("Clean now", "Include system files", "Clean system files", "Customize cleanup", "Cancel")
 
 
 class Machine:
@@ -51,6 +56,29 @@ exec "$@"''')
         path.unlink(missing_ok=True)
         path.write_text(f'#!/bin/sh\necho "{path.name} $*" >> "{self.log}"\n{body}\n')
         path.chmod(0o755)
+
+    def docker(self, case, body=None, running=True, disk=3000000):
+        """Docker Desktop with a stand-in for its client, which answers with
+        the usual four rows unless a test gives it something else to do."""
+        rows = "".join("\\t".join(row) + "\\n" for row in DOCKER).replace("%", "%%")
+        name = "Applications/Docker.app/Contents/Resources/bin/docker"
+        (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+        self.tool(name, body if body is not None else f"printf '{rows}'")
+        if disk:
+            self.file("Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw", disk, 1)
+        path = self.home / ".docker/run/docker.sock"
+        if running and not path.exists():
+            path.parent.mkdir(parents=True)
+            engine = socket.socket(socket.AF_UNIX)
+            case.addCleanup(engine.close)
+            # The path of a socket may be too long to bind by its full name.
+            here = os.open(".", os.O_RDONLY)
+            try:
+                os.chdir(path.parent)
+                engine.bind(path.name)
+            finally:
+                os.fchdir(here)
+                os.close(here)
 
     def calls(self, name=""):
         rows = self.log.read_text().splitlines() if self.log.exists() else []
@@ -131,6 +159,7 @@ class Session:
     def __init__(self, case, env, *argv, rows=40, cols=100, limit=120):
         self.raw = b""
         self.at = 0
+        self.answered = 0
         self.code = None
         self.limit = limit
         self.end = time.monotonic() + limit
@@ -176,6 +205,26 @@ class Session:
                 keys = keys[os.write(self.fd, keys):]
         return self
 
+    @property
+    def waiting(self):
+        """How many bytes of the keys the program has not read yet."""
+        return struct.unpack("i", fcntl.ioctl(self.fd, termios.FIONREAD, bytes(4)))[0]
+
+    def taken(self):
+        """Wait until the program has read every key, and then a little more
+        than the time in which a further key would belong to them."""
+        while self.waiting:
+            self.left()
+            # A terminal that is full would hold it up.
+            if select.select([self.fd], [], [], .005)[0] and not self.read(1):
+                return self
+        end = time.monotonic() + .05
+        while (rest := end - time.monotonic()) > 0:
+            # What it drew in answer to them is part of this session too.
+            if select.select([self.fd], [], [], rest)[0] and not self.read(1):
+                break
+        return self
+
     def expect(self, text, keys=b""):
         """Wait for text written after the last match, then send keys."""
         wanted = text.encode()
@@ -184,6 +233,34 @@ class Session:
                 raise AssertionError(f"ended before {text!r}\n{self.text}")
         self.at += self.raw[self.at:].index(wanted) + len(wanted)
         return self.send(keys)
+
+    def ask(self):
+        """Wait until the question of Clean takes a Return. It says so again
+        after every list and every new review."""
+        while self.raw.rfind(READY.encode()) <= max(self.answered, self.raw.rfind(b"Enter in a moment")):
+            if not self.read(15):
+                raise AssertionError(f"ended before the question\n{self.text}")
+        return self
+
+    @property
+    def choice(self):
+        return re.findall(rf"(?m)^\u27a4 ({'|'.join(CHOICES)})\b", self.text)[-1]
+
+    def choose(self, label="Clean now"):
+        """Go to one choice of Clean with the arrows and press Return."""
+        self.ask()
+        while (now := self.choice) != label:
+            down = CHOICES.index(now) < CHOICES.index(label)
+            at = len(self.raw)
+            self.send(b"\x1b[B" if down else b"\x1b[A")
+            while READY.encode() not in self.raw[at:]:
+                self.read(5)
+            if (self.choice, down) == (now, down) or (CHOICES.index(self.choice) > CHOICES.index(label)) == down and self.choice != label:
+                raise AssertionError(f"{label} is not offered\n{self.text}")
+        # A Return right behind another key is taken for pasted text.
+        self.taken()
+        self.answered = self.at = len(self.raw)
+        return self.send(b"\r")
 
     def signal(self, number):
         os.kill(self.pid, number)

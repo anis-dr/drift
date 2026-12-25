@@ -111,10 +111,12 @@ class Optimize(unittest.TestCase):
         self.assertEqual(again, {"finder-cache", "dns-cache"})
 
     def test_refusals_and_signals_change_nothing(self):
-        for reply in (b"\r", b"y\r", b"\x1b"):
+        # Only the word itself, typed on one line and ended by Return.
+        for reply in (b"\r", b"y\r", b"\x1b", b"YES\r", b"yes \r", b"yes\x7f\r", b"yes\x04\r", b"yes\x1b[A------------------------------\r",
+                      b"\x1byes-----------------------------\r", b"x" * 40 + b"yes\r", b"no\ryes\r", b"yes\x03\r"):
             view = self.open()
             view.expect(ASK, reply)
-            self.assertEqual(view.finish(), 0)
+            self.assertEqual(view.finish(), 130 if 3 in reply else 0)
             self.assertEqual(view.states[-1], "idle")
         view = self.open()
         view.expect("Finder Cache Refresh").signal(signal.SIGTERM)

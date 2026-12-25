@@ -37,48 +37,53 @@ priv fn buffer_keys(mut host: terminal.Host, mut out: Page, deadline: u64, editi
     !pending_cancel(out, editing)
 }
 
-priv fn background_usage(root: str, workers: Workers, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>)
+priv fn background_usage(root: str, workers: Workers, progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>, weighing: Weighing)
     needs { BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, std.os.Libc } {
     defer { progress.done.store(true, .Release) }
-    dispatch_usage(root, workers, progress, inbox) catch { e => {
+    dispatch_usage(root, workers, progress, inbox, weighing) catch { e => {
         inbox.with { mut box => box.error = .Some(e.clone()) }
     } }
 }
 
-priv fn browse_usage(root: str, logical: bool, analyzing: bool) -> u8
+priv fn browse_usage(root: str, logical: bool, gravity: GravityView) -> u8
     needs { BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
-    let end = try browse_tree(root, logical, analyzing)
+    let end = try browse_tree(root, logical, gravity)
     // A cancelled scan ends idle, so no terminal keeps showing it as busy.
     signal_state(true, match end { .Ok(status) => if status == 130 { .Idle } else { .Done }, .Err(_) => .Failed })
     match move end { .Ok(status) => status, .Err(e) => fail e }
 }
 
-priv fn browse_tree(root: str, logical: bool, analyzing: bool) -> u8
+priv fn browse_tree(root: str, logical: bool, chosen: GravityView) -> u8
     needs { BulkInfo, BundleInfo, CatalogInfo, SearchText, CloneInfo, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, terminal.HostSys, std.os.ExitCleanup, std.os.Libc }
     fails { std.sys.IoError } {
     let status: u8 = 130
     let workers = usage_workers()
     let resume = AnalyzeResume { logical }
+    let analyzing = chosen.active
+    let gravity = chosen.clone()
     with_terminal() { mut host, mut out =>
         loop {
             let inbox = std.sync.Mutex.new(Deliveries {})
             defer { let _ = std.sync.Mutex.into_inner(move inbox) }
             let progress = WalkProgress { enabled: true }
+            let weighing = Weighing { enabled: analyzing }
+            if analyzing { weighing.windows = view_windows(gravity, std.sys.Clock.wall().ns) }
             let tree = empty_tree(root)
             let identity = std.sys.Fs.lstat(root)?
+            tree.windows = weighing.windows.clone()
             tree.device = identity.dev
             tree.inode = identity.inode
             scanning(mut out, short_root(root), 0)
             signal_state(true, .Working)
             present(mut host, mut out)?
             let refresh = scope {
-                let worker = fork { background_usage(root, workers, progress, inbox) }
+                let worker = fork { background_usage(root, workers, progress, inbox, weighing) }
                 defer {
                     progress.cancelled.store(true, .Relaxed)
                     std.tasks.Task.join_ok(move worker)
                 }
-                usage_loop(mut host, mut out, mut tree, mut resume, analyzing, progress, inbox)?
+                usage_loop(mut host, mut out, mut tree, mut resume, analyzing, mut gravity, progress, inbox)?
             }
             if !tree.measured.is_empty() { status = if tree.skipped.is_empty() { 0 } else { 2 } }
             if !refresh { break }
@@ -222,7 +227,7 @@ priv fn usage_page(mut out: Page, tree: UsageTree, location: Location, root: str
     limit
 }
 
-priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, mut resume: AnalyzeResume, analyzing: bool,
+priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, mut resume: AnalyzeResume, analyzing: bool, mut gravity: GravityView,
                    progress: WalkProgress, inbox: std.sync.Mutex<Deliveries>) -> bool
     needs { BulkInfo, BundleInfo, CatalogInfo, CloneInfo, std.tasks.Tasks, SearchText, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.ExitCleanup, std.os.Libc } fails { std.sys.IoError } {
     let root = short_root(tree.root)
@@ -243,6 +248,10 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
     let matched_logical = logical
     let anchor = ""
     let update: u64 = 0
+    // Where leaving the tree or the list of locations returns to.
+    let ranked = gravity.active
+    gravity.ready = false
+    ask_view(mut gravity)
     loop {
         // Match indices belong to one folder, ranking and query. Navigation
         // and metric changes carry a name across both ranking and delivery.
@@ -264,13 +273,40 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
             if collect_usage(inbox, mut tree, mut pages, .Some(root_metric))? {
                 for i in first..tree.folders.len() { indices.insert(tree.folders[i].path.clone(), i) }
                 if loc.folder == 0 { rebuild = true }
+                gravity.stale = true
             }
             if finished {
                 tree.skipped.sort()
                 tree.measured = std.time.format_rfc3339(std.sys.Clock.wall())
                 signal_state(true, .Done)
+                tree.core.complete = tree.skipped.is_empty()
+                ask_view(mut gravity)
             }
             update = host.now() + 24000000
+        }
+        if gravity.active && !menu.active && ui.detail.is_empty() {
+            let action = pick_gravity(mut host, mut out, mut tree, mut gravity, root, progress.visited.load(.Relaxed), update)?
+            match action {
+                .Quit => return false,
+                .Refresh => { resume = AnalyzeResume { logical: loc.logical }; return true },
+                .Locations => { menu.active = true; ranked = true },
+                .Info => {
+                    let spot = gravity.ranking.spots[gravity.cursor]
+                    ui.detail = spot_info(spot, std.path.join(root, std.path.join(gravity.scope, spot.path)))
+                },
+                .Browse => {
+                    let folder = indices.lookup(gravity.scope) ?? 0
+                    if !open_page(mut host, mut out, mut tree, mut pages, folder, mut ui, progress)? { return false }
+                    if !ui.detail.is_empty() { continue }
+                    gravity.active = false
+                    ranked = true
+                    trail = []
+                    loc = Location { folder, logical: gravity.logical }
+                    matched_folder = std.u64.MAX
+                },
+                .Wait => (),
+            }
+            continue
         }
         if menu.active && ui.detail.is_empty() {
             if resume.path.is_some() && tree.measured.is_empty() {
@@ -285,6 +321,7 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
             if action is .Quit { return false }
             if action is .Back {
                 menu.active = false
+                gravity.active = ranked
                 matched_folder = std.u64.MAX
                 continue
             }
@@ -307,6 +344,7 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
                 if !ui.detail.is_empty() { continue }
             }
             menu.active = false
+            gravity.active = false
             ui.files = action is .Files
             loc = Location { folder, logical: loc.logical }
             matched_folder = std.u64.MAX
@@ -381,6 +419,15 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
             if key == 27 || key == 127 || key == '\r' { ui.detail = []; ui.scroll = 0 }
             continue
         }
+        if analyzing && key == '\t' {
+            if ui.old { switch_downloads(mut tree, mut menu, loc.folder); ui.old = false }
+            ui.query = ""
+            ui.files = false
+            ui.mapping = false
+            show_tab(mut gravity, 0)
+            gravity.active = true
+            continue
+        }
         if key == 't' { ui.mapping = !ui.mapping; continue }
         if key == 'r' {
             if analyzing {
@@ -444,6 +491,9 @@ priv fn usage_loop(mut host: terminal.Host, mut out: Page, mut tree: UsageTree, 
                 let metric = loc.logical
                 loc = trail.pop() ?? loc
                 loc.logical = metric
+            } else if analyzing && ranked && !ui.old && menu.places.is_empty() {
+                gravity.active = true
+                ui.mapping = false
             } else if analyzing && (ui.old || loc.folder != 0) {
                 if ui.old { switch_downloads(mut tree, mut menu, loc.folder); ui.old = false }
                 ui.mapping = false

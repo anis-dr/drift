@@ -1,7 +1,7 @@
 namespace drift
 
 @derive(cli.Command)
-@cli.Command(name: "drift", version: "drift 3.3.0",
+@cli.Command(name: "drift", version: "drift 3.4.0",
     about: "Start with your home directory or saved locations. Run drift for a guided overview.",
     after_help: "Use drift usage . for the current directory. DRIFT_ROOT overrides defaults.\nUse drift scan --json for current findings. Preview one path with drift clean PATH --json.\nGenerate shell completions with drift --completions bash|zsh|fish.")
 priv struct Invocation {
@@ -14,8 +14,8 @@ priv struct Invocation {
 priv enum Action {
     @cli.Command(root: true)
     Browse { output: Output },
-    @cli.Command(help: "Select a location and explore disk usage")
-    Analyze { output: Output },
+    @cli.Command(help: "Find where disk space is concentrated, at any depth, and explore it")
+    Analyze { gravity: GravityOptions, output: Output },
     @cli.Command(help: "Select apps for checked removal. Piped and JSON output only preview")
     Uninstall { output: Output },
     @cli.Command(help: "Check this Mac and apply safe maintenance after one review. Piped and JSON output only preview")
@@ -179,6 +179,13 @@ priv fn read_command() -> Invocation needs { std.sys.Env } fails { cli.Usage } {
                 fail cli.refuse("error: choose either PATH or --root for drift usage")
             }
             if path == .Some("") { fail cli.invalid(m, cmd, "path", "", "a directory path", "") }
+        },
+        .Analyze { gravity, .. } => {
+            if gravity.top is .Some(n) && (n == 0 || n > 1000) { fail cli.invalid(m, cmd, "top", "$n", "a number from 1 to 1000", "") }
+            if gravity.depth is .Some(text) && depth_limit(text).is_none() { fail cli.invalid(m, cmd, "depth", text, "a number from 1 to 96, or all", "") }
+            if gravity.created.is_some() && gravity.modified.is_some() { fail cli.refuse("error: choose either --created or --modified") }
+            if gravity.created is .Some(text) && period_length(text).is_none() { fail cli.invalid(m, cmd, "created", text, "a period such as 30m, 24h, 7d or 2w", "") }
+            if gravity.modified is .Some(text) && period_length(text).is_none() { fail cli.invalid(m, cmd, "modified", text, "a period such as 30m, 24h, 7d or 2w", "") }
         },
         .Files { filters, .. } => {
             if (filters.min_mib ?? 0) > (filters.max_mib ?? 8796093022207) ||

@@ -250,16 +250,6 @@ test "system jobs and tasks never share a name" {
     let ids: Set<str> = Set.new()
     for item in all_jobs(place) { assert ids.insert(job_id(item)) }
     for (id, _) in task_names() { assert !ids.contains(id) }
-    let plan = SweepPlan { state: "/s", home: "/h", root: "/h", review: 1, targets: [
-        CacheTarget { job: "system-crash-reports", relative: "/Library/Logs/DiagnosticReports/a.ips" },
-        CacheTarget { job: "npm-cache", relative: ".npm/_cacache" }] }
-    provide { PathNames, std.sys.Host } {
-        let unsure: u64 = 0
-        assert without_excluded(plan, all_jobs(place), LocationRules {}, mut unsure).targets.len() == 2
-        let rest = without_excluded(plan, all_jobs(place), location_rules(Preferences { excluded: ["job:system-crash-reports"] }, "/h", all_jobs(place), []), mut unsure)
-        assert rest.targets.len() == 1 && rest.targets[0].job == "npm-cache" && sweep_stamp(rest) != sweep_stamp(plan)
-        assert without_excluded(plan, all_jobs(place), location_rules(Preferences { excluded: ["path:/Library/Logs/DiagnosticReports", "path:.npm"] }, "/h", [], []), mut unsure).targets.is_empty() && unsure == 0
-    }
 }
 
 priv fn held_code(run: ToolRun, i: u64) -> i64 { match held_files(run, ["/a", "/b"])[i] { .Yes => 0, .No => 1, .Unknown => 2 } }

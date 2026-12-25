@@ -1,0 +1,217 @@
+namespace drift
+
+// One question ends the review: what may go. Clean now takes the user's own
+// items and nothing else. System files go only with the choice that names
+// them, which is also the only one that ever asks macOS for access.
+@derive(Copy, std.Eq)
+priv enum CleanChoice { User, System, Customize, Cancel }
+
+@derive(Copy)
+priv struct CleanOffer {
+    user: u64 = 0
+    user_bytes: i64 = 0
+    system: u64 = 0
+    system_bytes: i64 = 0
+}
+
+priv fn clean_offer(rows: Vec<CacheTarget>) -> CleanOffer {
+    let offer = CleanOffer {}
+    for row in rows {
+        if row.admin { offer.system += 1; offer.system_bytes += row.allocated_bytes }
+        else { offer.user += 1; offer.user_bytes += row.allocated_bytes }
+    }
+    offer
+}
+
+// A choice without anything to remove is not offered.
+priv fn clean_choices(offer: CleanOffer) -> Vec<CleanChoice> {
+    let rows: Vec<CleanChoice> = []
+    if offer.user > 0 { rows.push(.User) }
+    if offer.system > 0 { rows.push(.System) }
+    rows.push(.Customize)
+    rows.push(.Cancel)
+    rows
+}
+
+// Only the user's own items are ever chosen in advance.
+priv fn first_choice(offer: CleanOffer) -> u64 { if offer.user > 0 { 0 } else { clean_choices(offer).len() - 1 } }
+
+priv fn choice_takes(choice: CleanChoice, admin: bool) -> bool
+    ensures { takes => !takes || choice is .System || (choice is .User && !admin) } {
+    match choice { .User => !admin, .System => true, .Customize | .Cancel => false }
+}
+
+// The same review with the items of one choice. Its time stays as it was.
+priv fn chosen_plan(plan: SweepPlan, choice: CleanChoice) -> SweepPlan {
+    let next = plan.clone()
+    next.targets = plan.targets.filter { row => choice_takes(choice, row.admin) }
+    next
+}
+
+// A Return starts a removal, so one that was on its way before the question
+// must not answer it. A held key repeats: macOS lets both the first pause and
+// the later ones last up to 1.8 seconds. A Return counts after a longer rest,
+// and only by itself, never as part of a pasted text. Nobody has read a
+// question that is younger than half a second. All in milliseconds.
+priv const REST: i32 = 2000
+priv const READ: i32 = 500
+priv const APART: i32 = 25
+
+priv fn return_ready(rest: i32, shown: i32) -> bool { rest >= REST && shown >= READ }
+
+priv fn return_counts(rest: i32, shown: i32, apart: i32, alone: bool) -> bool
+    ensures { ok => !ok || (alone && rest >= REST && shown >= READ && apart >= APART) } {
+    alone && apart >= APART && return_ready(rest, shown)
+}
+
+// The last key, judged by what was measured when it came.
+priv fn deliberate_return() -> bool needs { TtySession } {
+    return_counts(TtySession.pause(2), TtySession.pause(3), TtySession.pause(4), TtySession.pause(5) == 1)
+}
+
+// Return on a choice that removes something, pressed after the review was on
+// the screen. deliberate says that it was neither held nor sent before.
+priv fn choice_consent(tty: bool, deliberate: bool, choice: CleanChoice, shown: u64, current: u64) -> bool
+    ensures { ok => !ok || (tty && deliberate && shown == current && (choice is .User || choice is .System)) } {
+    tty && deliberate && shown == current && (choice is .User | .System)
+}
+
+priv fn choice_label(choice: CleanChoice, offer: CleanOffer) -> str {
+    match choice {
+        .User => "Clean now",
+        .System => if offer.user > 0 { "Include system files" } else { "Clean system files" },
+        .Customize => "Customize cleanup",
+        .Cancel => "Cancel",
+    }
+}
+
+priv fn choice_items(choice: CleanChoice, offer: CleanOffer) -> u64 {
+    match choice { .User => offer.user, .System => offer.user + offer.system, .Customize | .Cancel => 0 }
+}
+
+priv fn choice_bytes(choice: CleanChoice, offer: CleanOffer) -> i64 {
+    match choice { .User => offer.user_bytes, .System => offer.user_bytes + offer.system_bytes, .Customize | .Cancel => 0 }
+}
+
+// What Return does to the files, in full.
+priv fn choice_effect(choice: CleanChoice, offer: CleanOffer) -> str {
+    match choice {
+        .User | .System => {
+            let text = "Permanently removes ${plural(choice_items(choice, offer), "item", "items")}, ${compact(choice_bytes(choice, offer))}. No undo."
+            if choice is .System { text.push(" macOS asks for administrator access to ${if offer.user > 0 { plural(offer.system, "system item", "system items") } else { "them" }}.") }
+            text
+        },
+        .Customize => "Choose what stays, then review again. Removes nothing.",
+        .Cancel => "Removes nothing.",
+    }
+}
+
+// Every line fits, so redrawing goes back over exactly this many rows.
+priv fn choice_lines(ui: Inline, offer: CleanOffer, cursor: u64, rested: bool, width: u64) -> Vec<str> {
+    let lines: Vec<str> = [""]
+    let rows = clean_choices(offer)
+    for i in 0..rows.len() {
+        let on = i == cursor
+        let label = choice_label(rows[i], offer)
+        let text = "${if on { "➤" } else { " " }} $label"
+        if rows[i] is .User | .System {
+            let size = "${fit(text, 24)}${compact(choice_bytes(rows[i], offer))}"
+            let count = " · ${plural(choice_items(rows[i], offer), "item", "items")}"
+            text = if std.text.str_width(size) + std.text.str_width(count) <= width { "$size$count" } else { size }
+        }
+        lines.push(hue(ui, if on { .Purple } else { .Plain }, cut(text, width)))
+    }
+    lines.push("")
+    let effect: Vec<str> = []
+    wrapped(mut effect, choice_effect(rows[cursor], offer), width)
+    for line in effect { lines.push(hue(ui, if rows[cursor] is .User | .System { .Yellow } else { .Gray }, line)) }
+    lines.push(hue(ui, .Gray, cut(choice_keys(width, rested), width)))
+    lines
+}
+
+@derive(Copy)
+priv enum MenuEnd { Chosen, Details, Lost }
+
+@derive(Copy)
+priv struct CleanMenu {
+    cursor: u64
+    // How many rows are on the screen, and how wide it was.
+    drawn: u64 = 0
+    width: u64 = 0
+}
+
+priv fn clear_menu(mut ui: Inline, mut menu: CleanMenu) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if menu.drawn == 0 { return }
+    let up = if menu.drawn > 1 { escape("[${menu.drawn - 1}A") } else { "" }
+    std.sys.Stdio.write_out("\r$up${escape("[J")}")?
+    menu.drawn = 0
+    ui.live = false
+}
+
+// Draw over the last one. A narrower window has wrapped its rows and another
+// program may have written below it, so then a new one follows.
+priv fn draw_menu(mut ui: Inline, mut menu: CleanMenu, lines: Vec<str>, width: u64, height: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if width < menu.width || menu.drawn >= height {
+        if menu.drawn > 0 { std.sys.Stdio.write_out("\n")? }
+        menu.drawn = 0
+    }
+    clear_menu(mut ui, mut menu)?
+    std.sys.Stdio.write_out(std.text.join(lines, "\n"))?
+    menu.drawn = lines.len()
+    menu.width = width
+    ui.live = true
+}
+
+// Wait for one deliberate Return. What was typed before the first drawing is
+// read and dropped, so a held key is known and has to be let go first.
+priv fn ask_choice(mut ui: Inline, offer: CleanOffer, mut menu: CleanMenu) -> MenuEnd needs { TtySession, std.sys.Stdio } fails { std.sys.IoError } {
+    if !ui.tty { return .Lost }
+    let rows = clean_choices(offer)
+    while TtySession.key(0) >= 0 {}
+    let _ = TtySession.resumed()
+    let fresh_question = true
+    let fresh = true
+    let ready = false
+    let width: u64 = 0
+    loop {
+        let columns = TtySession.columns()
+        let lines = TtySession.rows()
+        let now = if columns > 0 { columns.to_u64() } else { 80 }
+        let rested = return_ready(TtySession.pause(0), TtySession.pause(1))
+        let back = TtySession.resumed() == 1
+        if back { menu.drawn = 0 }
+        if fresh || back || rested != ready || now != width {
+            draw_menu(mut ui, mut menu, choice_lines(ui, offer, menu.cursor, rested, now), now, if lines > 0 { lines.to_u64() } else { 24 })?
+            if fresh_question { TtySession.asked(); fresh_question = false }
+            fresh = false
+            ready = rested
+            width = now
+        }
+        let key = TtySession.key(100)
+        if TtySession.stopped() != 0 || key == -2 || key == 27 || key == 3 || key == 4 || key == 'q' || key == 'Q' { return .Lost }
+        if key == 'd' || key == 'D' { return .Details }
+        if key == 'k' && menu.cursor > 0 { menu.cursor -= 1; fresh = true }
+        if key == 'j' && menu.cursor + 1 < rows.len() { menu.cursor += 1; fresh = true }
+        if (key == 13 || key == 10) && deliberate_return() { return .Chosen }
+    }
+}
+
+// Everything the review found, first what can go and then what stays.
+priv fn detail_lines(ctx: CacheContext, reports: Vec<JobReport>) -> Vec<str> {
+    let lines: Vec<str> = []
+    for report in reports {
+        if report.ready.is_empty() { continue }
+        let item = ctx.jobs[report.index]
+        lines.push("✓ ${item.label} · ${plural(report.ready.len(), "item", "items")}, ${compact(total_allocated(report.ready))}${if item.admin { " · needs administrator access" } else { "" }}")
+        for row in report.ready { lines.push("    ${shown_path(row.relative)} · ${compact(row.allocated_bytes)}") }
+    }
+    if !lines.is_empty() { lines.push("") }
+    for report in reports {
+        if report.skipped.is_empty() { continue }
+        lines.push("◎ ${ctx.jobs[report.index].label} · ${plural(report.skipped.len(), "item stays", "items stay")}")
+        for row in report.skipped { lines.push("    ${shown_path(row.relative)} · ${row.reason}") }
+    }
+    lines
+}
+
+priv fn shown_path(relative: str) -> str { visible(if relative.starts_with("/") { relative.clone() } else { "~/$relative" }) }

@@ -1,0 +1,53 @@
+=== start
+
+Clean Your Mac
+
+⚙ Home | Free space: <free>
+⚙ Protections: 30 built in
+
+➤ System · needs administrator access
+  ✓ System crash reports · 1 item, 4KB
+
+➤ Docker · separate from this cleanup
+  ⊙ Images · 12 · 18.4GB · 10.2GB reclaimable
+  ⊙ Containers · 3 · 120MB · 0B reclaimable
+  ⊙ Volumes · 5 · 2.1GB · 512.3MB reclaimable
+  ⊙ Build cache · 40 · 3GB · 3GB reclaimable
+
+➤ Review yourself
+  ⊙ Projects and large files · drift review
+
+◎ 2 items stay · D shows why
+
+  Clean system files    4KB · 1 item
+  Customize cleanup
+➤ Cancel
+
+Removes nothing.
+↑↓ move  Enter choose  D details  Esc cancel
+=== \r
+
+Clean Your Mac
+
+⚙ Home | Free space: <free>
+⚙ Protections: 30 built in
+
+➤ System · needs administrator access
+  ✓ System crash reports · 1 item, 4KB
+
+➤ Docker · separate from this cleanup
+  ⊙ Images · 12 · 18.4GB · 10.2GB reclaimable
+  ⊙ Containers · 3 · 120MB · 0B reclaimable
+  ⊙ Volumes · 5 · 2.1GB · 512.3MB reclaimable
+  ⊙ Build cache · 40 · 3GB · 3GB reclaimable
+
+➤ Review yourself
+  ⊙ Projects and large files · drift review
+
+◎ 2 items stay · D shows why
+
+======================================================================
+Cleanup cancelled
+Nothing was removed.
+======================================================================
+[exit 0]

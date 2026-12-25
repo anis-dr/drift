@@ -12,10 +12,10 @@ import time
 import unittest
 from pathlib import Path
 
+from edges import Edges, rule
 from machine import Machine, Session
 from test_cli import BINARY
 
-ASK = "to cancel: "
 LIMA = "Library/Caches/lima/download/by-url-sha256"
 BOX = "Library/Containers"
 SUPPORT = "Library/Application Support"
@@ -59,7 +59,7 @@ class Guards(unittest.TestCase):
 
     def clean(self, status=0):
         view = Session(self, self.env, BINARY, "clean")
-        view.expect(ASK, b"yes\r")
+        view.choose()
         self.assertEqual(view.finish(), status, view.text)
         return view
 
@@ -307,6 +307,20 @@ class Guards(unittest.TestCase):
         for _ in range(12):
             self.assertEqual(self.eligible(), {f"{LIMA}/one"})
         self.assertTrue(all(child.poll() is None for child in churn))
+
+    def test_a_process_that_macos_describes_late_is_waited_for(self):
+        """launchd was seen to start a service that refused for 367 ms."""
+        self.mac.file(f"{LIMA}/one/data")
+        child = self.spawn(self.program("bin/service"))
+        env = self.env
+        self.env = Edges(self, env, rule("inspect", child.pid, 0, "starting", 700)).env
+        self.assertEqual(self.eligible(), {f"{LIMA}/one"})
+        # One that never answers is not waited for again and again.
+        self.env = Edges(self, env, rule("inspect", child.pid, 0, "starting")).env
+        began = time.monotonic()
+        report = self.json("clean", status=2)
+        self.assertLess(time.monotonic() - began, 8)
+        self.assertEqual([(row["eligible"], row["reason"]) for row in report["entries"]], [(False, "could not check running apps")])
 
 
 if __name__ == "__main__":

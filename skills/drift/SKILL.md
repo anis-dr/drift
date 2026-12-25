@@ -6,7 +6,7 @@ description: Inspect current macOS disk usage with Drift, identify large files a
 # Inspect storage with Drift
 
 Start read-only. Check `drift --version` and use command help if it differs
-from 3.3.0. Work within the requested folder. Preserve existing settings
+from 3.4.0. Work within the requested folder. Preserve existing settings
 and protections. When the user supplies exported reports, use those
 reports and their timestamps. A single measurement cannot establish when
 a file appeared or which process wrote it.
@@ -19,17 +19,26 @@ Use a concrete absolute directory for `root`. Check `drift --json` or
 
 ```bash
 drift status --root "$root" --json
+drift analyze --root "$root" --json
 drift usage "$root" --json
 drift scan --root "$root" --json
 drift protect --list --json
 ```
 
 Choose only the reports needed. Status gives `current.available_bytes` for
-the volume. Usage ranks immediate children. Scan groups current findings by
+the volume. Analyze names the locations that hold the most at any depth, so
+start with it. Usage ranks immediate children. Scan groups current findings by
 tool, project and category. Inspect `rule.evidence`, notes and coverage.
 Check the exit status and stderr. Exit 2 can include usable partial JSON.
 Report `skipped` paths and any incomplete entries. A narrow complete scan
 may help isolate a project. Never treat an unobserved path as empty.
+
+In Analyze, `locations` and `other` add up to the total. `remainder: true` means
+that parts of a folder have their own rows and are not in its size. Use `--top
+N` for more rows and `--depth N` or `--depth all` for another level. For
+questions about recent files use `--created 24h` or `--modified 7d`. The result
+is what those files use now. Never call it growth, and never say which program
+wrote them. `filter.undated_files` counts files without a creation time.
 
 Report the largest relevant paths and likely owners. Explain uncertainty.
 Use `allocated_bytes` for estimated disk blocks and `logical_bytes` for file
@@ -52,6 +61,9 @@ Every entry was checked live and lists its `job`, `kind`, `eligible`,
 Report it as unchecked, never as safe, idle or protected. Entries of kind `system` have absolute paths and need the user's own
 terminal session. If `complete` is false, say that the check is unfinished
 and never report the Mac as already clean.
+The question of `drift clean` in a terminal belongs to the user. One Return on
+**Clean now** removes everything listed, so never send keys to it. Approved
+items go through the exact commands below.
 For projects, installers and personal files start with
 `drift review --root "$root" --json`. Verify `read_only`, `root`,
 `complete` and `skipped`. For each entry check `path`, `relative`, `kind`,

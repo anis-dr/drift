@@ -10,6 +10,9 @@ priv struct Collector {
     lazy: bool = false
     stamps: Vec<FolderStamp> = []
     folders: Vec<Listing> = []
+    // Gravity ranks what these scans weigh.
+    weigh: bool = false
+    windows: Vec<Window> = []
     usage: UsageLedger = UsageLedger {}
     detectors: Vec<Detector> = []
     boundaries: Vec<Boundary> = []
@@ -46,17 +49,19 @@ priv struct Aggregate {
     bytes: i64 = 0
     newest: i64 = 0
     signatures: Vec<str> = []
+    mass: Mass = Mass {}
 }
 
-priv fn combine(mut sum: Aggregate, part: Aggregate) {
+priv fn combine(mut sum: Aggregate, move part: Aggregate) {
     sum.restricted = sum.restricted || part.restricted
     sum.bytes += part.bytes
     sum.allocated += part.allocated
     sum.sharing_uncertain = sum.sharing_uncertain || part.sharing_uncertain
-    for member in part.members { sum.members.push(member.clone()) }
-    for row in part.entries { sum.entries.push(row.clone()) }
+    sum.members.append_move(std.mem.take(mut part.members))
+    sum.entries.append_move(std.mem.take(mut part.entries))
     sum.newest = std.num.max(sum.newest, part.newest)
-    for sig in part.signatures { sum.signatures.push(sig.clone()) }
+    sum.signatures.append_move(std.mem.take(mut part.signatures))
+    merge_mass(mut sum.mass, std.mem.take(mut part.mass))
 }
 
 priv fn excluded(output: Collector, name: str) -> bool {
@@ -114,7 +119,7 @@ priv fn emit_item(mut output: Collector, path: str, meta: std.sys.Stat, rule: Ru
 }
 
 priv service FileVisitor {
-    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, sharing_info: Option<Sharing>, fd: i32) fails { std.sys.IoError }
+    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, created: i64, sharing_info: Option<Sharing>, fd: i32) fails { std.sys.IoError }
 }
 
 priv fn source_rule(output: Collector, scope: Scope, path: str, name: str, bytes: i64) -> Option<Rule> {
@@ -131,9 +136,10 @@ priv fn source_rule(output: Collector, scope: Scope, path: str, name: str, bytes
 }
 
 priv layer ScanFiles: FileVisitor needs { BundleInfo, CloneInfo } {
-    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, sharing_info: Option<Sharing>, fd: i32) fails { std.sys.IoError } {
+    fn visit(mut output: Collector, folder: Folder, mut sum: Aggregate, path: str, name: str, meta: std.sys.Stat, size: Charge, created: i64, sharing_info: Option<Sharing>, fd: i32) fails { std.sys.IoError } {
         if output.mode is .Usage {
-            usage_file(mut output.usage, mut sum, name, size, path.is_empty(), meta, sharing_info, fd)?
+            let file = usage_file(mut output.usage, mut sum, name, size, path.is_empty(), meta, sharing_info, fd)?
+            if output.weigh { weigh_file(mut sum.mass, name, Charge { linked: size.linked, logical: file.logical, allocated: file.allocated }, created, meta.modified.ns, file.info, meta.inode, output.windows) }
             return
         }
         if !folder.clean_folder.is_empty() {

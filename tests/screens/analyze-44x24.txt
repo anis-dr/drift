@@ -1,0 +1,132 @@
+=== start
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+[Size]  Created  Modified ›   Depth 2 · auto
+3.1 MiB allocated · 11 files
+
+  LOCATION                         ALLOCATED
+› Downloads/film.mp4                 2.9 MiB
+  Downloads/ · other files           196 KiB
+  Everything else                     72 KiB
+
+────────────────────────────────────────────
+~/files/Downloads/film.mp4
+91.6% · 2.9 MiB · file
+↑↓ Enter  Tab view  d depth  q quit
+=== d
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+[Size]  Created  Modified  Browse    Depth 1
+3.1 MiB allocated · 11 files
+
+  LOCATION                         ALLOCATED
+› Downloads/                         3.1 MiB
+  Everything else                     72 KiB
+
+────────────────────────────────────────────
+~/files/Downloads
+97.8% · 3.1 MiB · 2 files
+↑↓ Enter  Tab view  d depth  q quit
+=== \r
+≋ drift  Analyze  …/Downloads      Read only
+────────────────────────────────────────────
+[Size]  Created  Modified  Browse    Depth 1
+3.1 MiB allocated · 2 files
+
+  LOCATION                         ALLOCATED
+› film.mp4                           2.9 MiB
+  Everything else                    196 KiB
+
+────────────────────────────────────────────
+~/files/Downloads/film.mp4
+93.7% · 2.9 MiB · file
+↑↓ Enter  Tab view  d depth  q quit
+=== \x1b
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+[Size]  Created  Modified  Browse    Depth 1
+3.1 MiB allocated · 11 files
+
+  LOCATION                         ALLOCATED
+› Downloads/                         3.1 MiB
+  Everything else                     72 KiB
+
+────────────────────────────────────────────
+~/files/Downloads
+97.8% · 3.1 MiB · 2 files
+↑↓ Enter  Tab view  d depth  q quit
+=== \t
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+Size  [Created]  Modified  Browse    Depth 1
+Created in the last 24h · 16 KiB
+
+  LOCATION                         ALLOCATED
+› tool/                               12 KiB
+  site/                                4 KiB
+
+────────────────────────────────────────────
+~/files/tool
+75.0% · 12 KiB · 3 files
+Enter  Tab  d depth  p time  q quit
+=== pp
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+Size  [Created]  Modified  Browse    Depth 1
+Created in the last 30d · 36 KiB
+
+  LOCATION                         ALLOCATED
+  Documents/                          20 KiB
+› tool/                               12 KiB
+  site/                                4 KiB
+
+────────────────────────────────────────────
+~/files/tool
+33.3% · 12 KiB · 3 files
+Enter  Tab  d depth  p time  q quit
+=== \t
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+Size  Created  [Modified]  Browse    Depth 1
+Modified in the last 30d · 36 KiB
+
+  LOCATION                         ALLOCATED
+› Documents/                          20 KiB
+  tool/                               12 KiB
+  site/                                4 KiB
+
+────────────────────────────────────────────
+~/files/Documents
+55.6% · 20 KiB · 1 file
+Enter  Tab  d depth  p time  q quit
+=== \t
+≋ drift  Analyze  ~/files
+────────────────────────────────────────────
+3.1 MiB allocated
+
+  NAME                     SHARE   ALLOCATED
+1. › Downloads/            97.8%     3.1 MiB
+2.   Documents/             0.6%      20 KiB
+3.   Library/               0.6%      20 KiB
+4.   tool/                  0.6%      20 KiB
+5.   site/                  0.4%      12 KiB
+
+────────────────────────────────────────────
+Recoverable space unknown
+Tab views  / find  t map  a size  q quit
+=== \t
+≋ drift  Analyze  ~/files          Read only
+────────────────────────────────────────────
+[Size]  Created  Modified  Browse    Depth 1
+3.1 MiB allocated · 11 files
+
+  LOCATION                         ALLOCATED
+› Downloads/                         3.1 MiB
+  Everything else                     72 KiB
+
+────────────────────────────────────────────
+~/files/Downloads
+97.8% · 3.1 MiB · 2 files
+↑↓ Enter  Tab view  d depth  q quit
+=== q
+[exit 0]

@@ -107,7 +107,7 @@ class Metamorphic(unittest.TestCase):
         self.assertEqual(offered, set(ITEMS) - {CUBETIC, MARIGOLD, LANTERN})
         saved = self.settings.read_text()
         view = Session(self, self.env, BINARY, "clean")
-        view.expect("to cancel: ", b"yes\r")
+        view.choose()
         self.assertEqual(view.finish(), 0, view.text)
         after = self.mac.everything()
         gone = {unicodedata.normalize("NFC", name) for name in set(self.before) - set(after)}

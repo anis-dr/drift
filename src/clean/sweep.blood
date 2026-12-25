@@ -77,19 +77,6 @@ priv const REST_WAITS: str = "The rest was not started."
 priv const EXPIRED: str = "Review expired after 5 minutes. Nothing was removed."
 priv const EXPIRED_LATER: str = "Review expired while waiting for another Drift. The rest was not started."
 
-// Exclusions only ever shrink a plan. The review time stays as it was. unsure
-// counts the locations that left because a rule could not be compared.
-priv fn without_excluded(plan: SweepPlan, jobs: Vec<CleanJob>, rules: LocationRules, mut unsure: u64) -> SweepPlan needs { PathNames, std.sys.Fs } {
-    let next = plan.clone()
-    next.targets = []
-    for row in plan.targets {
-        match job_excluded(place_of(target_path(plan.home, row.relative)), jobs, row.relative, row.job, rules) {
-            .No => next.targets.push(row.clone()), .Unknown => { unsure += 1 }, .Yes => (),
-        }
-    }
-    next
-}
-
 priv fn sweep_stamp(plan: SweepPlan) -> u64 { std.hash.fnv1a(std.json.encode(plan)) }
 
 // Disjoint, eligible and relative to home. No item may contain another.
