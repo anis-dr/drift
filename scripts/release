@@ -41,14 +41,20 @@ def ask(*args):
 
 
 def version():
-    """The version of the package, which the program must show everywhere."""
+    """The version of the package, which its other two places must repeat."""
     found = re.findall(r'^    version: "([^"]*)"$', (ROOT / "package.blood").read_text(), re.M)
     if len(found) != 1 or not re.fullmatch(r"(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}", found[0]):
         raise Refused(f"package.blood has no single stable version: {found}")
-    for path in sorted((ROOT / "src").rglob("*.blood")):
-        for shown in re.findall(r"\bdrift (\d+\.\d+\.\d+)", path.read_text(), re.I):
-            if shown != found[0]:
-                raise Refused(f"{path.relative_to(ROOT)} shows {shown}, but package.blood has {found[0]}")
+    sources = {path.relative_to(ROOT): path.read_text() for path in sorted((ROOT / "src").rglob("*.blood"))}
+    constants = [value for text in sources.values() for value in re.findall(r'\bconst VERSION\b[^=\n]*= "([^"]*)"', text)]
+    if constants != found:
+        raise Refused(f"package.blood has {found[0]}, but VERSION in src/ is {constants}")
+    for path, text in sources.items():
+        if shown := re.findall(r"\bdrift \d+\.\d+\.\d+", text, re.I):
+            raise Refused(f"{path} writes {shown[0]} itself. Use VERSION")
+    skill = re.findall(r"\bdiffers\s+from (\d+\.\d+\.\d+)", (ROOT / "skills/drift/SKILL.md").read_text())
+    if skill != found:
+        raise Refused(f"package.blood has {found[0]}, but skills/drift/SKILL.md is for {skill}")
     return found[0]
 
 

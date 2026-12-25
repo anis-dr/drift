@@ -99,7 +99,9 @@ class Release(unittest.TestCase):
         shutil.copy(ROOT / "scripts/release", self.package / "scripts/release")
         (self.package / ".gitignore").write_text("/drift\n")
         (self.package / "package.blood").write_text('Package {\n    name: "drift"\n    version: "1.2.3"\n}\n')
-        (self.package / "src/main.blood").write_text('// Drift 1.2.3\nversion: "drift 1.2.3"\n')
+        (self.package / "src/main.blood").write_text('priv const VERSION: str = "1.2.3"\nput("Drift $VERSION")\n')
+        (self.package / "skills/drift").mkdir(parents=True)
+        (self.package / "skills/drift/SKILL.md").write_text("Use help if it differs\nfrom 1.2.3. Work on.\n")
         self.git("init", "-q")
         self.commit = self.save()
         self.github()
@@ -152,11 +154,23 @@ class Release(unittest.TestCase):
         for wrong in ([], ["build"], ["build", ""], ["publish", "v1.2.3"], ["publish", "v1.2.3", ""], ["check", "a", "b"], ["other"]):
             self.assertRegex(self.run_step(*wrong).stderr, "^Usage")
         source = self.package / "src/main.blood"
-        source.write_text(source.read_text() + "Drift 1.2.2")
-        self.refuses("src/main.blood shows 1.2.2", "check")
+        skill = self.package / "skills/drift/SKILL.md"
+        good = {path: path.read_text() for path in (source, skill)}
+        for path, text, why in ((source, "", r"VERSION in src/ is \[\]"), (source, good[source].replace("1.2.3", "1.2.2"), r"VERSION in src/ is \['1.2.2'\]"),
+                                (source, good[source] * 2, r"VERSION in src/ is \['1.2.3', '1.2.3'\]"), (source, good[source] + 'put("Drift 1.2.3")', "src/main.blood writes Drift 1.2.3 itself"),
+                                (skill, good[skill].replace("1.2.3", "1.2.2"), r"SKILL.md is for \['1.2.2'\]"), (skill, "", r"SKILL.md is for \[\]")):
+            with self.subTest(why=why):
+                path.write_text(text)
+                self.refuses(why, "check")
+                path.write_text(good[path])
+        self.passes("check")
         for number in ("1.2", "1.2.3-rc1", "01.2.3"):
             (self.package / "package.blood").write_text(f'Package {{\n    version: "{number}"\n}}\n')
             self.refuses("no single stable version", "check")
+
+    def test_drift_has_one_version(self):
+        run = subprocess.run([sys.executable, "-B", ROOT / "scripts/release", "check"], text=True, capture_output=True)
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run)
 
     def test_only_a_verified_program_is_packed(self):
         self.passes("build", self.files)
