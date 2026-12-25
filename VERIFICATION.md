@@ -41,13 +41,17 @@ No push, pull request or release relies on their answer.
 
 Run only one suite of a login at a time: one fixture is a program nobody can
 identify, which changes the process checks of every other test. Only
-[tests/pool.py](tests/pool.py) runs cases side by side, because a gate tells it which
-ones have to be [alone](#cases-side-by-side).
+a gate runs cases side by side, because it knows which ones have to be
+[alone](#cases-side-by-side).
 
 The gates are one Blood program, the package [tools/gate](tools/gate/src/gates.blood).
 Each `scripts/verify-*` but the one for mutants only [compiles and starts it](tools/gate/start).
-After a change there, run `blood check && blood test` in `tools/gate`. Only
-`tests/pool.py`, which runs the Python cases, is in Python.
+After a change there, run `blood check && blood test` in `tools/gate`. Two
+parts that a gate starts are in Python: a process that runs Python cases with
+`unittest`, and one that ends a command beside them when the gate is gone. Both
+are in [tests/pool.py](tests/pool.py), and
+[schedule.blood](tools/gate/src/schedule.blood) decides which case runs when and
+whether it passed.
 
 [The release gate](scripts/verify-release), `scripts/verify-release`, is for
 releases only. It runs four mandatory stages.
@@ -93,7 +97,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [registry](tools/gate/src/registry.blood) |
 | Native tests | 212 | [registry](tools/gate/src/registry.blood) |
 | Critical cases | 190 | [cases](tools/gate/src/cases.blood) |
-| Tests of the gates | 32 | [registry](tools/gate/src/registry.blood) |
+| Tests of the gates | 37 | [registry](tools/gate/src/registry.blood) |
 | Mutants | 96: 81 for proofs and native tests, 15 for the program | [mutants](tools/gate/src/mutants.blood) |
 
 ### What runs when
@@ -190,9 +194,10 @@ status and the output still say it.
 #### Cases side by side
 
 The critical cases run in several processes under the one lock of the run
-([pool.py](tests/pool.py)), and the scanner matrix runs beside the live ones. Live
-cases use four processes, after a merge as in the release gate, since each Drift asks
-macOS and too many at once get no answer. Simulated ones use twenty. Each case
+([schedule.blood](tools/gate/src/schedule.blood)), and the scanner matrix runs
+beside the live ones. Live cases use four processes, after a merge as in the
+release gate, since each Drift asks macOS and too many at once get no answer. One
+more process waits for them and then runs the cases that are alone. Simulated ones use twenty. Each case
 makes its own home and state folder, so they share no file. What they do share is
 the list of processes that Drift looks at, and the Mac itself. For new cases that
 means:

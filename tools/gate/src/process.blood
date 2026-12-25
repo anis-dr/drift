@@ -4,6 +4,11 @@ namespace gate
 // all of them and give the answers.
 pub shareable service Runs {
     fn run(job: Job) -> Ended fails { std.sys.IoError }
+    // A program that answers each line with one line. next gets the answer to the
+    // line before, none at first, and writes the next line, or is false when there
+    // is no more. The program can end before it answers. As soon as over is true it
+    // is asked to leave.
+    fn talk(job: Job, next: |Option<str>, mut str| -> bool, over: || -> bool) -> Ended fails { std.sys.IoError }
 }
 
 pub struct Job {
@@ -44,50 +49,96 @@ priv const LOOK: u64 = 50000000
 priv const SECOND: u64 = 1000000000
 
 pub layer LiveRuns(stop: std.sync.Shared<std.sync.Atomic<bool>>): Runs needs { std.sys.Process, std.sys.Clock, std.os.Libc } {
+    let turn: std.sync.Mutex<bool> = std.sync.Mutex.new(true)
     fn run(job: Job) -> Ended fails { std.sys.IoError } {
         if stopped(stop) && !job.always { fail interrupted(job) }
-        let child = start(job)?
-        let begun = std.sys.Clock.now()
-        let told: Option<u64> = .None
-        while true {
-            let end = std.sys.IoChild.wait_within(mut child, LOOK) catch { e => { std.sys.IoChild.abort(move child); fail e } }
-            if end.is_some() { break }
-            let now = std.sys.Clock.now()
-            if job.limit is .Some(seconds) && now - begun > seconds * SECOND {
-                std.sys.IoChild.abort(move child)
-                return Ended { exit: .Signal { number: 9 }, limited: true }
-            }
-            if job.always || !stopped(stop) { continue }
-            // A program with a limit has nothing to clean up. Any other one is asked
-            // first. Control-C reached it already, but a signal to the gate did not.
-            if told is .None && job.limit.is_none() {
-                told = .Some(now)
-                let _ = try std.sys.Process.kill(std.sys.IoChild.pid(child).to_u64(), 15)
-            }
-            if told is .Some(from) && now - from <= job.leave * SECOND { continue }
-            std.sys.IoChild.abort(move child)
-            fail interrupted(job)
-        }
-        let end = std.sys.IoChild.close(move child)?
-        if stopped(stop) && !job.always { fail interrupted(job) }
-        Ended { exit: end.status, out: end.stdout, err: end.stderr }
+        finish(start(job, .Null, turn)?, job, stop, || false, false)?
     }
+
+    fn talk(job: Job, next: |Option<str>, mut str| -> bool, over: || -> bool) -> Ended fails { std.sys.IoError } {
+        if stopped(stop) || over() { fail interrupted(job) }
+        let child = start(Job { out: true, ..job.clone() }, .Pipe, turn)?
+        let (answer, read, asked): (Option<str>, std.bytes.Bytes, bool) = (.None, std.bytes.Bytes.new(), false)
+        while true {
+            let line = ""
+            if !next(answer, mut line) { break }
+            asked = true
+            answer = .None
+            let heard = try {
+                std.sys.IoChild.write_all(mut child, std.bytes.of_str("$line\n"))?
+                while answer.is_none() {
+                    if stopped(stop) || over() { break }
+                    let more = try { std.sys.IoChild.read_stdout_within(mut child, mut read, LOOK)? } catch { std.sys.IoError { kind, .. } if kind is .TimedOut => continue, e => fail e }
+                    if more == 0 { break }
+                    if read.view_of()[read.len() - 1] == 10 { answer = .Some(read.to_str()?); read.clear() }
+                }
+                true
+            } catch {
+                std.sys.IoError { kind: .BrokenPipe, .. } => false,
+                std.Malformed { .. } => false,
+                e => { std.sys.IoChild.abort(move child); fail e },
+            }
+            // It ended, was told to, or wrote what is no line. How it ended says more.
+            if !heard || answer.is_none() { break }
+        }
+        std.sys.IoChild.close_stdin(mut child)
+        finish(move child, job, stop, over, asked)?
+    }
+}
+
+// Waits for the end. A program that was asked everything has only to clean up.
+priv fn finish(move child: std.sys.IoChild, job: Job, stop: std.sync.Shared<std.sync.Atomic<bool>>, over: || -> bool, asked: bool) -> Ended
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let begun = std.sys.Clock.now()
+    let told: Option<u64> = .None
+    while true {
+        let end = std.sys.IoChild.wait_within(mut child, LOOK) catch { e => { std.sys.IoChild.abort(move child); fail e } }
+        if end.is_some() { break }
+        let now = std.sys.Clock.now()
+        let most = if asked { Option.Some(job.leave) } else { job.limit }
+        if told is .None && most is .Some(seconds) && now - begun > seconds * SECOND {
+            std.sys.IoChild.abort(move child)
+            return Ended { exit: .Signal { number: 9 }, limited: true }
+        }
+        if job.always || !(stopped(stop) || over()) { continue }
+        // A program with a limit has nothing to clean up. Any other one is asked
+        // first. Control-C reached it already, but a signal to the gate did not.
+        if told is .None && job.limit.is_none() {
+            told = .Some(now)
+            let _ = try std.sys.Process.kill(std.sys.IoChild.pid(child).to_u64(), 15)
+        }
+        if told is .Some(from) && now - from <= job.leave * SECOND { continue }
+        std.sys.IoChild.abort(move child)
+        fail interrupted(job)
+    }
+    let end = std.sys.IoChild.close(move child)?
+    if (stopped(stop) || over()) && !job.always { fail interrupted(job) }
+    Ended { exit: end.status, out: end.stdout, err: end.stderr }
 }
 
 priv fn interrupted(job: Job) -> std.sys.IoError { std.sys.io_of(std.os.EINTR, job.words[0]) }
 
 priv fn stopped(stop: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { stop.with { flag => flag.load(.SeqCst) } }
 
-priv fn start(job: Job) -> std.sys.IoChild needs { std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+// One at a time. Any program that starts while the held file can be inherited gets
+// it, and another start that ends in between takes it from this one.
+priv fn start(job: Job, stdin: std.sys.StdinMode, turn: std.sync.Mutex<bool>) -> std.sys.IoChild needs { std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let cmd = std.sys.command(job.words[0])
     cmd.args = job.words[1..job.words.len()].to_vec()
     cmd.cwd = job.cwd.clone()
     cmd.env = .Some(job.env.clone())
-    let options = std.sys.SpawnOptions { stdin: .Null, stdout: if job.out { .Capture } else { .Inherit }, stderr: if job.err { .Capture } else { .Inherit },
+    let options = std.sys.SpawnOptions { stdin, stdout: if job.out { .Capture } else { .Inherit }, stderr: if job.err { .Capture } else { .Inherit },
         own_group: job.limit.is_some(), reset_sigpipe: false }
-    // F_SETFD, and 1 is FD_CLOEXEC.
-    if job.held is .Some(fd) { let _ = std.os.Libc.fcntl(fd, 2, 0) catch { _ => fail std.sys.io(.Invalid, "the lock of the run") } }
-    let child = try std.sys.spawn_io(cmd, options)
-    if job.held is .Some(fd) { let _ = try std.os.Libc.fcntl(fd, 2, 1) }
-    child?
+    let started = turn.with { _ => spawned(job, cmd, options) }
+    started?
+}
+
+priv fn spawned(job: Job, cmd: std.sys.Command, options: std.sys.SpawnOptions) -> std.Result<std.sys.IoChild, std.sys.IoError> needs { std.sys.Process, std.os.Libc } {
+    try {
+        // F_SETFD, and 1 is FD_CLOEXEC.
+        if job.held is .Some(fd) { let _ = std.os.Libc.fcntl(fd, 2, 0) catch { _ => fail std.sys.io(.Invalid, "the lock of the run") } }
+        let child = try std.sys.spawn_io(cmd, options)
+        if job.held is .Some(fd) { let _ = try std.os.Libc.fcntl(fd, 2, 1) }
+        .Ok(child?)
+    } catch { e => .Err(e) }
 }

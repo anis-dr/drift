@@ -1,25 +1,20 @@
-"""Run the registered cases in several processes at once.
+"""One process that runs critical cases for a gate, and one that runs a command
+beside them. tools/gate/src/schedule.blood says which case runs when and in which
+process, and whether it passed. Here is only what has to be in Python: unittest,
+and what can only be seen or ended from inside the process of a case.
 
-Each process runs one case after the other and takes the next one when it is
-free. Every case makes its own home, so cases share no file. They still share
-one thing: Drift looks at every process of this login. A case that is alone starts
-a program that changes the answer for the others, or measures the Mac itself.
-Those run after all others, one by one. The whole run holds the lock that
-tools/gate takes, so no second run changes that.
+    pool.py work GATE HELD [PROGRAM]             cases, asked on standard input
+    pool.py beside GATE SECONDS HELD COMMAND...  a command that knows nothing of the run
 
-tools/gate/src/cases.blood names every case and how it runs. A gate starts this
-file with `run` and its order as JSON, and reads the evidence from a file.
-
-Another command that starts no Clean and measures nothing, such as the scanner
-matrix, may run beside the cases. It has ended before the first case that is alone.
+GATE is the process that waits for this one. HELD lists the open files whose locks
+last until every process of the run has ended. PROGRAM takes the place of the
+release binary.
 
 Nothing of an interrupted run may meet the next one. Every process ends soon
-after the run does, with all that it started, and keeps the lock until then.
+after the gate does, with all that it started, and keeps the lock until then.
 
-A long case that repeats one check for many inputs can be split into parts. The
-order says into how many, and the case passes its inputs through mine(). Every part then
-runs its share. All parts together have to run each input exactly once, or the
-case fails. Without this file each case still runs whole."""
+A long case that repeats one check for many inputs passes them through mine(), so
+that several processes can each run a part. Started by hand it runs whole."""
 import contextlib
 import ctypes
 import fcntl
@@ -33,7 +28,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 
@@ -42,7 +36,7 @@ LEAVE = 15
 
 
 # The program that the cases of this process start in place of the release binary.
-# Only run() can name one. Nothing in the environment does.
+# Only the gate can name one. Nothing in the environment does.
 program = None
 
 
@@ -170,7 +164,8 @@ def work(asked, answers):
         Watch.ours |= held()
     sys.addaudithook(count)
     for line in asked:
-        name, Share.part, Share.parts, watched = json.loads(line)
+        question = json.loads(line)
+        name, Share.part, Share.parts = question["name"], question["part"], question["parts"]
         if not Share.parts:
             # Only what the cases of this module need. The files stay until
             # this process ends.
@@ -178,7 +173,7 @@ def work(asked, answers):
             print("{}", file=answers, flush=True)
             continue
         Share.seen = Share.taken = started = 0
-        Watch.on, Watch.found = sys.platform == "darwin" and program is not None and watched, set()
+        Watch.on, Watch.found = sys.platform == "darwin" and program is not None and question["watched"], set()
         said, begun = io.StringIO(), time.monotonic()
         with tempfile.TemporaryFile() as printed:
             kept = os.dup(1), os.dup(2)
@@ -199,8 +194,8 @@ def work(asked, answers):
             return
         for what in sorted(Watch.found):
             said.write(f"{name} {what} beside a program that cannot see it. The case has to be live\n")
-        print(json.dumps(dict(name=name, good=result.wasSuccessful() and not Watch.found, ran=result.testsRun, passed=result.passed, skipped=len(result.skipped), expected=len(result.expectedFailures),
-                       seen=Share.seen, taken=Share.taken, seconds=time.monotonic() - begun, started=started, printed=text, said=said.getvalue())), file=answers, flush=True)
+        print(json.dumps(dict(good=result.wasSuccessful() and not Watch.found, ran=result.testsRun, passed=result.passed, skipped=len(result.skipped), expected=len(result.expectedFailures),
+                       seen=Share.seen, taken=Share.taken, milliseconds=round((time.monotonic() - begun) * 1000), started=started, printed=text, said=said.getvalue())), file=answers, flush=True)
 
 
 def keep(command, gate, seconds):
@@ -233,230 +228,38 @@ def keep(command, gate, seconds):
     return child.wait()
 
 
-class Beside:
-    """A command that runs beside the cases. Its output goes to check, which
-    raises when it is wrong."""
-
-    def __init__(self, command, check, seconds, held=()):
-        self.command, self.check = command, check
-        self.process = subprocess.Popen([sys.executable, "-B", __file__, "beside", str(os.getpid()), str(seconds), json.dumps(held), *map(str, command)],
-                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, pass_fds=held, start_new_session=True)
-
-    def finish(self):
-        text = self.process.communicate()[0]
-        if self.process.returncode:
-            raise RuntimeError(f"{self.command} ended with {self.process.returncode}\n{text}")
-        self.check(text)
-
-    def leave(self):
-        self.process.terminate()
-
-    def stop(self):
-        ended(self.process)
-
-
-def ended(process):
-    try:
-        process.wait(LEAVE + 5)
-    except subprocess.TimeoutExpired:
-        print("A process of the run did not end by itself. It may have left files behind", file=sys.stderr)
-        process.kill()
-        process.wait()
-
-
-class Worker:
-    """One of the processes. It is asked over a pipe, because everything that a
-    case starts inherits its standard input.
-
-    A socket would not do. What a case starts has a copy of it for a moment. If
-    that is closed while Drift or lsof looks at it, macOS ends every wait for the
-    socket with "Bad file descriptor", here too."""
-
-    def __init__(self, held=(), program=None):
-        self.busy, self.before = False, "no case"
-        (asked, ask), (answers, answer) = os.pipe(), os.pipe()
-        self.ask, self.answers = open(ask, "w"), open(answers)
-        with open(asked), open(answer, "w"):
-            self.process = subprocess.Popen([sys.executable, "-B", __file__, "work", json.dumps([asked, answer]), str(os.getpid()), json.dumps(held), *([str(program)] if program else [])],
-                                            stdin=subprocess.DEVNULL, pass_fds=(asked, answer, *held))
-
-    def run(self, name, part, parts, watched=True):
-        self.busy = True
-        try:
-            self.ask.write(json.dumps([name, part, parts, watched]) + "\n")
-            self.ask.flush()
-            answer = self.answers.readline()
-        except BrokenPipeError:
-            answer = ""
-        if not answer:
-            raise RuntimeError(f"the process that ran {name} ended with {self.process.wait()}. Before that it ran {self.before}")
-        self.busy, self.before = False, name
-        return json.loads(answer)
-
-    def leave(self):
-        """Without another case the process ends by itself and removes what it
-        made for all its cases. In the middle of a case it has to be told."""
-        with contextlib.suppress(OSError):
-            self.ask.close()
-        if self.busy:
-            self.process.terminate()
-
-    def stop(self):
-        ended(self.process)
-        self.answers.close()
-
-
-class Outcome:
-    """What all processes saw, with the fields of one result of unittest."""
-
-    def __init__(self):
-        self.passed, self.skipped, self.expectedFailures, self.failed, self.testsRun = [], [], [], [], 0
-
-    def wasSuccessful(self):
-        return not self.failed
-
-    def add(self, name, answers):
-        """All parts of one case. It counts as one, and only when each part
-        passed and together they ran every input once."""
-        why = [answer["said"] for answer in answers if not answer["good"] or answer["passed"] != [name] or answer["ran"] != 1]
-        if len(answers) > 1 and (len({answer["seen"] for answer in answers}) != 1 or not answers[0]["seen"] or sum(answer["taken"] for answer in answers) != answers[0]["seen"]):
-            why.append(f"the parts did not run each input once: {[(answer['taken'], answer['seen']) for answer in answers]}\n")
-        self.testsRun += 1
-        self.skipped += [name] * any(answer["skipped"] for answer in answers)
-        self.expectedFailures += [name] * any(answer["expected"] for answer in answers)
-        (self.failed if why else self.passed).append(name)
-        parts = f" in {len(answers)} parts" if len(answers) > 1 else ""
-        print("".join(answer["printed"] for answer in answers) + f"{name} ... {'FAILED' if why else 'ok'} "
-              f"({sum(answer['seconds'] for answer in answers):.1f} s{parts}, {sum(answer['started'] for answer in answers)} starts of Drift)", flush=True)
-        for text in why:
-            print(text, flush=True)
-
-
-def run(names, workers=4, alone=frozenset(), parts={}, neighbors=frozenset(), beside=(), held=(), prepared=frozenset(), program=None):
-    """Every case once. The long ones begin first, so none is left at the end.
-    neighbors start another program on purpose, which Watch otherwise refuses.
-    beside has commands with their checks and limits in seconds. held are the
-    open files whose locks last until every process has ended. program takes the
-    place of the release binary."""
-    outcome, lock, broken = Outcome(), threading.Lock(), []
-    waiting = [(name, part, parts.get(name, 1)) for name in sorted(names - alone, key=lambda name: (-parts.get(name, 0), name)) for part in range(parts.get(name, 1))]
-    found = {name: [] for name in names}
-
-    def finish(name, answer, of):
-        with lock:
-            found[name].append(answer)
-            if len(found[name]) == of:
-                outcome.add(name, found[name])
-
-    def take():
-        try:
-            worker = Worker(held, program)
-            pool.append(worker)
-            while not broken:
-                with lock:
-                    if not waiting:
-                        return
-                    name, part, of = waiting.pop(0)
-                finish(name, worker.run(name, part, of, name not in neighbors), of)
-        except BaseException as error:
-            broken.append(error)
-
-    def make():
-        # One process for all cases that run alone.
-        try:
-            worker = Worker(held, program)
-            pool.append(worker)
-            last.append(worker)
-            for module in sorted({name.split(".")[0] for name in names & alone} & prepared):
-                worker.run(module, 0, 0)
-        except BaseException as error:
-            broken.append(error)
-
-    def follow(other):
-        try:
-            other.finish()
-        except BaseException as error:
-            broken.append(error)
-    pool, last = [], []
-    try:
-        threads = [threading.Thread(target=take, daemon=True) for _ in range(min(workers, len(waiting)))]
-        for given in beside:
-            pool.append(Beside(*given, held=held))
-            threads.append(threading.Thread(target=follow, args=(pool[-1],), daemon=True))
-        if names & alone:
-            threads.append(threading.Thread(target=make, daemon=True))
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        if broken:
-            raise broken[0]
-        for name in sorted(names & alone):
-            finish(name, last[0].run(name, 0, 1), 1)
-    except BaseException as error:
-        # No thread takes another case.
-        broken.append(error)
-        raise
-    finally:
-        for worker in pool:
-            worker.leave()
-        for worker in pool:
-            worker.stop()
-    return outcome
-
-
-def obey(order):
-    """Run what a gate ordered and write what happened. Only the gate judges it,
-    so a failed case is no error here. An interrupted gate is, and one that is gone."""
-    gate, told = os.getppid(), []
-
-    def look(number, _):
-        if not told and (number != signal.SIGALRM or os.getppid() != gate):
-            told.append(number)
-            sys.exit("the run was interrupted")
-    for number in (signal.SIGALRM, signal.SIGTERM):
-        signal.signal(number, look)
-    signal.setitimer(signal.ITIMER_REAL, 1, 1)
-    for kept in order["held"]:
+def keep_to_itself(held):
+    """What this process starts gets no copy of the locks."""
+    for kept in json.loads(held):
         os.set_inheritable(kept, False)
-    begun, said = time.monotonic(), [None] * len(order["beside"])
 
-    def keeps(place, label):
-        def check(text):
-            print(f"{text.rstrip()}\n{label}: {time.monotonic() - begun:.0f} s", flush=True)
-            said[place] = text
-        return check
-    cases = order["cases"]
-    outcome = run({case["name"] for case in cases}, order["workers"], {case["name"] for case in cases if case["alone"]},
-                  {case["name"]: case["parts"] for case in cases if case["parts"]}, set(order["neighbors"]),
-                  [(side["command"], keeps(place, side["label"]), side["seconds"]) for place, side in enumerate(order["beside"])],
-                  order["held"], set(order["prepared"]), order["program"])
-    Path(order["out"]).write_text(json.dumps(dict(ran=outcome.testsRun, passed=outcome.passed, failed=outcome.failed, skipped=outcome.skipped,
-                                                  expected=outcome.expectedFailures, beside=said)))
+
+def talk():
+    """The pipes of the gate, away from the cases: what they start inherits
+    standard input, and what they print is no answer."""
+    asked, answers = open(os.dup(0)), open(os.dup(1), "w")
+    nothing = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, 0)
+    os.close(nothing)
+    os.dup2(2, 1)
+    return asked, answers
 
 
 if __name__ == "__main__":
     # The cases import this module by its name. Both have to be the same one.
     sys.modules["pool"] = sys.modules["__main__"]
     if sys.argv[1:2] == ["beside"]:
-        for kept in json.loads(sys.argv[4]):
-            os.set_inheritable(kept, False)
+        keep_to_itself(sys.argv[4])
         sys.exit(keep(sys.argv[5:], int(sys.argv[2]), float(sys.argv[3])))
     elif sys.argv[1:2] == ["work"]:
-        for kept in json.loads(sys.argv[4]):
-            os.set_inheritable(kept, False)
-        program = sys.argv[5] if sys.argv[5:] else None
-        asked, answers = json.loads(sys.argv[2])
-        for end in asked, answers:
-            os.set_inheritable(end, False)
-        Leaving.watch(int(sys.argv[3]))
+        keep_to_itself(sys.argv[3])
+        program = sys.argv[4] if sys.argv[4:] else None
+        Leaving.watch(int(sys.argv[2]))
         try:
-            work(open(asked), open(answers, "w"))
+            work(*talk())
         except BrokenPipeError:
             pass  # Nobody waits for this answer any more.
         finally:
             Leaving.done()
-    elif sys.argv[1:2] == ["run"] and len(sys.argv) == 3:
-        obey(json.loads(sys.argv[2]))
     else:
         sys.exit(__doc__)

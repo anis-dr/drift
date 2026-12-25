@@ -24,7 +24,7 @@ priv fn built_and_proved(setup: Setup) needs { Works } fails { Refused, std.sys.
     timed("proofs and native tests") { run_proofs(setup, .Push)? }?
 }
 
-priv fn python_of_gates(setup: Setup) needs { Runs, std.sys.Fs } fails { Refused, std.sys.IoError } {
+priv fn python_of_gates(setup: Setup) needs { Works } fails { Refused, std.sys.IoError } {
     let _ = run_cases(setup, cases().filter(|one| one.place is .Gate))?
 }
 

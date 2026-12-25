@@ -116,15 +116,14 @@ test "the matrix counts only with its whole coverage" {
 test "the cases count only when each one passed once" {
     let all = cases()
     let names = all.map(|one| one.name.clone())
-    let good = Evidence { ran: names.len(), passed: names.clone(), failed: [], skipped: [], expected: [], beside: [] }
-    check_cases(good, all)?
+    check_passed(names, all)?
     let short = names[1..names.len()].to_vec()
-    let doubled = short.clone()
+    let (doubled, more, none): (Vec<str>, Vec<str>, Vec<str>) = (short.clone(), names.clone(), [])
     doubled.push(names[1].clone())
-    for wrong in [Evidence { ran: names.len() - 1, ..good.clone() }, Evidence { passed: short, ..good.clone() }, Evidence { passed: doubled, ..good.clone() }, Evidence { failed: [names[0].clone()], ..good.clone() },
-        Evidence { skipped: [names[0].clone()], ..good.clone() }, Evidence { expected: [names[0].clone()], ..good.clone() }] { assert (try check_cases(wrong, all)) is .Err(_) }
+    more.push(names[1].clone())
+    for wrong in [none, short, doubled, more] { assert (try check_passed(wrong, all)) is .Err(_) }
     // A part of them, as before a push, is held to the same rule.
-    let two = Evidence { ran: 2, passed: names[0..2].to_vec(), ..good.clone() }
-    check_cases(two, all[0..2].to_vec())?
-    for part in [all[0..1].to_vec(), all[1..3].to_vec(), all[0..3].to_vec()] { assert (try check_cases(two, part)) is .Err(_) }
+    let two = names[0..2].to_vec()
+    check_passed(two, all[0..2].to_vec())?
+    for part in [all[0..1].to_vec(), all[1..3].to_vec(), all[0..3].to_vec()] { assert (try check_passed(two, part)) is .Err(_) }
 }

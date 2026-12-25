@@ -1,0 +1,169 @@
+namespace gate
+
+// The order of the cases and what counts as passed. The first two tests start
+// nothing. The others run small cases with the real tests/pool.py.
+
+priv fn small(what: str, place: Place = .Live, parts: u64 = 0) -> Case { Case { name: "test_small.Small.test_$what", place, parts } }
+
+priv fn line_of_question(one: Question) -> str { "${one.name.replace("test_small.Small.test_", "")} ${one.part}/${one.parts}${if one.watched { "" } else { " unwatched" }}" }
+
+// The answer about a part of the case x that passed.
+priv fn part(seen: u64, taken: u64) -> Answer { Answer { good: true, ran: 1, passed: ["x"], skipped: 0, expected: 0, seen, taken, milliseconds: 40, started: 1, printed: "", said: "" } }
+
+test "long cases begin first and those alone come last" {
+    let chosen: Vec<Case> = [small("b"), small("z", .Alone), small("a"), small("near", .Neighbor, 1), small("y", .Alone), small("long", .Simulated, 3)]
+    let (many, first, last) = plan(chosen, "test_small")
+    assert many.map(|one| line_of_question(one)) == ["long 0/3", "long 1/3", "long 2/3", "near 0/1 unwatched", "a 0/1", "b 0/1"]
+    assert first.map(|one| line_of_question(one)) == ["test_small 0/0 unwatched"]
+    assert last.map(|one| line_of_question(one)) == ["y 0/1", "z 0/1"]
+    // Nothing is made for cases that are not asked for, or for a module with a longer name.
+    for (cases, module) in [([small("a")].to_vec(), "test_small"), (chosen.clone(), "test_sma"), (chosen.clone(), "test_other")] { assert plan(cases, module).1.is_empty() }
+}
+
+test "a case passes only when every part did and no input is lost" {
+    for good in [[part(0, 0)].to_vec(), [part(7, 7)].to_vec(), [part(7, 4), part(7, 3)].to_vec()] { assert faults("x", good) == [] }
+    let wrong: Vec<(Vec<Answer>, str)> = [
+        ([Answer { good: false, said: "why", ..part(0, 0) }], "why"), ([Answer { ran: 2, said: "two", ..part(0, 0) }], "two"), ([Answer { ran: 0, said: "none", ..part(0, 0) }], "none"),
+        ([Answer { passed: [], said: "empty", ..part(0, 0) }], "empty"), ([Answer { passed: ["y"], said: "other", ..part(0, 0) }], "other"),
+        ([Answer { skipped: 1, ..part(0, 0) }], "skipped or expected"), ([Answer { expected: 1, ..part(0, 0) }], "skipped or expected"),
+        ([part(7, 4), Answer { good: false, said: "second", ..part(7, 3) }], "second"),
+        ([part(0, 0), part(0, 0)], "0 of 0, 0 of 0"), ([part(7, 4), part(7, 4)], "4 of 7, 4 of 7"), ([part(7, 4), part(7, 2)], "4 of 7, 2 of 7"), ([part(7, 4), part(8, 3)], "4 of 7, 3 of 8"),
+    ]
+    for (answers, why) in wrong { assert std.text.join(faults("x", answers), "").contains(why) }
+    let (two, none): (Vec<Answer>, Vec<str>) = ([Answer { printed: "one\n", ..part(7, 4) }, Answer { milliseconds: 1230, ..part(7, 3) }], [])
+    assert told_of("x", two, none) == "one\nx ... ok (1.3 s in 2 parts, 2 starts of Drift)\n"
+    assert told_of("x", [part(0, 0)], ["on purpose\n"]) == "x ... FAILED (0.0 s, 1 starts of Drift)\non purpose\n\n"
+}
+
+// A folder like a package, with the real process beside the small cases.
+priv fn stage(base: str) -> Setup needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    for folder in ["tests", "made"] { std.sys.Fs.make_dir_all("$base/$folder")? }
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", "cp $REPO/tests/pool.py $REPO/tests/libraries.py tests/small/*.py \"$$0/tests\" && ln -s \"$$(cd $REPO/tests && pwd -P)\" \"$$0/real\"", base.clone()]
+    assert std.sys.Process.run_status(cmd)?.status is .Code { code: 0 }
+    // What this process inherits never names the program that a case starts.
+    let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "HOME=$base", "TMPDIR=$base/made", "TEST_PROGRAM=/usr/bin/false", "PYTHONUNBUFFERED=1"]
+    Setup { root: base.clone(), tmp: "$base/made", env }
+}
+
+priv fn side(how: str, seconds: u64 = 30) -> Vec<Side> { [Side { label: "the side", command: ["python3", "-B", "tests/beside.py", how.clone()], seconds }] }
+
+priv struct Told { wrong: str, said: str, notes: Vec<str>, beside: Vec<str> }
+
+priv fn run_small(setup: Setup, chosen: Vec<Case>, workers: u64 = FEW, program: Option<str> = .None, beside: Vec<Side> = [], held: Option<i32> = .None, prepared: str = "none") -> Told
+    needs { Runs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
+    std.sys.write_text("${setup.root}/log", "")?
+    let told = provide { std.sys.Stdio.Capture } {
+        let told = Told { wrong: "", said: "", notes: [], beside: [] }
+        told.wrong = try { told.beside = run_cases(setup, chosen, workers, program, beside, held, prepared)?; "" } catch { Refused { why } => why }
+        told.said = std.sys.Stdio.Capture.stdout_text()?
+        told
+    }
+    told.notes = std.sys.Fs.read_text("${setup.root}/log")?.lines()
+    // Whatever happened, no file and no process of the run is left.
+    assert std.sys.Fs.list(setup.tmp)?.is_empty()
+    for line in told.notes {
+        let words = line.split(" ")
+        if ["waits", "beside", "child"].to_vec().contains(words[0]) && words[1] != "ends" { assert (try std.sys.Process.kill(std.num.parse_u64(words[1]) ?? 0, 0)) is .Err(_) }
+    }
+    told
+}
+
+test "real processes run every case once and keep to the order" {
+    let stop = std.sync.Shared.new(std.sync.Atomic.new(move false))
+    defer std.sync.Shared.release_atomic(move stop)
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, LiveRuns(stop) } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-cases")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let setup = stage(std.sys.Fs.resolve(tmp.path())?)?
+        let seen = run_small(setup, [small("a"), small("b"), small("shared", .Live, 3), small("alone", .Alone)])?
+        assert seen.wrong == "" && seen.beside == []
+        assert seen.notes[seen.notes.len() - 2..seen.notes.len()].to_vec() == ["alone begins", "alone ends"]
+        let shared = seen.notes.filter(|one| one.starts_with("shared "))
+        shared.sort()
+        assert std.text.join(shared, "").replace("shared ", "") == "0123456xyz"
+        assert seen.said.contains("printed by a\ntest_small.Small.test_a ... ok (") && seen.said.contains(" s in 3 parts, 0 starts of Drift)\n")
+        // A process still hears its next case after that, five times.
+        for _ in 0..5 { assert run_small(setup, [small("copies"), small("copies_then_another")], 1)?.wrong == "" }
+        // The release binary, unless the run names another program, for both kinds of process.
+        for place in [Place.Live, Place.Alone] {
+            assert run_small(setup, [small("program", place)])?.notes == ["program drift False"]
+            assert run_small(setup, [small("program", place)], FEW, .Some("/x/other"))?.notes == ["program other True"]
+        }
+        // Nothing names one for a case that is started by hand.
+        let by_hand: Vec<str> = ["python3", "-B", "-c", "import test_cli; print(test_cli.BINARY.name, test_cli.SIMULATED)"]
+        assert Runs.run(Job { words: by_hand, cwd: "${setup.root}/real", env: setup.env.clone(), out: true })?.out == "drift False\n"
+        // A command beside the cases has ended before the first one that is alone.
+        let accompanied = run_small(setup, [small("a"), small("alone", .Alone)], FEW, .None, side("ends"))?
+        assert accompanied.wrong == "" && accompanied.beside == ["printed beside\n"] && accompanied.said.contains("printed beside\nthe side: ")
+        assert accompanied.notes[1..4].to_vec() == ["beside ends", "alone begins", "alone ends"]
+        assert run_small(setup, [small("alone", .Alone)], FEW, .None, side("ends"))?.notes == ["beside ends", "alone begins", "alone ends"]
+        // What a case that is alone needs is made beside the others, by its own process.
+        let ready = run_small(setup, [small("a"), small("library", .Alone)], FEW, .None, side("ends"), .None, "test_small")?
+        let made = ready.notes.filter(|one| one.starts_with("library "))
+        let last = ready.notes.len() - 1
+        assert ready.wrong == "" && made.len() == 2 && made[0] == made[1] && ready.notes[last] == made[0] && ready.notes[last - 1] == "beside ends"
+    }
+}
+
+test "a run fails with each case process or command that does" {
+    let stop = std.sync.Shared.new(std.sync.Atomic.new(move false))
+    defer std.sync.Shared.release_atomic(move stop)
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, LiveRuns(stop) } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-cases")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let setup = stage(std.sys.Fs.resolve(tmp.path())?)?
+        // A failed case does not stop the others.
+        for (what, parts, why) in [("fails", 0u64, "on purpose"), ("skips", 0, "it was skipped"), ("expected", 0, "or expected to fail"), ("missing", 0, "has no attribute"),
+            ("b", 2, "did not run each input once"), ("uneven", 2, "did not run each input once"), ("one_part_fails", 2, "two is wrong")] {
+            let seen = run_small(setup, [small("a"), small("library"), small(what, .Live, parts)])?
+            assert seen.wrong == "critical cases missing or unsuccessful: [test_small.Small.test_$what], not asked for: [], 2 of 3 passed"
+            assert seen.said.contains(why) && seen.said.contains("test_small.Small.test_$what ... FAILED (") && seen.said.contains("test_small.Small.test_a ... ok (")
+        }
+        assert run_small(setup, [small("a"), small("ends_the_process")], 1)?.wrong == "the process that ran test_small.Small.test_ends_the_process ended with status 3. Before that it ran test_small.Small.test_a"
+        assert run_small(setup, [small("ends_the_process", .Alone)])?.wrong.ends_with("ended with status 3. Before that it ran no case")
+        // The others then clean up, long before they would have ended, and nothing alone begins.
+        std.sys.write_text("${setup.root}/together", "")?
+        let begun = std.sys.Clock.now()
+        let seen = run_small(setup, [small("ends_the_process"), small("waits"), small("alone", .Alone)], FEW, .None, side("waits"))?
+        assert seen.wrong.starts_with("the process that ran test_small.Small.test_ends_the_process ended with status 3")
+        assert seen.notes.contains("cleaned up") && !seen.notes.contains("alone begins") && std.sys.Clock.now() - begun < 15 * SECOND
+        assert run_small(setup, [small("a")], FEW, .None, side("fails"))?.wrong == "python3 -B tests/beside.py fails ended with status 4"
+        assert run_small(setup, [small("a")], FEW, .None, side("waits", 1))?.wrong == "python3 -B tests/beside.py waits ended with status 1"
+        // Nothing that it started is left, even when it ended well.
+        let left = run_small(setup, [small("a")], FEW, .None, side("leaves"))?
+        assert left.wrong == "" && left.notes.any(|one| one.starts_with("child "))
+        std.sys.write_text("${setup.root}/unprepared", "")?
+        assert run_small(setup, [small("a"), small("library", .Alone)], FEW, .None, [], .None, "test_small")?.wrong == "the process that ran test_small ended with status 5. Before that it ran no case"
+    }
+}
+
+// The lock of macOS. Linux runs no program tests.
+test "an interrupted run cleans up and gives the lock back last" {
+    let stop = std.sync.Shared.new(std.sync.Atomic.new(move false))
+    defer std.sync.Shared.release_atomic(move stop)
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, LiveRuns(stop) } {
+        let tmp = std.r#test.TempDir.with_prefix("drift-cases")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        let setup = stage(base)?
+        let fd = lock(Setup { tmp: base.clone(), ..setup.clone() })?
+        let seen = scope {
+            let work = fork { let told: Option<Told> = try run_small(setup, [small("waits"), small("alone", .Alone)], FEW, .None, side("waits"), .Some(fd)); told }
+            let begun = std.sys.Clock.now()
+            while std.sys.Clock.now() - begun < 20 * SECOND {
+                let text = (try std.sys.Fs.read_text("$base/log")).ok() ?? ""
+                if ["waits ", "beside ", "child "].to_vec().all(|word| text.contains(word)) { break }
+                std.sys.Clock.sleep(std.time.millis(10))
+            }
+            stop.with { flag => flag.store(true, .SeqCst) }
+            std.tasks.Task.join_ok(move work)
+        }
+        let .Some(told) = seen else { assert false; return }
+        assert told.wrong == "Stopped before the end" && told.notes.contains("cleaned up") && !told.notes.contains("alone begins")
+        std.os.close_quiet(std.os.from_raw(fd))
+        // Every process of the run had the lock, and none of them has it now.
+        stop.with { flag => flag.store(false, .SeqCst) }
+        assert ok(Runs.run(Job { words: ["lockf", "-s", "-t", "0", "-k", "$base/drift-program-tests.lock", "true"], cwd: base.clone(), env: setup.env.clone() })?)
+    }
+}
