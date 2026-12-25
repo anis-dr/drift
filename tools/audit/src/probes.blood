@@ -146,6 +146,16 @@ fn probes() -> Vec<Mistake> {
         probe("copies of another owner group are the same", "src/platform/keeper.c",
             " || a.st_gid != b.st_gid",
             ""),
+        // Clean and its places
+        probe("a lock file of Office is an ordinary file", "src/clean/protected.blood",
+            r#"lower.starts_with("~$$") || "#,
+            ""),
+        probe("a link has no identity to compare", "src/safety/places.blood",
+            "for id in folder.chain { place.chain.push(id) }",
+            "place.chain = []"),
+        probe("a link is not in the folder that holds it", "src/safety/places.blood",
+            "        for id in folder.chain { place.chain.push(id) }\n",
+            ""),
         // Apps
         probe("another app with the same name has no say", "src/apps/removal.blood",
             "if i != j && (std",

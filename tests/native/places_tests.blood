@@ -54,6 +54,12 @@ test "a location is known by every name and by its identity" {
         let st = std.sys.Fs.stat("$home/Caches/gone")?
         let guards = guard_places([Guard { path: "$home/Caches/\u{c9}t\u{e9}", device: st.dev, inode: st.inode }])
         assert covered(place_of("$home/caches/GONE/deep/data"), guards) is .Yes && covered(place_of("$home/Caches/Other"), guards) is .No
+        // So does a link that leads into it, and one that lies in it.
+        std.os.symlink("Caches/gone/deep", "$home/into")?
+        std.os.symlink("$home/Caches/Other", "$home/Caches/gone/out")?
+        std.os.symlink("Caches/Other", "$home/beside")?
+        for name in ["into", "Caches/gone/out"] { assert covered(place_of("$home/$name"), guards) is .Yes }
+        assert covered(place_of("$home/beside"), guards) is .No
         assert stored_name(place_of("$home/Caches/gone"), home, "Caches/gone") && !stored_name(place_of("$home/Caches/GONE"), home, "Caches/GONE")
         assert !stored_name(place_of("$home/alias"), home, "alias")
     }
