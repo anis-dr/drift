@@ -77,48 +77,77 @@ priv const COMMIT_BOX: str = "Library/Containers/com.utmapp.UTM"
 priv const COMMIT_BOXED: str = "Library/Containers/com.utmapp.UTM/Data/Library/Caches/com.utmapp.UTM/fsCachedData"
 priv const COMMIT_SYSTEM: str = "machine/Library/Logs/DiagnosticReports"
 
-// Beside the four targets, every home holds a cache of macOS, a document in
-// the container and a report with another ending. None may ever go.
-priv const COMMIT_BUILD: str = "set -e
-mkdir -p tools; printf '#!/bin/sh\nshift 2\nexec \"$$@\"\n' > tools/sudo
-printf '#!/bin/sh\n[ -f \"$${0%%/machine/*}/held\" ] || exit 1\nfor f; do case $$f in /*) echo p1; echo f3; echo n$$f;; esac; done\nexit 0\n' > tools/lsof
-chmod 755 tools/sudo tools/lsof
-b=t/Library/Containers/com.utmapp.UTM; c=$$b/Data/Library/Caches/com.utmapp.UTM/fsCachedData; s=t/machine/Library/Logs/DiagnosticReports
-mkdir -p t/settings t/Library/Caches/lima/download/by-url-sha256/aaaa t/Library/Caches/com.example.a t/Library/Caches/com.apple.example $$c/aabbccdd $$b/Data/tmp t/machine/usr/bin t/machine/usr/sbin $$s
-ln -s ../../../../tools/sudo t/machine/usr/bin/sudo; ln -s ../../../../tools/lsof t/machine/usr/sbin/lsof; ln -s /usr/bin/find t/machine/usr/bin/find
-echo data > t/Library/Caches/lima/download/by-url-sha256/aaaa/data; echo data > $$c/aabbccdd/data_0; echo data > $$s/a.ips
-echo keep > $$s/z.txt; echo data > t/Library/Caches/com.example.a/data; echo keep > t/Library/Caches/com.apple.example/data; echo keep > $$b/Data/tmp/Report.docx
-printf '<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>MCMMetadataIdentifier</key><string>com.utmapp.UTM</string></dict></plist>' > $$b/.com.apple.containermanagerd.metadata.plist
-find t -type f -exec touch -t 202001010000 {} +
-i=0; while [ $$i -lt 1568 ]; do cp -Rp t $$i & i=$$((i+1)); [ $$((i%16)) = 0 ] && wait; done; wait"
+// Homes that are written or removed at once. More of them only make each other
+// wait inside macOS.
+priv const COMMIT_WRITERS: u64 = 4
 
-priv const COMMIT_CHANGE: str = "set -e
-i=224
-while [ $$i -lt 1568 ]; do
-  (
-  k=$$((i%4)); b=$$i/Library/Containers/com.utmapp.UTM
-  case $$k in
-    0) d=$$i/Library/Caches/lima/download/by-url-sha256/aaaa; f=$$d/data; n=$$d/moved;;
-    1) d=$$i/machine/Library/Logs/DiagnosticReports; f=$$d/a.ips; n=$$d/b.ips;;
-    2) d=$$b/Data/Library/Caches/com.utmapp.UTM/fsCachedData/aabbccdd; f=$$d/data_0; n=$$d/data_1;;
-    3) d=$$i/Library/Caches/com.example.a; f=$$d/data; n=$$d/moved;;
-  esac
-  case $$((i/224)) in
-    1) echo more >> $$f; touch -t 202001010000 $$f;;
-    2) mv $$f $$n;;
-    3) rm $$f; echo data > $$f; touch -t 202001010000 $$f;;
-    4) ln $$f $$i/second;;
-    5) if [ $$k = 1 ]; then touch -t 202101010000 $$f; else echo work > $$d/Report.docx; touch -t 202001010000 $$d/Report.docx; fi;;
-    6) case $$k in
-         0) mv $$i/Library/Caches/lima $$i/real; ln -s ../../real $$i/Library/Caches/lima;;
-         1) touch $$i/held;;
-         3) mv $$i/Library/Caches/com.example.a $$i/real; ln -s ../../real $$i/Library/Caches/com.example.a;;
-         2) sed -i '' 's/com.utmapp.UTM/com.example.notes/' $$b/.com.apple.containermanagerd.metadata.plist;;
-       esac;;
-  esac
-  ) &
-  i=$$((i+1)); [ $$((i%16)) = 0 ] && wait
-done; wait"
+priv const COMMIT_TOOLS: str = "set -e
+mkdir tools; printf '#!/bin/sh\nshift 2\nexec \"$$@\"\n' > tools/sudo
+printf '#!/bin/sh\n[ -f \"$${0%%/machine/*}/held\" ] || exit 1\nfor f; do case $$f in /*) echo p1; echo f3; echo n$$f;; esac; done\nexit 0\n' > tools/lsof
+chmod 755 tools/sudo tools/lsof"
+
+priv const COMMIT_OWNER: str = "Library/Containers/com.utmapp.UTM/.com.apple.containermanagerd.metadata.plist"
+priv const COMMIT_PLIST: str = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>MCMMetadataIdentifier</key><string>com.utmapp.UTM</string></dict></plist>"
+
+// The first days of 2020 and 2021.
+priv const COMMIT_OLD: i64 = 1577836800000000000
+priv const COMMIT_NEWER: i64 = 1609459200000000000
+
+priv fn commit_time(path: str, ns: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = std.sys.FileTime.At { value: std.time.Timestamp { ns } }
+    std.sys.Fs.set_times(path, at, at)?
+}
+
+// Write one old file. Unless how says otherwise, nothing may be there yet. It is
+// not flushed, because no case loses power.
+priv fn commit_write(path: str, body: str, how: std.sys.OpenHow = .CreateNew) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, how)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, body)?
+    commit_time(path, COMMIT_OLD)?
+}
+
+// Beside the four targets, every home holds a cache of macOS, a document in
+// the container and a report with another ending. None may ever go. Each home
+// is written on its own, so no two share a file or its blocks.
+priv fn commit_build(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let caches = "$home/Library/Caches"
+    let folders = [home.clone(), "$home/settings", "$home/Library", caches.clone(),
+        "$caches/lima", "$caches/lima/download", "$home/$COMMIT_CACHE", "$home/$COMMIT_CACHE/aaaa", "$caches/com.example.a", "$caches/com.apple.example",
+        "$home/Library/Containers", "$home/$COMMIT_BOX", "$home/$COMMIT_BOX/Data", "$home/$COMMIT_BOX/Data/tmp", "$home/$COMMIT_BOX/Data/Library",
+        "$home/$COMMIT_BOX/Data/Library/Caches", "$home/$COMMIT_BOX/Data/Library/Caches/com.utmapp.UTM", "$home/$COMMIT_BOXED", "$home/$COMMIT_BOXED/aabbccdd",
+        "$home/machine", "$home/machine/Library", "$home/machine/Library/Logs", "$home/$COMMIT_SYSTEM", "$home/machine/usr", "$home/machine/usr/bin", "$home/machine/usr/sbin"]
+    for folder in folders { std.sys.Fs.create_dir(folder)? }
+    std.sys.Fs.symlink("../../../../tools/sudo", "$home/machine/usr/bin/sudo")?
+    std.sys.Fs.symlink("../../../../tools/lsof", "$home/machine/usr/sbin/lsof")?
+    std.sys.Fs.symlink("/usr/bin/find", "$home/machine/usr/bin/find")?
+    for file in ["$home/$COMMIT_CACHE/aaaa/data", "$home/$COMMIT_SYSTEM/a.ips", "$home/$COMMIT_BOXED/aabbccdd/data_0", "$caches/com.example.a/data"] { commit_write(file, "data\n")? }
+    for file in ["$home/$COMMIT_SYSTEM/z.txt", "$caches/com.apple.example/data", "$home/$COMMIT_BOX/Data/tmp/Report.docx"] { commit_write(file, "keep\n")? }
+    commit_write("$home/$COMMIT_OWNER", COMMIT_PLIST)?
+}
+
+// What happens to the target after the review.
+priv fn commit_change(home: str, c: CommitInput) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = match c.kind { 0 => "$home/$COMMIT_CACHE/aaaa", 1 => "$home/$COMMIT_SYSTEM", 3 => "$home/Library/Caches/com.example.a", _ => "$home/$COMMIT_BOXED/aabbccdd" }
+    let file = match c.kind { 1 => "$folder/a.ips", 2 => "$folder/data_0", _ => "$folder/data" }
+    match c.change {
+        1 => { commit_write(file, "more\n", .Append)? },
+        2 => { std.sys.Fs.rename(file, match c.kind { 1 => "$folder/b.ips", 2 => "$folder/data_1", _ => "$folder/moved" })? },
+        3 => { std.sys.Fs.remove(file)?; commit_write(file, "data\n")? },
+        4 => { std.sys.Fs.link_os(std.path.OsPath.from_str(file), std.path.OsPath.from_str("$home/second"))? },
+        5 => { if c.kind == 1 { commit_time(file, COMMIT_NEWER)? } else { commit_write("$folder/Report.docx", "work\n")? } },
+        6 => {
+            if c.kind == 1 { commit_write("$home/held", "")? }
+            else if c.kind == 2 { std.sys.Fs.write_atomic("$home/$COMMIT_OWNER", COMMIT_PLIST.replace("com.utmapp.UTM", "com.example.notes"))? }
+            else {
+                let cache = if c.kind == 0 { "$home/Library/Caches/lima" } else { folder.clone() }
+                std.sys.Fs.rename(cache, "$home/real")?
+                std.sys.Fs.symlink("../../real", cache)?
+            }
+        },
+        _ => (),
+    }
+}
 
 priv fn commit_shell(base: str, script: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("/bin/sh")
@@ -207,7 +236,10 @@ priv fn commit_runs(mut runs: CommitRuns)
     let tmp = std.test.TempDir.with_prefix("drift-commit")?
     defer std.test.TempDir.close_quiet(move tmp)
     let base = location(tmp.path())?.path
-    assert commit_shell(base, COMMIT_BUILD)?
+    assert commit_shell(base, COMMIT_TOOLS)?
+    // Every home is its own Mac with its own locks, so they run side by side.
+    let built = std.tasks.for_n_bounded(COMMIT_INPUTS, COMMIT_WRITERS) { i => (try commit_build("$base/$i")) is .Ok(_) }
+    assert !built.contains(false)
     let _ = ActivityInfo.refresh()
     // The whole scan finds the four targets and nothing else.
     let feed = std.sync.Mutex.new(SweepFeed {})
@@ -218,16 +250,16 @@ priv fn commit_runs(mut runs: CommitRuns)
     for report in all { for row in report.ready { listed.push(row.relative.clone()) } }
     assert listed.len() == 4
     for k in 0..4 { assert listed.contains(commit_target("$base/0", k)) }
-    // Every home is its own Mac with its own locks, so they run side by side.
     let order: Vec<u64> = []
     for i in 0..COMMIT_INPUTS { order.push(i) }
     let reviews = std.tasks.par_map_dynamic(order, 1) { i => commit_scan("$base/$i", i % 4) }
     for i in 0..COMMIT_INPUTS { assert reviews[i].relative == commit_target("$base/$i", i % 4) }
-    assert commit_shell(base, COMMIT_CHANGE)?
+    let changed = std.tasks.for_n_bounded(COMMIT_INPUTS, COMMIT_WRITERS) { i => (try commit_change("$base/$i", commit_input(i))) is .Ok(_) }
+    assert !changed.contains(false)
     let points = std.tasks.par_map_dynamic(order, 1) { i => commit_one(base, i, reviews[i]) catch { std.sys.IoError { .. } => RealCommit { index: i + 1, record: 9 } } }
     // Every result is in, and no home shares a file with another one. What stays
     // here, or everything after an earlier failure, goes with the folder above.
-    let _ = std.tasks.par_map_dynamic(order, 1) { i => (try std.sys.Fs.remove_tree("$base/$i")) is .Ok(_) }
+    let _ = std.tasks.for_n_bounded(COMMIT_INPUTS, COMMIT_WRITERS) { i => (try std.sys.Fs.remove_tree("$base/$i")) is .Ok(_) }
     for point in points { runs.points.push(point) }
 }
 
