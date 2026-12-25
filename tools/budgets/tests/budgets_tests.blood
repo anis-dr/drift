@@ -2,17 +2,76 @@ namespace budgets
 
 priv fn ended(code: Option<u8>, output: str) -> Ended { Ended { code, output: output.clone(), ms: 1000, others: 0 } }
 
+// What the two commands print for a test that Blood ran, cut from real output.
+// The report names every test, whatever became of it.
+priv fn told(name: str, ending: str, detail: str) -> str {
+    let failed = if ending == "Failed" { "$name (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in verify:verify.Proof.assert_proved#15 (assert.blood:64)\n$detail\n\n  rerun: blood test '$name' --engine native\n" } else { "" }
+    "[test] $$ blood test\n${failed}listed=0 picked=166 executed=114 passed=165 failed=1 skipped=0 refused=0 cached=52\n[test] ERROR task failed\n"
+}
+
+priv fn reported(found: Vec<(str, str, str)>) -> str {
+    let choices = found.map(|one| Choice { name: one.0.clone(), observation: Observation { stop: one.1.clone(), detail: "blood failure: assert failed in verify:verify.Proof.assert_proved#15 (assert.blood:64)\n${one.2}\n" } })
+    let body = std.json.encode(Report { choices })
+    // Fields that the benchmark does not read.
+    let all = "{\"route\":\"query-v2\",\"picked\":58,${body[1..body.len()]}".replace("\"observation\":{", "\"cached\":false,\"observation\":{\"ran\":1,\"seed\":null,\"frames\":[],")
+    "gate tests: ok\n$all\n\nTraceback (most recent call last):\nerror: failed to push some refs\n"
+}
+
+priv const OTHER: str = "drift.exhaustive group consent isolates volumes operations and all keepers"
+priv const ELSE: str = "failed for another reason than the broken edit"
+
+priv fn failing(tasks: Vec<Task>) -> Vec<Case> {
+    let all: Vec<Case> = []
+    for task in tasks { all.append_move(cases(task).filter(|case| !(case.fault is .Nothing))) }
+    all
+}
+
+test "only the consent proof with its own counterexample shows a broken edit" {
+    let other = ACCEPTED.replace("input 1", "input 32")
+    assert failing([.Test, .Push]).len() == 4 && failing([.Check]).len() == 2
+    for case in failing([.Test, .Push]) {
+        assert judge(case, ended(.Some(1), told(CONSENT, "Failed", ACCEPTED))) == ""
+        assert judge(case, ended(.Some(1), reported([(OTHER, "Failed", other.clone()), (CONSENT, "Failed", ACCEPTED)]))) == ""
+        // It passed, and another one failed.
+        assert judge(case, ended(.Some(1), reported([(CONSENT, "Complete", ""), (OTHER, "Failed", other.clone())]))) == ELSE
+        assert judge(case, ended(.Some(1), reported([(CONSENT, "Complete", ACCEPTED), (OTHER, "Failed", ACCEPTED)]))) == ELSE
+        assert judge(case, ended(.Some(1), "PASS (uncached) $CONSENT\n${told(OTHER, "Failed", ACCEPTED)}")) == ELSE
+        // It failed, but not because of the edit.
+        assert judge(case, ended(.Some(1), reported([(CONSENT, "Failed", "time limit")]))) == ELSE
+        assert judge(case, ended(.Some(1), reported([(CONSENT, "Failed", other.clone())]))) == ELSE
+        assert judge(case, ended(.Some(1), told(CONSENT, "Failed", "time limit"))) == ELSE
+        // A name, a rerun line, a longer name or a report that was cut short.
+        assert judge(case, ended(.Some(1), "$CONSENT\n$ACCEPTED\n")) == ELSE
+        assert judge(case, ended(.Some(1), "  rerun: blood test '$CONSENT' --engine native\n")) == ELSE
+        assert judge(case, ended(.Some(1), told("$CONSENT too", "Failed", ACCEPTED))) == ELSE
+        assert judge(case, ended(.Some(1), reported([(CONSENT, "Failed", ACCEPTED)]).replace("]}", ""))) == ELSE
+    }
+    let quiet = reported([(CONSENT, "Complete", ""), (OTHER, "Failed", other.clone())])
+    assert judge_push(cases(.Push)[4], ended(.Some(1), quiet), false) == ELSE
+}
+
+test "only the unknown name shows a broken edit to a check" {
+    for case in failing([.Check]) {
+        assert judge(case, ended(.Some(1), "[check] $$ blood check\n$REJECTED\n")) == ""
+        assert judge(case, ended(.Some(1), "[load] rejected type_mismatch: str (src/main.blood)\n12 | $MISSING(phrase)\n")) == ELSE
+        assert judge(case, ended(.Some(1), REJECTED.replace(MISSING, "no_such_name"))) == ELSE
+    }
+}
+
+priv const REJECTED: str = "[load] rejected unbound_name: no_such_rule (src/cleanup/decisions.blood) at src/cleanup/decisions.blood:12:57"
+
 test "an outcome is right only for the right reason" {
     let passing = cases(.Test)[0]
     let failing = cases(.Test)[4]
     assert judge(passing, ended(.Some(0), "")) == "" && judge(passing, ended(.Some(3), "")) == "failed with status 3"
-    assert judge(failing, ended(.Some(0), CONSENT)) == "passed with a broken edit"
-    assert judge(failing, ended(.Some(1), "no compiler")) == "failed without naming $CONSENT"
-    assert judge(failing, ended(.Some(1), "FAIL $CONSENT")) == "" && judge(failing, ended(.None, CONSENT)) == "stopped before its end"
+    let shown = told(CONSENT, "Failed", ACCEPTED)
+    assert judge(failing, ended(.Some(0), shown)) == "passed with a broken edit"
+    assert judge(failing, ended(.Some(1), "no compiler")) == ELSE
+    assert judge(failing, ended(.Some(1), shown)) == "" && judge(failing, ended(.None, shown)) == "stopped before its end"
     assert judge_push(passing, ended(.Some(0), REAL_FILES), true) == ""
     assert judge_push(passing, ended(.Some(0), REAL_FILES), false) == "the commit did not arrive"
     assert judge_push(passing, ended(.Some(0), REAL_FILES.replace("uncached", "reused")), true) == "the proof of commits on real files did not run"
-    assert judge_push(failing, ended(.Some(1), CONSENT), false) == "" && judge_push(failing, ended(.Some(1), CONSENT), true) == "a broken commit arrived"
+    assert judge_push(failing, ended(.Some(1), shown), false) == "" && judge_push(failing, ended(.Some(1), shown), true) == "a broken commit arrived"
 }
 
 test "the wait of an integration run is told or unknown and never guessed" {
@@ -31,6 +90,14 @@ test "medians keep every mistake and an unknown wait" {
     assert text.contains("| test | ordinary edit | 16.5 s | 15.0 s | 1.5 s over | WRONG: late | 9 | 1 | unknown | 0.2 cores |")
     assert text.contains("| test | cold | 0.0 s | 45.0 s | met | right | 0 | 0 | 0.0 s | 0.0 cores |")
     assert median([4, 1, 3, 2]) == 2 && median([7]) == 7
+}
+
+priv fn run(fresh: u64, reused: u64) -> Row { Row { task: .Test, case: "ordinary edit", ms: 14000, queue: .Some(0), others: 0, tests: Tests { fresh, reused }, wrong: "" } }
+
+test "a run with other tests than the first shows in the table" {
+    assert table(summary([run(114, 52), run(9, 157), run(114, 52)])).contains("| right | 114, 9, 114 | 52, 157, 52 |")
+    assert table(summary([run(114, 52), run(114, 0)])).contains("| right | 114 | 52, 0 |")
+    assert table(summary([run(114, 52), run(114, 52)])).contains("| right | 114 | 52 |")
 }
 
 test "the tests that ran are counted apart from the reused ones" {
@@ -101,12 +168,17 @@ run = "sh integration"
 raw_args = true
 "#
 priv const JUDGE: str = r#"grep -q 'reply.is_empty\|no_such_rule' src/cleanup/decisions.blood || exit 0
-echo 'no_such_rule CONSENT'
+grep -q no_such_rule src/cleanup/decisions.blood && echo 'REJECTED' || cat <<'END'
+FAILED
+END
 exit 1
 "#
 priv const HOOK: str = r#"#!/bin/sh
 while read -r source oid rest; do
-    git show "$oid:src/cleanup/decisions.blood" | grep -q reply.is_empty && { echo 'CONSENT'; exit 1; }
+    git show "$oid:src/cleanup/decisions.blood" | grep -q reply.is_empty && { cat <<'END'
+REPORT
+END
+        exit 1; }
     echo 'REAL_FILES'
 done
 exit 0
@@ -120,7 +192,8 @@ priv fn stand_in(base: str, replaced: Vec<(str, str)>) -> str needs { std.sys.Pr
     for (name, body) in files {
         let path = "$root/$name"
         std.sys.Fs.make_dir_all(std.path.parent(path) ?? root)?
-        std.sys.write_text(path, body.replace("CONSENT", CONSENT).replace("REAL_FILES", REAL_FILES))?
+        std.sys.write_text(path, body.replace("REJECTED", REJECTED).replace("REAL_FILES", REAL_FILES)
+            .replace("FAILED", told(CONSENT, "Failed", ACCEPTED)).replace("REPORT", reported([(CONSENT, "Failed", ACCEPTED)])))?
     }
     let env = settings(std.sys.Env.vars(), base)
     let _ = done(["chmod", "755", ".githooks/pre-push"], root, env)?
@@ -157,6 +230,14 @@ test "a command that misses a broken edit is wrong" {
     provide { Mac, std.sys.Host } {
         let rows = rows_of([.Test], [("judge", "exit 0")])?
         assert std.text.join(rows.map(|row| row.wrong.clone()), "|") == "||||passed with a broken edit|passed with a broken edit"
+    }
+}
+
+test "a broken edit that another test stops is wrong" {
+    provide { Mac, std.sys.Host } {
+        let misled = reported([(CONSENT, "Complete", ""), (OTHER, "Failed", ACCEPTED)])
+        let rows = rows_of([.Test, .Push], [("judge", JUDGE.replace("FAILED", told(OTHER, "Failed", ACCEPTED))), (".githooks/pre-push", HOOK.replace("REPORT", misled))])?
+        assert std.text.join(rows.map(|row| row.wrong.clone()), "|") == "||||$ELSE|$ELSE|||||$ELSE|$ELSE"
     }
 }
 

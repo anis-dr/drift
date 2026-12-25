@@ -184,7 +184,7 @@ priv fn sequence(task: Task, copy: Copy, queue: Option<i64>, save: str) -> Vec<R
         std.sys.Stdio.eprintln("${name_of(task)}, ${list[number].name}: ${seconds(ms)}, ${if wrong.is_empty() { "right" } else { wrong }}")
         if !save.is_empty() { std.sys.write_text("$save/${name_of(task)}-$number-${std.sys.Clock.wall().ns}.log", end.output)? }
         // What follows builds on this case, so it would mean nothing.
-        let stop = !wrong.is_empty() && list[number].shows.is_empty()
+        let stop = !wrong.is_empty() && (list[number].fault is .Nothing)
         rows.push(Row { task, case: list[number].name.clone(), ms, queue: wait, others: end.others, tests: ran(end.output), wrong })
         if stop { break }
     }

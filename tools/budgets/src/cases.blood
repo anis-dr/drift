@@ -13,11 +13,14 @@ priv struct Edit {
     new: str
 }
 
+// What has to be wrong with the measured commit, and be noticed.
+@derive(Copy)
+priv enum Fault { Nothing, Name, Consent }
+
 priv struct Case {
     name: str
     edit: Option<Edit>
-    // Text that the failure has to show. Empty when the command has to pass.
-    shows: str
+    fault: Fault
 }
 
 // The first two change compiled code and keep its behavior, so every test still
@@ -42,25 +45,27 @@ priv fn broken() -> Edit {
 }
 
 priv const CONSENT: str = "drift.exhaustive cleanup consent and live eligibility"
+// How that proof fails on the broken edit. Another reason is another failure.
+priv const ACCEPTED: str = "expected proved, got violated cases input 1 conform.drift: cases and its code disagree on input 1: conform.drift"
 priv const MISSING: str = "no_such_rule"
 // Every push runs it afresh, because it holds the removal itself to every rule.
 priv const REAL_FILES: str = "PASS (uncached) drift.exhaustive commits on real files obey consent access expiry rules and identity"
 
 // In the order in which a developer meets them.
 priv fn cases(task: Task) -> Vec<Case> {
-    let cold = Case { name: "cold", edit: .None, shows: "" }
+    let cold = Case { name: "cold", edit: .None, fault: .Nothing }
     if task is .Integration { return [cold] }
     // No proof runs in a check, so there a name that does not exist has to fail.
-    let (wrong, shows) = if task is .Check {
-        (Edit { file: broken().file, old: broken().old, new: "$MISSING(phrase)" }, MISSING)
-    } else { (broken(), CONSENT) }
+    let (wrong, fault) = if task is .Check {
+        (Edit { file: broken().file, old: broken().old, new: "$MISSING(phrase)" }, Fault.Name)
+    } else { (broken(), Fault.Consent) }
     [cold,
-        Case { name: "no change", edit: .None, shows: "" },
-        Case { name: "ordinary edit", edit: .Some(ordinary()), shows: "" },
-        Case { name: "shared edit", edit: .Some(shared_edit()), shows: "" },
-        Case { name: "broken edit", edit: .Some(wrong), shows: shows.clone() },
+        Case { name: "no change", edit: .None, fault: .Nothing },
+        Case { name: "ordinary edit", edit: .Some(ordinary()), fault: .Nothing },
+        Case { name: "shared edit", edit: .Some(shared_edit()), fault: .Nothing },
+        Case { name: "broken edit", edit: .Some(wrong), fault },
         // The earlier failure must not have become a pass.
-        Case { name: "still broken", edit: .None, shows: shows.clone() }]
+        Case { name: "still broken", edit: .None, fault }]
 }
 
 // Milliseconds, and none where nobody set a goal, so no figure looks like one.

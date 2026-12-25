@@ -41,7 +41,10 @@ out. After a change to it, run `blood check && blood test` in `tools/budgets`.
 | still broken | The same again, so an earlier failure cannot turn into a pass |
 
 The first two edits keep the behavior, so everything has to pass. A broken edit has to
-fail and name the test that noticed it. The push case runs `git push` through
+fail for its own reason: `check` has to reject the unknown name, and in `test` and
+push the proof of cleanup consent itself has to fail with the expected
+counterexample. Its name in the output is not enough, because a failed push prints
+the report of every test, also of those that passed. The push case runs `git push` through
 the real hook, to an empty repository beside the clone. It is right only when
 the proof of commits on real files ran uncached, the passing commit arrived and
 the broken one did not.
@@ -56,7 +59,8 @@ there. Then measure both sides of a comparison again.
 
 - **Time** is wall time of the command alone.
 - **Tests run** and **Reused** count proofs and native tests. A faster command
-  that runs fewer of them shows it here. A push that failed does not say it and
+  that runs fewer of them shows it here. If the trials differ, it lists the count of
+  each in order, such as `114, 9, 114`. A push that failed does not say it and
   shows 0.
 - **Waited before** is the time in the queue for this Mac. The benchmark takes
   the [lock of the program tests](../../VERIFICATION.md#before-a-merge) once for

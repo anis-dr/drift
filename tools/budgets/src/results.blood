@@ -35,25 +35,55 @@ priv struct Result {
     target: Option<i64>
     queue: Option<i64>
     others: i64
-    tests: Tests
+    // Of every run, in their order, because a run can choose other tests.
+    tests: Vec<Tests>
     wrong: str
 }
 
 // With more work than this by others, a miss may not be the command's.
 priv const QUIET: i64 = 10
 
+// The parts of Blood's JSON report that tell how each test ended.
+@derive(std.Json)
+priv struct Report { choices: Vec<Choice> }
+@derive(std.Json)
+priv struct Choice { name: str, observation: Observation }
+@derive(std.Json)
+priv struct Observation { stop: str, detail: str }
+
+// Whether the consent proof itself failed, and because of the broken edit. Its
+// name alone says nothing: the push check prints the report of every test, also
+// of those that passed. `mise run test` prints three lines for a failure.
+priv fn consent_failed(output: str) -> bool {
+    let lines = output.lines()
+    for at in 0..lines.len() {
+        if lines[at].starts_with("{") {
+            let report = std.json.decode<Report>(lines[at]) catch { std.json.Bad { .. } => continue }
+            if report.choices.any(|one| one.name == CONSENT && one.observation.stop == "Failed" && one.observation.detail.lines().any(|line| line == ACCEPTED)) { return true }
+        } else if at + 2 < lines.len() && lines[at].starts_with("$CONSENT (") && lines[at + 1].starts_with("  fail ") && lines[at + 2] == ACCEPTED {
+            return true
+        }
+    }
+    false
+}
+
 priv fn judge(case: Case, end: Ended) -> str {
     let .Some(code) = end.code else { return "stopped before its end" }
-    if case.shows.is_empty() { return if code == 0 { "" } else { "failed with status $code" } }
+    if case.fault is .Nothing { return if code == 0 { "" } else { "failed with status $code" } }
     if code == 0 { return "passed with a broken edit" }
-    if end.output.contains(case.shows) { "" } else { "failed without naming ${case.shows}" }
+    let noticed = match case.fault {
+        .Nothing => true,
+        .Name => end.output.lines().any(|line| line.starts_with("[load] rejected unbound_name: $MISSING (${broken().file})")),
+        .Consent => consent_failed(end.output),
+    }
+    if noticed { "" } else { "failed for another reason than the broken edit" }
 }
 
 // Only a commit that passed may arrive, and only with the proof of removals.
 priv fn judge_push(case: Case, end: Ended, arrived: bool) -> str {
     let wrong = judge(case, end)
     if !wrong.is_empty() { return wrong }
-    if arrived != case.shows.is_empty() { return if arrived { "a broken commit arrived" } else { "the commit did not arrive" } }
+    if arrived != (case.fault is .Nothing) { return if arrived { "a broken commit arrived" } else { "the commit did not arrive" } }
     if arrived && !end.output.contains(REAL_FILES) { "the proof of commits on real files did not run" } else { "" }
 }
 
@@ -122,7 +152,7 @@ priv fn summary(rows: Vec<Row>) -> Vec<Result> {
             if wrong.is_empty() { wrong = one.wrong.clone() }
         }
         found.push(Result { task: row.task, case: row.case.clone(), runs: group.len(), ms: median(group.map(|one| one.ms)),
-            target: target(row.task, row.case), queue, others: median(group.map(|one| one.others)), tests: row.tests, wrong })
+            target: target(row.task, row.case), queue, others: median(group.map(|one| one.others)), tests: group.map(|one| one.tests), wrong })
     }
     found
 }
@@ -137,6 +167,12 @@ priv fn standing(ms: i64, goal: Option<i64>, others: i64) -> str {
     "${seconds(ms - most)} over${if others > QUIET { ", busy Mac: repeat" } else { "" }}"
 }
 
+// One count when all runs agree, and otherwise the count of each run in order.
+priv fn counts(values: Vec<u64>) -> str {
+    if values.all(|value| value == values[0]) { return "${values[0]}" }
+    std.text.join(values.map(|value| "$value"), ", ")
+}
+
 priv fn table(found: Vec<Result>) -> str {
     let lines: Vec<str> = ["| Command | Case | Time | Target | Result | Outcome | Tests run | Reused | Waited before | Other work |",
         "| --- | --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: |"]
@@ -144,7 +180,7 @@ priv fn table(found: Vec<Result>) -> str {
         let goal = if one.target is .Some(most) { seconds(most) } else { "none" }
         let queue = if one.queue is .Some(ms) { seconds(ms) } else { "unknown" }
         let outcome = if one.wrong.is_empty() { "right" } else { "WRONG: ${one.wrong}" }
-        lines.push("| ${name_of(one.task)} | ${one.case} | ${seconds(one.ms)} | $goal | ${standing(one.ms, one.target, one.others)} | $outcome | ${one.tests.fresh} | ${one.tests.reused} | $queue | ${tenths(one.others)} cores |")
+        lines.push("| ${name_of(one.task)} | ${one.case} | ${seconds(one.ms)} | $goal | ${standing(one.ms, one.target, one.others)} | $outcome | ${counts(one.tests.map(|run| run.fresh))} | ${counts(one.tests.map(|run| run.reused))} | $queue | ${tenths(one.others)} cores |")
     }
     std.text.join(lines, "\n")
 }
