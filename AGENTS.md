@@ -59,17 +59,26 @@ When a cleanup decision changes, change its mutant in
 with its values, or the exact counterexample, from a run that you have read.
 Never accept a compile error, time limit, trap or another failure as caught.
 
-## Release gate
+## Checks before a merge, after it and for a release
+
+Before a merge, a pull request needs the `Required checks` of CI, the
+[tests of what it changes](VERIFICATION.md#before-a-merge) and a code review.
+It never waits for integration tests or the full gate.
+
+After merges that change the program, run `scripts/verify-integration` on the
+local Mac, never on a hosted one. It tests `main` as it is on GitHub, so one
+run covers all merges before it. Other work and merges continue meanwhile. If
+it fails, [follow it up](VERIFICATION.md#when-a-run-fails).
+
+Run the full gate, `scripts/verify-release`, only for a release, and release only
+through `scripts/release`. See [Cut a release](VERIFICATION.md#cut-a-release).
 
 The pre-push hook runs `scripts/verify-push` for each distinct outgoing branch
 tip, skipping deletions. Pull request and `main` CI run `scripts/verify-linux`.
 Never take the proof of commits on real files out of the push check.
-Neither starts the program. After a push that changes it, run
-`scripts/verify-integration` for the commit. No push waits for that run, and
-GitHub shows its result at the commit. See [What runs when](VERIFICATION.md#push-and-pull-request-checks).
-Run the full gate, `scripts/verify-release`, on a Mac before every release.
-Before a merge it is optional. Release only through `scripts/release`, see
-[Cut a release](VERIFICATION.md#cut-a-release). The gate includes:
+Neither starts the program. See [What runs when](VERIFICATION.md#what-runs-when).
+
+The full gate includes:
 
 - `scripts/verify-proofs`, which runs every named proof and native test uncached
 - a new release build

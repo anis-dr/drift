@@ -16,6 +16,11 @@ while read -r source oid destination previous; do
     case " $checked " in
         *" $oid "*) continue ;;
     esac
+    # The whole gate is for releases, so it does not stand in for a missing check.
+    git cat-file -e "$oid:scripts/verify-push" 2>/dev/null || {
+        echo "$destination at $oid has no scripts/verify-push. Merge a newer main first" >&2
+        exit 1
+    }
     echo "Checking Drift before the push for $destination at $oid" >&2
     (
         mkdir -p "$folder"
@@ -31,10 +36,7 @@ while read -r source oid destination previous; do
         rsync -rlpc --delete --exclude=/.blood "$folder.new/" "$folder/"
         rm -rf "$folder.new" "$folder.tar"
         unset $(git rev-parse --local-env-vars)
-        check="$folder/scripts/verify-push"
-        # A tree from before the push check still has only the whole gate.
-        [ -e "$check" ] || check="$folder/scripts/verify-release"
-        "$check" 9>&-
+        "$folder/scripts/verify-push" 9>&-
     ) </dev/null
     checked="$checked $oid"
 done

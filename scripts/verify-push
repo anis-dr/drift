@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a branch before it leaves this Mac: the tests of the gate itself, all
 native tests, all proofs but those in SLOW of scripts/verify-proofs, and the
-release build. scripts/verify-integration runs the program on its own time.
+release build. scripts/verify-integration runs the program after a merge.
 
 Only here may Blood answer a proof or native test from an earlier pass. Nothing
 here starts the program, so it never disturbs an integration run on this Mac."""
@@ -25,7 +25,7 @@ def main():
         begun = time.monotonic()
         step()
         print(f"{label}: {time.monotonic() - begun:.0f} s", flush=True)
-    print(f"PASS push check in {time.monotonic() - started:.0f} s. The program itself was not run: scripts/verify-integration does that.")
+    print(f"PASS push check in {time.monotonic() - started:.0f} s. The program itself was not run: scripts/verify-integration does that after the merge.")
 
 
 if __name__ == "__main__":

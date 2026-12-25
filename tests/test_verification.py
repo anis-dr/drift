@@ -284,6 +284,12 @@ class Verification(unittest.TestCase):
                 git("add", ".")
                 git("commit", "-qm", code)
                 commits[code] = git("rev-parse", "HEAD")
+            # On GitHub, main moves without this clone.
+            hosted = Path(tmp) / "hosted.git"
+            git("init", "-q", "--bare", str(hosted))
+            git("remote", "add", "origin", str(hosted))
+            git("push", "-q", "origin", "HEAD~2:refs/heads/main", "HEAD:refs/heads/topic")
+            git("--git-dir", str(hosted), "update-ref", "refs/heads/main", commits["0"])
             (repo / "code").write_text("5")
             script.write_text((ROOT / "scripts/verify-integration").read_text())
 
@@ -291,14 +297,19 @@ class Verification(unittest.TestCase):
                 seen.write_text("")
                 run = subprocess.run([sys.executable, "-B", script, *given], env=env, cwd=repo, text=True, capture_output=True)
                 return run, re.findall(r"statuses/(\w+) -f state=(\w+) -f context=Integration tests \(Mac\)", seen.read_text())
-            for given, code, state in ((("HEAD~1",), "0", "success"), ((), "3", "failure")):
+            for given, code, state in (((), "0", "success"), (("HEAD",), "3", "failure")):
                 result, shown = run(*given)
                 self.assertEqual((result.returncode, shown), (int(code), [(commits[code], "pending"), (commits[code], state)]), result)
             (Path(tmp) / "offline").touch()
-            result, _ = run()
+            result, _ = run("HEAD")
             self.assertEqual((result.returncode, result.stderr.count("Not shown on GitHub: HTTP 422")), (3, 2), result)
             result, shown = run("HEAD~2")
             self.assertIn("has no scripts/verify-integration", result.stderr)
+            self.assertEqual((result.returncode, shown), (1, []))
+            # An old copy of main never stands in for the one that is out of reach.
+            hosted.rename(hosted.with_name("gone.git"))
+            result, shown = run()
+            self.assertIn("Cannot get main from GitHub", result.stderr)
             self.assertEqual((result.returncode, shown), (1, []))
 
     def test_only_a_fresh_failure_at_the_named_place_counts(self):
@@ -501,13 +512,18 @@ class Verification(unittest.TestCase):
             self.assertEqual(combined.stdout, "head\noutgoing\n", combined)
             self.assertEqual(combined.returncode, 13)
             self.assertEqual(marker.read_text(), "dirty")
-            # A commit from before the push check gets the whole gate instead.
-            git("mv", "scripts/verify-push", "scripts/verify-release")
             marker.write_text("outgoing")
-            git("commit", "-qam", "old")
-            old = push(f"HEAD {git('rev-parse', 'HEAD')} refs/heads/old {zero}")
-            self.assertEqual((old.stdout, old.returncode), ("outgoing\n", 13), old)
+            git("commit", "-qam", "again")
+            push(f"HEAD {git('rev-parse', 'HEAD')} refs/heads/old {zero}")
             self.assertEqual((repo / ".git/drift-push/.blood/runs").read_text(), "run\n" * 5)
+            # A commit from before the push check is refused. It gets no other check.
+            git("mv", "scripts/verify-push", "scripts/verify-release")
+            git("commit", "-qm", "old")
+            old = push(f"HEAD {git('rev-parse', 'HEAD')} refs/heads/old {zero}")
+            self.assertEqual((old.stdout, old.returncode), ("", 1), old)
+            self.assertIn("has no scripts/verify-push", old.stderr)
+            self.assertEqual((repo / ".git/drift-push/.blood/runs").read_text(), "run\n" * 5)
+            git("reset", "-q", "--hard", "HEAD~1")
             # A file keeps its time as long as its content is the same, whatever
             # its commit says, because Blood reuses nothing for a newer file.
             copy = repo / ".git/drift-push/marker"
