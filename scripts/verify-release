@@ -269,11 +269,16 @@ def run_proofs(*options):
 
 
 def build(entry=None, program="drift"):
-    """The program that ships, or another one with its own main. The name of the
-    clock that tests set tells them apart, so nothing for tests can ship."""
+    """The program that ships, or the one of tests/native/simulated.blood. Each of
+    its two layers alone would be found: one reads the clock of a test, and with
+    the other nothing calls macOS about programs, so the linker leaves that out."""
     subprocess.run(["blood", "build", "--release", *([entry, "-o", program] if entry else [])], check=True)
-    if (b"TEST_CLOCK" in Path(program).read_bytes()) != bool(entry):
-        raise ValueError(f"{program} {'has nothing' if entry else 'has something'} of tests/native/simulated.blood in it")
+    inside = Path(program).read_bytes()
+    calls = {f"drift_activity_{name}" for name in ("refresh", "path", "file", "program", "related")}
+    if (b"TEST_CLOCK" in inside) != bool(entry):
+        raise ValueError(f"{program} {'does not read' if entry else 'reads'} the clock of a test")
+    if (called := {name for name in calls if name.encode() in inside}) != (set() if entry else calls):
+        raise ValueError(f"{program} asks macOS about other programs only with {sorted(called)}")
 
 
 def matrix():

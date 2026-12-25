@@ -17,6 +17,7 @@ import tempfile
 import termios
 import time
 
+from pool import Watch
 from test_cli import SIMULATED
 
 DAY = 86400
@@ -160,6 +161,7 @@ class Clock:
         if SIMULATED:
             self.file = tempfile.NamedTemporaryFile(prefix="drift-clock-", buffering=0)
             case.addCleanup(self.file.close)
+            Watch.ours.add(os.path.realpath(self.file.name))
             env["TEST_CLOCK"] = self.file.name
             self.wait(0)
 

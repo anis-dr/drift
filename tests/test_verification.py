@@ -291,12 +291,13 @@ if sys.argv[1] == "waits":
             # Another command has ended before the first case that needs the Mac alone, and its failure counts.
             said = []
             notes = run("a", "alone", alone={"test_small.Small.test_alone"}, beside=beside("ends", said.append))[3]
-            self.assertEqual((notes[-3:], said), (["beside ends", "alone begins", "alone ends"], ["printed beside\n"]))
+            self.assertEqual((sorted(notes[:-2]), notes[-2:], said), (["a", "beside ends"], ["alone begins", "alone ends"], ["printed beside\n"]))
             # What it needs is made beside the others, by its own process.
             options = dict(alone={"test_small.Small.test_library"}, prepared={"test_small"})
             outcome, _, _, notes = run("a", "library", beside=beside("ends"), **options)
             made_first, last = [row for row in notes if row.startswith("library")]
-            self.assertEqual((len(outcome.passed), made_first, notes[-2:]), (2, last, ["beside ends", last]))
+            self.assertEqual((len(outcome.passed), made_first, notes[-1]), (2, last, last))
+            self.assertIn("beside ends", notes[:-1])
             self.assertEqual(list(made.iterdir()), [])
             with self.assertRaisesRegex(RuntimeError, "test_small ended with 5"), mock.patch.dict(os.environ, UNPREPARED="1"), open(os.devnull, "w") as quiet, contextlib.redirect_stderr(quiet):
                 run("a", "library", **options)
@@ -394,31 +395,58 @@ pool.run(set(sys.argv[1:]), beside=[([sys.executable, {str(folder / "beside.py")
             drift.chmod(0o755)
             # macOS ends a copy of its own programs that still has their signature.
             subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", drift], check=True, capture_output=True)
-            (tests / "test_small.py").write_text(f"""import os, pty, subprocess, sys, tempfile, time, unittest
+            (tests / "test_small.py").write_text(f"""import contextlib, os, pty, signal, subprocess, sys, tempfile, time, unittest
+from pool import Watch
 DRIFT, OTHER = {str(drift)!r}, ["/bin/sleep", "60"]
 class Small(unittest.TestCase):
     def setUp(self):
-        self.file = tempfile.NamedTemporaryFile()
-        self.addCleanup(self.file.close)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.file = os.path.join(folder.name, "file")
+        with open(self.file, "w"): pass
     def start(self, *command):
         child = subprocess.Popen(command, stdin=subprocess.DEVNULL)
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
         return child
     def test_plain(self):
-        # Its own files, a read between two steps and a program that has ended are fine.
+        # A write between two steps and a program that has ended are fine.
         subprocess.run(["/usr/bin/true"], check=True)
         self.start(DRIFT, "60")
-        with open(self.file.name): pass
+        with open(self.file, "a"): pass
         sys.audit("drift.session")
+    def test_harness(self):
+        # So are a file of the harness, one without a name and a copy of this
+        # process that has started nothing yet.
+        with open(self.file, "ab") as clock, tempfile.TemporaryFile():
+            Watch.ours.add(os.path.realpath(clock.name))
+            copy = os.fork()
+            if not copy: time.sleep(60)
+            self.addCleanup(os.waitpid, copy, 0)
+            self.addCleanup(os.kill, copy, signal.SIGKILL)
+            self.start(DRIFT, "60")
+            sys.audit("drift.session")
     def test_held_before(self):
-        with open(self.file.name): self.start(DRIFT, "60")
+        with open(self.file): self.start(DRIFT, "60")
+    def test_held_append(self):
+        with open(self.file, "ab"): self.start(DRIFT, "60")
+    def test_held_update(self):
+        with open(self.file, "r+b"): self.start(DRIFT, "60")
+    def test_held_folder(self):
+        folder = os.open(os.path.dirname(self.file), os.O_RDONLY)
+        self.addCleanup(os.close, folder)
+        self.start(DRIFT, "60")
+    def test_held_inside(self):
+        with contextlib.chdir(os.path.dirname(self.file)): self.start(DRIFT, "60")
     def test_held_later(self):
         self.start(DRIFT, "60")
-        with open(self.file.name): sys.audit("drift.session")
+        with open(self.file, "ab"): sys.audit("drift.session")
     def test_held_beside(self):
         self.start(DRIFT, "60")
-        with open(self.file.name), open(os.devnull): pass
+        with open(self.file), open(os.devnull): pass
+    def test_python(self):
+        self.start(sys.executable, "-c", "import time; time.sleep(60)")
+        self.start(DRIFT, "60")
     def test_program(self):
         self.start(*OTHER)
         self.start(DRIFT, "60")
@@ -434,9 +462,11 @@ class Small(unittest.TestCase):
         os.close(fd)
 """)
             pool = runpy.run_path(str(tests / "pool.py"), run_name="pool")
-            wrong = {"held_before": "held .* open", "held_later": "held .* open", "held_beside": "held .* open", "program": "ran /bin/sleep", "program_later": "ran /bin/sleep", "terminal": "ran /bin/sleep"}
-            names = {f"test_small.Small.test_{case}" for case in ("plain", *wrong)}
-            for program, passed in ((None, names), (drift, {"test_small.Small.test_plain"})):
+            wrong = {**{f"held_{how}": "held .* open" for how in ("before", "append", "update", "folder", "inside", "later", "beside")},
+                     **dict.fromkeys(("program", "program_later", "terminal"), "ran /bin/sleep"), "python": "ran .*[Pp]ython.*"}
+            fine = {f"test_small.Small.test_{case}" for case in ("plain", "harness")}
+            names = fine | {f"test_small.Small.test_{case}" for case in wrong}
+            for program, passed in ((None, names), (drift, fine)):
                 with self.subTest(program=program), contextlib.redirect_stdout(io.StringIO()) as said:
                     outcome = pool["run"](names, alone=set(), parts={}, program=program)
                 self.assertEqual(set(outcome.passed), passed, said.getvalue())
@@ -447,12 +477,22 @@ class Small(unittest.TestCase):
         source = (ROOT / "tests/native/simulated.blood").read_text()
         self.assertIn('Env.var("TEST_CLOCK")', source)
         with tempfile.TemporaryDirectory() as name, contextlib.chdir(name):
-            for given, inside, good in (((), b"drift", True), ((), b"a TEST_CLOCK b", False), (("drift.simulated.main", "other"), b"TEST_CLOCK", True), (("drift.simulated.main", "other"), b"drift", False)):
+            calls = [f"drift_activity_{name} ".encode() for name in ("refresh", "path", "file", "program", "related")]
+            every, clock, simulated = b"".join(calls), b"a TEST_CLOCK b ", ("drift.simulated.main", "other")
+            for given, inside, wrong in (
+                    ((), every, None),
+                    ((), every + clock, "reads the clock"),
+                    # Only the other layer: no answer about any program, and one that is missing.
+                    ((), b"drift", r"only with \[\]"),
+                    *(((), every.replace(call, b""), "only with") for call in calls),
+                    (simulated, clock, None),
+                    (simulated, b"drift", "does not read the clock"),
+                    *((simulated, clock + call, "only with") for call in calls)):
                 def blood(command, **_):
                     self.assertEqual(command, ["blood", "build", "--release", *([given[0], "-o", given[1]] if given else [])])
                     Path(given[1] if given else "drift").write_bytes(inside)
                 with self.subTest(given=given, inside=inside), mock.patch.object(subprocess, "run", blood), \
-                        contextlib.nullcontext() if good else self.assertRaisesRegex(ValueError, "simulated.blood"):
+                        self.assertRaisesRegex(ValueError, wrong) if wrong else contextlib.nullcontext():
                     RELEASE["build"](*given)
 
     def test_the_documented_counts_are_the_registered_ones(self):

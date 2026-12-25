@@ -20,7 +20,6 @@ case fails. Without this file each case still runs whole."""
 import contextlib
 import ctypes
 import fcntl
-import functools
 import importlib
 import io
 import json
@@ -222,52 +221,52 @@ class Evidence(unittest.TextTestResult):
 class Watch:
     """The simulated program does not see a file that a case holds open or a
     program that it started. A case that has one while Drift starts or gets a key
-    would pass without the check that it is about, so it fails here."""
-    on, found = False, set()
+    would pass without the check that it is about, so it fails here.
+
+    Drift runs only on a Mac, and only there is anything asked. What the harness
+    itself keeps open is in ours."""
+    on, found, ours = False, set(), set()
 
     @classmethod
     def look(cls, event, given):
         starts = event == "os.forkpty" or event == "subprocess.Popen" and is_drift(given[1])
         if not cls.on or not starts and event not in ("open", "drift.session"):
             return
-        running = children()
-        if event == "open" and os.path.realpath(program) not in running:
+        running, drift = children(), os.path.realpath(program)
+        if event == "open" and drift not in running:
             return
-        # A child has the path of this process until it starts its own program.
-        cls.found |= {f"ran {path}" for path in running if path not in (os.path.realpath(program), own_path())}
-        cls.found |= {f"held {path} open" for path in held()}
+        cls.found |= {f"ran {path}" for path in running - {drift}}
+        cls.found |= {f"held {path} open" for path in held() if path not in cls.ours}
 
 
 def is_drift(words):
     return any(os.fsdecode(word).endswith("/drift") for word in words if not isinstance(word, int))
 
 
-def path_of(pid):
-    text = ctypes.create_string_buffer(4096)
-    return os.fsdecode(text.value) if ctypes.CDLL(None).proc_pidpath(pid, text, len(text)) > 0 else ""
-
-
-@functools.cache
-def own_path():
-    return path_of(os.getpid())
-
-
 def children():
-    """The programs that this process started and that still run."""
-    pids = (ctypes.c_int * 4096)()
-    count = ctypes.CDLL(None).proc_listchildpids(os.getpid(), pids, ctypes.sizeof(pids))
-    return {path_of(pid) for pid in pids[:max(count, 0)]} - {""}
+    """The programs that this process started and that still run. A child that
+    has not started its program yet is only a copy of this process."""
+    system, pids, facts, path = ctypes.CDLL(None), (ctypes.c_int * 4096)(), (ctypes.c_uint32 * 34)(), ctypes.create_string_buffer(4096)
+    found = set()
+    for pid in pids[:max(system.proc_listchildpids(os.getpid(), pids, ctypes.sizeof(pids)), 0)]:
+        # PROC_PIDTBSDINFO begins with the flags, and PROC_FLAG_EXEC is one of them.
+        if (system.proc_pidinfo(pid, 3, ctypes.c_uint64(0), facts, ctypes.sizeof(facts)) == ctypes.sizeof(facts) and facts[0] & 0x4000
+                and system.proc_pidpath(pid, path, len(path)) > 0):
+            found.add(os.fsdecode(path.value))
+    return found
 
 
 def held():
-    """The files of a case that this process has open for reading."""
+    """The files and folders of a case that this process has open, however it
+    opened them, or works in. One without a name is no file of a home."""
     here, tests = os.path.realpath(tempfile.gettempdir()) + "/", os.path.realpath(Path(__file__).parents[1]) + "/"
+    paths = {os.getcwd()}
     for number in map(int, os.listdir("/dev/fd")):
         with contextlib.suppress(OSError):
-            if stat.S_ISREG(os.fstat(number).st_mode) and fcntl.fcntl(number, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY:
-                path = os.fsdecode(fcntl.fcntl(number, fcntl.F_GETPATH, bytes(1024)).split(b"\0")[0])
-                if path.startswith(here) and not path.startswith(tests):
-                    yield path
+            facts = os.fstat(number)
+            if facts.st_nlink and (stat.S_ISREG(facts.st_mode) or stat.S_ISDIR(facts.st_mode)):
+                paths.add(os.fsdecode(fcntl.fcntl(number, fcntl.F_GETPATH, bytes(1024)).split(b"\0")[0]))
+    return {path for path in paths if path.startswith(here) and not f"{path}/".startswith(tests)}
 
 
 class Leaving:
@@ -323,7 +322,7 @@ def work(end):
             end.sendall(b"{}\n")
             continue
         Share.seen = Share.taken = started = 0
-        Watch.on, Watch.found = program is not None and name not in NEIGHBOR, set()
+        Watch.on, Watch.found = sys.platform == "darwin" and program is not None and name not in NEIGHBOR, set()
         said, begun = io.StringIO(), time.monotonic()
         with tempfile.TemporaryFile() as printed:
             kept = os.dup(1), os.dup(2)

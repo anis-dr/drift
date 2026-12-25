@@ -227,14 +227,17 @@ place of the live ones:
 Everything else is the program as it ships: files, records, locks, signals, the
 terminal, `lsof`, and the kernel's refusal to remove an open file. The program that
 ships has no switch for this and contains none of it. Every build of a gate checks
-that. The cases get the second program only from the run that names it, and nothing in
+each layer by itself: the program that ships doesn't read the clock of a test, and it
+has all five calls that ask macOS about other programs. The second program reads that
+clock and has none of the calls. The cases get the second program only from the run that names it, and nothing in
 the environment can.
 
 A case that is not named in `SIMULATED` is live, so a new one is too. Name it only when
 it needs no answer about other programs or their open files. The second program would
 hide exactly what such a case is about, and other checks of Drift can still let it pass.
-So a named case fails when it holds one of its files open, or has started another
-program, while Drift starts, gets a key or is waited for.
+So a named case fails when it holds one of its files or folders open, however it
+opened it, or when it works in one or has started another program, while Drift starts, gets a key or is waited for.
+Only the open files of the test tools themselves don't count.
 
 A case about macOS stays live. These are the guards for processes and open files,
 APFS clones and allocation, bulk reading, the budgets of a scan, held and pasted
