@@ -281,13 +281,14 @@ test "a push tells what ran and never reuses the proof on real files" {
 }
 
 test "words that a gate does not know start nothing" {
-    let given: Vec<Vec<str>> = [["push", "x"], ["linux", "x"], ["release", "x"], ["proofs", "x"], ["proofs", "--push", "--mac"], ["integration", "--all"], ["integration", "HEAD", "x"], ["integration", ""]]
+    let given: Vec<Vec<str>> = [["push", "x"], ["linux", "x"], ["release", "x"], ["proofs", "x"], ["proofs", "--push", "--mac"], ["integration", "--all"], ["integration", "HEAD", "x"], ["integration", ""],
+        ["mutations", "one"], ["mutations", "--list", "x"]]
     for words in given { assert (try task_of(words)) is .Err(why) && why.why.starts_with("Usage: scripts/verify-${words[0]}") }
     let unknown: Vec<Vec<str>> = [[], ["x"]]
     for words in unknown { assert (try task_of(words)) is .Err(why) && why.why.starts_with("Start a gate with its script") }
     // Each script starts the gate of its name, and hands on every word.
     provide { std.sys.Host } {
-        for name in ["push", "proofs", "linux", "integration", "release"] {
+        for name in ["push", "proofs", "linux", "integration", "release", "mutations"] {
             assert std.sys.Fs.read_text("$REPO/scripts/verify-$name")?.ends_with("\nexec \"$$(dirname \"$$0\")/../tools/gate/start\" $name \"$$@\"\n")
         }
     }

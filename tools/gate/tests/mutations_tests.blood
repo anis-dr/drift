@@ -1,0 +1,301 @@
+namespace gate
+
+priv fn why_of(verdict: Result<str, Refused>) -> str { match verdict { .Ok(evidence) => "CAUGHT $evidence", .Err(missed) => missed.why.clone() } }
+
+priv const OLD: str = "an old result, or the source without the change"
+priv const REFUSED: str = "listed, refused or run by another engine"
+priv const PARTLY: str = "the test did not run completely"
+priv const FITS: str = "the report does not fit the exit status"
+
+priv fn exited(code: u8) -> Ended { Ended { exit: .Code { code } } }
+priv fn killed() -> Ended { Ended { exit: .Signal { number: 9 } } }
+priv fn limited() -> Ended { Ended { exit: .Signal { number: 9 }, limited: true } }
+
+priv fn seen() -> Observation {
+    Observation { engine: "native", stop: "Failed", ran: 1, budget_reached: false,
+        detail: "blood failure: assert failed in drift:drift.t#1 (tests/native/a_tests.blood:7)\n\"2\" != \"1\"" }
+}
+
+priv fn case_of(observation: Observation) -> Choice {
+    Choice { name: "drift.t", engine: "native", cached: false, refusal: .Some(""), cases: 1, observation: .Some(observation.clone()) }
+}
+
+priv fn failing(case: Choice) -> Report {
+    Report { choices: [case.clone()], refusals: [], exclusions: [], picked: 1, executed: 1, cached: 0, passed: 0, failed: 1, skipped: 0, refused: 0, omitted: 0,
+        ok: false, exit_code: 1, listing: false, requested_engine: "native", evaluated: "new" }
+}
+
+priv fn judged(end: Ended, told: Option<Report>, line: str) -> str {
+    let mutant = Mutant { name: "m", file: "src/a.blood", old: "a", new: "b", by: "drift.t", at: ["assert kept", "\"2\" != \"1\""] }
+    why_of(try judge_blood(mutant, end, told, "old", |file, at| if file == "tests/native/a_tests.blood" && at == 7 { "\n$line" } else { "\nanother place" }))
+}
+
+test "only a fresh failure at the named place counts" {
+    let case = case_of(seen())
+    let report = failing(case)
+    let kept = "assert kept == 1"
+    assert judged(exited(1), .Some(report.clone()), kept) == "CAUGHT ${seen().detail}\n$kept"
+    assert judged(exited(1), .Some(report.clone()), "assert other").starts_with("failed somewhere else: blood failure")
+    let passed = Report { passed: 1, failed: 0, ok: true, exit_code: 0, ..failing(case_of(Observation { stop: "Complete", detail: "", ..seen() })) }
+    let refused = Report { choices: [], picked: 0, executed: 0, failed: 0, refused: 1, refusals: [Refusal { name: "request", why: "syntax" }], evaluated: "", exit_code: 2, ..report.clone() }
+    let faults: Vec<(str, Ended, Option<Report>, str)> = [
+        ("stopped", limited(), .None, "no verdict within the time limit"),
+        ("stopped after its report", limited(), .Some(report.clone()), "no verdict within the time limit"),
+        ("no report", exited(1), .None, "no report, status 1"),
+        ("compile error", exited(2), .Some(refused.clone()), "ended with status 2: syntax"),
+        ("crash after the report", exited(139), .Some(report.clone()), "ended with status 139: "),
+        ("killed after the report", killed(), .Some(report.clone()), "ended with signal 9: "),
+        ("done with a failure", exited(0), .Some(report.clone()), FITS),
+        ("failed with a pass", exited(1), .Some(passed.clone()), FITS),
+        ("another code in the report", exited(1), .Some(Report { exit_code: 0, ..report.clone() }), FITS),
+        ("ok beside a failure", exited(1), .Some(Report { ok: true, ..report.clone() }), FITS),
+        ("no test", exited(1), .Some(Report { choices: [], picked: 0, executed: 0, failed: 0, ..report.clone() }), "ran  instead of its test"),
+        ("another test", exited(1), .Some(failing(Choice { name: "drift.other", ..case.clone() })), "ran drift.other instead of its test"),
+        ("two tests", exited(1), .Some(Report { choices: [case.clone(), case.clone()], picked: 2, ..report.clone() }), "ran drift.t, drift.t instead of its test"),
+        ("another count", exited(1), .Some(Report { picked: 2, ..report.clone() }), "ran drift.t instead of its test"),
+        ("listing", exited(1), .Some(Report { listing: true, ..report.clone() }), REFUSED),
+        ("refusals", exited(1), .Some(Report { refusals: [Refusal { name: "request", why: "x" }], ..report.clone() }), REFUSED),
+        ("refused", exited(1), .Some(Report { refused: 1, ..report.clone() }), REFUSED),
+        ("refused case", exited(1), .Some(failing(Choice { refusal: .Some("no"), ..case.clone() })), REFUSED),
+        ("another engine asked for", exited(1), .Some(Report { requested_engine: "interp", ..report.clone() }), REFUSED),
+        ("another engine chosen", exited(1), .Some(failing(Choice { engine: "interp", ..case.clone() })), REFUSED),
+        ("another engine seen", exited(1), .Some(failing(case_of(Observation { engine: "interp", ..seen() }))), REFUSED),
+        ("nothing seen", exited(1), .Some(failing(Choice { observation: .None, ..case.clone() })), REFUSED),
+        ("unchanged source", exited(1), .Some(Report { evaluated: "old", ..report.clone() }), OLD),
+        ("unnamed source", exited(1), .Some(Report { evaluated: "", ..report.clone() }), OLD),
+        ("cached", exited(1), .Some(Report { cached: 1, ..report.clone() }), OLD),
+        ("cached case", exited(1), .Some(failing(Choice { cached: true, ..case.clone() })), OLD),
+        ("skipped", exited(1), .Some(Report { skipped: 1, ..report.clone() }), PARTLY),
+        ("omitted", exited(1), .Some(Report { omitted: 1, ..report.clone() }), PARTLY),
+        ("excluded", exited(1), .Some(Report { exclusions: [std.json.Value.Null], ..report.clone() }), PARTLY),
+        ("not executed", exited(1), .Some(Report { executed: 0, ..report.clone() }), PARTLY),
+        ("no case", exited(1), .Some(failing(Choice { cases: 0, ..case.clone() })), PARTLY),
+        ("not run", exited(1), .Some(failing(case_of(Observation { ran: 0, ..seen() }))), PARTLY),
+        ("survived", exited(0), .Some(passed.clone()), "survived, the test still passes"),
+        ("test limit", exited(1), .Some(failing(case_of(Observation { stop: "TimedOut", ..seen() }))), "no verdict: TimedOut"),
+        ("search budget", exited(1), .Some(failing(case_of(Observation { budget_reached: true, ..seen() }))), "no verdict: Failed"),
+        ("nothing failed", exited(1), .Some(Report { failed: 0, ..report.clone() }), "no verdict: Failed"),
+        ("trap", exited(1), .Some(failing(case_of(Observation { detail: "blood trap: assert kept \"2\" != \"1\"", ..seen() }))), "stopped before its assertion: blood trap: assert kept \"2\" != \"1\""),
+        ("other values", exited(1), .Some(failing(case_of(Observation { detail: seen().detail.replace("\"2\"", "\"3\""), ..seen() }))), "failed somewhere else: ${seen().detail.replace("\"2\"", "\"3\"")}\n$kept"),
+    ]
+    let wrong: Vec<str> = []
+    for (name, end, told, why) in faults {
+        let answer = judged(end, told, kept)
+        if answer != why { wrong.push("$name: $answer") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+priv fn judged_case(end: Ended, told: Option<CaseReport>, built: str) -> str {
+    let mutant = Mutant { name: "m", file: "src/a.blood", old: "a", new: "b", by: "test_a.A.test_b", at: ["self.assertIn(kept", "'x' not found"] }
+    why_of(try judge_program(mutant, end, told, built, "old"))
+}
+
+test "only a changed program and the named assertion count" {
+    let failure = Failure { evidence: "self.assertIn(kept, text)\n'x' not found in ''", asserted: true }
+    let other = Failure { evidence: "self.assertTrue(other)\n'x' not found", asserted: true }
+    let later = Failure { evidence: "self.assertIn(kept, text)\n'y' not found in ''", asserted: true }
+    let report = CaseReport { ran: 1, errors: 0, skipped: 0, expected: 0, failed: [failure.clone()] }
+    assert judged_case(exited(0), .Some(report.clone()), "new") == "CAUGHT ${failure.evidence}"
+    for built in ["", "old"] { assert judged_case(exited(0), .Some(report.clone()), built) == "did not compile, or built the program without the change" }
+    let faults: Vec<(str, Ended, Option<CaseReport>, str)> = [
+        ("stopped", limited(), .None, "no verdict within the time limit"),
+        ("stopped after its report", limited(), .Some(report.clone()), "no verdict within the time limit"),
+        ("no report", exited(0), .None, "no report, status 0"),
+        ("failed after its report", exited(1), .Some(report.clone()), "ended with status 1: "),
+        ("killed after its report", killed(), .Some(report.clone()), "ended with signal 9: "),
+        ("no test", exited(0), .Some(CaseReport { ran: 0, ..report.clone() }), "the test did not run completely: "),
+        ("two tests", exited(0), .Some(CaseReport { ran: 2, ..report.clone() }), "the test did not run completely: "),
+        ("error", exited(0), .Some(CaseReport { errors: 1, ..report.clone() }), "the test did not run completely: "),
+        ("skipped", exited(0), .Some(CaseReport { skipped: 1, ..report.clone() }), "the test did not run completely: "),
+        ("expected", exited(0), .Some(CaseReport { expected: 1, ..report.clone() }), "the test did not run completely: "),
+        ("survived", exited(0), .Some(CaseReport { failed: [], ..report.clone() }), "survived, the test still passes"),
+        ("not an assertion", exited(0), .Some(CaseReport { failed: [Failure { asserted: false, ..failure.clone() }], ..report.clone() }), "failed somewhere else: ${failure.evidence}"),
+        ("another line", exited(0), .Some(CaseReport { failed: [other.clone()], ..report.clone() }), "failed somewhere else: ${other.evidence}"),
+        ("other values", exited(0), .Some(CaseReport { failed: [later.clone()], ..report.clone() }), "failed somewhere else: ${later.evidence}"),
+        ("another one too", exited(0), .Some(CaseReport { failed: [failure.clone(), other.clone()], ..report.clone() }), "failed somewhere else: ${other.evidence}"),
+    ]
+    let wrong: Vec<str> = []
+    for (name, end, told, why) in faults {
+        let answer = judged_case(end, told, "new")
+        if !(answer == why || (why.ends_with(": ") && answer.starts_with(why))) { wrong.push("$name: $answer") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "the place of a failure is a Blood file and a line" {
+    assert place_in("assert failed in drift:x#1 (tests/native/a_tests.blood:7)\n(b.blood:9)") == .Some(("tests/native/a_tests.blood", 7))
+    assert place_in("f(x) (.blood/pkgs/dc40/assert.blood:64)") == .Some((".blood/pkgs/dc40/assert.blood", 64))
+    for text in ["", "(a.blood)", "(a.blood:)", "(a.blood:x)", "(a.py:3)", "(a b.blood:3)", "a.blood:3"] { assert place_in(text).is_none() }
+}
+
+test "every mutant is one change that can be told apart" {
+    check_mutants(mutants())?
+    let first = mutants()[0].clone()
+    let faults: Vec<(Vec<Mutant>, str)> = [
+        ([], "no mutants"),
+        ([first.clone(), first.clone()], "two mutants are named"),
+        ([first.clone(), Mutant { name: "again", ..first.clone() }], "the same mutant twice: again"),
+        ([Mutant { file: "tests/machine.py", ..first.clone() }], "not a change of production code"),
+        ([Mutant { new: first.old.clone(), ..first.clone() }], "not a change of production code"),
+        ([Mutant { at: [], ..first.clone() }], "not a change of production code"),
+        ([Mutant { at: ["", "x"], ..first.clone() }], "not a change of production code"),
+    ]
+    for (list, why) in faults {
+        let told = match try check_mutants(list) { .Ok(_) => "", .Err(missed) => missed.why.clone() }
+        assert told.starts_with(why)
+    }
+}
+
+test "every mutant changes the current source once and names a registered test" {
+    provide { std.sys.Host } {
+        let blood: Vec<str> = []
+        for suite in suites() { blood.append_move(suite.tests.map(|one| one.name.clone())) }
+        let program = cases().map(|one| one.name.clone())
+        let wrong: Vec<str> = []
+        for one in mutants() {
+            if std.sys.Fs.read_text("../../${one.file}")?.count(one.old) != 1 { wrong.push("${one.name}: ${one.file} does not hold the original text once") }
+            if !(if is_program(one) { program } else { blood }).contains(one.by) { wrong.push("${one.name}: ${one.by} is not registered") }
+        }
+        assert std.text.join(wrong, "\n") == ""
+        // The table is written by hand, so a mutant cannot disappear unnoticed.
+        let own = mutants().filter(|one| is_program(one)).len()
+        let row = "| Mutants | ${mutants().len()}: ${mutants().len() - own} for proofs and native tests, $own for the program | "
+        assert std.sys.Fs.read_text("../../VERIFICATION.md")?.contains("\n$row")
+    }
+}
+
+// Below, the whole runner on a small package with a stand-in for Blood, which
+// reads the source of the folder that it is started in. The text after "value: "
+// says what its test makes of it. The cases of the program are real ones.
+priv const STAND_IN: str = r#"#!/bin/sh
+value=$(sed 's/^value: //' src/rule.blood)
+if [ "$1" = build ]; then
+    case $value in broken) exit 1 ;; unnoticed) value=kept ;; esac
+    echo "value: $value" > drift
+    exit 0
+fi
+[ "$1 $3 $4 $5 $6 $7" = "test --engine native --timeout 180 --json" ] || exit 9
+stop=Failed ok=false code=1 passed=0 failed=1 line=1 source=$value listing=false engine=native cached=false end=
+case $value in kept* | survives | crashes) stop=Complete ok=true code=0 passed=1 failed=0 line= ;; caught*) line=2 ;; elsewhere) line=3 ;; esac
+detail=${line:+"blood failure: assert failed in drift:x (tests/rule_tests.blood:$line)"}
+case $value in
+    slow) sleep 20 ;;
+    silent) exit 1 ;;
+    stale) source=kept ;;
+    limit) stop=TimedOut ;;
+    trap) detail="blood trap: ensures_violation in assert kept" ;;
+    crashes) end=139 ;;
+    "caught twice") end=3 ;;
+    "caught quietly") end=0 ;;
+    "caught listing") listing=true ;;
+    "caught interp") engine=interp ;;
+    "kept from before") cached=true ;;
+esac
+choices="{\"name\":\"$2\",\"engine\":\"native\",\"cached\":$cached,\"refusal\":\"\",\"cases\":1,\"observation\":{\"engine\":\"native\",\"stop\":\"$stop\",\"ran\":1,\"budget_reached\":false,\"detail\":\"$detail\",\"seed\":null}}"
+picked=1 refused=0 refusals=
+case $value in empty) choices= picked=0 failed=0 ;; broken) choices= picked=0 failed=0 refused=1 code=2 source= refusals='{"name":"request","why":"did not compile"}' ;; esac
+echo "{\"route\":\"query-v2\",\"choices\":[$choices],\"refusals\":[$refusals],\"exclusions\":[],\"picked\":$picked,\"executed\":$picked,\"cached\":0,\"passed\":$passed,\"failed\":$failed,\"skipped\":0,\"refused\":$refused,\"omitted\":0,\"ok\":$ok,\"exit_code\":$code,\"listing\":$listing,\"requested_engine\":\"$engine\",\"evaluated\":\"$source\"}"
+exit ${end:-$code}
+"#
+priv const CASES: str = r#"import atexit, os, pathlib, unittest
+TEXT = pathlib.Path("../drift").read_text()
+class Rule(unittest.TestCase):
+    def test_kept(self):
+        if "skips" in TEXT: self.skipTest("x")
+        if "raises" in TEXT: raise OSError
+        if "vanishes" in TEXT: os._exit(0)
+        if "late" in TEXT: atexit.register(os._exit, 7)
+        self.assertNotIn("elsewhere", TEXT)
+        self.assertNotIn("caught", TEXT)
+"#
+
+priv fn in_test(new: str) -> Mutant {
+    Mutant { name: "test $new", file: "src/rule.blood", old: "kept", new: new.clone(), by: "drift.rule", at: ["assert kept"] }
+}
+priv fn in_program(new: str) -> Mutant {
+    Mutant { name: "program $new", file: "src/rule.blood", old: "value: kept", new: "value: $new", by: "test_rule.Rule.test_kept",
+        at: ["self.assertNotIn(\"caught\"", "'caught' unexpectedly found"] }
+}
+
+// Blood is the stand-in. Everything else is the real one.
+priv layer StandIn(path: str): Runs needs { Runs } {
+    fn run(job: Job) -> Ended fails { std.sys.IoError } {
+        let own = job.clone()
+        if own.words[0] == "blood" { own.words[0] = path.clone() }
+        Runs.run(own)?
+    }
+}
+
+// What the runner printed and what it says in the end. The package is then as
+// it was, and no copy of it is left.
+priv fn ran(source: str, mutants: Vec<Mutant>, most: u64) -> (str, str) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let tmp = std.r#test.TempDir.with_prefix("mutations-test")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let base = std.sys.Fs.resolve(tmp.path())?
+    for folder in ["src", "proofs", "tests", ".blood"] { std.sys.Fs.make_dir_all("$base/package/$folder")? }
+    let files: Vec<(str, str)> = [("package/src/rule.blood", source.clone()), ("package/package.blood", ""), ("package/package.lock", ""),
+        ("package/tests/rule_tests.blood", "assert setup\nassert kept\nassert other\n"), ("package/tests/test_rule.py", CASES),
+        ("package/tests/case.py", std.sys.Fs.read_text("../../tests/case.py")?), ("blood", STAND_IN)]
+    for (name, body) in files { std.sys.write_text("$base/$name", body)? }
+    let mode = std.sys.command("/bin/chmod")
+    mode.args = ["755", "$base/blood"]
+    let _ = std.sys.Process.run_status(mode)?
+    let setup = Setup { root: "$base/package", tmp: base.clone(), env: std.sys.Env.vars().map(|one| "${one.0}=${one.1}") }
+    let stop = std.sync.Shared.new(std.sync.Atomic.new(move false))
+    defer std.sync.Shared.release_atomic(move stop)
+    provide { std.sys.Stdio.Capture, LiveRuns(stop), StandIn("$base/blood") } {
+        let wrong = try { run_mutants(setup, mutants, most)?; "" } catch { Refused { why } => why, e => fail e }
+        assert std.sys.Fs.read_text("$base/package/src/rule.blood")? == source && !std.sys.Fs.exists("$base/package/drift")?
+        assert std.sys.Fs.list(base)?.len() == 2
+        (std.sys.Stdio.Capture.stdout_text()?, wrong)
+    }
+}
+
+test "the runner accepts nothing but a caught change" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let (all, none) = ran("value: kept\n", [in_test("caught"), in_program("caught by the program"), in_test("caught here")], 60)?
+        assert none == "" && all.contains("\nPASS 3 mutants caught in ")
+        assert all.contains("CAUGHT test caught: blood failure: assert failed in drift:x (tests/rule_tests.blood:2) · assert kept\n")
+        assert all.contains("CAUGHT program caught by the program: self.assertNotIn(\"caught\", TEXT) · 'caught' unexpectedly found in 'value: caught by the program\\n'")
+        let faults: Vec<(Mutant, str)> = [
+            (in_test("survives"), "survived"), (in_test("elsewhere"), "failed somewhere else"), (in_test("broken"), "ended with status 2: did not compile"),
+            (in_test("silent"), "no report, status 1"), (in_test("stale"), "an old result"), (in_test("empty"), "ran  instead of its test"),
+            (in_test("limit"), "no verdict: TimedOut"), (in_test("trap"), "stopped before its assertion"), (in_test("crashes"), "ended with status 139"),
+            (in_test("caught twice"), "ended with status 3"), (in_test("caught quietly"), "the report does not fit"), (in_test("caught listing"), "listed, refused"),
+            (in_test("caught interp"), "listed, refused or run by another engine"),
+            (Mutant { old: "gone", ..in_test("nothing") }, "src/rule.blood holds the original text 0 times"), (Mutant { old: "e", ..in_test("twice") }, "src/rule.blood holds the original text 2 times"),
+            (in_program("survives"), "survived"), (in_program("elsewhere"), "failed somewhere else"), (in_program("broken"), "did not compile"),
+            (in_program("unnoticed"), "did not compile, or built the program without the change"), (in_program("raises"), "the test did not run completely"),
+            (in_program("skips"), "the test did not run completely"), (in_program("vanishes"), "no report, status 0"), (in_program("caught late"), "ended with status 7"),
+        ]
+        // Each one is missed for its own reason, beside others that are caught.
+        let list: Vec<Mutant> = [in_test("caught"), in_program("caught by the program")]
+        for (mutant, _) in faults { list.push(mutant.clone()) }
+        let (text, wrong) = ran("value: kept\n", list, 60)?
+        assert wrong == "${faults.len()} of ${list.len()} mutants were not caught" && !text.contains("PASS 2")
+        assert text.count("CAUGHT ") == 2 && text.count("MISSED ") == faults.len()
+        let missing: Vec<str> = []
+        for (mutant, why) in faults { if !text.contains("\nMISSED ${mutant.name}: $why") { missing.push("${mutant.name}: $why") } }
+        if !missing.is_empty() { std.r#test.fail_msg("${std.text.join(missing, "\n")}\n$text") }
+    }
+}
+
+test "one mutant that is not caught in time ends the gate" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let (text, wrong) = ran("value: kept\n", [in_test("caught"), in_test("slow"), in_test("caught here")], 5)?
+        assert wrong == "1 of 3 mutants were not caught" && text.contains("\nMISSED test slow: no verdict within the time limit\n") && text.count("CAUGHT ") == 2
+    }
+}
+
+test "nothing counts when the unchanged copy already fails" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let (text, wrong) = ran("value: caught kept\n", [in_test("caught here")], 60)?
+        assert wrong.starts_with("Mutation control failed: ended with status 1") && text == ""
+        // An old pass of the control is none, even when the total does not count it.
+        let (reused, old) = ran("value: kept from before\n", [in_test("caught")], 60)?
+        assert old == "Mutation control failed: drift.rule was reused, and has to run" && reused == ""
+        let (later, other) = ran("value: skips kept\n", [in_program("caught")], 60)?
+        assert other.starts_with("Mutation control failed: ") && later == ""
+    }
+}

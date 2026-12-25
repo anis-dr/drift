@@ -62,7 +62,7 @@ second check beside it. Treat an unknown answer as a refusal.
 [Cleanup decisions](docs/agents/cleanup-decisions.md) names each one.
 
 When a cleanup decision changes, change its mutant in
-`scripts/verify-mutations` too, and add one for a new rule. Pin the assertion
+`tools/gate/src/mutants.blood` too, and add one for a new rule. Pin the assertion
 with its values, or the exact counterexample, from a run that you have read.
 Never accept a compile error, time limit, trap or another failure as caught.
 

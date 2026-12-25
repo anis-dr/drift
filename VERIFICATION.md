@@ -92,9 +92,9 @@ same commit. Every check of a push, a pull request and a release compares them.
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [registry](tools/gate/src/registry.blood) |
 | Native tests | 141 | [registry](tools/gate/src/registry.blood) |
-| Critical cases | 217 | [cases](tools/gate/src/cases.blood) |
-| Tests of the gates | 24 | [registry](tools/gate/src/registry.blood) |
-| Mutants | 96: 77 for proofs and native tests, 19 for the program | [verify-mutations](scripts/verify-mutations) |
+| Critical cases | 213 | [cases](tools/gate/src/cases.blood) |
+| Tests of the gates | 32 | [registry](tools/gate/src/registry.blood) |
+| Mutants | 96: 77 for proofs and native tests, 19 for the program | [mutants](tools/gate/src/mutants.blood) |
 
 ### What runs when
 
@@ -1305,7 +1305,7 @@ First every named test must pass on an unchanged copy. A mutant then counts as
 caught only with all of this evidence:
 
 - The process ended by itself, with exit 1 and a report that says the same.
-  The Python wrapper of a program test must end with 0.
+  The [process of a program test](tests/case.py) must end with 0.
 - Exactly the named test ran, once, on the native engine, without a listing,
   refusal, skip or old result.
 - Blood reports another source than the control, or the built program differs.
@@ -1314,10 +1314,12 @@ caught only with all of this evidence:
 
 A compile error, time limit, trap, broken contract or failure at any other
 place fails the gate, and so does original text that is missing or occurs
-twice. [Gate tests](tests/test_verification.py) run the whole runner with a
-stand-in for Blood through each of these paths.
+twice. [Tests of the runner](tools/gate/tests/mutations_tests.blood) run all of it
+with a stand-in for Blood through each of these paths.
 
-When you change a decision, change its mutant with it. When you add a cleanup
+When you change a decision, change its mutant in
+[mutants.blood](tools/gate/src/mutants.blood) with it. `scripts/verify-mutations --list`
+prints them all as JSON. When you add a cleanup
 rule, add a mutant and pin its evidence from a run that you have read. If a
 contract stops the program first, change the contract in the same replacement.
 The chosen changes show that these tests notice these mistakes. They are

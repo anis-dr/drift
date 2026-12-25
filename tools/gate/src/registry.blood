@@ -268,5 +268,13 @@ pub fn own() -> Suite {
         any("gate.a report that lacks a field is no report"),
         any("gate.the matrix counts only with its whole coverage"),
         any("gate.the cases count only when each one passed once"),
+        any("gate.only a fresh failure at the named place counts"),
+        any("gate.only a changed program and the named assertion count"),
+        any("gate.the place of a failure is a Blood file and a line"),
+        any("gate.every mutant is one change that can be told apart"),
+        any("gate.every mutant changes the current source once and names a registered test"),
+        any("gate.the runner accepts nothing but a caught change"),
+        any("gate.one mutant that is not caught in time ends the gate"),
+        any("gate.nothing counts when the unchanged copy already fails"),
     ] }
 }

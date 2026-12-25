@@ -3,7 +3,7 @@ namespace gate
 // scripts/verify-* start this from the root of the repository. The first word is
 // the gate, and the others are what the user gave to the script.
 
-pub enum Task { Push, Proofs { mode: Mode }, Linux, Here, Integration { commit: Option<str> }, Release }
+pub enum Task { Push, Proofs { mode: Mode }, Linux, Here, Integration { commit: Option<str> }, Release, Mutations, Mutants }
 
 pub fn task_of(words: Vec<str>) -> Task fails { Refused } {
     let name = if words.is_empty() { "" } else { words[0].clone() }
@@ -13,6 +13,11 @@ pub fn task_of(words: Vec<str>) -> Task fails { Refused } {
         "push" => { if given.is_empty() { return .Push }; fail refused("Usage: scripts/verify-push (no filters)") },
         "linux" => { if given.is_empty() { return .Linux }; fail refused("Usage: scripts/verify-linux (no filters)") },
         "release" => { if given.is_empty() { return .Release }; fail refused("Usage: scripts/verify-release (no filters)") },
+        "mutations" => {
+            if given.is_empty() { return .Mutations }
+            if first == "--list" { return .Mutants }
+            fail refused("Usage: scripts/verify-mutations [--list] (no filters)")
+        },
         "proofs" => {
             if given.is_empty() { return .Proofs { mode: .Full } }
             if first == "--push" { return .Proofs { mode: .Push } }
@@ -42,6 +47,8 @@ priv fn play(task: Task, start: Start) needs { Works } fails { Refused, std.sys.
         .Here => here(start)?,
         .Integration { commit } => integration(start, commit)?,
         .Release => release(start)?,
+        .Mutations => mutations(start)?,
+        .Mutants => say(std.json.encode(mutants()))?,
     }
 }
 
