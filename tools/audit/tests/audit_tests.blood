@@ -407,16 +407,22 @@ class A(unittest.TestCase):
     def test_reads(self):
         self.assertIn(word, ("good", "other"))
     def test_alone(self):
-        # Fails beside any other test, also without a mistake.
-        time.sleep(.3)
-        self.assertEqual(len(list(here.parent.glob("busy-*"))), 0)
+        # Fails beside the next test, also without a mistake. Both wait for each other.
+        self.assertFalse(self.meet("alone", "beside"))
     def test_beside(self):
-        file = here.parent / "busy-1"
-        file.write_text("")
+        self.meet("beside", "alone")
+    def meet(self, me, other):
+        (here.parent / me).write_text("")
         try:
-            time.sleep(1.5)
+            end = time.monotonic() + 2
+            while time.monotonic() < end:
+                if (here.parent / other).exists():
+                    time.sleep(.5)
+                    return True
+                time.sleep(.05)
+            return False
         finally:
-            file.unlink()
+            (here.parent / me).unlink()
 "#
 
 struct Small { places: Places, results: str, tools: str }
@@ -460,6 +466,7 @@ test "only answers of the tests are kept and the rest is tried again" {
         let tmp = std.test.TempDir.with_prefix("drift-tools")?
         defer std.test.TempDir.close_quiet(move tmp)
         let small = small(std.sys.Fs.resolve(tmp.path())?)?
+        put("${small.places.root}/tests/test_a.py", CASES.split("    def test_alone")[0])?
         for how in ["crash", "later", "after", "garbage", "build"] {
             put("${small.tools}/broken", how)?
             assert go(small, ["bad"]) == "1"
@@ -469,12 +476,21 @@ test "only answers of the tests are kept and the rest is tried again" {
         assert go(small, ["bad", "refused", "unbuilt"]) == "0"
         let rows = rows_of(small)
         assert [r.trouble.clone() for r in rows] == ["", "does not compile", "does not build"]
-        // A test that passes only alone passed alone here too, so it noticed nothing.
         assert noticed(rows[0]) == ["drift.a", "test_a.A.test_reads"]
-        assert rows[0].program == 3
-        assert rows[0].answers.any { a => a.name == "test_a.A.test_alone" && a.ending == .Passed }
         // Nothing is measured twice.
         assert go(small, ["bad", "refused", "unbuilt"]) == "0" && rows_of(small).len() == 3
+    }
+}
+
+test "a test that passes only alone runs alone with every mistake" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-alone")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let small = small(std.sys.Fs.resolve(tmp.path())?)?
+        assert go(small, ["bad"]) == "0"
+        let row = rows_of(small)[0].clone()
+        assert row.program == 3 && noticed(row) == ["drift.a", "test_a.A.test_reads"]
+        assert row.answers.any { a => a.name == "test_a.A.test_alone" && a.ending == .Passed }
     }
 }
 
@@ -521,7 +537,7 @@ test "results belong to one source, one set of rules and one Blood" {
         let rows = rows_of(small)
         assert rows.len() == 2 && rows[0].source == rows[1].source && std.sys.Fs.read_text("$results/$ROWS")?.starts_with(first)
         // Each of these makes the rows old, and none of them removes any.
-        for (path, text) in [("$root/src/b.blood", "c"), ("$root/tools/audit/src/judge.blood", "rule"), ("$root/tools/gate/src/cases.blood", "places"), ("${small.tools}/version", "blood 2\n")] {
+        for (path, text) in [("$root/src/b.blood", "c"), ("${small.tools}/version", "blood 2\n")] {
             let before = rows_of(small)
             put(path, text)?
             assert go(small, ["bad"]) == "0"
@@ -563,7 +579,7 @@ test "only files that change no answer are left out of the key" {
         }
         // Each of these is an input, also where its name is the one of a file above.
         let seen: Vec<str> = [first.clone()]
-        for path in ["src/apps/report.blood", "src/gravity/report.blood", "src/history/report.blood", "src/usage/report.blood", "src/probes.blood", "src/docs/a.blood", "src/README.md", "tests/native/mutants.blood", "tools/gate/src/report.blood", "tools/release/src/main.blood", ".github/workflows/release.yml", "skills/drift/SKILL.md", "docs/reference/clean-jobs.md", "docs/a.md", "README.md", "VERIFICATION.md", "AGENTS.md", "new"] {
+        for path in ["src/apps/report.blood", "src/gravity/report.blood", "src/history/report.blood", "src/usage/report.blood", "src/probes.blood", "src/docs/a.blood", "src/README.md", "tests/native/mutants.blood", "tools/audit/src/judge.blood", "tools/gate/src/cases.blood", "tools/gate/src/report.blood", "tools/release/src/main.blood", ".github/workflows/release.yml", "skills/drift/SKILL.md", "docs/reference/clean-jobs.md", "docs/a.md", "README.md", "VERIFICATION.md", "AGENTS.md", "new"] {
             put("$root/$path", "new")?
             let now = key_of(with(small, ["BLOOD_CC=$tools/cc"]))?
             assert !seen.contains(now)
@@ -625,6 +641,76 @@ test "a test that passed counts although Python takes long to end" {
         put("$root/tests/test_a.py", "import time, unittest\nclass Slow:\n    def __del__(self, sleep=time.sleep):\n        sleep(1.5)\nkept = Slow()\nclass A(unittest.TestCase):\n    def test_a(self):\n        pass\n")?
         let ran = case_run(Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }, root, Task { name: "test_a.A.test_a", ms: 60000 })
         assert ran.answer.ending == .Passed && ran.ms >= 1500
+    }
+}
+
+// Each test here passes at once. What it leaves works on while Python ends.
+const LEAVES: str = r#"import atexit, pathlib, threading, time, unittest
+def late(name, seconds):
+    time.sleep(seconds)
+    pathlib.Path(name).write_text("")
+def stubborn():
+    end = time.monotonic() + 22
+    while time.monotonic() < end:
+        try:
+            time.sleep(end - time.monotonic())
+        except Exception:
+            pass
+    pathlib.Path("late-stubborn").write_text("")
+class A(unittest.TestCase):
+    def test_thread(self):
+        threading.Thread(target=late, args=("late-thread", 9)).start()
+    def test_callback(self):
+        atexit.register(late, "late-callback", 9)
+    def test_stubborn(self):
+        atexit.register(stubborn)
+    def test_orphan(self):
+        atexit.register(late, "late-orphan", 9)
+"#
+
+// The tests that ran into the limit of two seconds, and which files were still written.
+priv fn left_behind(dir: str, names: Vec<str>) -> (Vec<Ending>, Vec<str>) needs { Works } fails { std.sys.IoError, Broken, Malformed, Unfinished } {
+    let small = small(dir)?
+    let root = small.places.root.clone()
+    std.sys.Fs.make_dir_all("$dir/work/reports")?
+    put("$root/tests/test_a.py", LEAVES)?
+    let places = Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }
+    let ends = [ran.answer.ending for ran in cases_run(places, root, [Task { name: "test_a.A.test_$name", ms: 2000 } for name in names])?]
+    (ends, [name.clone() for name in names if std.sys.Fs.exists("$root/tests/late-$name")?])
+}
+
+test "a limit also holds while Python ends" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-leaves")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let (ends, late) = left_behind(std.sys.Fs.resolve(tmp.path())?, ["thread", "callback"])?
+        assert ends == [Ending.TimeLimit, Ending.TimeLimit]
+        assert late.is_empty()
+    }
+}
+
+test "a test that ignores its limit is ended after its time to clean up" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-stubborn")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let (ends, late) = left_behind(std.sys.Fs.resolve(tmp.path())?, ["stubborn"])?
+        assert ends == [Ending.TimeLimit]
+        assert late.is_empty()
+    }
+}
+
+test "a test ends with its audit also while Python ends" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-orphan")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let small = small(std.sys.Fs.resolve(tmp.path())?)?
+        let root = small.places.root.clone()
+        put("$root/tests/test_a.py", LEAVES)?
+        // The shell is the audit here. It is gone soon after the start, long before the limit.
+        assert run("$root/tests", "/bin/sh", ["-c", "python3 -B ../tools/audit/watch.py case test_a.A.test_orphan ../orphan.json ../orphan.txt 60 >/dev/null 2>&1 & until [ -s ../orphan.json ]; do sleep .1; done"], 30, small.places.env).code == 0
+        std.sys.Clock.sleep(std.time.seconds(12))
+        assert std.sys.Fs.read_text("$root/orphan.txt")? == "limit\n"
+        assert !std.sys.Fs.exists("$root/tests/late-orphan")?
     }
 }
 

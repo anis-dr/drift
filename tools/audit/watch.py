@@ -12,6 +12,7 @@ the profiles of the test cannot show all that it depends on:
 
 After LIMIT seconds the test gets an error, so that its own cleanup ends what it
 started. It gets one too when the audit is gone. NOTES then says "limit"."""
+import atexit
 import json
 import os
 import runpy
@@ -83,15 +84,15 @@ def case(test, report, notes, limit):
             note("limit")
             signal.setitimer(signal.ITIMER_REAL, LEAVE)
             raise Interrupted("the audit ended this test")
+    # Python forgets the handler while it ends, and the next signal would kill it.
+    # Registered first, this runs last: threads and other callbacks of the test
+    # that are still at work then have the same limit.
+    atexit.register(signal.setitimer, signal.ITIMER_REAL, 0)
     signal.signal(signal.SIGALRM, check)
     signal.setitimer(signal.ITIMER_REAL, 1, 1)
     sys.addaudithook(look)
     sys.argv = ["case.py", test, report]
-    try:
-        runpy.run_path("case.py", run_name="__main__")
-    finally:
-        # Python forgets the handler while it ends, and the next signal would kill it.
-        signal.setitimer(signal.ITIMER_REAL, 0)
+    runpy.run_path("case.py", run_name="__main__")
 
 
 if __name__ == "__main__":
