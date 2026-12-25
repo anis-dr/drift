@@ -272,15 +272,12 @@ class Verification(unittest.TestCase):
         order = ["prepare", "run_proofs", "build", "run_matrix", "run_cases", "run_mutants"]
         done = []
         fakes = {name: lambda *given, name=name: done.append((name, *given)) for name in order}
-        with mock.patch.dict(RELEASE["main"].__globals__, fakes), mock.patch.object(sys, "argv", ["verify-release"]):
-            RELEASE["main"]()
-        self.assertEqual(done, [(name, RELEASE["REQUIRED"]) if name == "run_cases" else (name,) for name in order])
-        # One lock for the whole gate, so that program tests never overlap.
+        # One lock for the whole gate, so that program tests never overlap. This
+        # test runs before a push and inside such a run, so it takes no real one.
         fakes["alone"] = lambda: contextlib.nullcontext(done.append(("alone",)))
-        done.clear()
         with mock.patch.dict(RELEASE["main"].__globals__, fakes), mock.patch.object(sys, "argv", ["verify-release"]):
             RELEASE["main"]()
-        self.assertEqual([name for name, *_ in done], ["prepare", "alone", *order[1:]])
+        self.assertEqual(done, [("prepare",), ("alone",), *((name, RELEASE["REQUIRED"]) if name == "run_cases" else (name,) for name in order[1:])])
         run_path = runpy.run_path
 
         def start(script, *given):
