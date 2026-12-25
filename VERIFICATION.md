@@ -116,7 +116,7 @@ tests, with `blood test --all-reaching`.
 | --- | --- |
 | Blood files | Every test that reaches one of them, also through a constant, a layer or a contract |
 | C or Objective-C, `package.blood`, `package.lock`, `mise.toml`, a page in `docs/reference`, a removed or renamed Blood file, or any file that is not known to be harmless | Every test, because Blood does not follow these |
-| Other documents, Python tests, screens, scripts and workflows | None of them. Run the Python file yourself |
+| Other documents, Python tests, screens, scripts, workflows and the packages in `tools/` | None of them. Run the Python file yourself |
 | Git cannot tell | Every test |
 
 It remembers nothing between runs. A test that failed or was interrupted is

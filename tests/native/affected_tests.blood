@@ -5,7 +5,7 @@ test "a change runs what reaches it and every test when that is unknown" {
     assert affected(edited) == .Some([OWN, "src/gravity/rank.blood", "proofs/gravity_tests.blood"])
     // Never an empty choice, also without a change.
     assert affected([]) == .Some([OWN])
-    let unread = ["README.md", "docs/agents/testing.md", "tests/test_clean.py", "tests/screens/home.txt", "scripts/verify-push", ".github/workflows/proofs.yml"]
+    let unread = ["README.md", "docs/agents/testing.md", "tests/test_clean.py", "tests/screens/home.txt", "scripts/verify-push", ".github/workflows/proofs.yml", "tools/budgets/main.blood", "tools/budgets/package.blood"]
     for path in unread { assert affected([Change { path: path.clone() }, edited[0].clone()]) == .Some([OWN, "src/gravity/rank.blood"]) }
     let unknown = ["src/platform/entry.c", "src/cloud/provider.m", "src/platform/new.h", "package.blood", "package.lock", "mise.toml", "docs/reference/clean-jobs.md",
         "tests/fuzz_corpus.json", "tests/native/data.json", "src/notes.md", "new"]

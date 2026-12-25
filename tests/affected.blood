@@ -18,11 +18,12 @@ pub fn affected(changes: Vec<Change>) -> Option<Vec<str>> {
     let files: Vec<str> = [OWN.clone()]
     for change in changes {
         let path = change.path
+        if unread(path) { continue }
         if path.ends_with(".blood") && path != "package.blood" {
             // Nobody can ask who used code that is gone.
             if change.gone { return .None }
             if path != OWN { files.push(path.clone()) }
-        } else if !unread(path) { return .None }
+        } else { return .None }
     }
     .Some(files)
 }
@@ -32,10 +33,11 @@ pub struct Change {
     gone: bool = false
 }
 
-// Files that no proof or native test reads. Everything else counts, such as C
+// Files that no proof or native test reads. tools/ holds packages of their own,
+// so Blood knows none of their files here. Everything else counts, such as C
 // code, package settings and the documented jobs, which one test compares.
 fn unread(path: str) -> bool {
-    for folder in [".github/", ".githooks/", "docs/agents/", "scripts/", "skills/", "tests/screens/"] { if path.starts_with(folder) { return true } }
+    for folder in [".github/", ".githooks/", "docs/agents/", "scripts/", "skills/", "tests/screens/", "tools/"] { if path.starts_with(folder) { return true } }
     (path.ends_with(".md") && !path.contains("/")) || (path.starts_with("tests/") && path.ends_with(".py"))
 }
 
