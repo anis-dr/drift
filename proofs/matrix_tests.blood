@@ -1,0 +1,67 @@
+namespace drift
+
+// The values of one field, as in @TestMatrix(values: "0,499,500").
+priv struct MatrixValues { values: str = "" }
+
+// Every combination of the values of a struct's fields, written by the compiler.
+// The first field changes fastest. A bool takes no values: it is false, then
+// true. Inputs only: write the expected results by hand from the index.
+@deriver(derive_matrix, attrs: MatrixValues)
+priv trait TestMatrix {
+    fn count() -> u64
+    // Only for i below count().
+    fn at(i: u64) -> Self
+}
+
+// A value given twice would count as coverage that is not there.
+priv fn matrix_values(field: str, raw: str) -> Vec<u64> fails { std.meta.Refused } {
+    let values: Vec<u64> = []
+    for part in raw.split(",") {
+        let value = try { std.num.parse_u64(part)? } catch { _ => fail std.meta.Refused { field: field.clone(), reason: "not a whole number: '$part'" } }
+        if values.contains(value) { fail std.meta.Refused { field: field.clone(), reason: "$value is given twice" } }
+        values.push(value)
+    }
+    values
+}
+
+priv fn matrix_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let target = s.target
+    let fields = match std.meta.def_info(s, target).shape {
+        std.meta.DefShape.Struct { fields, .. } => fields,
+        _ => fail std.meta.Refused { field: "", reason: "TestMatrix expects a struct" },
+    }
+    let b = std.meta.builder(s)
+    let i = std.meta.param(mut b, 0)
+    let inits: Vec<std.meta.FieldInit> = []
+    let count: u64 = 1
+    for f in fields {
+        let step = std.meta.u64_lit(mut b, count)
+        if std.meta.ty_node(s, f.ty) is .Bool {
+            if f.attrs.len() > 0 { fail std.meta.Refused { field: f.name.clone(), reason: "a bool takes no values" } }
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $i / $step % 2 == 1 } })
+            count = count * 2
+        } else {
+            let values = matrix_values(f.name, std.meta.attr_str(f.attrs, "values", "")?)?
+            let arms: Vec<std.meta.MatchArm> = []
+            for k in 0..values.len() {
+                let last = k + 1 == values.len()
+                let pat = std.meta.push_pat(mut b, if last { std.meta.PatNode.Wildcard } else { std.meta.PatNode.U64 { value: k } })
+                let value = std.meta.uint_lit(mut b, values[k])
+                arms.push(std.meta.arm(mut b, pat, value))
+            }
+            let width = std.meta.u64_lit(mut b, values.len())
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { match $i / $step % $width { ..$arms } } })
+            count = count * values.len()
+        }
+    }
+    let all = std.meta.u64_lit(mut b, count)
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "count", overflow: .Default, body: all },
+        std.meta.ImplFn { name: "at", overflow: .Default, body: quote { $target { ..$inits } } },
+    ])
+}
+
+@budget(max_steps: 500000)
+priv fn derive_matrix(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { matrix_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
