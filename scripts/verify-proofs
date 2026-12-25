@@ -283,6 +283,10 @@ def main():
     push, mac = sys.argv[1:] == ["--push"], sys.argv[1:] == ["--mac"]
     if len(sys.argv) != 1 and not push and not mac:
         sys.exit("Usage: scripts/verify-proofs [--push | --mac] (no filters)")
+    # Also the names that a push leaves out. In one run of Blood, a name of both
+    # suites would run once and count for both.
+    if twice := set.intersection(*SUITES.values()):
+        sys.exit(f"Registered in both suites: {sorted(twice)}")
     os.chdir(ROOT)
     prepare(push)
     # Blood reuses nothing when an engine is named. Its own choice is the

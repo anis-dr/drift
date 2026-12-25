@@ -143,7 +143,7 @@ class Verification(unittest.TestCase):
         proofs = PROOFS["REQUIRED"] - PROOFS["SLOW"]
         self.assertEqual(PROOFS["FRESH"], {real})
 
-        def push(names, reused=()):
+        def push(names, reused=(), runs=1):
             calls, said = [], io.StringIO()
             choices = [dict(name=name, engine="native", cached=name in reused, refusal=None, cases=1,
                             observation=dict(engine="native", stop="Complete", ran=1, budget_reached=False)) for name in names]
@@ -158,7 +158,7 @@ class Verification(unittest.TestCase):
                 try:
                     PROOFS["main"]()
                 finally:
-                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(len(calls), runs)
             return said.getvalue().splitlines()
         names = sorted(proofs | native)
         proof, test = min(proofs - {real}), min(native)
@@ -176,6 +176,12 @@ class Verification(unittest.TestCase):
         for more, why in (("drift.nobody registered this", "not registered .*nobody"), (min(PROOFS["SLOW"]), "not registered .*catalog"), (test, f"{len(names) + 1} in all")):
             with self.subTest(more=more), self.assertRaisesRegex(SystemExit, why):
                 push([*names, more])
+        # A name of both suites would run once and pass twice. That stops before
+        # Blood starts, also for a proof that a push leaves out.
+        for name, folder in ((real, "tests/native/"), (min(PROOFS["SLOW"]), "tests/native/"), (test, "proofs/")):
+            with self.subTest(name=name), mock.patch.dict(PROOFS["SUITES"], {folder: PROOFS["SUITES"][folder] | {name}}), \
+                    self.assertRaisesRegex(SystemExit, "both suites: .*" + re.escape(name)):
+                push(names, runs=0)
 
     def test_matrix_completion(self):
         report = dict(ok=True, seed=3300, trees=2048, ranked_trees=2048, ranked_rows=1706, commands=["scan", "usage", "analyze"],
