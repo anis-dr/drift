@@ -68,7 +68,7 @@ priv fn count_in(report: std.json.Value, key: str) -> u64 {
     if report.get_view(key) is .Some(value) { value.as_u64() ?? 0 } else { 0 }
 }
 
-// The report of the gate about one program test. The clearest of its failures
+// The report of tests/case.py about one program test. The clearest of its failures
 // counts. errors is what Python printed, for a run without an assertion.
 fn program_answer(name: str, report: std.json.Value, errors: str) -> Answer {
     if count_in(report, "ran") != 1 || count_in(report, "skipped") > 0 { return Answer { name: name.clone(), ending: .NotRun, said: "skipped" } }
@@ -76,8 +76,8 @@ fn program_answer(name: str, report: std.json.Value, errors: str) -> Answer {
     if report.get_view("failed") is .Some(failed) {
         for i in 0..failed.len() {
             let .Some(row) = failed.at_view(i) else { continue }
-            let said = if row.at_view(0) is .Some(text) { text.as_str() ?? "" } else { "" }
-            let asserted = if row.at_view(1) is .Some(flag) { flag.as_bool() ?? false } else { false }
+            let said = if row.get_view("evidence") is .Some(text) { text.as_str() ?? "" } else { "" }
+            let asserted = if row.get_view("asserted") is .Some(flag) { flag.as_bool() ?? false } else { false }
             if !asserted { continue }
             if !WAITS.any({ mark => said.contains(mark) }) { return Answer { name: name.clone(), ending: .Noticed, said } }
             waited = said
@@ -85,7 +85,7 @@ fn program_answer(name: str, report: std.json.Value, errors: str) -> Answer {
         if !waited.is_empty() { return Answer { name: name.clone(), ending: .Waited, said: waited } }
         if failed.len() == 0 && count_in(report, "errors") == 0 { return Answer { name: name.clone(), ending: .Passed } }
     }
-    Answer { name: name.clone(), ending: if errors.contains("TimeLimit") { .TimeLimit } else { .Broke }, said: last_part(errors.trim(), 300) }
+    Answer { name: name.clone(), ending: .Broke, said: last_part(errors.trim(), 300) }
 }
 
 fn first_part(text: str, limit: u64) -> str { text[0..text.floor_char_boundary(std.num.min(limit, text.len()))].clone() }
@@ -96,10 +96,19 @@ fn last_part(text: str, limit: u64) -> str {
     text[from..text.len()].clone()
 }
 
-// The place is all that has to agree. The values can hold a time or a path.
-priv fn place(answer: Answer) -> str {
-    if answer.ending == .Noticed && answer.said.starts_with("blood failure: ") { answer.said.clone() }
-    else { answer.said[0..(answer.said.find("\n") ?? answer.said.len())].clone() }
+// The first line names the place, and that is all that has to agree. The values
+// after it can hold a time, a path or the free space of the disk.
+priv fn place(answer: Answer) -> str { answer.said[0..(answer.said.find("\n") ?? answer.said.len())].clone() }
+
+// CLASS.TEST for each test in a Python file.
+fn tests_in(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let group = ""
+    for line in text.split("\n") {
+        if line.starts_with("class ") { group = line[6..(line.find("(") ?? line.find(":") ?? line.len())].clone() }
+        if line.starts_with("    def test_") { found.push("$group.${line[8..(line.find("(") ?? line.len())].clone()}") }
+    }
+    found
 }
 
 fn both(first: Answer, again: Answer) -> Answer {

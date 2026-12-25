@@ -26,12 +26,12 @@ test "only an assertion of a native test is a detection" {
 
 test "only an assertion of a program test is a detection" {
     assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[]}"#, "") == .Passed
-    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[["self.assertEqual(a, b)\n1 != 2",true]]}"#, "") == .Noticed
-    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[["view(x)\nno output for 15s",true]]}"#, "") == .Waited
+    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[{"evidence":"self.assertEqual(a, b)\n1 != 2","asserted":true}]}"#, "") == .Noticed
+    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[{"evidence":"view(x)\nno output for 15s","asserted":true}]}"#, "") == .Waited
     assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[]}"#, "KeyError: 3") == .Broke
-    assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[]}"#, "__main__.TimeLimit") == .TimeLimit
+    assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[{"evidence":"a\nKeyError","asserted":false}]}"#, "") == .Broke
     // One clear failure is enough, whatever else went wrong.
-    assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[["a\nno output for 15s",true],["b\n1 != 2",true]]}"#, "KeyError") == .Noticed
+    assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[{"evidence":"a\nno output for 15s","asserted":true},{"evidence":"b\n1 != 2","asserted":true}]}"#, "KeyError") == .Noticed
     assert case(r#"{"ran":1,"errors":0,"skipped":1,"failed":[]}"#, "") == .NotRun
     assert case(r#"{"ran":0,"errors":0,"skipped":0,"failed":[]}"#, "") == .NotRun
 }
@@ -42,6 +42,14 @@ test "a detection has to repeat at the same place" {
     assert both(first, Answer { said: "self.assertTrue(c)\n1 != 2", ..first.clone() }).ending == .Unsteady
     assert both(first, Answer { ending: .Passed, ..first.clone() }).ending == .Unsteady
     assert both(first, Answer { ending: .Waited, ..first.clone() }).ending == .Unsteady
+    let native = Answer { said: "blood failure: assert failed in drift:drift.a#1 (tests/a.blood:3)\n\"5 B free\" != \"\"", ..first.clone() }
+    assert both(native, Answer { said: native.said.replace("5 B", "6 B"), ..first.clone() }).ending == .Noticed
+    assert both(native, Answer { said: native.said.replace(":3)", ":4)"), ..first.clone() }).ending == .Unsteady
+}
+
+test "the program tests are read from their files" {
+    let text = "class Base:\n    def helper(self):\nclass One(Base):\n    def test_a(self):\n        def test_inside():\n    def test_b(self, x=1):\ndef test_free():\nclass Two:\n    def test_a(self):\n"
+    assert tests_in(text) == ["One.test_a", "One.test_b", "Two.test_a"]
 }
 
 priv fn seen_places(name: str, counted: Vec<str>, functions: Vec<Function>, called: Vec<str> = []) -> Vec<str> {

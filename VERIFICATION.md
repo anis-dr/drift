@@ -1342,8 +1342,8 @@ cd tools/audit && blood test                    # what counts as a detection
 ```
 
 It is a Blood package of its own, so its tests are not registered and the
-program never contains it. The mutants and the program tests are Python, and a
-short [bridge](tools/audit/bridge.py) lists and starts them.
+program never contains it. `scripts/verify-mutations --list` gives it the
+mutants, and [case.py](tests/case.py) runs one program test, as for the gate.
 
 A detection is an assertion that fails twice at the same place. The report
 counts all other ends apart: a test that waited until its limit, an error that
