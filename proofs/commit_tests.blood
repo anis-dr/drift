@@ -176,7 +176,9 @@ priv fn commit_one(base: str, i: u64, review: CacheTarget) -> RealCommit
         6 => { rules.excluded = ["path:${std.text.ascii_upper_str(row.relative)}"] },
         _ => (),
     }
-    std.sys.write_text("$home/settings/rules.json", std.json.encode(rules))?
+    // Written in full but not flushed to the disk. No case loses power, and the
+    // saves of the production path still flush theirs.
+    std.sys.Fs.write_atomic("$home/settings/rules.json", std.json.encode(rules))?
     let now = std.sys.Clock.wall().ns
     let plan = SweepPlan { state: "$home/state", home: home.clone(), root: home.clone(), review: if c.current { now } else { now - REVIEW_LIFETIME - 1 }, targets: [row] }
     let feed = std.sync.Mutex.new(SweepFeed {})
@@ -223,6 +225,9 @@ priv fn commit_runs(mut runs: CommitRuns)
     for i in 0..COMMIT_INPUTS { assert reviews[i].relative == commit_target("$base/$i", i % 4) }
     assert commit_shell(base, COMMIT_CHANGE)?
     let points = std.tasks.par_map_dynamic(order, 1) { i => commit_one(base, i, reviews[i]) catch { std.sys.IoError { .. } => RealCommit { index: i + 1, record: 9 } } }
+    // Every result is in, and no home shares a file with another one. What stays
+    // here, or everything after an earlier failure, goes with the folder above.
+    let _ = std.tasks.par_map_dynamic(order, 1) { i => (try std.sys.Fs.remove_tree("$base/$i")) is .Ok(_) }
     for point in points { runs.points.push(point) }
 }
 
