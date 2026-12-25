@@ -156,13 +156,13 @@ class Verification(unittest.TestCase):
         run = dict(id=7, run_number=3, head_sha=head, status="completed", conclusion="success")
         job = dict(name="Required checks", conclusion="success")
 
-        def ask(pull=pull, behind=0, runs=(run,), jobs=(dict(name="proofs", conclusion="success"), job), statuses=(), refuse=""):
+        def ask(pull=pull, behind=0, runs=(run,), jobs=(dict(name="proofs", conclusion="success"), job), statuses=(), missing=(), refuse=""):
             """What the program says when GitHub gives these answers."""
             def gh(command, **_):
                 asked = " ".join(command)
                 if refuse and refuse in asked:
                     return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 502")
-                answers = {"gh pr view 12": pull, f"compare/docs/base...{head}": dict(behind_by=behind),
+                answers = {"gh pr view 12": pull, f"compare/{head}...docs/base": dict(ahead_by=behind, files=missing),
                            f"proofs.yml/runs?event=pull_request&head_sha={head}": dict(workflow_runs=runs), "actions/runs/7/jobs": dict(jobs=jobs), f"commits/{head}/status": dict(statuses=statuses)}
                 [answer] = [answer for part, answer in answers.items() if part in asked]
                 return SimpleNamespace(returncode=0, stdout=json.dumps(answer), stderr="")
@@ -174,6 +174,8 @@ class Verification(unittest.TestCase):
                     return end.code
             return said.getvalue()
         self.assertIn(f"gh pr merge 12 --match-head-commit {head}", ask())
+        # In a stack, the base has the merge commit of the branch below.
+        self.assertIn(f"gh pr merge 12 --match-head-commit {head} --merge", ask(behind=1))
         # The separate run is named. Only one that failed is a reason to wait.
         shown = lambda state: dict(statuses=(dict(context="other", state="failure"), dict(context="Integration tests (Mac)", state=state)))
         for given, state in (({}, "not run"), (shown("success"), "success"), (shown("pending"), "pending"), (shown("error"), "error")):
@@ -181,7 +183,7 @@ class Verification(unittest.TestCase):
         self.assertIn("gh pr merge", ask(runs=(run, dict(run, run_number=2, id=6, conclusion="failure"))))
         for fault, given, why in (
                 ("merged", dict(pull=dict(pull, state="MERGED")), "not open"), ("draft", dict(pull=dict(pull, isDraft=True)), "not open"),
-                ("behind", dict(behind=2), "docs/base has 2 commits"), ("no run", dict(runs=()), "nothing verified aaaaaaa"),
+                ("behind", dict(behind=2, missing=(dict(filename="a"),)), "docs/base has changes .* in 2 commits"), ("no run", dict(runs=()), "nothing verified aaaaaaa"),
                 ("failed", dict(runs=(dict(run, conclusion="failure"),)), "is failure"), ("cancelled", dict(runs=(dict(run, conclusion="cancelled"),)), "is cancelled"),
                 ("running again", dict(runs=(dict(run, status="in_progress", conclusion=None),)), "is in_progress"),
                 ("a newer run", dict(runs=(run, dict(run, run_number=4, status="queued", conclusion=None))), "is queued"),
