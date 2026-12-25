@@ -466,9 +466,11 @@ class Small(unittest.TestCase):
                      **dict.fromkeys(("program", "program_later", "terminal"), "ran /bin/sleep"), "python": "ran .*[Pp]ython.*"}
             fine = {f"test_small.Small.test_{case}" for case in ("plain", "harness")}
             names = fine | {f"test_small.Small.test_{case}" for case in wrong}
+            # Every process keeps the lock of the run, which is no file of a case.
+            lock = self.enterContext(tempfile.NamedTemporaryFile())
             for program, passed in ((None, names), (drift, fine)):
                 with self.subTest(program=program), contextlib.redirect_stdout(io.StringIO()) as said:
-                    outcome = pool["run"](names, alone=set(), parts={}, program=program)
+                    outcome = pool["run"](names, alone=set(), parts={}, program=program, held=(lock.fileno(),))
                 self.assertEqual(set(outcome.passed), passed, said.getvalue())
             for case, why in wrong.items():
                 self.assertRegex(said.getvalue(), rf"test_{case} {why} beside a program that cannot see it")

@@ -312,6 +312,9 @@ def work(end):
         if event == "os.forkpty" or event == "subprocess.Popen" and is_drift(given[1]):
             started += 1
         Watch.look(event, given)
+    if sys.platform == "darwin":
+        # Before the first case, such as the lock of the run.
+        Watch.ours |= held()
     sys.addaudithook(count)
     for line in end.makefile():
         name, Share.part, Share.parts = json.loads(line)
