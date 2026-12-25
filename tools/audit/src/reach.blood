@@ -101,8 +101,9 @@ fn holders(text: str, mistake: Mistake, sources: Vec<str>, functions: Vec<Functi
 }
 
 // The functions to look for in a profile. counted holds all that a profile can
-// show. Every caller is followed until one of them can be seen.
-fn visible_places(holders: Vec<str>, counted: Set<str>, functions: Vec<Function>) -> Vec<str> {
+// show, and ran what some test called. Every caller is followed until one of
+// them can be seen.
+fn visible_places(holders: Vec<str>, counted: Set<str>, ran: Set<str>, functions: Vec<Function>) -> Vec<str> {
     let found = Set.new<str>()
     let seen = Set.new<str>()
     let left = holders.clone()
@@ -116,8 +117,11 @@ fn visible_places(holders: Vec<str>, counted: Set<str>, functions: Vec<Function>
             let _ = found.insert(name.clone())
             if (functions.any({ f => f.name == name && f.body.lines().len() > SMALL })) { continue() }
         }
-        for f in functions {
-            if seen.contains(f.name) || !mentions(inside(f.body), called(name), true) { continue }
+        let callers = functions.filter { f => f.name != name && mentions(inside(f.body), called(name), true) }
+        // One that ran by its own name was not merged into its only caller.
+        if counts && ran.contains(name) && callers.len() == 1 { continue() }
+        for f in callers {
+            if seen.contains(f.name) { continue }
             let _ = seen.insert(f.name.clone())
             // One step up from a function that can be seen is enough.
             if counts && counted.contains(f.name) { let _ = found.insert(f.name.clone()) } else { left.push(f.name.clone()) }

@@ -44,10 +44,12 @@ test "a detection has to repeat at the same place" {
     assert both(first, Answer { ending: .Waited, ..first.clone() }).ending == .Unsteady
 }
 
-priv fn seen_places(name: str, counted: Vec<str>, functions: Vec<Function>) -> Vec<str> {
+priv fn seen_places(name: str, counted: Vec<str>, functions: Vec<Function>, called: Vec<str> = []) -> Vec<str> {
     let set = Set.new<str>()
     for one in counted { let _ = set.insert(one.clone()) }
-    let found = visible_places([name.clone()], set, functions)
+    let ran = Set.new<str>()
+    for one in called { let _ = ran.insert(one.clone()) }
+    let found = visible_places([name.clone()], set, ran, functions)
     found.sort()
     found
 }
@@ -58,6 +60,10 @@ test "a merged function counts for its callers" {
     assert functions.len() == 6
     assert seen_places("small", ["small", "by_small", "far"], functions) == ["by_small", "small"]
     assert seen_places("small", ["far", "unsmall"], functions) == ["far"]
+    // It ran by its own name, so its only caller has no copy of it.
+    assert seen_places("small", ["small", "by_small", "far"], functions, ["small"]) == ["small"]
+    let shared = functions_in("$text\nfn also() {\n    small()\n}\n")
+    assert seen_places("small", ["small", "by_small", "also"], shared, ["small"]) == ["also", "by_small", "small"]
     assert seen_places("long", ["long", "by_long"], functions) == ["long"]
     assert seen_places("long", ["by_long"], functions) == ["by_long"]
 }

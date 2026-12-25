@@ -245,7 +245,9 @@ priv fn measure(places: Places, mistake: Mistake, facts: Facts) -> Row
     let functions = functions_in(std.text.join(bodies, "\n"))
     let counted = Set.new<str>()
     for name in facts.counted { let _ = counted.insert(name.clone()) }
-    let reach = visible_places(holders(text, mistake, bodies, functions), counted, functions)
+    let called = Set.new<str>()
+    for case in facts.cases { for name in case.calls { let _ = called.insert(name.clone()) } }
+    let reach = visible_places(holders(text, mistake, bodies, functions), counted, called, functions)
     let tasks: Vec<Task> = []
     if tried.program != facts.program {
         // When nobody can tell where it is, every test runs.
