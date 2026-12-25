@@ -1,0 +1,14 @@
+namespace drift
+
+test "automatic scans take at most four workers and a fixed number up to eight" {
+    // The load of each core, or -1 without an answer.
+    for (load, wanted) in [(-1.0f64, 4u64), (0.0, 4), (0.99, 4), (1.0, 4), (1.99, 4), (2.0, 2), (40.0, 2)] {
+        assert (load, worker_count(.None, load, 10)) == (load, wanted)
+        for (fixed, count) in [(0u64, 1u64), (1, 1), (2, 2), (4, 4), (5, 5), (8, 8), (9, 8)] {
+            assert (load, fixed, worker_count(.Some(fixed), load, 10)) == (load, fixed, count)
+        }
+    }
+    // The task pool of a small Mac limits both.
+    assert worker_count(.None, 0.0, 3) == 3 && worker_count(.None, 9.0, 1) == 1
+    assert worker_count(.Some(8), 0.0, 3) == 3 && worker_count(.Some(8), 0.0, 0) == 1
+}

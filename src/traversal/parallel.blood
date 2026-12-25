@@ -27,11 +27,18 @@ priv struct Workers {
     adaptive: bool
 }
 
+// Without a fixed number a scan takes four, or two when the load of each core
+// is two or more. More than four save little on small trees and lose on large ones.
+priv fn worker_count(fixed: Option<u64>, load: f64, width: u64) -> u64
+    ensures { n => n >= 1 && n <= 8 } {
+    let wanted = fixed ?? if load >= 2.0 { 2 } else { 4 }
+    std.num.max(1, std.num.min(width, std.num.min(8, wanted)))
+}
+
 priv fn usage_workers() -> Workers needs { BulkInfo, std.sys.Env, std.tasks.Tasks }
     ensures { n => n.count >= 1 && n.count <= 8 } {
     let value: Option<u64> = try std.num.parse_u64(std.sys.Env.var("DRIFT_WORKERS") ?? std.sys.Env.var("DRIFT_USAGE_WORKERS") ?? "")
-    let cap = value ?? BulkInfo.capacity()
-    Workers { bulk: std.sys.Env.var("DRIFT_METADATA") != .Some("stat"), count: std.num.max(1u64, std.num.min(std.tasks.Tasks.width(), std.num.min(8u64, cap))), adaptive: value.is_none() }
+    Workers { bulk: std.sys.Env.var("DRIFT_METADATA") != .Some("stat"), count: worker_count(value, BulkInfo.load(), std.tasks.Tasks.width()), adaptive: value.is_none() }
 }
 
 priv struct ScanState {

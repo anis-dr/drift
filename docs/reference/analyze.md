@@ -121,10 +121,16 @@ This is a scan over time. Displayed rows and marks do not track later writes.
 
 ### Workers and metadata reads
 
-Analyze and single-root Storage use up to eight workers, limited by the
-Blood task pool. A large branch can use workers that finish elsewhere.
-Drift lowers concurrency under load and stops adding file readers when
-batches slow down. Set `DRIFT_WORKERS` to 1–8 for a fixed limit.
+Analyze, Usage, Storage, Review and Purge scan with at most four workers. So does
+the preview of one project path, `drift clean PATH`. Clean's own jobs do not use
+this scan. Drift takes two workers when the load at the start is at least twice the
+number of cores, and never more than the Blood task pool has. A large branch can
+use workers that finish elsewhere. Drift stops adding file readers when batches slow
+down. Storage of several locations uses one worker.
+
+Set `DRIFT_WORKERS` to 1–8 for a fixed limit whatever the load is. Eight end a scan
+of a home folder about 0.1 s sooner for about 60% more CPU time, and take longer
+on very large trees. See the [measurements](../../BENCHMARK.md#number-of-workers).
 `DRIFT_USAGE_WORKERS` still works when the new variable is unset.
 Use `DRIFT_METADATA=stat` to compare per-entry metadata reads with the
 default macOS bulk reader. Unsupported results fall back to per-entry reads.

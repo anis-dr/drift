@@ -134,10 +134,10 @@ int drift_bulk(int fd, unsigned char *buffer, size_t size,
 
 uint64_t drift_ticks(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW); }
 
-uint64_t drift_capacity(void) {
+// The one-minute load for each core, or -1 without an answer.
+double drift_load(void) {
     double load = 0;
     long cores = sysconf(_SC_NPROCESSORS_ONLN);
-    if (cores < 1 || getloadavg(&load, 1) != 1) return 4;
-    if (load >= cores * 2) return 2;
-    return load >= cores ? 4 : 8;
+    if (cores < 1 || getloadavg(&load, 1) != 1) return -1;
+    return load / cores;
 }

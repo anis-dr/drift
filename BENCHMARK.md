@@ -7,15 +7,17 @@ Storage and **25.61 s** in Explore. The first usable rows arrived in
 workload. These large-tree results are single observations.
 
 This page records the measurements for Drift 3.3, and what ranking and scan
-history added to Analyze in 3.4 and 3.5. The budgets that every
+history added to Analyze in 3.4 and 3.5. Drift chose up to eight workers by itself
+in all of them. It now [chooses at most four](#number-of-workers). The budgets that every
 release must meet are in
 [Work and memory of a scan](VERIFICATION.md#work-and-memory-of-a-scan).
 
 - [Environment and evidence](#environment-and-evidence)
 - Results: [initial runs](#initial-runs), [repeat scans](#repeat-scans),
   [Explore workers](#explore-worker-comparison),
-  [flat directories](#flat-directory-reader-choice) and
-  [ranking and scan history](#ranking-and-scan-history)
+  [flat directories](#flat-directory-reader-choice),
+  [ranking and scan history](#ranking-and-scan-history) and the
+  [number of workers](#number-of-workers), with the current choice
 - [Reproduce the runs](#reproduce-the-runs) and
   [read the measurements](#reading-the-measurements)
 
@@ -231,9 +233,49 @@ medians with minimum–maximum. Every variant found the same total.
 
 ### Number of workers
 
-Drift chooses the number of workers once, from the load at launch: eight below
-the number of cores, here 10, and four from there up to twice that number. On
-large trees eight are slower than four. With a warm disk cache Analyze also
+Drift chooses the number of workers once, from the load at launch: four, or two
+from twice the number of cores, here 10. `DRIFT_WORKERS` sets 1 to 8 instead.
+
+Until the cap of 25 December 2026, Drift chose eight below the number of cores and four
+from there up to twice that number.
+
+#### Before and after the cap
+
+A tree of 1 million files is scanned 22 to 24% sooner than before on an idle Mac. A
+tree like a home folder takes 0.09 to 0.14 s longer, for 36 to 40% less CPU time.
+Every variant gave the same JSON for each command, apart from the time of the scan.
+
+These are medians of 8 trials after one warmup, with the disk cache warm, on
+25 December 2026. Each cell has the time and the CPU time in seconds. The variants
+took turns. The programs were told a load of 0, or of 40 for the last column, so the
+real load of 8 to 13 did not decide. The home tree has a `package.json` in each of
+its 12 projects.
+
+| Tree and command | Before, idle | Now, idle | Now, `DRIFT_WORKERS=8` | Now, very busy |
+| --- | --- | --- | --- | --- |
+| Home, Analyze | 1.03 / 6.8 | 1.14 / 4.1 | 1.04 / 6.7 | 1.60 / 2.9 |
+| Home, Purge | 0.97 / 6.2 | 1.11 / 3.9 | 0.99 / 6.0 | 1.58 / 2.9 |
+| Home, Clean of one project path | 0.98 / 6.2 | 1.10 / 3.9 | 0.94 / 6.1 | 1.55 / 2.8 |
+| Home, Storage | 1.02 / 6.2 | 1.11 / 3.9 | 0.97 / 6.2 | 1.56 / 2.9 |
+| Home, Review | 1.03 / 6.3 | 1.13 / 3.9 | 0.96 / 6.2 | 1.67 / 3.0 |
+| 1 million files, Analyze | 2.08 / 13.6 | 1.59 / 4.7 | 2.09 / 13.5 | 1.89 / 3.6 |
+| 1 million files, Purge | 1.96 / 4.1 | 1.52 / 5.8 | 1.95 / 4.0 | 1.94 / 3.7 |
+| 1 million files, Storage | 1.98 / 4.1 | 1.53 / 5.7 | 1.94 / 4.0 | 1.96 / 3.7 |
+
+- Purge found 12 artifacts in the home tree and none in the large one, where its
+  time is that of the scan alone.
+- Purge and Storage of the large tree now need about 40% more CPU time while they
+  end sooner.
+- Clean of one project path is `drift clean PATH --kind project --dry-run`. Clean's
+  own jobs do not use this scan.
+- The terminal views were not timed.
+- Before is 0b91c47, SHA-256 `b0838b5cf1d99296db9a34a6f889be1ab336c07d8eeca379a6e3a39b136beceb`,
+  and now `2c0ada957c3bfb233448c269948fd1a38ccd51c2aa7ab78cf2207675d899335a`.
+
+#### Measurements that led to the cap
+
+The default in this and the next two sections is the earlier choice of up to eight.
+On large trees eight are slower than four. With a warm disk cache Analyze also
 needs about three times the CPU time.
 
 These are medians of 8 trials per count after one warmup, for Analyze with JSON
@@ -288,8 +330,8 @@ above, for the JSON output of each command.
 
 #### Other commands
 
-The same choice sets the workers for Analyze, Usage, Gravity, Storage, Review
-and Purge. The Clean list does not use this scan. With a warm cache, four
+The same choice sets the workers for Analyze, Usage, Storage, Review, Purge and
+Clean of one project path. Clean's own jobs do not use this scan. With a warm cache, four
 workers are also the fastest for Storage on the large tree. On the home tree
 eight save less than 0.1 s in Storage and Review. These are medians of 5 trials
 after one warmup, on the internal disk, where the median run read 1 MB or less.
@@ -301,7 +343,8 @@ after one warmup, on the internal disk, where the median run read 1 MB or less.
 | 1 million files, Analyze | 2.31 / 15.7 | 1.78 / 3.3 | 1.49 / 4.6 | 2.04 / 10.2 | 2.33 / 15.7 |
 | 1 million files, Storage | 1.84 / 4.5 | 1.76 / 3.3 | 1.47 / 5.6 | 2.14 / 11.9 | 1.88 / 4.6 |
 
-- Purge, Gravity and the terminal views were not timed with different counts.
+- Purge was timed later, [before and after the cap](#before-and-after-the-cap). The
+  terminal views were not timed with different counts.
 
 | Executable | SHA-256 |
 | --- | --- |

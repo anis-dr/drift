@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import unittest
 
@@ -61,12 +62,20 @@ static int probe(int fd, const char *name, struct stat *s, int flags) {
     }
     return rc;
 }
+// The load that macOS reports, so that a test can choose it.
+static int load(double *values, int count) {
+    const char *known = getenv("KNOWN_LOAD");
+    if (!known) return getloadavg(values, count);
+    values[0] = atof(known);
+    return 1;
+}
 __attribute__((destructor)) static void report(void) {
     if (getenv("REPORT_WORKERS")) fprintf(stderr, "peak=%d active=%d\n", peak, active);
 }
 __attribute__((used, section("__DATA,__interpose")))
 static const struct { void *replacement, *original; } hooks[] = {
-    { (void *)probe, (void *)fstatat }, { (void *)focus_read, (void *)read }
+    { (void *)probe, (void *)fstatat }, { (void *)focus_read, (void *)read },
+    { (void *)load, (void *)getloadavg }
 };
 """
 
@@ -91,6 +100,35 @@ class UsageWorkers(unittest.TestCase):
             self.assertIn("active=0", result.stderr)
             self.assertLessEqual(peak, workers)
             self.assertGreaterEqual(peak, min(workers, 2, os.cpu_count()))
+
+    def test_automatic_cap_and_fixed_number_in_every_scan(self):
+        # A project whose dependencies are found by Purge and targeted Clean.
+        app = self.root / "app"
+        app.mkdir()
+        (app / "package.json").write_text("{}")
+        for i in range(32):
+            folder = app / "node_modules" / f"package-{i:02}"
+            folder.mkdir(parents=True)
+            (folder / "fixture-wait").write_bytes(b"x")
+        cores = os.cpu_count()
+        commands = (("analyze", "--json", "--no-history"), ("usage", "--json"), ("scan", "--json"),
+                    ("review", "--json"), ("purge", "--json"),
+                    ("clean", "app/node_modules", "--kind", "project", "--dry-run", "--json"))
+        for command in commands:
+            answers = set()
+            for load, fixed, least, most in ((0, None, 2, 4), (cores * 3, None, 2, 2), (0, 8, 5, 8), (cores * 3, 8, 5, 8)):
+                with self.subTest(command=command[0], load=load, fixed=fixed):
+                    env = dict(self.env, REPORT_WORKERS="1", KNOWN_LOAD=str(load))
+                    if fixed:
+                        env["DRIFT_WORKERS"] = str(fixed)
+                    run = subprocess.run([BINARY, *command], cwd=self.root, env=env, text=True,
+                                         capture_output=True, timeout=15)
+                    self.assertEqual(run.returncode, 0, run)
+                    peak = int(run.stderr.split("peak=")[1].split()[0])
+                    self.assertLessEqual(peak, most)
+                    self.assertGreaterEqual(peak, min(least, cores))
+                    answers.add(re.sub(r'"(measured|timestamp)":"[^"]*"', "", run.stdout))
+            self.assertEqual(len(answers), 1, command)
 
     def test_storage_and_usage_split_inside_a_wide_root(self):
         for i in range(70):

@@ -122,6 +122,7 @@ NATIVE = {
     "drift.app data has one row even for copies and conflicting name matches across roots",
     "drift.system apps and incomplete scans never offer review paths",
     "drift.app scope does not rediscover helpers, cloud placeholders or sandbox stores",
+    "drift.automatic scans take at most four workers and a fixed number up to eight",
     "drift.bulk batches preserve sorted no-follow metadata, links and clone measurements",
     "drift.catalog installer ZIPs require local directory evidence and never inspect cloud ZIPs",
     "drift.catalog roots and links are isolated and cancellation is explicit",

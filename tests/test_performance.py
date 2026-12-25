@@ -3,8 +3,8 @@
 Wall time says little on a busy Mac, so it is only reported. The CPU time of
 Drift is divided by that of a plain walk over the same files, which runs in
 turn with it on the same machine. It is compared for one worker and for two.
-Without a fixed number Drift takes more workers on an idle Mac, which ends
-sooner and costs more CPU time, so that figure is only reported too. Peak
+Without a fixed number Drift takes four workers, or two on a very busy Mac.
+Four end sooner and cost more CPU time, so that figure is only reported too. Peak
 memory is compared as it is. The lowest of several runs counts, since other
 programs can only add to it. Every run also has to report the right sizes, or
 it does not count at all.
