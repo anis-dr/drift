@@ -1,0 +1,47 @@
+# Shortcuts for commands of this repository, as npm scripts are elsewhere.
+# `mise tasks` lists them. What comes after a name goes to its command.
+# See README.md, "Tasks". raw_args also hands over --help instead of answering it.
+min_version = "2026.4.16"
+
+[tasks.dev]
+description = "Build Drift for development and start it"
+run = 'BLOOD_CC="${BLOOD_CC:-/usr/bin/clang}" blood run --'
+raw_args = true
+raw = true
+
+[tasks.build]
+description = "Build the release program, ./drift"
+run = 'BLOOD_CC="${BLOOD_CC:-/usr/bin/clang}" blood build --release'
+raw_args = true
+
+[tasks.check]
+description = "Check the source"
+run = "blood check"
+raw_args = true
+
+[tasks.test]
+description = "Run proofs and native tests, reusing earlier passes"
+run = 'BLOOD_CC="${BLOOD_CC:-/usr/bin/clang}" blood test --timeout 180'
+raw_args = true
+
+[tasks.integration]
+description = "Test main as it is on GitHub, or a named commit (Mac, 30 min)"
+run = "scripts/verify-integration"
+raw_args = true
+
+[tasks.proofs]
+description = "Run every proof and native test afresh"
+run = "scripts/verify-proofs"
+raw_args = true
+
+# The script takes no lock, because verify-release already holds it when it
+# starts the script. Alone, its program tests need the lock.
+[tasks.mutations]
+description = "Break one decision at a time, each has to be noticed (Mac)"
+run = 'lockf -k "${TMPDIR:-/tmp}/drift-program-tests.lock" scripts/verify-mutations'
+raw_args = true
+
+[tasks.verify]
+description = "Run the full gate, for a release only (Mac)"
+run = "scripts/verify-release"
+raw_args = true
