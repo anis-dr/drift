@@ -50,6 +50,7 @@ static int bulk(int fd, void *q, void *buf, size_t size, uint64_t options) {
         if (!strcmp(name, "cloud")) h->flags |= SF_DATALESS;
         if (!strcmp(name, "other-device")) ++h->device;
         if (!strcmp(name, "probe-stat")) h->fields.commonattr &= ~ATTR_CMN_FLAGS;
+        if (!strcmp(name, "probe-undated")) h->fields.commonattr &= ~ATTR_CMN_CRTIME;
         if (!strcmp(name, "probe-clone")) h->fields.forkattr &= ~ATTR_CMNEXT_CLONEID;
         if (!strcmp(name, "probe-error")) h->error = EACCES;
         at += h->length;
@@ -124,6 +125,20 @@ class BulkUsage(unittest.TestCase):
         self.assertNotIn("bulk 0", after)
         self.assertCountEqual([line for line in after if "probe-" in line],
                               ["stat probe-stat", "clone probe-stat", "clone probe-clone", "stat probe-error"])
+
+    def test_a_file_system_without_creation_times_keeps_the_bulk_sizes(self):
+        for name in ("probe-undated", "dated"):
+            (self.root / name).write_bytes(b"x" * 5000)
+        env = dict(self.env, TEST_BULK="bulk", DRIFT_METADATA="bulk")
+        run = subprocess.run([BINARY, "analyze", "--created", "24h", "--json"], cwd=self.root, env=env,
+                             text=True, capture_output=True, timeout=10)
+        self.assertEqual(run.returncode, 0, run)
+        report = json.loads(run.stdout)
+        # The time that macOS did not vouch for is never used, and the size
+        # still comes from the bulk read.
+        self.assertEqual(report["filter"]["undated_files"], 1)
+        self.assertEqual(report["logical_bytes"], 5000)
+        self.assertNotIn("stat probe-undated", run.stderr.splitlines())
 
     def test_partial_batch_and_invalid_name_restart_on_an_untouched_cursor(self):
         for i in range(150):

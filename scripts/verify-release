@@ -88,6 +88,7 @@ REQUIRED = {
     "test_on_demand.OnDemand.test_changed_target_keeper_action_and_protection",
     "test_on_demand.OnDemand.test_depth_and_hard_link_replay",
     "test_on_demand.OnDemand.test_environment_order",
+    "test_bulk.BulkUsage.test_a_file_system_without_creation_times_keeps_the_bulk_sizes",
     "test_bulk.BulkUsage.test_apfs_and_per_entry_fallback",
     "test_bulk.BulkUsage.test_observation_limit_preserves_complete_names_and_sizes",
     "test_usage_workers.UsageWorkers.test_release_capacity_after_dominant_branch_starts",

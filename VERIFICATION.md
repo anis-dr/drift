@@ -84,8 +84,8 @@ same commit. Every check of a push, a pull request and a release compares them.
 | --- | ---: | --- |
 | Named proofs | 56: 50 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
 | Native tests | 97 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 222 | [verify-release](scripts/verify-release) |
-| Mutants | 70: 56 for proofs and native tests, 14 for the program | [verify-mutations](scripts/verify-mutations) |
+| Critical cases | 223 | [verify-release](scripts/verify-release) |
+| Mutants | 71: 56 for proofs and native tests, 15 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### Push and pull request checks
 
