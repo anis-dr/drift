@@ -101,15 +101,19 @@ priv fn is_broken(board: std.sync.Mutex<Board>) -> bool { board.with { mut all =
 priv fn job_of(run: Run, words: Vec<str>) -> Job { Job { held: run.held, leave: LEAVE, ..job(run.setup, words) } }
 priv fn lock_word(run: Run) -> str { if run.held is .Some(fd) { "[$fd]" } else { "[]" } }
 
+// One text at a time. A long one takes several writes, and another in between
+// would tear it apart.
+priv fn aloud(voice: std.sync.Mutex<bool>, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { voice.with { _ => std.sys.Stdio.write_out(text)? } }
+
 // One process, which gets its questions from next until there is none.
-priv fn serve(run: Run, board: std.sync.Mutex<Board>, next: || -> Option<Question> from {}) needs { Runs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+priv fn serve(run: Run, board: std.sync.Mutex<Board>, voice: std.sync.Mutex<bool>, next: || -> Option<Question> from {}) needs { Runs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let words: Vec<str> = ["python3", "-B", "tests/pool.py", "work", "${std.sys.Process.pid()}", lock_word(run)]
     if run.program is .Some(path) { words.push(path.clone()) }
     let (asked, before, wrong): (Option<Question>, str, str) = (.None, "no case", "")
-    let end = Runs.talk(job_of(run, words), { last, mut line =>
+    let end = Runs.talk(Job { rest: .Some(LEAVE), ..job_of(run, words) }, { last, mut line =>
         if last is .Some(said) && asked is .Some(question) {
             before = question.name.clone()
-            let kept = try { keep(board, question, said)?; "" } catch { Refused { why } => why, std.sys.IoError { path, kind } => broken(path, kind) }
+            let kept = try { keep(board, voice, question, said)?; "" } catch { Refused { why } => why, std.sys.IoError { path, kind } => broken(path, kind) }
             if !kept.is_empty() { wrong = kept; return false }
         }
         asked = next()
@@ -121,7 +125,7 @@ priv fn serve(run: Run, board: std.sync.Mutex<Board>, next: || -> Option<Questio
     if end.limited { std.sys.Stdio.eprintln("A process of the run did not end by itself. It may have left files behind") } else if !ok(end) { fail refused("a process of the run ended with ${how(end)} after $before") }
 }
 
-priv fn keep(board: std.sync.Mutex<Board>, question: Question, line: str) needs { std.sys.Stdio } fails { Refused, std.sys.IoError } {
+priv fn keep(board: std.sync.Mutex<Board>, voice: std.sync.Mutex<bool>, question: Question, line: str) needs { std.sys.Stdio } fails { Refused, std.sys.IoError } {
     if question.parts == 0 { return }
     let answer = std.json.decode<Answer>(line) catch { std.json.Bad { .. } => fail refused("the process that ran ${question.name} gave no evidence") }
     let name = question.name.clone()
@@ -133,15 +137,15 @@ priv fn keep(board: std.sync.Mutex<Board>, question: Question, line: str) needs 
         if why.is_empty() { all.passed.push(name.clone()) }
         told_of(name, answers, why)
     }
-    std.sys.Stdio.write_out(text)?
+    aloud(voice, text)?
 }
 
-priv fn accompany(run: Run, board: std.sync.Mutex<Board>, side: Side) -> str needs { Runs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Refused, std.sys.IoError } {
+priv fn accompany(run: Run, board: std.sync.Mutex<Board>, voice: std.sync.Mutex<bool>, side: Side) -> str needs { Runs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Refused, std.sys.IoError } {
     let begun = std.sys.Clock.now()
     let words: Vec<str> = ["python3", "-B", "tests/pool.py", "beside", "${std.sys.Process.pid()}", "${side.seconds}", lock_word(run)]
     words.append_cloned(side.command)
     let end = Runs.talk(Job { out: true, ..job_of(run, words) }, { _, mut _ => false }, || is_broken(board))?
-    say("${end.out.trim()}\n${side.label}: ${spent(begun)}")?
+    aloud(voice, "${end.out.trim()}\n${side.label}: ${spent(begun)}\n")?
     if !ok(end) { fail refused("${std.text.join(side.command, " ")} ended with ${how(end)}") }
     end.out
 }
@@ -155,18 +159,19 @@ pub fn run_cases(setup: Setup, chosen: Vec<Case>, workers: u64 = FEW, program: O
     let side_by_side = std.num.min(workers, many.len())
     let (ahead, run) = (side_by_side + beside.len(), Run { setup: setup.clone(), program: program.clone(), held })
     let board = std.sync.Mutex.new(Board { waiting: many, found: Map.new(), passed: [], busy: ahead })
+    let voice = std.sync.Mutex.new(true)
     let free = std.sync.WaitFlag.new()
     if ahead == 0 { free.notify_all() }
     let said = std.tasks.for_n_bounded(ahead + (if last.is_empty() { 0 } else { 1 }), ahead + 1, { at =>
         let text = ""
         let why = try {
             if at < side_by_side {
-                serve(run, board, || board.with { mut all => all.next += 1; if all.next <= all.waiting.len() { .Some(all.waiting[all.next - 1].clone()) } else { .None } })?
+                serve(run, board, voice, || board.with { mut all => all.next += 1; if all.next <= all.waiting.len() { .Some(all.waiting[all.next - 1].clone()) } else { .None } })?
             } else if at < ahead {
-                text = accompany(run, board, beside[at - side_by_side])?
+                text = accompany(run, board, voice, beside[at - side_by_side])?
             } else {
                 let asked: u64 = 0
-                serve(run, board, { =>
+                serve(run, board, voice, { =>
                     asked += 1
                     if asked <= first.len() { return .Some(first[asked - 1].clone()) }
                     while !free.wait_timeout(LOOK) { if is_broken(board) { return .None } }
@@ -182,6 +187,7 @@ pub fn run_cases(setup: Setup, chosen: Vec<Case>, workers: u64 = FEW, program: O
         text
     })
     std.sync.WaitFlag.close(move free)
+    let _ = std.sync.Mutex.into_inner(move voice)
     let end = std.sync.Mutex.into_inner(move board)
     if !end.broken.is_empty() { fail refused(end.broken) }
     check_passed(end.passed, chosen)?

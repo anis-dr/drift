@@ -110,6 +110,8 @@ priv layer Scripted(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>, fault: Fault
 priv fn line_of_talk(job: Job) -> str {
     let words = job.words.clone()
     let locked = if job.held.is_some() { " locked" } else { "" }
+    // Only a worker has to end soon. The scanner matrix takes as long as it needs.
+    if job.rest.is_some() == (words[3] == "beside") { return "wrong time to end" }
     if words[3] == "beside" { return "beside ${std.text.join(words[7..words.len()].to_vec(), " ")}$locked" }
     "worker${if words.len() > 6 { " simulated" } else { "" }}$locked"
 }

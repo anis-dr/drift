@@ -1,7 +1,7 @@
 namespace gate
 
-// The order of the cases and what counts as passed. The first two tests start
-// nothing. The others run small cases with the real tests/pool.py.
+// The order of the cases and what counts as passed. The first three tests start
+// no program. The others run small cases with the real tests/pool.py.
 
 priv fn small(what: str, place: Place = .Live, parts: u64 = 0) -> Case { Case { name: "test_small.Small.test_$what", place, parts } }
 
@@ -33,6 +33,37 @@ test "a case passes only when every part did and no input is lost" {
     let (two, none): (Vec<Answer>, Vec<str>) = ([Answer { printed: "one\n", ..part(7, 4) }, Answer { milliseconds: 1230, ..part(7, 3) }], [])
     assert told_of("x", two, none) == "one\nx ... ok (1.3 s in 2 parts, 2 starts of Drift)\n"
     assert told_of("x", [part(0, 0)], ["on purpose\n"]) == "x ... FAILED (0.0 s, 1 starts of Drift)\non purpose\n\n"
+}
+
+// Takes a text in two writes with time in between, as a full pipe does.
+priv layer InPieces(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>): std.sys.Stdio needs { std.sys.Clock } {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let text = std.text.from_utf8_slice(bytes) catch { _ => "" }
+        std.sync.Shared.with_mutex(log) { mut all => all.push("begin") }
+        std.sys.Clock.sleep(std.time.millis(20))
+        std.sync.Shared.with_mutex(log) { mut all => all.push(text.clone()) }
+    }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(s: str) {}
+    fn is_tty(fd: i32) -> bool { false }
+}
+
+test "the reports of a run never mix" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let (log, asked) = (std.sync.Shared.new_mutex<Vec<str>>([]), std.sync.Shared.new_mutex<Vec<str>>([]))
+        defer std.sync.Shared.release_mutex(move log)
+        defer std.sync.Shared.release_mutex(move asked)
+        let chosen: Vec<Case> = [small("a"), small("b"), small("c"), small("d"), small("e"), small("f"), small("g"), small("h")]
+        provide { InPieces(log), Scripted(asked, Fault {}) } {
+            let _ = run_cases(Setup { root: "/", tmp: "/tmp", env: [] }, chosen, FEW, .None, [matrix()])?
+        }
+        let wrote = std.sync.Shared.with_mutex(log) { mut all => all.clone() }
+        assert wrote.len() == 18
+        for at in 0..9u64 { assert wrote[at * 2] == "begin" && wrote[at * 2 + 1] != "begin" }
+        // The answer of the command and its time are one text.
+        assert wrote.any(|one| one.starts_with("{\"ok\"") && one.contains("\nscanner matrix: "))
+    }
 }
 
 // A folder like a package, with the real process beside the small cases.

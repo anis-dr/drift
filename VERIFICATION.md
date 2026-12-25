@@ -97,7 +97,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [registry](tools/gate/src/registry.blood) |
 | Native tests | 212 | [registry](tools/gate/src/registry.blood) |
 | Critical cases | 190 | [cases](tools/gate/src/cases.blood) |
-| Tests of the gates | 37 | [registry](tools/gate/src/registry.blood) |
+| Tests of the gates | 39 | [registry](tools/gate/src/registry.blood) |
 | Mutants | 96: 81 for proofs and native tests, 15 for the program | [mutants](tools/gate/src/mutants.blood) |
 
 ### What runs when
@@ -1366,9 +1366,11 @@ folder can stay behind.
 
 An answer counts only for the same files and tools. Every copied file counts,
 documents too, because tests read some of them. Left out are only the page with
-the last results, the tests and benchmark of the tools, the text of the report
-and the lists of mistakes. `NO_INPUT` in [main.blood](tools/audit/src/main.blood)
-names them by their whole path. The tools are Blood, Python, Git, macOS, the SDK
+the last results, the tests of the audit, the Blood tests of the gates, the
+package `tools/budgets`, the text of the report and the lists of mistakes. The
+small Python cases in `tools/gate/tests/small` do count, because a program test
+runs them. `NO_INPUT` in [main.blood](tools/audit/src/main.blood) names what is
+left out by its whole path. The tools are Blood, Python, Git, macOS, the SDK
 and each compiler, including the one in `BLOOD_CC`, and the settings that change
 what they make. Answers for other ones stay in the file and are not used.
 If a tool crashes, or any run of a test gives no report, nothing is kept of that

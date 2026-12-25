@@ -27,6 +27,9 @@ pub struct Job {
     leave: u64 = 30
     // Also after an interruption.
     always: bool = false
+    // For talk: seconds to end by itself after the last question, or without any.
+    // It is killed then. Without a number it may take as long as it needs.
+    rest: Option<u64> = .None
 }
 
 pub struct Ended {
@@ -52,17 +55,16 @@ pub layer LiveRuns(stop: std.sync.Shared<std.sync.Atomic<bool>>): Runs needs { s
     let turn: std.sync.Mutex<bool> = std.sync.Mutex.new(true)
     fn run(job: Job) -> Ended fails { std.sys.IoError } {
         if stopped(stop) && !job.always { fail interrupted(job) }
-        finish(start(job, .Null, turn)?, job, stop, || false, false)?
+        finish(start(job, .Null, turn)?, job, stop, || false)?
     }
 
     fn talk(job: Job, next: |Option<str>, mut str| -> bool, over: || -> bool) -> Ended fails { std.sys.IoError } {
         if stopped(stop) || over() { fail interrupted(job) }
         let child = start(Job { out: true, ..job.clone() }, .Pipe, turn)?
-        let (answer, read, asked): (Option<str>, std.bytes.Bytes, bool) = (.None, std.bytes.Bytes.new(), false)
+        let (answer, read): (Option<str>, std.bytes.Bytes) = (.None, std.bytes.Bytes.new())
         while true {
             let line = ""
             if !next(answer, mut line) { break }
-            asked = true
             answer = .None
             let heard = try {
                 std.sys.IoChild.write_all(mut child, std.bytes.of_str("$line\n"))?
@@ -82,12 +84,12 @@ pub layer LiveRuns(stop: std.sync.Shared<std.sync.Atomic<bool>>): Runs needs { s
             if !heard || answer.is_none() { break }
         }
         std.sys.IoChild.close_stdin(mut child)
-        finish(move child, job, stop, over, asked)?
+        finish(move child, job, stop, over)?
     }
 }
 
-// Waits for the end. A program that was asked everything has only to clean up.
-priv fn finish(move child: std.sys.IoChild, job: Job, stop: std.sync.Shared<std.sync.Atomic<bool>>, over: || -> bool, asked: bool) -> Ended
+// Waits for the end, as long as the job allows.
+priv fn finish(move child: std.sys.IoChild, job: Job, stop: std.sync.Shared<std.sync.Atomic<bool>>, over: || -> bool) -> Ended
     needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let begun = std.sys.Clock.now()
     let told: Option<u64> = .None
@@ -95,7 +97,7 @@ priv fn finish(move child: std.sys.IoChild, job: Job, stop: std.sync.Shared<std.
         let end = std.sys.IoChild.wait_within(mut child, LOOK) catch { e => { std.sys.IoChild.abort(move child); fail e } }
         if end.is_some() { break }
         let now = std.sys.Clock.now()
-        let most = if asked { Option.Some(job.leave) } else { job.limit }
+        let most = if job.rest.is_some() { job.rest } else { job.limit }
         if told is .None && most is .Some(seconds) && now - begun > seconds * SECOND {
             std.sys.IoChild.abort(move child)
             return Ended { exit: .Signal { number: 9 }, limited: true }
