@@ -469,14 +469,29 @@ test "text, details and JSON name a row alike" {
     assert name_note(RowName {}) == "" && name_lines(RowName {}).is_empty()
 }
 
-test "a line gives up the name before the numbers" {
+priv fn footed(width: u64, warnings: Vec<str>, name: RowName) -> str {
+    let foot = named_line(width, ["12% · 5 MiB · file", "12%"], warnings, name)
+    "${foot.line}${foot.warning}${foot.name}"
+}
+
+test "a line gives up the name before the numbers and a warning" {
     let name = RowName { brief: "In Rust project", full: "In engine · Rust project", evidence: "Cargo.toml" }
-    let lines: Vec<str> = ["12% · 5 MiB · file", "12%"]
-    assert named_line(60, lines, name) == "12% · 5 MiB · file · In engine · Rust project"
-    assert named_line(36, lines, name) == "12% · 5 MiB · file · In Rust project"
-    assert named_line(35, lines, name) == "12% · 5 MiB · file"
-    assert named_line(30, lines, name) == "12% · 5 MiB · file"
-    assert named_line(38, lines, RowName { full: "In engine · Rust project" }) == "12% · 5 MiB · file"
-    assert named_line(8, lines, name) == "12%"
-    assert named_line(60, lines, RowName {}) == "12% · 5 MiB · file"
+    assert footed(60, [], name) == "12% · 5 MiB · file · In engine · Rust project"
+    assert footed(36, [], name) == "12% · 5 MiB · file · In Rust project"
+    assert footed(35, [], name) == "12% · 5 MiB · file"
+    assert footed(30, [], name) == "12% · 5 MiB · file"
+    assert footed(38, [], RowName { full: "In engine · Rust project" }) == "12% · 5 MiB · file"
+    assert footed(8, [], name) == "12%"
+    assert footed(60, [], RowName {}) == "12% · 5 MiB · file"
+    // The name takes only what the warning leaves, and no room of a lost one.
+    let doubt: Vec<str> = ["sharing uncertain"]
+    assert footed(65, doubt, name) == "12% · 5 MiB · file · sharing uncertain · In engine · Rust project"
+    assert footed(56, doubt, name) == "12% · 5 MiB · file · sharing uncertain · In Rust project"
+    assert footed(55, doubt, name) == "12% · 5 MiB · file · sharing uncertain"
+    assert footed(38, doubt, name) == "12% · 5 MiB · file · sharing uncertain"
+    assert footed(37, doubt, name) == "12% · 5 MiB · file"
+    let notes: Vec<str> = ["one scan did not list it, so at least this", "at least"]
+    assert footed(63, notes, name) == "12% · 5 MiB · file · one scan did not list it, so at least this"
+    assert footed(62, notes, name) == "12% · 5 MiB · file · at least · In engine · Rust project"
+    assert footed(29, notes, name) == "12% · 5 MiB · file · at least"
 }

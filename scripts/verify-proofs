@@ -175,7 +175,7 @@ NATIVE = {
     "drift.a row is named by the scanned folders around it",
     "drift.the scanned folder itself can be the project",
     "drift.text, details and JSON name a row alike",
-    "drift.a line gives up the name before the numbers",
+    "drift.a line gives up the name before the numbers and a warning",
     "drift.generated histories add up and never claim more than what changed",
     "drift.a scan without its own history is read back exactly and a damaged one never",
     "drift.columns that are not one tree are refused with a correct checksum too",

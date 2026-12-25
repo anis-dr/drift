@@ -150,12 +150,22 @@ priv fn chosen_name(view: GravityView, tree: UsageTree, root: str) -> RowName {
     row_name(tree.core, root, std.path.join(view.scope, path), folder)
 }
 
-// The fullest of these lines that fits, and the name only in what is left.
-priv fn named_line(width: u64, lines: Vec<str>, name: RowName) -> str
+priv struct NamedLine { line: str, warning: str, name: str }
+
+// The fullest of these lines that fits, then the fullest warning in what is
+// left. A name comes last, and never where a warning found no room.
+priv fn named_line(width: u64, lines: Vec<str>, warnings: Vec<str>, name: RowName) -> NamedLine
     requires !lines.is_empty() {
     let line = fitting(width, lines)
-    if name.full.is_empty() { return line }
-    fitting(width, ["$line · ${name.full}", if name.brief.is_empty() { line.clone() } else { "$line · ${name.brief}" }, line])
+    let left = width - std.num.min(width, std.text.str_width(line))
+    let warning = ""
+    for text in warnings { if warning.is_empty() && std.text.str_width(text) + 3 <= left { warning = " · $text" } }
+    if !warnings.is_empty() && warning.is_empty() { return NamedLine { line, warning, name: "" } }
+    let what = ""
+    for text in [name.full.clone(), name.brief.clone()] {
+        if what.is_empty() && !text.is_empty() && std.text.str_width(text) + std.text.str_width(warning) + 3 <= left { what = " · $text" }
+    }
+    NamedLine { line, warning, name: what }
 }
 
 priv fn period_words(view: GravityView) -> str {
@@ -262,8 +272,10 @@ priv fn gravity_page(mut out: Page, tree: UsageTree, view: GravityView, root: st
         newline(mut out)
         let share = percent(portion(amount(spot.size, lens), all))
         let kind = if !spot.folder { "file" } else if spot.rest { "${commas(spot.size.files)} other ${if spot.size.files == 1 { "file" } else { "files" }}" } else { file_count(spot.size.files) }
-        tint(mut out, .Dim, named_line(width, ["$share · ${readable(spot.size.allocated, false)} allocated · ${readable(spot.size.logical, false)} logical · $kind", "$share · ${readable(amount(spot.size, lens), false)} · $kind", share], chosen_name(view, tree, root)))
-        if spot.uncertain { tint(mut out, .Warning, if out.x + 20 <= width { " · sharing uncertain" } else { "" }) }
+        let foot = named_line(width, ["$share · ${readable(spot.size.allocated, false)} allocated · ${readable(spot.size.logical, false)} logical · $kind", "$share · ${readable(amount(spot.size, lens), false)} · $kind", share], if spot.uncertain { ["sharing uncertain"] } else { [] }, chosen_name(view, tree, root))
+        tint(mut out, .Dim, foot.line)
+        tint(mut out, .Warning, foot.warning)
+        tint(mut out, .Dim, foot.name)
     } else {
         newline(mut out)
         tint(mut out, .Dim, "Recoverable space unknown")

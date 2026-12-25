@@ -153,8 +153,9 @@ priv fn growth_foot(mut out: Page, view: HistoryView, cursor: u64, here: str, lo
     newline(mut out)
     let step = step_of(change, logical)
     let sums = "${side(in_metric(change.before, logical), !change.fresh)} → ${side(in_metric(change.now, logical), !change.gone)}"
-    let note = if change.rough { " · one scan did not list it, so at least this" } else { "" }
-    tint(mut out, .Dim, named_line(width, ["$sums · ${readable(step, true)} ${metric(logical)}$note", "$sums · ${readable(step, true)}"], name))
+    let notes: Vec<str> = if change.rough { ["one scan did not list it, so at least this", "at least"] } else { [] }
+    let foot = named_line(width, ["$sums · ${readable(step, true)} ${metric(logical)}", "$sums · ${readable(step, true)}"], notes, name)
+    tint(mut out, .Dim, "${foot.line}${foot.warning}${foot.name}")
 }
 
 priv fn history_body(mut out: Page, view: HistoryView, live: bool, width: u64, height: u64) needs { std.sys.Clock } {
