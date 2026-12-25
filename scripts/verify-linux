@@ -140,6 +140,7 @@ def main():
     registered = set().union(*PROOFS["SUITES"].values())
     names = registered - MAC_ONLY
     try:
+        PROOFS["check_places"](ROOT)
         check_registry([case["name"] for case in ask("--list", *PROOFS["SUITES"])["choices"]], registered)
         report = ask(*sorted(names), "--engine", "native", "--timeout", PROOFS["LIMIT"])
         for refusal in report["refusals"]:

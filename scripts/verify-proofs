@@ -12,6 +12,7 @@ With --mac, only what the check on Linux leaves out runs, each one uncached."""
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -236,6 +237,20 @@ FRESH = {
 LIMIT = "180"
 
 
+def check_places(root):
+    """Each folder declares exactly its own registered tests. A report of both
+    suites names no folder, and asking Blood for each one takes seconds. Whatever
+    this does not read as a declaration is missing, so it fails too."""
+    for folder, required in SUITES.items():
+        found = []
+        for path in sorted((root / folder).rglob("*.blood")):
+            text = path.read_text()
+            space = re.search(r"^namespace ([\w.]+)$", text, re.M)
+            found += [f"{space[1] if space else path}.{name}" for name in re.findall(r'^test "(.*?)"', text, re.M)]
+        if sorted(found) != sorted(required):
+            raise ValueError(f"{folder} lacks {sorted(required - set(found))}, declares unregistered {sorted(set(found) - required)}, {len(found)} in all")
+
+
 def check_report(report, required, reuse=False):
     # A green exit can mean only one test matched. Check identities AND
     # execution evidence, including per-case status, before accepting it.
@@ -288,6 +303,11 @@ def main():
     if twice := set.intersection(*SUITES.values()):
         sys.exit(f"Registered in both suites: {sorted(twice)}")
     os.chdir(ROOT)
+    if push:
+        try:
+            check_places(ROOT)
+        except ValueError as error:
+            sys.exit(f"A test is not where it is registered: {error}")
     prepare(push)
     # Blood reuses nothing when an engine is named. Its own choice is the
     # native one too, and the report has to say so for every test.

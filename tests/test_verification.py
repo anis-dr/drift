@@ -136,6 +136,58 @@ class Verification(unittest.TestCase):
         self.assertLess(PROOFS["SLOW"], PROOFS["REQUIRED"])
         self.assertIn("drift.exhaustive commits on real files obey consent access expiry rules and identity", PROOFS["REQUIRED"] - PROOFS["SLOW"])
         self.check_push()
+        self.check_misplaced_tests()
+
+    def check_misplaced_tests(self):
+        """Declarations in a copy of the two folders, moved like in a refactoring."""
+        native, proofs = "tests/native/", "proofs/"
+
+        def declared(root, name):
+            space, title = name.split(".", 1) if not name.startswith("drift.dev.") else ("drift.dev", name[10:])
+            files = [path for folder in (native, proofs) for path in (root / folder).rglob("*.blood")
+                     if f"namespace {space}\n" in path.read_text() and f'\ntest "{title}"' in path.read_text()]
+            self.assertEqual(len(files), 1, name)
+            return files[0], space, f'\ntest "{title}"'
+        slow, dev = min(PROOFS["SLOW"]), "drift.dev.an answer of Git is used whole or not at all"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder in (native, proofs):
+                shutil.copytree(ROOT / folder, root / folder)
+            PROOFS["check_places"](root)
+            for name, other in ((min(PROOFS["FRESH"]), native), (slow, native), (min(PROOFS["NATIVE"]), proofs), (dev, proofs)):
+                path, space, line = declared(root, name)
+                text, moved = path.read_text(), root / other / "moved_tests.blood"
+                gone = text.replace(line, "\n// " + line[1:])
+                for source, extra, why in (
+                        (gone, f"namespace {space}\n{line} {{}}\n", "lacks|declares unregistered"),
+                        (gone, "", "lacks .*" + re.escape(name)),
+                        (text, f"namespace {space}\n{line} {{}}\n", "declares unregistered .*" + re.escape(name)),
+                        # The same title in another namespace is another test.
+                        (text.replace(f"namespace {space}\n", "namespace drift.other\n"), "", "lacks .*" + re.escape(name)),
+                        (text + line + " {}\n", "", "in all")):
+                    path.write_text(source)
+                    moved.write_text(extra)
+                    with self.subTest(name=name, why=why), self.assertRaisesRegex(ValueError, why):
+                        PROOFS["check_places"](root)
+                path.write_text(text)
+                moved.unlink()
+            PROOFS["check_places"](root)
+        # Both checks before a merge stop there, before Blood starts any test.
+        def misplaced(root):
+            self.assertEqual(root, ROOT)
+            raise ValueError("misplaced")
+        linux = runpy.run_path(str(ROOT / "scripts/verify-linux"))
+        asked = mock.Mock()
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        for main, values, argv in ((PROOFS["main"], dict(check_places=misplaced), ["verify-proofs", "--push"]),
+                                   (linux["main"], dict(PROOFS=dict(PROOFS, check_places=misplaced, prepare=lambda: None), ask=asked,
+                                                        runpy=SimpleNamespace(run_path=lambda path: dict(run_cases=lambda names: None))), ["verify-linux"])):
+            with self.subTest(argv=argv), mock.patch.dict(main.__globals__, values), mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(subprocess, "run") as run, self.assertRaisesRegex(SystemExit, "misplaced"):
+                main()
+            self.assertNotIn("test", [word for call in run.call_args_list for word in call.args[0]])
+        asked.assert_not_called()
 
     def check_push(self):
         """One run of Blood for both suites, each still told on its own."""

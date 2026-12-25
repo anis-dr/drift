@@ -295,8 +295,10 @@ it is refused.
 
 The push check gives both suites to one run of Blood, because a second one has to load
 the package and build its tests again. It still requires every registered name exactly once
-and reports each suite on its own. The release gate and `--mac` run them one after
-the other.
+and reports each suite on its own. That report names no folder, so the push check and
+the check on Linux first compare the `test "..."` lines of `proofs/` and `tests/native/`
+with what is registered for each. Begin such a line at the first column, or the check
+calls the test missing. The release gate and `--mac` run the suites one after the other.
 
 Blood also needs the package at the same place and its files with the same
 times. So the hook checks every commit in one folder, `drift-push` in the Git
