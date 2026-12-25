@@ -1,0 +1,124 @@
+namespace gate
+
+priv fn whole() -> Observation { Observation { engine: "native", stop: "Complete", ran: 1, budget_reached: false, detail: "" } }
+priv fn choice(name: str, cached: bool = false) -> Choice {
+    Choice { name: name.clone(), engine: "native", cached, refusal: .None, cases: 1, observation: .Some(whole()) }
+}
+priv fn report_with(choices: Vec<Choice>, engine: str = "native") -> Report {
+    let (all, cached) = (choices.len(), choices.filter(|one| one.cached).len())
+    Report { ok: true, exit_code: 0, listing: false, requested_engine: engine.clone(), evaluated: "new", picked: all, executed: all - cached, cached, passed: all,
+        failed: 0, skipped: 0, refused: 0, omitted: 0, exclusions: [], refusals: [], choices: choices.clone() }
+}
+
+priv fn first_is(report: Report, one: Choice) -> Report {
+    let list = report.choices.clone()
+    list[0] = one.clone()
+    Report { choices: list, ..report.clone() }
+}
+
+// What check_report says, or how many it takes as reused.
+priv fn verdict(report: Report, wanted: Vec<Test>, reuse: bool = false) -> str {
+    match try check_report(report, wanted, reuse) { .Ok(count) => "$count reused", .Err(why) => why.why.clone() }
+}
+
+test "a suite counts only with every test complete" {
+    for suite in suites() {
+        let tests = suite.tests.clone()
+        let first = tests[0].name.clone()
+        let report = report_with(tests.map(|one| choice(one.name)))
+        assert verdict(report, tests) == "0 reused"
+        let unfinished = "Blood did not complete the full suite"
+        let partly = "incomplete or cached test $first"
+        let faults: Vec<(Report, str)> = [
+            (Report { cached: 1, ..report.clone() }, "expected cached=0, received 1"),
+            (Report { skipped: 1, ..report.clone() }, "expected skipped=0, received 1"),
+            (Report { failed: 1, ..report.clone() }, "expected failed=0, received 1"),
+            (Report { refused: 1, ..report.clone() }, "expected refused=0, received 1"),
+            (Report { omitted: 1, ..report.clone() }, "expected omitted=0, received 1"),
+            (Report { executed: 1, ..report.clone() }, "expected executed=${tests.len()}, received 1"),
+            (Report { picked: 1, ..report.clone() }, "expected picked=${tests.len()}, received 1"),
+            (Report { passed: 1, ..report.clone() }, "expected passed=${tests.len()}, received 1"),
+            (Report { exit_code: 1, ..report.clone() }, "expected exit_code=0, received 1"),
+            (Report { ok: false, ..report.clone() }, unfinished.clone()),
+            (Report { listing: true, ..report.clone() }, unfinished.clone()),
+            (Report { requested_engine: "interp", ..report.clone() }, unfinished.clone()),
+            (Report { requested_engine: "auto", ..report.clone() }, unfinished.clone()),
+            (Report { refusals: [Refusal { name: "x", why: "x" }], ..report.clone() }, unfinished.clone()),
+            (Report { exclusions: [std.json.Value.Null], ..report.clone() }, unfinished.clone()),
+            (first_is(report, Choice { engine: "interp", ..choice(first) }), partly.clone()),
+            (first_is(report, Choice { refusal: .Some("no"), ..choice(first) }), partly.clone()),
+            (first_is(report, Choice { cases: 0, ..choice(first) }), partly.clone()),
+            (first_is(report, Choice { observation: .None, ..choice(first) }), partly.clone()),
+            (first_is(report, Choice { observation: .Some(Observation { engine: "interp", ..whole() }), ..choice(first) }), partly.clone()),
+            (first_is(report, Choice { observation: .Some(Observation { ran: 0, ..whole() }), ..choice(first) }), partly.clone()),
+            (first_is(report, Choice { observation: .Some(Observation { budget_reached: true, ..whole() }), ..choice(first) }), partly.clone()),
+            (first_is(report, Choice { observation: .Some(Observation { stop: "Incomplete", ..whole() }), ..choice(first) }), partly.clone()),
+            // One twice and another one not at all.
+            (first_is(report, choice(tests[1].name)), "missing [$first], not registered [${tests[1].name}], ${tests.len()} in all"),
+        ]
+        for (wrong, why) in faults { std.r#test.assert_eq("${suite.folder}", verdict(wrong, tests), why) }
+        // Also when Blood itself counts it as reused.
+        assert verdict(report_with(tests.map(|one| choice(one.name, one.name == first))), tests) != "1 reused"
+    }
+}
+
+test "only a push may reuse a pass" {
+    let both: Vec<Test> = [any("a"), any("b")]
+    let report = report_with([choice("a", true), choice("b")], "auto")
+    assert verdict(report, both, true) == "1 reused"
+    assert verdict(report_with([choice("a"), choice("b")], "auto"), both, true) == "0 reused"
+    for engine in ["auto", "native"] { assert verdict(Report { requested_engine: engine.clone(), ..report.clone() }, both).starts_with("expected executed=2") }
+    let faults: Vec<Report> = [
+        Report { cached: 0, ..report.clone() }, Report { cached: 2, ..report.clone() }, Report { executed: 2, ..report.clone() }, Report { executed: 0, ..report.clone() },
+        Report { passed: 1, ..report.clone() }, Report { failed: 1, ..report.clone() }, Report { exit_code: 1, ..report.clone() },
+        Report { requested_engine: "native", ..report.clone() }, Report { choices: [choice("a", true)], ..report.clone() },
+    ]
+    for wrong in [Choice { engine: "vm", ..choice("a", true) }, Choice { refusal: .Some("no"), ..choice("a", true) }, Choice { cases: 0, ..choice("a", true) },
+        Choice { observation: .Some(Observation { engine: "vm", ..whole() }), ..choice("a", true) }, Choice { observation: .Some(Observation { stop: "Failed", ..whole() }), ..choice("a", true) }] {
+        faults.push(Report { choices: [wrong.clone(), choice("b")], ..report.clone() })
+    }
+    for wrong in faults { assert !verdict(wrong, both, true).ends_with(" reused") }
+    // Whatever Blood says of one that has to run every time.
+    assert verdict(report, [fresh("a"), any("b")], true) == "a has to run every time, not be reused"
+}
+
+test "a report that lacks a field is no report" {
+    let text = std.json.encode(report_with([choice("a")]))
+    assert report_of(text).is_some()
+    for field in ["ok", "exit_code", "listing", "requested_engine", "evaluated", "picked", "executed", "cached", "passed", "failed", "skipped", "refused", "omitted", "exclusions",
+        "refusals", "choices", "name", "engine", "cases", "stop", "ran", "budget_reached"] {
+        assert report_of(text.replace("\"$field\":", "\"other\":")).is_none()
+    }
+    for wrong in ["", "[]", text.replace("\"cached\":0", "\"cached\":\"0\""), text.replace("\"cached\":false", "\"cached\":1"), "$text $text"] { assert report_of(wrong).is_none() }
+}
+
+test "the matrix counts only with its whole coverage" {
+    let text = r#"{"ok":true,"seed":3300,"trees":2048,"ranked_trees":2048,"ranked_rows":1706,"commands":["scan","usage","analyze"],"metadata":["bulk","stat"],"workers":[1,2,4,8],"runs":96,"partial_runs":48,"previews":6,"skipped":4,"unreadable":3,"clones":true,"findings":2263,"fingerprints":111,"symlinks":720,"hard_link_paths":208,"sparse":467}"#
+    check_matrix(text)?
+    let changes: Vec<(str, str)> = [("\"ok\":true", "\"ok\":false"), ("\"clones\":true", "\"clones\":false"), (":3300", ":3301"), ("1,2,4,8", "1,2,4"), ("\"bulk\",\"stat\"", "\"bulk\""),
+        (",\"analyze\"", ""), (":96", ":95"), ("\"ranked_trees\":2048", "\"ranked_trees\":2047"), ("\"trees\":2048", "\"trees\":2047"), (":48", ":47"), (":6,", ":5,"), (":4,", ":3,"), (":3,", ":2,")]
+    for field in ["ranked_rows\":1706", "findings\":2263", "fingerprints\":111", "symlinks\":720", "hard_link_paths\":208", "sparse\":467"] {
+        changes.push((field.clone(), "${field.split(":")[0]}:0"))
+    }
+    for (old, new) in changes {
+        assert text.count(old) == 1
+        assert (try check_matrix(text.replace(old, new))) is .Err(_)
+    }
+    for wrong in ["", "{}", text.replace("\"sparse\":467", "\"other\":1")] { assert (try check_matrix(wrong)) is .Err(_) }
+}
+
+test "the cases count only when each one passed once" {
+    let all = cases()
+    let names = all.map(|one| one.name.clone())
+    let good = Evidence { ran: names.len(), passed: names.clone(), failed: [], skipped: [], expected: [], beside: [] }
+    check_cases(good, all)?
+    let short = names[1..names.len()].to_vec()
+    let doubled = short.clone()
+    doubled.push(names[1].clone())
+    for wrong in [Evidence { ran: names.len() - 1, ..good.clone() }, Evidence { passed: short, ..good.clone() }, Evidence { passed: doubled, ..good.clone() }, Evidence { failed: [names[0].clone()], ..good.clone() },
+        Evidence { skipped: [names[0].clone()], ..good.clone() }, Evidence { expected: [names[0].clone()], ..good.clone() }] { assert (try check_cases(wrong, all)) is .Err(_) }
+    // A part of them, as before a push, is held to the same rule.
+    let two = Evidence { ran: 2, passed: names[0..2].to_vec(), ..good.clone() }
+    check_cases(two, all[0..2].to_vec())?
+    for part in [all[0..1].to_vec(), all[1..3].to_vec(), all[0..3].to_vec()] { assert (try check_cases(two, part)) is .Err(_) }
+}

@@ -84,9 +84,10 @@ same commit. Every check of a push, a pull request and a release compares them.
 
 | Registered | Count | Defined in |
 | --- | ---: | --- |
-| Named proofs | 59: 53 positive graphs and 6 required counterexamples | [verify-proofs](scripts/verify-proofs) |
-| Native tests | 141 | [verify-proofs](scripts/verify-proofs) |
-| Critical cases | 225 | [verify-release](scripts/verify-release) |
+| Named proofs | 59: 53 positive graphs and 6 required counterexamples | [registry](tools/gate/src/registry.blood) |
+| Native tests | 141 | [registry](tools/gate/src/registry.blood) |
+| Critical cases | 217 | [cases](tools/gate/src/cases.blood) |
+| Tests of the gates | 24 | [registry](tools/gate/src/registry.blood) |
 | Mutants | 96: 77 for proofs and native tests, 19 for the program | [verify-mutations](scripts/verify-mutations) |
 
 ### What runs when

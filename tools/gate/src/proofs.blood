@@ -23,18 +23,24 @@ pub fn check_registry() fails { Refused } {
     let all: Vec<str> = []
     for suite in suites() { all.append_move(named(suite.tests)) }
     all.append_move(named(own().tests))
+    once(all)?
+}
+
+priv fn once(names: Vec<str>) fails { Refused } {
     let seen: Set<str> = Set.new()
-    for name in all { if !seen.insert(name.clone()) { fail refused("registered twice: $name") } }
+    for name in names { if !seen.insert(name.clone()) { fail refused("registered twice: $name") } }
 }
 
 // Each folder declares exactly its own registered tests. A report of both suites
 // names no folder, and asking Blood for each one takes seconds. Whatever this
 // does not read as a declaration is missing, so it fails too.
 pub fn check_places(root: str) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
-    for suite in suites() {
+    let all = suites()
+    all.push(own())
+    for suite in all {
         let found: Vec<str> = []
         for entry in std.fs_ops.walk_dir(std.path.join(root, suite.folder))? {
-            let path = std.path.join(std.path.join(root, suite.folder), entry.path)
+            let path = entry.path.clone()
             if entry.path.ends_with(".blood") { found.append_move(declared(path, std.sys.Fs.read_text(path) catch { std.Malformed { .. } => fail refused("$path is no text"), e => fail e })) }
         }
         let names = named(suite.tests)
@@ -112,8 +118,10 @@ priv fn run_suites(setup: Setup, folder: str, chosen: Vec<Suite>, asked: Vec<str
     }
 }
 
-pub fn run_own(setup: Setup, reuse: bool) needs { Runs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
-    run_suites(setup, own().folder, [own()], [], reuse)?
+// The tests of this package, without those that need a Mac when this is Linux.
+pub fn run_own(setup: Setup, reuse: bool, linux: bool = false) needs { Runs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let part = own().tests.filter(|one| !(linux && one.mac))
+    run_suites(setup, "tools/gate", [Suite { folder: own().folder, tests: part.clone() }], if linux { named(part) } else { [] }, reuse)?
 }
 
 // Every proof and native test of Drift with a complete verdict of Blood.

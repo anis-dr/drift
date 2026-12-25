@@ -31,7 +31,10 @@ pub fn task_of(words: Vec<str>) -> Task fails { Refused } {
 
 priv fn run(words: Vec<str>, vars: Vec<(str, str)>) needs { Works } fails { Refused, std.sys.IoError } {
     let task = task_of(words)?
-    let start = Start { root: std.sys.Fs.resolve(".")?, vars: vars.clone() }
+    play(task, Start { root: std.sys.Fs.resolve(".")?, vars: vars.clone() })?
+}
+
+priv fn play(task: Task, start: Start) needs { Works } fails { Refused, std.sys.IoError } {
     match task {
         .Push => push(start)?,
         .Proofs { mode } => proofs(start, mode)?,

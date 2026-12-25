@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import subprocess
 import sys
 import tempfile
@@ -21,7 +20,6 @@ from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PROOFS = runpy.run_path(str(ROOT / "scripts/verify-proofs"))
 SOURCES = ("src", "proofs", "tests", "package.blood", "package.lock", ".blood")
 # Seconds for one compile and test. The slowest takes a tenth of it.
 LIMIT = 300
@@ -549,7 +547,7 @@ def run_in(folder, *command, report=None):
 
 
 def blood_run(folder, *names):
-    return run_in(folder, "blood", "test", *names, "--engine", "native", "--timeout", PROOFS["LIMIT"], "--json")
+    return run_in(folder, "blood", "test", *names, "--engine", "native", "--timeout", "180", "--json")
 
 
 def case_run(folder, name):
@@ -568,11 +566,38 @@ def build(folder):
     return hashlib.sha256(program.read_bytes()).hexdigest() if run.returncode == 0 and program.is_file() else ""
 
 
+def prepare():
+    """The same clean settings as every gate in tools/gate, for a run by hand."""
+    for key in tuple(os.environ):
+        if key.startswith("DRIFT_") or key in ("BLOOD_DB", "PYTHONOPTIMIZE"):
+            del os.environ[key]
+    os.environ.update(BLOOD_NO_VERDICT_CACHE="1", PYTHONDONTWRITEBYTECODE="1")
+    os.environ.setdefault("BLOOD_CC", "/usr/bin/clang")
+    tools = Path("/Library/Developer/CommandLineTools")
+    if (tools / "usr/bin/clang").is_file():
+        os.environ.setdefault("DEVELOPER_DIR", str(tools))
+    if subprocess.check_output(["blood", "--version"], text=True).split()[:2] != ["blood", "0.0.22"]:
+        sys.exit("The mutants require Blood 0.0.22")
+    subprocess.run(["blood", "pkg", "fetch"], check=True, cwd=ROOT)
+
+
+def check_controls(report, names):
+    """Each test ran afresh and passed completely on the unchanged copy."""
+    seen = dict(engine="native", stop="Complete", ran=1, budget_reached=False)
+    complete = [case["name"] for case in report["choices"] if case["cached"] is False and not case["refusal"] and case["cases"] == 1
+                and case["engine"] == "native" and {key: case["observation"][key] for key in seen} == seen]
+    if (sorted(complete) != names or len(report["choices"]) != len(names) or report["ok"] is not True or report["listing"] is not False
+            or report["requested_engine"] != "native" or report["exclusions"] or report["refusals"]
+            or [report[key] for key in ("picked", "executed", "passed")] != [len(names)] * 3
+            or any(report[key] for key in ("cached", "failed", "skipped", "refused", "omitted", "exit_code"))):
+        raise ValueError(f"these tests did not all pass afresh: {names}")
+
+
 def controls(folder):
     """Every test passes on the unchanged copy, so a failure is the change."""
     names = sorted({mutant.test for mutant in MUTANTS if not is_program(mutant)})
     report = finished(blood_run(folder, *names), (0,))
-    PROOFS["check_report"](report, names)
+    check_controls(report, names)
     if not report["evaluated"]:
         raise ValueError("Blood did not say which source it ran")
     program = build(folder)
@@ -607,7 +632,7 @@ def attempt(base, number, mutant, source, program):
 def main():
     if len(sys.argv) != 1:
         sys.exit("Usage: scripts/verify-mutations (no filters)")
-    PROOFS["prepare"]()
+    prepare()
     started = time.monotonic()
     check_mutants(MUTANTS)
     with tempfile.TemporaryDirectory(prefix="drift-mutations-") as name:

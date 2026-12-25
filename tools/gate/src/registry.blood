@@ -243,6 +243,30 @@ pub fn native_suite() -> Suite {
 
 // The tests of this package. They run with the others in every gate.
 pub fn own() -> Suite {
-    Suite { folder: "tools/gate/", tests: [
+    Suite { folder: "tools/gate/tests/", tests: [
+        mac("gate.a release does everything afresh and in one order"),
+        any("gate.a push does everything but start the program"),
+        mac("gate.after a merge no case is left out"),
+        any("gate.linux runs all that needs no Mac"),
+        any("gate.what Linux leaves out runs on the Mac"),
+        mac("gate.every gate fails with each of its steps"),
+        any("gate.a push tells what ran and never reuses the proof on real files"),
+        any("gate.words that a gate does not know start nothing"),
+        any("gate.a test in another folder or without a row is found"),
+        any("gate.a name is registered once"),
+        any("gate.nothing for tests can be in the program that ships"),
+        any("gate.only a push keeps old verdicts and no gate keeps settings of tests"),
+        any("gate.the cases that are alone in parts or simulated are the right ones"),
+        any("gate.the documented counts are the registered ones and every case exists"),
+        any("gate.a program ends with its own status and output"),
+        any("gate.a program at its limit is killed with all that it started"),
+        any("gate.an interrupted gate lets a program clean up and starts no other one"),
+        any("gate.a program that does not listen is killed after its time"),
+        mac("gate.only the program that is meant to keeps the lock"),
+        any("gate.a suite counts only with every test complete"),
+        any("gate.only a push may reuse a pass"),
+        any("gate.a report that lacks a field is no report"),
+        any("gate.the matrix counts only with its whole coverage"),
+        any("gate.the cases count only when each one passed once"),
     ] }
 }

@@ -40,7 +40,7 @@ pub fn proofs(start: Start, mode: Mode) needs { Works } fails { Refused, std.sys
 pub fn linux(start: Start) needs { Works } fails { Refused, std.sys.IoError } {
     let setup = prepare(start, false)?
     python_of_gates(setup)?
-    run_own(setup, false)?
+    run_own(setup, false, true)?
     must(setup, ["blood", "check"])?
     check_registry()?
     check_places(start.root)?
@@ -80,7 +80,9 @@ pub fn release(start: Start) needs { Works } fails { Refused, std.sys.IoError } 
     build(setup)?
     let told = run_cases(setup, cases(), FEW, .None, [matrix()], .Some(held))?
     check_matrix(told[0])?
-    must(setup, ["scripts/verify-mutations"])?
+    // It takes no lock, because this run has it. If only this one is killed, it keeps the lock.
+    let end = Runs.run(Job { held: .Some(held), ..job(setup, ["scripts/verify-mutations"]) })?
+    if !ok(end) { fail refused("scripts/verify-mutations ended with ${how(end)}") }
 }
 
 priv fn mac_only() -> Side { Side { label: "proofs and native tests that need a Mac", command: ["scripts/verify-proofs", "--mac"], seconds: 600 } }
@@ -121,14 +123,14 @@ pub fn integration(start: Start, name: Option<str>) needs { Works } fails { Refu
         fail refused("$commit has no scripts/verify-integration. Merge a newer base first")
     }
     let begun = std.sys.Clock.now()
-    show(setup, commit, "pending", "Running or waiting for another run")?
+    show(setup, commit, "pending", "Running or waiting for another run")
     let passed: Option<bool> = .None
     let why = try { passed = .Some(ok(test_copy(setup, commit)?)); "" } catch { Refused { why } => why, std.sys.IoError { path, kind } => broken(path, kind) }
     let (state, text) = match passed {
         .Some(good) => if good { ("success", "Passed in ${spent(begun)}") } else { ("failure", "Failed after ${spent(begun)}") },
         .None => ("error", "Stopped before the end"),
     }
-    show(setup, commit, state, text)?
+    show(setup, commit, state, text)
     say("$text: integration tests of $commit")?
     if passed != .Some(true) { fail refused(if why.is_empty() { "The integration tests failed" } else { why }) }
 }
@@ -147,7 +149,7 @@ priv fn test_copy(setup: Setup, commit: str) -> Ended needs { Works } fails { Re
 }
 
 // A result that GitHub does not take is still the result.
-priv fn show(setup: Setup, commit: str, state: str, text: str) needs { Runs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn show(setup: Setup, commit: str, state: str, text: str) needs { Runs, std.sys.Stdio } {
     let words: Vec<str> = ["gh", "api", "repos/{owner}/{repo}/statuses/$commit", "-f", "state=$state", "-f", "context=Integration tests (Mac)", "-f", "description=$text"]
     let why = try {
         let end = Runs.run(Job { out: true, err: true, always: true, limit: .Some(60), ..job(setup, words) })?
