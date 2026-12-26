@@ -212,6 +212,7 @@ pub fn cases() -> Vec<Case> {
     live("test_fuzz.Limit.test_a_late_control_c_hides_no_missing_restoration"),
     simulated("test_screens.Screens.test_every_screen_is_the_reviewed_one", 6),
     simulated("test_screens.Screens.test_only_the_line_about_this_mac_is_replaced"),
+    simulated("test_screens.Screens.test_a_page_that_is_half_drawn_is_waited_for"),
     alone("test_performance.Performance.test_a_scan_stays_within_its_work_and_memory"),
     alone("test_performance.Performance.test_a_scan_that_leaves_something_out_does_not_count"),
     alone("test_performance.Performance.test_the_budgets_notice_each_kind_of_mistake"),

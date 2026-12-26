@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from case import Waited
 from machine import READY, WAIT, Clock, Machine
@@ -116,6 +117,26 @@ def settled(view):
         last = now
         time.sleep(.03)
     raise Waited(f"the screen never came to rest\n{last}")
+
+
+def ends_with(view, cols, way_out, rows, seconds=5):
+    """Wait until the page is drawn for this width and the first of its last
+    rows is whole."""
+    end = time.monotonic() + seconds
+    while True:
+        late = time.monotonic() > end
+        lines = (settled(view) if late else capture(view)).rstrip().split("\n")
+        # The line across the page says that it was drawn anew. Until then there
+        # can be fewer rows, or none.
+        anew = "\u2500" * (cols - 1) in map(str.strip, lines) or "\u2500" * cols in lines
+        last = lines[-rows:][0]
+        if anew and re.search(way_out + "( back|   a logical)?$", last):
+            return
+        if late and not anew:
+            raise Waited("the page was not drawn anew\n" + "\n".join(lines))
+        if late:
+            raise AssertionError(f"without {way_out!r}: {last!r}\n" + "\n".join(lines))
+        time.sleep(.02)
 
 
 def capture(view, *more):
@@ -227,23 +248,29 @@ class Screens(unittest.TestCase):
             for cols in (90, 88, 87, 82, 81, 72, 71, 70, 69, 65, 64, 60, 59, 58, 57, 51, 47, 46, 45, 44, 43, 42, 41, 40):
                 with self.subTest(command, keys=keys, cols=cols):
                     subprocess.run([*view.tmux, "resize-window", "-x", str(cols)], check=True)
-                    end = time.monotonic() + 5
-                    while True:
-                        lines = capture(view).rstrip().split("\n")
-                        late = time.monotonic() > end
-                        if late:
-                            lines = settled(view).rstrip().split("\n")
-                        # The line across the page says that it was drawn anew.
-                        anew = "\u2500" * (cols - 1) in map(str.strip, lines) or "\u2500" * cols in lines
-                        # Browse has a second row where there is room.
-                        last = lines[-2 if keys == b"b" and cols >= 58 else -1]
-                        if anew and re.search(way_out + "( back|   a logical)?$", last):
-                            break
-                        if late and not anew:
-                            raise Waited("the page was not drawn anew\n" + "\n".join(lines))
-                        # A page that is drawn and rests shows its last line.
-                        self.assertFalse(late, f"without {way_out!r}: {last!r}\n" + "\n".join(lines))
-                        time.sleep(.02)
+                    # Browse has a second row where there is room.
+                    ends_with(view, cols, way_out, 2 if keys == b"b" and cols >= 58 else 1)
+
+    def test_a_page_that_is_half_drawn_is_waited_for(self):
+        """While a page is drawn anew it can be blank for a moment. Only one that
+        is there and rests can end wrongly."""
+        old, line = "\u2500" * 107 + "\n q quit\n more\n", "\u2500" * 89
+        good, wrong = f"{line}\n q quit\n more\n", f"{line}\n q qui\n more\n"
+
+        def shows(*frames, rows=2):
+            left = list(frames)
+            with mock.patch.object(sys.modules[__name__], "capture", lambda view: left.pop(0) if len(left) > 1 else left[0]):
+                ends_with(mock.Mock(), 90, "q quit", rows, seconds=.2)
+        for unready in ("\n" * 24, "one row\n", old, f"{line}\n", wrong):
+            shows(unready, unready, good)
+        shows("\n" * 24, f"{line}\n q quit\n", rows=1)
+        for never in ("\n" * 24, "one row\n", old):
+            with self.subTest(never=never), self.assertRaisesRegex(Waited, "not drawn anew"):
+                shows(never)
+        for ends in (wrong, f"{line}\n"):
+            with self.subTest(ends=ends), self.assertRaisesRegex(AssertionError, "without 'q quit': ") as failed:
+                shows("\n" * 24, ends)
+            self.assertNotIsInstance(failed.exception, Waited)
 
     def test_every_screen_is_the_reviewed_one(self):
         self.assertEqual({path.name for path in SCREENS.iterdir()}, set(files()))
