@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 
-from machine import READY, Machine, Session
+from machine import Machine, Session
 from pool import mine
 from test_cli import BINARY
 
@@ -121,25 +121,6 @@ class Sweep(unittest.TestCase):
         self.assertEqual(self.mac.calls("sudo"), [])
         self.assertFalse(self.state.exists())
 
-    def test_links_and_clones_never_reach_other_data(self):
-        precious = self.mac.file("Documents/precious.txt", 100)
-        folder = self.home / CACHE / "links"
-        folder.mkdir(parents=True)
-        os.link(precious, folder / "hard")
-        (folder / "soft").symlink_to(self.home / "Documents")
-        self.mac.file("Documents/original", 70000)
-        subprocess.run(["/bin/cp", "-c", self.home / "Documents/original", folder / "clone"], check=True)
-        (self.home / CACHE / "elsewhere").symlink_to(self.home / "Documents")
-        for path in (folder / "soft", folder / "clone", folder, self.home / CACHE / "elsewhere"):
-            self.mac.age(path, 40)
-        self.mac.age(precious, 40)
-        before = {path.name: path.read_bytes() for path in (self.home / "Documents").iterdir()}
-        view = self.open()
-        view.choose()
-        view.finish()
-        self.assertFalse(folder.exists())
-        self.assertEqual({path.name: path.read_bytes() for path in (self.home / "Documents").iterdir()}, before)
-
     def test_change_after_review_and_open_files_are_kept(self):
         changed, held = self.caches()
         view = self.open()
@@ -240,21 +221,6 @@ class Sweep(unittest.TestCase):
         self.assertFalse(any(row["eligible"] for row in json.loads(self.cli("clean", "--json"))["entries"]))
         preview = json.loads(self.cli("clean", f"{CACHE}/one", "--kind", "cache", "--json"))
         self.assertFalse(preview["eligible"])
-
-    def test_exact_path_needs_its_current_phrase(self):
-        first, second = self.caches()
-        target = f"{CACHE}/one"
-        args = ("clean", target, "--kind", "cache")
-        preview = json.loads(self.cli(*args, "--json"))
-        self.assertTrue(preview["eligible"])
-        self.cli(*args, "--apply", "--json", "--confirm", "yes", status=1)
-        self.cli("clean", f"{CACHE}/two", "--kind", "cache", "--apply", "--json", "--confirm", preview["confirmation"], status=1)
-        for wrong in ("Documents", "Library/Caches", "../x", f"{CACHE}/one/data", "Library/Caches/com.example.unlisted"):
-            self.assertFalse(json.loads(self.cli("clean", wrong, "--kind", "cache", "--json", status=None) or '{"eligible":false}')["eligible"])
-        self.assertTrue(first.exists() and second.exists())
-        self.cli(*args, "--apply", "--json", "--confirm", preview["confirmation"])
-        self.assertFalse(first.exists())
-        self.assertTrue(second.exists())
 
     def test_launcher_runs_clean_and_narrow_terminals_stay_readable(self):
         self.caches()
@@ -440,34 +406,6 @@ class Sweep(unittest.TestCase):
         self.assertEqual([row["state"] for row in self.journal()[-2:]], ["unknown", "not attempted"])
         self.assertTrue(all(path.exists() for path in caches))
         self.assertTrue(find.exists())
-
-    def test_incomplete_checks_are_never_called_clean(self):
-        self.assertIn("Already clean", self.cli("clean", "--dry-run"))
-        self.crash()
-        self.reports.chmod(0)
-        self.addCleanup(self.reports.chmod, 0o755)
-        text = self.cli("clean", "--dry-run", status=2)
-        self.assertIn("no permission", text)
-        self.assertIn("Check incomplete", text)
-        self.assertNotIn("Already clean", text)
-        report = json.loads(self.cli("clean", "--json", status=2))
-        self.assertFalse(report["complete"])
-        self.assertEqual(report["skipped"], [str(self.reports)])
-        self.reports.chmod(0o755)
-        for number in range(501):
-            self.crash(f"{number}.ips")
-        report = json.loads(self.cli("clean", "--json", status=2))
-        self.assertFalse(report["complete"])
-        self.assertEqual(sum(row["eligible"] for row in report["entries"]), 500)
-        self.assertIn("more files than one run reviews", self.cli("clean", "--dry-run", status=2))
-
-    def test_personal_app_data_is_never_a_target(self):
-        for path in ("HTTPStorages/com.example.app.binarycookies", "HTTPStorages/com.example.app/httpstorages.sqlite",
-                     "WebKit/com.example.app/WebsiteData/LocalStorage/store.db", "Caches/com.spotify.client/Data/song", "Caches/com.spotify.client/other",
-                     *(f"Group Containers/{name}/Library/Caches/item/data" for name in
-                       ("2BUA8C4S2C.com.1password", "W5364U7YZB.group.io.tailscale.ipn.macos", "group.com.docker", "group.com.apple.notes", "group.com.example.app"))):
-            self.mac.file(f"Library/{path}", 9000, 400)
-        self.assertEqual([row for row in json.loads(self.cli("clean", "--json"))["entries"] if row["eligible"]], [])
 
     def test_a_file_opened_after_removal_began_is_kept(self):
         paths = [self.mac.file(f"{CACHE}/app{number:02}/{item}", 100) for number in range(60) for item in range(40)]

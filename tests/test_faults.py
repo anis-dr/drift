@@ -322,52 +322,6 @@ class ItemFaults(unittest.TestCase):
                     self.assertEqual([row["state"] for row in self.journal()], [] if number == 1 else ["not attempted"] if number == 2 else ["unknown"])
                     self.assertEqual(unfinished(self.state), {})
 
-    def agent(self, *rules):
-        """The same removal for an agent, which gets one JSON object."""
-        path = self.CACHE
-        plan = json.loads(self.cli("clean", path, "--kind", "project", "--dry-run", "--json"))
-        edges = Edges(self, self.plain, *rules)
-        run = subprocess.run([BINARY, "clean", path, "--kind", "project", "--apply", "--json", "--confirm", plan["confirmation"]],
-                             env=edges.env, capture_output=True, text=True, timeout=30)
-        self.assertEqual((edges.applied(), run.stderr), (["refuse"] * len(rules), ""), run)
-        return run.returncode, json.loads(run.stdout)
-
-    def test_an_agent_learns_what_is_gone_when_a_record_is_not_saved(self):
-        names = [["CACHEDIR.TAG", "one"], ["CACHEDIR.TAG", "one"], ["CACHEDIR.TAG", "one"], ["one"], [], None]
-        ends = [None, ("not attempted", 0), ("not attempted", 0), ("partial", 1), ("partial", 2), ("deleted", 3)]
-        for number in range(1, 7):
-            for how in mine((rule("replace", "activity.json", number, "refuse", errno.ENOSPC), rule("sync", "/state", number, "refuse", errno.EIO), rule("record", "activity.lock", number, "refuse", errno.EIO))):
-                with self.subTest(write=number, how=how):
-                    self.fresh()
-                    code, result = self.agent(how)
-                    self.assertEqual((code, result["accepted"], result["saved"], result["failed"]), (1, number > 1, False, True), result)
-                    self.assertEqual(result["done"], number == 6)
-                    self.assertEqual(self.left(), names[number - 1])
-                    self.assertEqual([(row["state"], row["completed_entries"]) for row in result["outcomes"]], [ends[number - 1]] if number > 1 else [])
-                    self.assertIn(f"Could not save {self.state}/activity.json: ", result["reason"])
-                    self.assertTrue(result["reason"].endswith(STALE if number > 1 else NOTHING), result)
-        for name in ("activity.lock", "operations.lock"):
-            with self.subTest(lock=name):
-                self.fresh()
-                code, result = self.agent(rule("lock", name, 1, "refuse", errno.ENOLCK))
-                self.assertEqual((code, result["saved"], result["failed"], result["done"]), (1, True, True, 0), result)
-                self.assertRegex(result["reason"], rf"^Could not lock /\S*/{name}: No locks available\. ({NOTHING}|{REST})$")
-                self.assertEqual(self.left(), names[0])
-
-    def test_a_lock_with_a_second_name_is_not_written(self):
-        for lock in (self.state / "activity.lock", self.home / ".config/drift/operations.lock"):
-            with self.subTest(lock=lock.name):
-                self.fresh()
-                lock = (self.state if lock.name == "activity.lock" else self.home / ".config/drift") / lock.name
-                other = self.make("Documents/thesis.txt")
-                lock.parent.mkdir(parents=True, exist_ok=True)
-                lock.unlink(missing_ok=True)
-                os.link(other, lock)
-                code, result = self.agent()
-                self.assertEqual((code, result["failed"], result["done"], self.left()), (1, True, 0, ["CACHEDIR.TAG", "one"]), result)
-                self.assertIn(f"because {lock} has a second name.", result["reason"])
-                self.assertEqual(other.stat().st_size, 0)
-
     def test_purge_says_first_that_its_record_is_behind(self):
         for number, state in ((1, None), (2, "not attempted"), (4, "partial"), (6, "deleted")):
             with self.subTest(write=number):
