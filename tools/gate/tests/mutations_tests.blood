@@ -92,9 +92,9 @@ priv fn judged_case(end: Ended, told: Option<CaseReport>, built: str) -> str {
 }
 
 test "only a changed program and the named assertion count" {
-    let failure = Failure { evidence: "self.assertIn(kept, text)\n'x' not found in ''", asserted: true }
-    let other = Failure { evidence: "self.assertTrue(other)\n'x' not found", asserted: true }
-    let later = Failure { evidence: "self.assertIn(kept, text)\n'y' not found in ''", asserted: true }
+    let failure = Failure { evidence: "self.assertIn(kept, text)\n'x' not found in ''", asserted: true, waited: false }
+    let other = Failure { evidence: "self.assertTrue(other)\n'x' not found", asserted: true, waited: false }
+    let later = Failure { evidence: "self.assertIn(kept, text)\n'y' not found in ''", asserted: true, waited: false }
     let report = CaseReport { ran: 1, errors: 0, skipped: 0, expected: 0, failed: [failure.clone()] }
     assert judged_case(exited(0), .Some(report.clone()), "new") == "CAUGHT ${failure.evidence}"
     for built in ["", "old"] { assert judged_case(exited(0), .Some(report.clone()), built) == "did not compile, or built the program without the change" }
@@ -111,6 +111,8 @@ test "only a changed program and the named assertion count" {
         ("expected", exited(0), .Some(CaseReport { expected: 1, ..report.clone() }), "the test did not run completely: "),
         ("survived", exited(0), .Some(CaseReport { failed: [], ..report.clone() }), "survived, the test still passes"),
         ("not an assertion", exited(0), .Some(CaseReport { failed: [Failure { asserted: false, ..failure.clone() }], ..report.clone() }), "failed somewhere else: ${failure.evidence}"),
+        ("only waited", exited(0), .Some(CaseReport { failed: [Failure { waited: true, ..failure.clone() }], ..report.clone() }), "only waited, which shows no mistake: ${failure.evidence}"),
+        ("waited too", exited(0), .Some(CaseReport { failed: [failure.clone(), Failure { waited: true, ..failure.clone() }], ..report.clone() }), "only waited, which shows no mistake: ${failure.evidence}"),
         ("another line", exited(0), .Some(CaseReport { failed: [other.clone()], ..report.clone() }), "failed somewhere else: ${other.evidence}"),
         ("other values", exited(0), .Some(CaseReport { failed: [later.clone()], ..report.clone() }), "failed somewhere else: ${later.evidence}"),
         ("another one too", exited(0), .Some(CaseReport { failed: [failure.clone(), other.clone()], ..report.clone() }), "failed somewhere else: ${other.evidence}"),
@@ -199,6 +201,7 @@ echo "{\"route\":\"query-v2\",\"choices\":[$choices],\"refusals\":[$refusals],\"
 exit ${end:-$code}
 "#
 priv const CASES: str = r#"import atexit, os, pathlib, unittest
+from case import Waited
 TEXT = pathlib.Path("../drift").read_text()
 class Rule(unittest.TestCase):
     def test_kept(self):
@@ -207,6 +210,7 @@ class Rule(unittest.TestCase):
         if "vanishes" in TEXT: os._exit(0)
         if "late" in TEXT: atexit.register(os._exit, 7)
         self.assertNotIn("elsewhere", TEXT)
+        if "waits" in TEXT: raise Waited('self.assertNotIn("caught"' " 'caught' unexpectedly found")
         self.assertNotIn("caught", TEXT)
 "#
 
@@ -269,6 +273,8 @@ test "the runner accepts nothing but a caught change" {
             (Mutant { old: "gone", ..in_test("nothing") }, "src/rule.blood holds the original text 0 times"), (Mutant { old: "e", ..in_test("twice") }, "src/rule.blood holds the original text 2 times"),
             (in_program("survives"), "survived"), (in_program("elsewhere"), "failed somewhere else"), (in_program("broken"), "did not compile"),
             (in_program("unnoticed"), "did not compile, or built the program without the change"), (in_program("raises"), "the test did not run completely"),
+            // It says all that the mutant names, and still only waited.
+            (in_program("waits"), "only waited, which shows no mistake"),
             (in_program("skips"), "the test did not run completely"), (in_program("vanishes"), "no report, status 0"), (in_program("caught late"), "ended with status 7"),
         ]
         // Each one is missed for its own reason, beside others that are caught.

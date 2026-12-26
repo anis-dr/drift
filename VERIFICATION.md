@@ -96,7 +96,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [registry](tools/gate/src/registry.blood) |
 | Native tests | 229 | [registry](tools/gate/src/registry.blood) |
-| Critical cases | 171 | [cases](tools/gate/src/cases.blood) |
+| Critical cases | 172 | [cases](tools/gate/src/cases.blood) |
 | Tests of the gates | 39 | [registry](tools/gate/src/registry.blood) |
 | Mutants | 97: 83 for proofs and native tests, 14 for the program | [mutants](tools/gate/src/mutants.blood) |
 
@@ -1327,6 +1327,9 @@ caught only with all of this evidence:
 - Blood reports another source than the control, or the built program differs.
 - An assertion failed, and the output holds the named line and the compared
   values, or the named counterexample.
+- A program test compared something that Drift showed or did. A failure that
+  only says that nothing came is `Waited` in [case.py](tests/case.py). It never
+  counts, even when the mutant names its text.
 
 A compile error, time limit, trap, broken contract or failure at any other
 place fails the gate, and so does original text that is missing or occurs
@@ -1384,7 +1387,7 @@ status 1 says that some are left.
 
 A detection is an assertion that fails twice at the same place, while the same
 test passes on the unchanged source under the same conditions. The report
-counts all other ends apart: a test that waited until its limit, an error that
+counts all other ends apart: a test that only [`Waited`](tests/case.py), an error that
 is no assertion, a broken contract, a time limit, an end that did not repeat and
 a changed source that does not build. A test that fails on the unchanged source
 is left out and named.

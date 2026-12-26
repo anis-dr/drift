@@ -5,12 +5,11 @@ from pathlib import Path
 import plistlib
 import pty
 import re
-import select
 import subprocess
-import time
 import unittest
 import zipfile
 
+from case import exits, heard, until
 from terminal_session import Terminal
 import test_storage
 from test_cli import BINARY
@@ -34,8 +33,7 @@ class Permanent(unittest.TestCase):
             try:
                 review = b""
                 while b"to cancel" not in review:
-                    self.assertTrue(select.select([master], [], [], 8)[0], review[-1000:])
-                    review += os.read(master, 4096)
+                    review += heard(master, 8, review)
                 phrase = re.search(rb"Type (DELETE \d+)", review)[1]
                 self.assertIn(b"irreversible", review)
                 self.assertIn(os.fsencode(self.root / path), review)
@@ -44,7 +42,7 @@ class Permanent(unittest.TestCase):
                 os.write(master, (phrase if answer is None else answer) + b"\n")
                 if interrupt:
                     interrupt(proc)
-                return proc.wait(timeout=20)
+                return exits(proc, 20)
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -118,9 +116,7 @@ class Permanent(unittest.TestCase):
         path = self.cache()
         held = []
         def interrupt(proc):
-            deadline = time.monotonic() + 15
-            while (self.root / path / "file0").exists():
-                self.assertLess(time.monotonic(), deadline)
+            until(lambda: not (self.root / path / "file0").exists(), 15, "the first file is gone", every=0)
             held.append((self.root / path / "file99").open("rb"))
         self.addCleanup(lambda: [stream.close() for stream in held])
         self.assertEqual(self.confirm(path, "project", interrupt=interrupt), 2)
@@ -135,13 +131,8 @@ class Permanent(unittest.TestCase):
     def test_interruption_never_resumes(self):
         path = self.cache()
         def interrupt(proc):
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                if not (self.root / path / "file0").exists():
-                    proc.kill()
-                    return
-                time.sleep(.001)
-            self.fail("No completed member")
+            until(lambda: not (self.root / path / "file0").exists(), 15, "the first file is gone")
+            proc.kill()
         self.assertLess(self.confirm(path, "project", interrupt=interrupt), 0)
         remaining = sorted((self.root / path).iterdir())
         self.assertTrue(remaining)
@@ -154,13 +145,8 @@ class Permanent(unittest.TestCase):
         path = self.cache()
         late = self.root / path / "new"
         def add(proc):
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                if not (self.root / path / "file0").exists():
-                    late.write_text("unreviewed")
-                    return
-                time.sleep(.001)
-            self.fail("No completed member")
+            until(lambda: not (self.root / path / "file0").exists(), 15, "the first file is gone")
+            late.write_text("unreviewed")
         self.assertEqual(self.confirm(path, "project", interrupt=add), 2)
         self.assertEqual(late.read_text(), "unreviewed")
         row, = json.loads(self.cli("receipts", "--json"))
@@ -275,10 +261,7 @@ class Permanent(unittest.TestCase):
         phrase = re.search(r"Type (DELETE \d+)", prompt)[1]
         pid = int(subprocess.check_output([*view.tmux, "display-message", "-p", "#{pane_pid}"]))
         subprocess.run([*view.tmux, "send-keys", phrase, "Enter"], check=True)
-        deadline = time.monotonic() + 12
-        while (self.root / path / "file0").exists():
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(.001)
+        until(lambda: not (self.root / path / "file0").exists(), 12, "the first file is gone")
         os.kill(pid, 9)
         rows = json.loads(self.cli("receipts", "--json"))
         self.assertEqual([row["state"] for row in rows], ["unknown", "not attempted"])

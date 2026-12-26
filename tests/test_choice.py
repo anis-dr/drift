@@ -10,6 +10,7 @@ import termios
 import time
 import unittest
 
+from case import Waited
 from machine import DOCKER, READY, WAIT, Machine, Session
 from pool import mine
 from terminal_session import Terminal
@@ -125,7 +126,7 @@ class Consent(Mac):
             if view.waiting:
                 break
         else:
-            self.fail("the terminal took everything")
+            raise Waited("the terminal took everything")
         # It is still drawing after the last key that it took. The next one
         # becomes a Return.
         termios.tcflush(view.fd, termios.TCIFLUSH)
@@ -137,9 +138,12 @@ class Consent(Mac):
 
     def test_a_shell_in_between_starts_the_wait_again(self):
         view = Session(self, dict(self.env, PS1="ready> "), "/bin/sh", "-i")
-        view.expect("ready> ", f"{BINARY} clean\n".encode()).ask().send(b"\x1a")
-        view.expect("ready> ").answered = len(view.raw)
-        view.send(b"fg\n").expect(WAIT).send(b"\r").taken()
+        view.expect("ready> ", f"{BINARY} clean\n".encode()).ask()
+        # A shell draws its prompt again for a long command, so only one from here on counts.
+        view.at = len(view.raw)
+        view.send(b"\x1a").expect("ready> ").answered = len(view.raw)
+        self.assertEqual(view.send(b"fg\n").first(WAIT, READY), WAIT, "the first hint after the shell")
+        view.send(b"\r").taken()
         time.sleep(.5)
         self.untouched()
         view.ask()

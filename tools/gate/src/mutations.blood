@@ -76,8 +76,10 @@ priv fn judge_blood(mutant: Mutant, end: Ended, told: Option<Report>, control: s
 // What tests/case.py says about one case of the built program.
 @derive(std.Json)
 priv struct CaseReport { ran: u64, errors: u64, skipped: u64, expected: u64, failed: Vec<Failure> }
+// waited: the test ran into a limit or the end of the program before it saw
+// anything that it could judge.
 @derive(std.Json)
-priv struct Failure { evidence: str, asserted: bool }
+priv struct Failure { evidence: str, asserted: bool, waited: bool }
 
 // built and control are digests of the changed and of the unchanged program.
 priv fn judge_program(mutant: Mutant, end: Ended, told: Option<CaseReport>, built: str, control: str) -> str fails { Refused } {
@@ -90,6 +92,7 @@ priv fn judge_program(mutant: Mutant, end: Ended, told: Option<CaseReport>, buil
     if report.failed.is_empty() { fail refused("survived, the test still passes") }
     for one in report.failed {
         if !one.asserted { fail refused("failed somewhere else: ${cut(one.evidence, 600)}") }
+        if one.waited { fail refused("only waited, which shows no mistake: ${cut(one.evidence, 600)}") }
         check_evidence(mutant, one.evidence)?
     }
     report.failed[0].evidence.clone()

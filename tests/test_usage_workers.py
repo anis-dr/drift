@@ -6,6 +6,7 @@ import re
 import subprocess
 import unittest
 
+from case import Waited, exits, heard
 from libraries import library
 from test_cli import BINARY
 import test_usage
@@ -384,7 +385,6 @@ class UsageWorkers(unittest.TestCase):
     def test_navigation_before_first_row_cannot_mask_cancel(self):
         import fcntl
         import pty
-        import select
         import struct
         import termios
 
@@ -403,15 +403,13 @@ class UsageWorkers(unittest.TestCase):
             try:
                 data = b""
                 while b"q cancel" not in data:
-                    self.assertTrue(select.select([master], [], [], 3)[0])
-                    data += os.read(master, 8192)
+                    data += heard(master, 3, data)
                 os.write(master, b"jq")
-                self.assertEqual(proc.wait(timeout=1), 130)
+                self.assertEqual(exits(proc, 1), 130)
                 self.assertIn("active=0", proc.stderr.read())
                 # Darwin clears PENDIN on the first canonical read.
                 os.write(master, b"input\n")
-                self.assertTrue(select.select([slave], [], [], 2)[0])
-                self.assertEqual(os.read(slave, 64), b"input\n")
+                self.assertEqual(heard(slave, 2), b"input\n")
                 self.assertEqual(mode, termios.tcgetattr(slave))
             finally:
                 if proc.poll() is None:
@@ -453,7 +451,6 @@ class UsageWorkers(unittest.TestCase):
     def test_one_lane_foreground_read_and_burst_cancel(self):
         import fcntl
         import pty
-        import select
         import struct
         import termios
         import time
@@ -472,11 +469,10 @@ class UsageWorkers(unittest.TestCase):
             def wait_for(row):
                 end = time.monotonic() + 4
                 while time.monotonic() < end:
-                    self.assertTrue(select.select([master], [], [], 3)[0])
-                    for frame in screen.frames(os.read(master, 8192), "drift"):
+                    for frame in screen.frames(heard(master, 3), "drift"):
                         if row in frame and "Scanning" in frame:
                             return
-                self.fail(f"missing {row} before completion")
+                raise Waited(f"missing {row} before completion")
 
             with subprocess.Popen([BINARY, "usage"], cwd=self.root, env=env, stdin=slave, stdout=slave,
                                   stderr=subprocess.PIPE, text=True) as proc:
@@ -488,7 +484,7 @@ class UsageWorkers(unittest.TestCase):
                         os.write(master, b"/quick\r\r")
                         wait_for("› ready")
                         os.write(master, b"q")
-                    self.assertEqual(proc.wait(timeout=1), 130)
+                    self.assertEqual(exits(proc, 1), 130)
                     self.assertIn("peak=1 active=0", proc.stderr.read())
                 finally:
                     if proc.poll() is None:

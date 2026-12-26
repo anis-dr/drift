@@ -26,6 +26,7 @@ import tempfile
 import time
 import unittest
 
+from case import Waited
 from edges import Edges, rule
 from machine import Machine, Session
 from pool import mine
@@ -376,7 +377,7 @@ class Limit(unittest.TestCase):
         held, at = len(os.listdir("/dev/fd")), time.monotonic()
         with scope() as case:
             run = Session(case, dict(os.environ), "/bin/sh", "-c", script, limit=limit)
-            with self.assertRaisesRegex(AssertionError, f"still running after {limit}s"):
+            with self.assertRaisesRegex(Waited, f"still running after {limit}s"):
                 use(run)
             self.assertLess(time.monotonic() - at, limit + 2)
             self.assertEqual(run.code, -9)

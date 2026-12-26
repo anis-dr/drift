@@ -17,6 +17,7 @@ import tempfile
 import termios
 import time
 
+from case import Waited
 from pool import Watch
 from test_cli import SIMULATED
 
@@ -218,13 +219,13 @@ class Session:
         rest = self.end - time.monotonic()
         if rest <= 0:
             self.stop()
-            raise AssertionError(f"still running after {self.limit}s\n{self.text[-2000:]}")
+            raise Waited(f"still running after {self.limit}s\n{self.text[-2000:]}")
         return rest
 
     def read(self, limit):
         if not select.select([self.fd], [], [], min(limit, self.left()))[0]:
             self.left()
-            raise AssertionError(f"no output for {limit}s\n{self.text}")
+            raise Waited(f"no output for {limit}s\n{self.text}")
         try:
             data = os.read(self.fd, 65536)
         except OSError:
@@ -267,9 +268,20 @@ class Session:
         wanted = text.encode()
         while wanted not in self.raw[self.at:]:
             if not self.read(15):
-                raise AssertionError(f"ended before {text!r}\n{self.text}")
+                raise Waited(f"ended before {text!r}\n{self.text}")
         self.at += self.raw[self.at:].index(wanted) + len(wanted)
         return self.send(keys)
+
+    def first(self, *texts):
+        """Wait for the next one of these texts and say which it is. A test also
+        names what a mistake would show. Then it sees the mistake, and does not
+        only wait for what never comes."""
+        wanted = re.compile("|".join(map(re.escape, texts)).encode())
+        while not (found := wanted.search(self.raw, self.at)):
+            if not self.read(15):
+                raise Waited(f"ended before any of {texts!r}\n{self.text}")
+        self.at = found.end()
+        return found[0].decode()
 
     def ask(self):
         """Wait until the question of Clean takes a Return. It says so again
@@ -286,7 +298,7 @@ class Session:
                 self.clock.wait(0 if self.waiting else 2)
                 continue
             if not self.read(15):
-                raise AssertionError(f"ended before the question\n{self.text}")
+                raise Waited(f"ended before the question\n{self.text}")
 
     @property
     def choice(self):

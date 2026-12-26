@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 
+from case import until
 from machine import Machine, Session
 from pool import mine
 from test_cli import BINARY
@@ -89,10 +90,7 @@ class Sweep(unittest.TestCase):
         view.ask()
         os.close(view.fd)
         view.fd = None
-        end = time.monotonic() + 10
-        while not (ended := os.waitpid(view.pid, os.WNOHANG))[0] and time.monotonic() < end:
-            time.sleep(.02)
-        self.assertEqual(ended[0], view.pid)
+        until(lambda: os.waitpid(view.pid, os.WNOHANG)[0], 10, "Drift has ended", every=.02)
         view.code = 0
         for path in paths:
             self.assertTrue(path.exists())
@@ -155,10 +153,8 @@ class Sweep(unittest.TestCase):
                 self.mac.age(path, 40)
         view = self.open()
         view.choose()
-        deadline = time.monotonic() + 10
         root = self.home / CACHE
-        while sum(len(files) for _, _, files in os.walk(root)) == 4800 and time.monotonic() < deadline:
-            pass
+        until(lambda: sum(len(files) for _, _, files in os.walk(root)) != 4800, 10, "a file is gone", every=0)
         view.signal(signal.SIGINT)
         self.assertEqual(view.finish(), 130)
         self.assertIn("Cleanup interrupted", view.text)
@@ -411,9 +407,7 @@ class Sweep(unittest.TestCase):
         paths = [self.mac.file(f"{CACHE}/app{number:02}/{item}", 100) for number in range(60) for item in range(40)]
         view = self.open()
         view.choose()
-        deadline = time.monotonic() + 10
-        while all(path.exists() for path in paths[::40]) and time.monotonic() < deadline:
-            pass
+        until(lambda: not all(path.exists() for path in paths[::40]), 10, "a file is gone", every=0)
         alive = [path for path in paths if path.exists() and path.name == "39"]
         with alive[-1].open("rb") as held:
             self.assertEqual(view.finish(), 2)
