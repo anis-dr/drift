@@ -1387,7 +1387,7 @@ status 1 says that some are left.
 
 A detection is an assertion that fails twice at the same place, while the same
 test passes on the unchanged source under the same conditions. The report
-counts all other ends apart: a test that waited until its limit, an error that
+counts all other ends apart: a test that only [`Waited`](tests/case.py), an error that
 is no assertion, a broken contract, a time limit, an end that did not repeat and
 a changed source that does not build. A test that fails on the unchanged source
 is left out and named.

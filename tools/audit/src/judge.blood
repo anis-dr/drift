@@ -66,14 +66,14 @@ fn native_answer(choice: Choice) -> Answer {
     Answer { name, ending: .Broke, said: if said.is_empty() { seen.stop.clone() } else { said } }
 }
 
-const WAITS: [str; 5] = ["Terminal did not reach", "no output for ", "still running after", "was never reached", "ended before"]
-
 priv fn count_in(report: std.json.Value, key: str) -> u64 {
     if report.get_view(key) is .Some(value) { value.as_u64() ?? 0 } else { 0 }
 }
 
 // The report of tests/case.py about one program test. The clearest of its failures
-// counts. errors is what Python printed, for a run without an assertion.
+// counts, so a comparison counts beside a wait. Only the test knows whether it
+// waited, and a failed assertion that does not say so is no answer. errors is what
+// Python printed, for a run without an assertion.
 fn program_answer(name: str, report: std.json.Value, errors: str) -> Answer {
     if count_in(report, "skipped") > 0 { return Answer { name: name.clone(), ending: .Skipped } }
     // An error before the test, as in setUpClass, runs none and is an answer.
@@ -85,7 +85,9 @@ fn program_answer(name: str, report: std.json.Value, errors: str) -> Answer {
             let said = if row.get_view("evidence") is .Some(text) { text.as_str() ?? "" } else { "" }
             let asserted = if row.get_view("asserted") is .Some(flag) { flag.as_bool() ?? false } else { false }
             if !asserted { continue }
-            if !WAITS.any({ mark => said.contains(mark) }) { return Answer { name: name.clone(), ending: .Noticed, said } }
+            let flag = if row.get_view("waited") is .Some(flag) { flag.as_bool() } else { Option<bool>.None }
+            let .Some(only_waited) = flag else { return Answer { name: name.clone(), ending: .NotRun, said: "the report does not say whether the test only waited" } }
+            if !only_waited { return Answer { name: name.clone(), ending: .Noticed, said } }
             waited = said
         }
         if !waited.is_empty() { return Answer { name: name.clone(), ending: .Waited, said: waited } }

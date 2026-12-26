@@ -30,12 +30,16 @@ test "only an assertion of a native test is a detection" {
 
 test "only an assertion of a program test is a detection" {
     assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[]}"#, "") == .Passed
-    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[{"evidence":"self.assertEqual(a, b)\n1 != 2","asserted":true}]}"#, "") == .Noticed
-    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[{"evidence":"view(x)\nno output for 15s","asserted":true}]}"#, "") == .Waited
+    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[{"evidence":"self.assertEqual(a, b)\n1 != 2","asserted":true,"waited":false}]}"#, "") == .Noticed
+    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[{"evidence":"view(x)\nno output for 15s","asserted":true,"waited":true}]}"#, "") == .Waited
     assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[]}"#, "KeyError: 3") == .Broke
     assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[{"evidence":"a\nKeyError","asserted":false}]}"#, "") == .Broke
+    // The flag decides, and never the words.
+    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[{"evidence":"settled(view)\nthe screen never came to rest","asserted":true,"waited":true}]}"#, "") == .Waited
+    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[{"evidence":"self.assertEqual(a, b)\n'no output for 15s' != 'ended before'","asserted":true,"waited":false}]}"#, "") == .Noticed
+    assert case(r#"{"ran":1,"errors":0,"skipped":0,"failed":[{"evidence":"a\n1 != 2","asserted":true}]}"#, "") == .NotRun
     // One clear failure is enough, whatever else went wrong.
-    assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[{"evidence":"a\nno output for 15s","asserted":true},{"evidence":"b\n1 != 2","asserted":true}]}"#, "KeyError") == .Noticed
+    assert case(r#"{"ran":1,"errors":1,"skipped":0,"failed":[{"evidence":"a\nno output for 15s","asserted":true,"waited":true},{"evidence":"b\n1 != 2","asserted":true,"waited":false}]}"#, "KeyError") == .Noticed
     assert case(r#"{"ran":1,"errors":0,"skipped":1,"failed":[]}"#, "") == .Skipped
     assert case(r#"{"ran":0,"errors":1,"skipped":0,"failed":[]}"#, "setUpClass") == .Broke
     assert case(r#"{"ran":0,"errors":0,"skipped":0,"failed":[]}"#, "") == .NotRun
@@ -646,6 +650,36 @@ test "a test that passed counts although Python takes long to end" {
         assert ran.answer.ending == .Passed && ran.ms >= 1500
     }
 }
+
+test "the audit takes the word of a test for whether it only waited" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-waited")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let small = small(dir)?
+        let root = small.places.root.clone()
+        std.sys.Fs.make_dir_all("$dir/work/reports")?
+        put("$root/tests/test_a.py", WAITING)?
+        let places = Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }
+        for (name, ending) in [("waits", Ending.Waited), ("compares", Ending.Noticed), ("does_both", Ending.Noticed)] {
+            let task = Task { name: "test_a.A.test_$name", ms: 60000 }
+            let first = case_run(places, root, task).answer
+            assert both(first, case_run(places, root, task).answer).ending == ending
+        }
+    }
+}
+
+const WAITING: str = r#"import unittest
+from case import Waited
+class A(unittest.TestCase):
+    def test_waits(self):
+        raise Waited("the screen never came to rest")
+    def test_compares(self):
+        self.assertEqual("no output for 15s", "ended before")
+    def test_does_both(self):
+        with self.subTest(1): raise Waited("no output for 15s")
+        with self.subTest(2): self.assertEqual(1, 2)
+"#
 
 // Each test here passes at once. What it leaves works on while Python ends.
 const LEAVES: str = r#"import atexit, os, pathlib, threading, time, unittest
