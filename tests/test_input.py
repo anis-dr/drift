@@ -5,13 +5,13 @@ import json
 import os
 import pty
 import re
-import select
 import struct
 import subprocess
 import termios
 import time
 import unittest
 
+from case import exits, heard
 from test_cli import BINARY
 import test_storage
 
@@ -42,8 +42,7 @@ class Input(unittest.TestCase):
         data = b""
         end = time.monotonic() + 8
         while expected.encode() not in data:
-            self.assertTrue(select.select([self.master], [], [], max(0, end - time.monotonic()))[0], data[-700:])
-            data += os.read(self.master, 65536)
+            data += heard(self.master, end - time.monotonic(), data)
         return re.sub(rb"\x1b\[[0-9;?]*[a-zA-Z~]", b"", data).decode(errors="replace")
 
     def send(self, keys, spaced=False):
@@ -65,14 +64,14 @@ class Input(unittest.TestCase):
             self.send(b" \r/wanted\r ")
             self.read("1 selected · 1 MiB logical")
             self.send(b"q")
-            self.assertEqual(self.proc.wait(timeout=3), 0)
+            self.assertEqual(exits(self.proc, 3), 0)
         self.start("usage", "--logical")
         self.send(b"r/query\r ")
         self.read("1 selected")
         self.send(b"/qq")
         self.read("Enter done")
         self.send(b"\x03")
-        self.proc.wait(timeout=3)
+        exits(self.proc, 3)
 
     def test_unicode_query_and_arrows_in_usage_and_purge(self):
         for name in ("aaa", "café"):
@@ -86,14 +85,14 @@ class Input(unittest.TestCase):
             self.send(search + b" ")
             self.read("1 selected")
             self.send(b"q")
-            self.assertEqual(self.proc.wait(timeout=3), 0)
+            self.assertEqual(exits(self.proc, 3), 0)
             self.start("purge")
             self.send(search + b" \r")
             review = self.read("to confirm")
             self.assertIn(str(self.root / "café/.pytest_cache"), review)
             self.assertNotIn(str(self.root / "aaa/.pytest_cache"), review)
             self.send(b"\r")
-            self.assertEqual(self.proc.wait(timeout=3), 1)
+            self.assertEqual(exits(self.proc, 3), 1)
         self.assertFalse(list(self.trash.iterdir()))
 
     def test_purge_filter_bursts_eligibility_and_interrupt(self):
@@ -111,14 +110,14 @@ class Input(unittest.TestCase):
             self.assertIn(str(self.root / "query/.pytest_cache"), review)
             self.assertNotIn(str(self.root / "first/.pytest_cache"), review)
             self.send(b"\r")
-            self.assertEqual(self.proc.wait(timeout=3), 1)
+            self.assertEqual(exits(self.proc, 3), 1)
         self.start("purge")
         self.send(b"/none\r ")
         self.read("No matching artifacts")
         self.send(b"/q")
         self.read("Enter done")
         self.send(b"\x03")
-        self.proc.wait(timeout=3)
+        exits(self.proc, 3)
         self.assertEqual(json.loads(self.cli("receipts", "--json")), [])
         self.assertFalse(list(self.trash.iterdir()))
         for name in ("first", "query"):

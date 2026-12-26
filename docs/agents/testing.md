@@ -72,6 +72,10 @@ To fail, stop or hold the release binary at one step, use the rules of
 every terminal session a limit. See
 [Stopped and overlapping runs](../../VERIFICATION.md#stopped-and-overlapping-runs).
 
+Never assert that something came in time. A Python test that waits by itself
+uses `heard`, `until` or `exits` from `tests/case.py`, which raise `Waited`, and
+then compares what came. The gate and the audit count only the comparison.
+
 ## Saved screens
 
 When a screen changes on purpose, run `python3 tests/test_screens.py --write`

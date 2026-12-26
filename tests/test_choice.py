@@ -10,6 +10,7 @@ import termios
 import time
 import unittest
 
+from case import Waited
 from machine import DOCKER, READY, WAIT, Machine, Session
 from pool import mine
 from terminal_session import Terminal
@@ -125,7 +126,7 @@ class Consent(Mac):
             if view.waiting:
                 break
         else:
-            self.fail("the terminal took everything")
+            raise Waited("the terminal took everything")
         # It is still drawing after the last key that it took. The next one
         # becomes a Return.
         termios.tcflush(view.fd, termios.TCIFLUSH)

@@ -15,6 +15,8 @@ import tempfile
 import time
 import unittest
 
+from case import until
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,22 +61,21 @@ signal.pause()
                         gate = subprocess.Popen([sys.executable, "-B", "gate.py", *cases], cwd=folder, env=dict(os.environ, TMPDIR=str(made)), stderr=subprocess.DEVNULL, start_new_session=True)
                         self.addCleanup(gate.wait)
                         self.addCleanup(gate.kill)
-                        end, wanted = time.monotonic() + 20, {"beside", "child", *(["library", "waits"] if cases else [])}
-                        while {row.split()[0] for row in log.read_text().splitlines()} != wanted or not log.read_text().endswith("\n"):
-                            self.assertLess(time.monotonic(), end)
-                            time.sleep(.02)
+                        wanted = {"beside", "child", *(["library", "waits"] if cases else [])}
+                        until(lambda: {row.split()[0] for row in log.read_text().splitlines()} == wanted and log.read_text().endswith("\n"), 20, "all have started", every=.02)
                         started = [int(row.split()[1]) for row in log.read_text().splitlines() if not row.startswith("library")]
                         with (folder / "lock").open("a") as lock:
                             with self.assertRaises(BlockingIOError):
                                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                             send(gate.pid, number)
-                            while True:
+
+                            def free():
                                 try:
                                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                                    break
                                 except BlockingIOError:
-                                    self.assertLess(time.monotonic(), end)
-                                    time.sleep(.005)
+                                    return False
+                                return True
+                            until(free, 20, "the lock is free", every=.005)
                             notes = sorted(row.split()[0] for row in log.read_text().splitlines())
                             left = list(made.iterdir())
                             # A process gives up the lock a moment before it is gone itself.
@@ -245,10 +246,7 @@ class Small(unittest.TestCase):
                     seen.write_text("")
                     running = subprocess.Popen([gate, "integration", "HEAD"], env=env, cwd=repo, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                     self.addCleanup(running.kill)
-                    end = time.monotonic() + 20
-                    while not (Path(tmp) / "begun").exists():
-                        self.assertLess(time.monotonic(), end)
-                        time.sleep(.02)
+                    until((Path(tmp) / "begun").exists, 20, "the check has begun", every=.02)
                     running.send_signal(number)
                     _, err = running.communicate(timeout=20)
                     self.assertEqual((running.returncode, err, shown()), (1, "Stopped before the end\n", [(waits, "pending"), (waits, "error")]))

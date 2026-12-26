@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import pty
-import select
 import struct
 import subprocess
 import tempfile
@@ -13,6 +12,7 @@ import termios
 import time
 import unittest
 
+from case import exits, heard
 from terminal_session import Terminal
 from test_cli import BINARY, MIB
 
@@ -152,13 +152,11 @@ class Usage(unittest.TestCase):
                 data = b""
                 deadline = time.monotonic() + 6
                 while b"q cancel" not in data:
-                    self.assertTrue(select.select([master], [], [], max(0, deadline - time.monotonic()))[0], data)
-                    data += os.read(master, 8192)
+                    data += heard(master, deadline - time.monotonic(), data)
                 os.write(master, b"q")
-                self.assertEqual(proc.wait(timeout=5), 130)
+                self.assertEqual(exits(proc, 5), 130)
                 os.write(master, b"input\n")
-                self.assertTrue(select.select([slave], [], [], 2)[0])
-                self.assertEqual(os.read(slave, 64), b"input\n")
+                self.assertEqual(heard(slave, 2), b"input\n")
                 self.assertEqual(termios.tcgetattr(slave), mode)
             finally:
                 if proc.poll() is None:

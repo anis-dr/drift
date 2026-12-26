@@ -230,12 +230,19 @@ class Screens(unittest.TestCase):
                     end = time.monotonic() + 5
                     while True:
                         lines = capture(view).rstrip().split("\n")
+                        late = time.monotonic() > end
+                        if late:
+                            lines = settled(view).rstrip().split("\n")
                         # The line across the page says that it was drawn anew.
-                        if "\u2500" * (cols - 1) in map(str.strip, lines) or "\u2500" * cols in lines:
-                            # Browse has a second row where there is room.
-                            if re.search(way_out + "( back|   a logical)?$", lines[-2 if keys == b"b" and cols >= 58 else -1]):
-                                break
-                        self.assertLess(time.monotonic(), end, "\n".join(lines))
+                        anew = "\u2500" * (cols - 1) in map(str.strip, lines) or "\u2500" * cols in lines
+                        # Browse has a second row where there is room.
+                        last = lines[-2 if keys == b"b" and cols >= 58 else -1]
+                        if anew and re.search(way_out + "( back|   a logical)?$", last):
+                            break
+                        if late and not anew:
+                            raise Waited("the page was not drawn anew\n" + "\n".join(lines))
+                        # A page that is drawn and rests shows its last line.
+                        self.assertFalse(late, f"without {way_out!r}: {last!r}\n" + "\n".join(lines))
                         time.sleep(.02)
 
     def test_every_screen_is_the_reviewed_one(self):
