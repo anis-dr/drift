@@ -94,6 +94,7 @@ pub fn cases() -> Vec<Case> {
     gate("test_release.Release.test_drift_has_one_version"),
     gate("test_release.Release.test_only_a_matching_stable_tag_on_main_is_released"),
     gate("test_release.Release.test_only_a_verified_program_is_packed"),
+    gate("test_verification.Verification.test_fixture_builds_use_apple_clang_unless_a_compiler_is_set"),
     gate("test_verification.Verification.test_a_process_of_a_run_ends_soon_after_its_gate", 1),
     live("test_verification.Verification.test_a_simulated_case_that_needs_a_real_answer_fails"),
     gate("test_verification.Verification.test_integration_tests_a_commit_and_shows_its_result"),

@@ -22,6 +22,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Verification(unittest.TestCase):
+    def test_fixture_builds_use_apple_clang_unless_a_compiler_is_set(self):
+        from unittest.mock import patch
+        from libraries import build_package
+
+        with tempfile.TemporaryDirectory() as name, patch.dict(os.environ, PATH=name):
+            folder = Path(name)
+            blood = folder / "blood"
+            blood.write_text('#!/bin/sh\nprintf %s "$BLOOD_CC" > compiler\n')
+            blood.chmod(0o755)
+            os.environ.pop("BLOOD_CC", None)
+            build_package(folder)
+            self.assertEqual((folder / "compiler").read_text(), "/usr/bin/clang")
+            self.assertNotIn("BLOOD_CC", os.environ)
+            os.environ["BLOOD_CC"] = "/custom/clang"
+            build_package(folder)
+            self.assertEqual((folder / "compiler").read_text(), "/custom/clang")
+
     def test_a_process_of_a_run_ends_soon_after_its_gate(self):
         """Nobody can tell the processes of a gate that was killed. They notice it,
         clean up and keep the lock until then. Control-C reaches them all at once.
