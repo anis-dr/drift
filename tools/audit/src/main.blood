@@ -9,8 +9,10 @@ pub bundle Works = { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, 
 // Program tests at once, as many as the gate allows for those that see the real
 // programs of the Mac. The unchanged program and each mistake get the same.
 const LANES: u64 = 4
-// Seconds of work until another run of program tests may have the Mac.
-const TURN: u64 = 240
+// Milliseconds in which the program tests of one turn should end, so that
+// another run may have the Mac. A target and no limit: a test that takes longer
+// than expected is not stopped here. The longest test takes almost as long by itself.
+pub const TURN: u64 = 150000
 // Milliseconds that a test may take before anybody knows how long it needs.
 const FIRST: u64 = 400000
 // Mistakes in a row that a tool failed on before the audit stops.
@@ -20,8 +22,9 @@ const FOLDERS: [str; 2] = ["proofs/", "tests/native/"]
 // Work is a new folder of this run, and env is for what is measured. Only copies are in it, and it goes with them.
 pub struct Places { root: str, work: str, control: str, lock: str, blood: str = "blood", env: Vec<str> = [], pause: i64 = 2 }
 
-// A program test, and the most milliseconds that it may take.
-pub struct Task { name: str, ms: u64, alone: bool = false }
+// A program test, the most milliseconds that it may take, and how many it
+// should take. The second only decides when it starts.
+pub struct Task { name: str, ms: u64, took: u64, alone: bool = false }
 
 struct Ran { answer: Answer, ms: u64 }
 
@@ -165,38 +168,64 @@ pub fn case_run(places: Places, folder: str, task: Task, profiles: str = "") -> 
     Ran { answer, ms: done.ms }
 }
 
-// The longest first, in groups that fit one turn. Then one by one those that
+// Takes the test that a free lane starts, after so many milliseconds of the turn:
+// the first in the order of waiting that should still end in it. The first test of
+// a turn always starts, so one that is longer than a turn gets its answer too.
+pub fn next_task(mut waiting: Vec<Task>, spent: u64, first: bool) -> Option<Task> {
+    for i in 0..waiting.len() { if first || spent + waiting[i].took <= TURN { return (try waiting.remove(i)).ok() } }
+    .None
+}
+
+// One lane of a turn. It takes the next test when it is free, so a test that takes
+// longer than it should holds up no other lane. What does not fit stays in waiting.
+priv fn lane(places: Places, folder: str, waiting: std.sync.Mutex<Vec<Task>>, most: u64, begun: u64, profiles: str) -> Vec<Ran> needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let all: Vec<Ran> = []
+    for _ in 0..most {
+        let spent = (std.sys.Clock.now() - begun) / 1000000
+        let .Some(task) = waiting.with({ mut left => let first = left.len() == most; next_task(mut left, spent, first) }) else { break }
+        all.push(case_run(places, folder, task, profiles))
+    }
+    all
+}
+
+priv fn cases_turn(places: Places, folder: str, waiting: std.sync.Mutex<Vec<Task>>, lanes: u64, profiles: str) -> Vec<Ran> needs { Works } {
+    let begun = std.sys.Clock.now()
+    let most = waiting.with { mut left => left.len() }
+    let all: Vec<Ran> = []
+    for some in std.tasks.for_n_bounded(std.num.min(lanes, most), lanes, { _ => lane(places, folder, waiting, most, begun, profiles) }) {
+        for ran in some { all.push(ran.clone()) }
+    }
+    all
+}
+
+// The longest first, in as many turns as they need. Then one by one those that
 // are alone, because they change the answers of others or need the whole Mac.
 pub fn cases_run(places: Places, folder: str, tasks: Vec<Task>, profiles: str = "") -> Vec<Ran> needs { Works } fails { Unfinished, std.sys.IoError } {
     let all: Vec<Ran> = []
     for alone in [false, true] {
-        let lanes = if alone { 1 } else { LANES }
         let left = tasks.filter { t => t.alone == alone }
+        // The long ones first, so none of them is left for the end. Only a preference:
+        // which tests run beside each other depends on the selection and on their times.
+        // Tests that may not do so have to be alone or use names of their own.
         left.sort_by { a, b => b.ms.cmp(a.ms) }
-        let next: u64 = 0
-        for _ in 0..left.len() {
-            if next == left.len() { break }
-            let end = next
-            let sum: u64 = 0
-            // A limit is six times what the test took, or a minute.
-            for i in next..left.len() {
-                if i > next && sum + left[i].ms / 6 > lanes * TURN * 1000 / 3 { break }
-                sum = sum + left[i].ms / 6
-                end = i + 1
-            }
-            let first = next
-            let group = turn(places, { => std.tasks.for_n_bounded(end - first, lanes) { i => case_run(places, folder, left[first + i], profiles) } })?
+        let count = left.len()
+        let waiting = std.sync.Mutex.new(left)
+        defer { let _ = std.sync.Mutex.into_inner(move waiting) }
+        for _ in 0..count {
+            if waiting.with({ mut left => left.is_empty() }) { break }
+            let group = turn(places, { => cases_turn(places, folder, waiting, if alone { 1 } else { LANES }, profiles) })?
             complete([ran.answer.clone() for ran in group])?
             for ran in move group { all.push(ran) }
-            next = end
         }
     }
+    // Which lane was free first says nothing, so it is not in the results.
+    all.sort_by { a, b => a.answer.name.cmp(b.answer.name) }
     all
 }
 
 priv fn named(answers: Vec<Answer>, name: str) -> Option<Answer> { answers.find { a => a.name == name } }
 
-priv fn task(case: Case) -> Task { Task { name: case.name.clone(), ms: std.num.max(60000, case.ms * 6), alone: case.alone } }
+priv fn task(case: Case) -> Task { Task { name: case.name.clone(), ms: std.num.max(60000, case.ms * 6), took: case.ms, alone: case.alone } }
 
 // Copies of the source
 
@@ -288,14 +317,14 @@ priv fn control(places: Places, key: str, separate: Vec<str>) -> Facts needs { W
 
     // Whatever fails beside others gets a second chance alone, and then always runs alone.
     let sound: Vec<Case> = []
-    let left = [Task { name: name.clone(), ms: FIRST, alone: separate.contains(name) } for name in program_tests("$folder/tools/audit/watch.py", "$folder/tests")?]
+    let left = [Task { name: name.clone(), ms: FIRST, took: FIRST / 6, alone: separate.contains(name) } for name in program_tests("$folder/tools/audit/watch.py", "$folder/tests")?]
     for round in 0..2u64 {
         let failed: Vec<Task> = []
         for ran in cases_run(places, folder, left)? {
             let alone = round == 1 || separate.contains(ran.answer.name)
             if ran.answer.ending == .Passed { sound.push(Case { name: ran.answer.name.clone(), ms: ran.ms, calls: [], unsure: true, alone }) }
             else if round == 1 { unusable.push(ran.answer.clone()) }
-            else { failed.push(Task { name: ran.answer.name.clone(), ms: FIRST, alone: true }) }
+            else { failed.push(Task { name: ran.answer.name.clone(), ms: FIRST, took: FIRST / 6, alone: true }) }
         }
         left = failed
     }

@@ -617,10 +617,139 @@ test "a time limit ends one test and lets it clean up" {
         assert run(root, "/bin/chmod", ["+x", "drift"], 5).code == 0
         put("$root/tests/test_a.py", "import pathlib, subprocess, time, unittest\nclass A(unittest.TestCase):\n    def start(self, seconds):\n        child = subprocess.Popen([\"../drift\", seconds])\n        self.addCleanup(lambda: (child.kill(), child.wait(), pathlib.Path(self.id()).write_text(\"clean\")))\n        return child\n    def test_hangs(self):\n        self.start(\"60\").wait()\n    def test_healthy(self):\n        self.assertEqual(self.start(\"4\").wait(), 0)\n")?
         let places = Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }
-        let tasks: Vec<Task> = [Task { name: "test_a.A.test_hangs", ms: 2000 }, Task { name: "test_a.A.test_healthy", ms: 60000 }]
+        let tasks: Vec<Task> = [Task { name: "test_a.A.test_hangs", ms: 2000, took: 1000 }, Task { name: "test_a.A.test_healthy", ms: 60000, took: 1000 }]
         let ends = [(ran.answer.name.clone(), ran.answer.ending) for ran in cases_run(places, root, tasks)?]
         assert ends.contains(("test_a.A.test_hangs", .TimeLimit)) && ends.contains(("test_a.A.test_healthy", .Passed))
         for name in ["hangs", "healthy"] { assert std.sys.Fs.read_text("$root/tests/test_a.A.test_$name")? == "clean" }
+    }
+}
+
+priv fn sized(sizes: Vec<u64>) -> Vec<Task> { [Task { name: "$took", ms: 60000, took } for took in sizes] }
+
+// What a lane starts after so many milliseconds, and what is left for the others.
+priv fn started(sizes: Vec<u64>, spent: u64, first: bool = false) -> (str, Vec<str>) {
+    let waiting = sized(sizes)
+    let name = if next_task(mut waiting, spent, first) is .Some(task) { task.name.clone() } else { "" }
+    (name, [task.name.clone() for task in waiting])
+}
+
+test "a free lane starts the first test in order that should end in the turn" {
+    let sizes: Vec<u64> = [146000, 97000, 59000, 1000]
+    assert started(sizes, 0) == ("146000", ["97000", "59000", "1000"])
+    assert started(sizes, 4000) == ("146000", ["97000", "59000", "1000"])
+    assert started(sizes, 4001) == ("97000", ["146000", "59000", "1000"])
+    assert started(sizes, 91000) == ("59000", ["146000", "97000", "1000"])
+    assert started(sizes, 149000) == ("1000", ["146000", "97000", "59000"])
+    assert started(sizes, 149001) == ("", ["146000", "97000", "59000", "1000"])
+    // One that is longer than a turn begins one, and only that.
+    assert started([200000, 1000], 0) == ("1000", ["200000"])
+    assert started([200000, 1000], 0, true) == ("200000", ["1000"])
+    assert started([], 0, true) == ("", [])
+}
+
+test "what a test took decides when it starts and never makes its limit shorter" {
+    for (ms, limit) in [(0u64, 60000u64), (10000, 60000), (10001, 60006), (146000, 876000)] {
+        let task = task(Case { name: "t", ms, calls: [], unsure: false, alone: true })
+        assert (task.ms, task.took, task.alone) == (limit, ms, true)
+    }
+}
+
+// Each test notes that it ran and how many ran then. The long one ends only when all short ones have.
+// The first three of those wait until four tests run, and then long enough for a fifth to be seen.
+const LANE_CASES: str = r#"import os, pathlib, time, unittest
+from case import until
+here = pathlib.Path("here")
+class A(unittest.TestCase):
+    def setUp(self):
+        here.mkdir(exist_ok=True)
+        (here / self.id()).write_text("")
+        self.addCleanup((here / self.id()).unlink)
+        self.addCleanup(self.note)
+        self.note()
+    def note(self):
+        with open("ran", "a") as file: file.write(f"{self.id()} {len(os.listdir(here))}\n")
+    def test_long(self):
+        self.assertTrue(until(lambda: pathlib.Path("ran").read_text().count("test_short") == 80, 40, "the short tests"))
+    def test_alone(self):
+        time.sleep(.5)
+    test_alone_too = test_alone
+    def meet(self):
+        met = pathlib.Path("met")
+        try:
+            self.assertTrue(until(lambda: met.exists() or len(os.listdir(here)) >= 4, 10, "four tests at once"))
+            time.sleep(1)
+        finally:
+            met.touch()
+for at in range(40): setattr(A, f"test_short_{at}", A.meet if at < 3 else lambda self: None)
+"#
+
+test "a long test holds up no other lane and every test runs once" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-lanes")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let small = small(dir)?
+        let root = small.places.root.clone()
+        std.sys.Fs.make_dir_all("$dir/work/reports")?
+        put("$root/tests/test_a.py", LANE_CASES)?
+        let places = Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }
+        let tasks: Vec<Task> = [Task { name: "test_a.A.test_short_$at", ms: 60000, took: 100 } for at in 0..40u64]
+        for (name, took) in [("alone_too", 100u64), ("alone", 9000)] { tasks.push(Task { name: "test_a.A.test_$name", ms: 60000, took, alone: true }) }
+        tasks.push(Task { name: "test_a.A.test_long", ms: 60001, took: 5000 })
+        let names = [task.name.clone() for task in tasks]
+        names.sort()
+        let ran = cases_run(places, root, tasks)?
+        assert [(one.answer.name.clone(), one.answer.ending) for one in ran] == [(name.clone(), Ending.Passed) for name in names]
+        // Two notes of each test, and four tests at once but never more.
+        let notes = [line.split(" ") for line in std.sys.Fs.read_text("$root/tests/ran")?.trim().split("\n")]
+        let twice = [note[0].clone() for note in notes]
+        twice.sort()
+        let wanted: Vec<str> = []
+        for name in names { for _ in 0..2u64 { wanted.push(name.clone()) } }
+        assert twice == wanted
+        let most: u64 = 0
+        for note in notes { most = std.num.max(most, std.text.parse_u64(note[1])?) }
+        assert most == 4
+        let alone = notes.filter { note => note[0].starts_with("test_a.A.test_alone") }
+        assert alone.all { note => note[1] == "1" }
+        // Of the same limit, so they keep their order whatever they took.
+        assert [note[0].clone() for note in alone] == ["test_a.A.test_alone_too", "test_a.A.test_alone_too", "test_a.A.test_alone", "test_a.A.test_alone"]
+    }
+}
+
+// The first test lets another run wait for the Mac, which has to get it before the second one starts.
+const TURN_CASES: str = r#"import pathlib, subprocess, time, unittest
+class A(unittest.TestCase):
+    def test_first(self):
+        subprocess.Popen(["/usr/bin/lockf", "-k", "../../lock", "/usr/bin/touch", "had-the-mac"], start_new_session=True)
+        time.sleep(1)
+    def test_second(self):
+        self.assertTrue(pathlib.Path("had-the-mac").exists())
+"#
+
+// Whether another run had the Mac between two tests that take a lane one after the other.
+priv fn parted(first: u64, second: u64) -> bool needs { Works } fails { std.sys.IoError, Broken, Malformed, Unfinished, std.os.Errno } {
+    let tmp = std.test.TempDir.with_prefix("drift-turns")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let dir = std.sys.Fs.resolve(tmp.path())?
+    let small = small(dir)?
+    let root = small.places.root.clone()
+    std.sys.Fs.make_dir_all("$dir/work/reports")?
+    put("$root/tests/test_a.py", TURN_CASES)?
+    let places = Places { work: "$dir/work", control: root.clone(), pause: 2, ..small.places.clone() }
+    let ran = cases_run(places, root, [Task { name: "test_a.A.test_$name", ms: 60000, took, alone: true } for (name, took) in [("first", first), ("second", second)]])?
+    assert ran.len() == 2 && ran[0].answer.ending == .Passed
+    ran[1].answer.ending == .Passed
+}
+
+test "another run gets the Mac between two turns" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        // Each should take more than a turn.
+        assert parted(TURN + 1, TURN + 1)?
+        // The second would fit into an unused turn, and the first has used a second of it.
+        assert parted(1, TURN - 500)?
+        // Both fit, so nobody gets in between.
+        assert !parted(1, 1)?
     }
 }
 
@@ -646,7 +775,7 @@ test "a test that passed counts although Python takes long to end" {
         std.sys.Fs.make_dir_all("$dir/work/reports")?
         // Python has dropped its handlers by the time it removes what is left.
         put("$root/tests/test_a.py", "import time, unittest\nclass Slow:\n    def __del__(self, sleep=time.sleep):\n        sleep(1.5)\nkept = Slow()\nclass A(unittest.TestCase):\n    def test_a(self):\n        pass\n")?
-        let ran = case_run(Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }, root, Task { name: "test_a.A.test_a", ms: 60000 })
+        let ran = case_run(Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }, root, Task { name: "test_a.A.test_a", ms: 60000, took: 1000 })
         assert ran.answer.ending == .Passed && ran.ms >= 1500
     }
 }
@@ -663,7 +792,7 @@ test "the audit takes the word of a test for whether it only waited" {
         let places = Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }
         for (name, ending) in [("waits", Ending.Waited), ("silent", Ending.Waited), ("no_event", Ending.Waited), ("stays", Ending.Waited),
             ("compares", Ending.Noticed), ("does_both", Ending.Noticed), ("other_words", Ending.Noticed), ("late", Ending.Noticed), ("other_status", Ending.Noticed)] {
-            let task = Task { name: "test_a.A.test_$name", ms: 60000 }
+            let task = Task { name: "test_a.A.test_$name", ms: 60000, took: 1000 }
             let first = case_run(places, root, task).answer
             assert both(first, case_run(places, root, task).answer).ending == ending
         }
@@ -746,7 +875,7 @@ priv fn left_behind(dir: str, names: Vec<str>) -> (Vec<Ending>, Vec<str>) needs 
     std.sys.Fs.make_dir_all("$dir/work/reports")?
     put("$root/tests/test_a.py", LEAVES)?
     let places = Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }
-    let ends = [ran.answer.ending for ran in cases_run(places, root, [Task { name: "test_a.A.test_$name", ms: 2000 } for name in names])?]
+    let ends = [ran.answer.ending for ran in cases_run(places, root, [Task { name: "test_a.A.test_$name", ms: 2000, took: 1000 } for name in names])?]
     (ends, [name.clone() for name in names if std.sys.Fs.exists("$root/tests/late-$name")?])
 }
 
@@ -835,7 +964,7 @@ test "a test that depends on more than its profiles show is noted" {
         put("$root/tests/test_a.py", "import ctypes, os, pathlib, shutil, subprocess, sys, unittest\nROOT = pathlib.Path(__file__).resolve().parents[1]\nclass A(unittest.TestCase):\n    def test_plain(self):\n        subprocess.run([\"/bin/echo\", \"src\"], check=True)\n        pathlib.Path(\"case.py\").read_text()\n    def test_reads(self):\n        (ROOT / \"src/a.blood\").read_text()\n    def test_compiles(self):\n        subprocess.run([\"/usr/bin/true\", \"-I\", ROOT / \"src/platform\", \"-\"], check=True)\n    def test_joined(self):\n        subprocess.run([\"/usr/bin/true\", \"-I../src\"], check=True)\n    def test_copies(self):\n        shutil.copytree(\"../src\", ROOT / \"copy\")\n    def test_own_settings(self):\n        subprocess.run([\"/usr/bin/true\"], env={\"HOME\": \"/\"}, check=True)\n    def test_python(self):\n        subprocess.run([sys.executable, \"-c\", \"\"], check=True)\n    def test_forks(self):\n        pid = os.fork()\n        if not pid:\n            os.execve(\"/usr/bin/true\", [\"true\"], {})\n        os.waitpid(pid, 0)\n")?
         let places = Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }
         for (name, noted) in [("plain", false), ("reads", true), ("compiles", true), ("joined", true), ("copies", true), ("own_settings", true), ("python", true), ("forks", true)] {
-            let ran = case_run(places, root, Task { name: "test_a.A.test_$name", ms: 60000 }, "$dir/profiles")
+            let ran = case_run(places, root, Task { name: "test_a.A.test_$name", ms: 60000, took: 1000 }, "$dir/profiles")
             assert ran.answer.ending == .Passed
             assert !std.sys.Fs.read_text("$dir/work/reports/test_a.A.test_$name.txt")?.is_empty() == noted
         }
@@ -881,7 +1010,7 @@ test "a timed test runs only for the mistakes that it reaches, and for all when 
         for (name, ending, sure) in [("whole", Ending.Passed, true), ("partly", Ending.Passed, false), ("unseen", Ending.Passed, false), ("damaged", Ending.Passed, false), ("stopped", Ending.Noticed, false)] {
             let full = "test_a.A.test_$name"
             std.sys.Fs.make_dir_all("$dir/profiles/$full")?
-            let ran = case_run(places, root, Task { name: full.clone(), ms: 60000 }, "$dir/profiles")
+            let ran = case_run(places, root, Task { name: full.clone(), ms: 60000, took: 1000 }, "$dir/profiles")
             assert ran.answer.ending == ending
             let notes = std.sys.Fs.read_text("$dir/work/reports/$full.txt")?
             let case = watched(Case { name: full.clone(), ms: 1, calls: [], unsure: true, alone: true }, ran.answer.ending, calls_in("$dir/profiles/$full"), notes)
