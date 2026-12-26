@@ -26,7 +26,10 @@ def copy_package(folder):
 
 
 def build_package(folder):
-    subprocess.run(["blood", "build", "--release"], cwd=folder, check=True, timeout=300)
+    # Direct test runs bypass mise. Keep the compiler and macOS SDK together.
+    env = os.environ.copy()
+    env.setdefault("BLOOD_CC", "/usr/bin/clang")
+    subprocess.run(["blood", "build", "--release"], cwd=folder, env=env, check=True, timeout=300)
     return folder / "drift"
 
 
