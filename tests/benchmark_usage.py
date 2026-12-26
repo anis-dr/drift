@@ -86,6 +86,10 @@ def environment(home, root, variant=None):
                XDG_DATA_HOME=str(home / "data"), XDG_STATE_HOME=str(home / "state"),
                DRIFT_ROOT=str(root), DRIFT_STATE_DIR=str(home / "drift"),
                TERM="xterm-256color", LANG="en_US.UTF-8", PATH="/usr/bin:/bin:/usr/sbin:/sbin")
+    # Where a profiled Drift writes its calls. Without it the audit cannot see
+    # what a test runs, and has to run it for every mistake.
+    if "LLVM_PROFILE_FILE" in os.environ:
+        env["LLVM_PROFILE_FILE"] = os.environ["LLVM_PROFILE_FILE"]
     if variant in WORKERS:
         env["DRIFT_USAGE_WORKERS"] = str(WORKERS[variant])
     return env

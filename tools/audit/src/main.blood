@@ -258,6 +258,13 @@ pub fn calls_in(folder: str) -> Seen needs { std.sys.Process, std.sys.Clock } {
     Seen { profile, whole }
 }
 
+// What the profiled run says about a test. It runs for every mistake when it
+// failed there and may have stopped early, or when watch.py saw that it depends
+// on more than its profiles show.
+pub fn watched(case: Case, ending: Ending, seen: Seen, notes: str) -> Case {
+    Case { calls: seen.profile.ran.clone(), unsure: !seen.whole || !notes.is_empty() || ending != .Passed, ..case.clone() }
+}
+
 // The unchanged source
 
 // The program of the unchanged source, which has to be the one that was measured.
@@ -306,10 +313,8 @@ priv fn control(places: Places, key: str, separate: Vec<str>) -> Facts needs { W
         let name = ran.answer.name
         let seen = calls_in("$profiles/$name")
         for name in seen.profile.counted { let _ = counted.insert(name.clone()) }
-        // A test runs for every mistake when it failed here and may have stopped
-        // early, or when watch.py saw that it depends on more than its profiles show.
-        let clear = (std.sys.Fs.read_text(notes_of(places, name)) ?? "unread").is_empty()
-        for one in sound { if one.name == name { measured.push(Case { calls: seen.profile.ran.clone(), unsure: !seen.whole || !clear || ran.answer.ending != .Passed, ..one.clone() }) } }
+        let notes = std.sys.Fs.read_text(notes_of(places, name)) ?? "unread"
+        for one in sound { if one.name == name { measured.push(watched(one, ran.answer.ending, seen, notes)) } }
     }
     let _ = must(places.work, "/bin/rm", ["-rf", profiles.clone(), counting.clone()])?
     let usable = native.filter { n => !unusable.any({ a => a.name == n.name }) }
