@@ -117,6 +117,8 @@ class Optimize(unittest.TestCase):
                       b"\x1byes-----------------------------\r", b"x" * 40 + b"yes\r", b"no\ryes\r", b"yes\x03\r"):
             view = self.open()
             view.expect(ASK, reply)
+            # A reply that counts leads to the question about administrator access.
+            self.assertEqual(view.first("Optimization cancelled", "skip: "), "Optimization cancelled", reply)
             self.assertEqual(view.finish(), 130 if 3 in reply else 0)
             self.assertEqual(view.states[-1], "idle")
         view = self.open()

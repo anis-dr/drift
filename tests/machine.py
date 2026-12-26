@@ -272,6 +272,17 @@ class Session:
         self.at += self.raw[self.at:].index(wanted) + len(wanted)
         return self.send(keys)
 
+    def first(self, *texts):
+        """Wait for the next one of these texts and say which it is. A test also
+        names what a mistake would show. Then it sees the mistake, and does not
+        only wait for what never comes."""
+        wanted = re.compile("|".join(map(re.escape, texts)).encode())
+        while not (found := wanted.search(self.raw, self.at)):
+            if not self.read(15):
+                raise Waited(f"ended before any of {texts!r}\n{self.text}")
+        self.at = found.end()
+        return found[0].decode()
+
     def ask(self):
         """Wait until the question of Clean takes a Return. It says so again
         after every list and every new review."""

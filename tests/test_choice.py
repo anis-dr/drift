@@ -3,7 +3,6 @@ each choice takes and what Docker holds. sudo and Docker are stand-ins."""
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import subprocess
 import tempfile
@@ -138,13 +137,11 @@ class Consent(Mac):
 
     def test_a_shell_in_between_starts_the_wait_again(self):
         view = Session(self, dict(self.env, PS1="ready> "), "/bin/sh", "-i")
-        view.expect("ready> ", f"{BINARY} clean\n".encode()).ask().send(b"\x1a")
-        view.expect("ready> ").answered = len(view.raw)
-        # The end of the first hint after the shell. Whatever that hint says
-        # about Return is on the screen by then.
-        view.send(b"fg\n").expect("D details")
-        hints = re.findall(f"{READY}|{WAIT}", view.raw[view.answered:view.at].decode())
-        self.assertEqual(hints, [WAIT], "the first hint after the shell")
+        view.expect("ready> ", f"{BINARY} clean\n".encode()).ask()
+        # A shell draws its prompt again for a long command, so only one from here on counts.
+        view.at = len(view.raw)
+        view.send(b"\x1a").expect("ready> ").answered = len(view.raw)
+        self.assertEqual(view.send(b"fg\n").first(WAIT, READY), WAIT, "the first hint after the shell")
         view.send(b"\r").taken()
         time.sleep(.5)
         self.untouched()
