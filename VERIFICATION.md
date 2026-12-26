@@ -1365,6 +1365,12 @@ program never contains it. `scripts/verify-mutations` gives it the mutants with
 four at once, as the live cases of the gate do, and those that the gate runs
 alone run alone here too.
 
+Another run of program tests may have the Mac between two turns of the audit.
+The tests start in the order of their limits, the longest first, and those of the
+same limit by name. A free lane takes the next one that should still end within
+the 150 seconds of a turn, by the time that it took on the unchanged source.
+That time never decides which tests run.
+
 The folder for the results has to be new, empty or from an earlier audit, and
 outside the repository. The audit marks it with `.drift-audit`, adds to it and
 replaces only its own report. It refuses links and files that are not its own.
