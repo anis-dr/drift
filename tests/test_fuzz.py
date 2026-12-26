@@ -26,6 +26,7 @@ import tempfile
 import time
 import unittest
 
+from case import Waited
 from edges import Edges, rule
 from machine import Machine, Session
 from pool import mine
