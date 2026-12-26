@@ -1410,6 +1410,11 @@ or it reads or compiles the source itself or starts a program without a profile.
 the process of the test can see them, list the tests as Python loads them, and
 end a test at its limit so that the test still cleans up.
 
+So a test that gives Drift a new environment has to hand on `LLVM_PROFILE_FILE`.
+Without it the test stays right but runs for every mistake. `environment` in
+[benchmark_usage.py](tests/benchmark_usage.py) does so for the performance tests,
+which take more than a minute and run alone.
+
 The audit decides nothing and replaces no check. A missed mistake is a question:
 the assertion may be weak, or the change may make no difference. Two tests that
 notice the same mistakes can still hold different rules, so overlap alone is

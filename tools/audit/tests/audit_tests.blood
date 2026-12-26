@@ -841,3 +841,57 @@ test "a test that depends on more than its profiles show is noted" {
         }
     }
 }
+
+// The performance tests start Drift like this, and take more than a minute.
+const TIMED: str = r#"import os, subprocess, unittest
+from pathlib import Path
+from benchmark_usage import environment
+def start(program, **more):
+    subprocess.run([program], env=dict(environment(Path("/no/home"), Path("/no/root")), **more), check=True)
+class A(unittest.TestCase):
+    def test_whole(self):
+        start("../a")
+        start("../a")
+    def test_partly(self):
+        start("../a")
+        subprocess.run(["../a"], env={"HOME": "/"}, check=True)
+    def test_unseen(self):
+        start("/usr/bin/true")
+    def test_damaged(self):
+        start("../a")
+        Path(os.environ["LLVM_PROFILE_FILE"]).with_name("1.profraw").write_text("")
+    def test_stopped(self):
+        start("../a")
+        self.fail("over its budget")
+"#
+
+test "a timed test runs only for the mistakes that it reaches, and for all when a call can be missing" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-timed")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let small = small(dir)?
+        let root = small.places.root.clone()
+        put("$root/tests/benchmark_usage.py", std.sys.Fs.read_text("../../tests/benchmark_usage.py")?)?
+        put("$root/tests/test_a.py", TIMED)?
+        put("$root/a.c", "void scan(void) __asm__(\"_blood$$drift_drift.scan$$1\");\nvoid draw(void) __asm__(\"_blood$$drift_drift.draw$$1\");\nvoid scan(void) {}\nvoid draw(void) {}\nint main(int n, char **v) { if (n > 1) draw(); scan(); return 0; }\n")?
+        assert run(root, "/usr/bin/xcrun", ["clang", "-fprofile-generate", "a.c", "-o", "a"], 60).code == 0
+        std.sys.Fs.make_dir_all("$dir/work/reports")?
+        let places = Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }
+        for (name, ending, sure) in [("whole", Ending.Passed, true), ("partly", Ending.Passed, false), ("unseen", Ending.Passed, false), ("damaged", Ending.Passed, false), ("stopped", Ending.Noticed, false)] {
+            let full = "test_a.A.test_$name"
+            std.sys.Fs.make_dir_all("$dir/profiles/$full")?
+            let ran = case_run(places, root, Task { name: full.clone(), ms: 60000 }, "$dir/profiles")
+            assert ran.answer.ending == ending
+            let notes = std.sys.Fs.read_text("$dir/work/reports/$full.txt")?
+            let case = watched(Case { name: full.clone(), ms: 1, calls: [], unsure: true, alone: true }, ran.answer.ending, calls_in("$dir/profiles/$full"), notes)
+            assert case.unsure != sure && case.alone
+            // It called scan and never draw, and nobody may know where the mistake is.
+            assert chosen([case.clone()], ["scan"], "").len() == 1
+            assert chosen([case.clone()], [], "").len() == 1
+            assert chosen([case.clone()], ["draw"], "").is_empty() == sure
+            // The gate names it for this mistake, so the way to the mistake is wrong.
+            assert chosen([case.clone()], ["draw"], full).len() == 1
+        }
+    }
+}

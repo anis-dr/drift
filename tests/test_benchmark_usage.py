@@ -80,12 +80,19 @@ class Benchmark(unittest.TestCase):
 
     def test_real_home_and_inherited_settings_do_not_reach_child(self):
         with patch.dict(os.environ, MOLE_CACHE="personal", DRIFT_ROOT="/", XDG_CACHE_HOME="/"):
+            os.environ.pop("LLVM_PROFILE_FILE", None)
             home = self.base / "fresh"
             env = bench.environment(home, self.root)
             self.assertNotIn("MOLE_CACHE", env)
             self.assertEqual(env["DRIFT_ROOT"], str(self.root))
             for key in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMPDIR", "DRIFT_STATE_DIR"):
                 self.assertTrue(Path(env[key]).is_relative_to(home))
+        # Only the place for a profile is handed on, and only when there is one.
+        with patch.dict(os.environ, LLVM_PROFILE_FILE="/profiles/%p"):
+            self.assertEqual(bench.environment(home, self.root), dict(env, LLVM_PROFILE_FILE="/profiles/%p"))
+        with patch.dict(os.environ):
+            os.environ.pop("LLVM_PROFILE_FILE", None)
+            self.assertNotIn("LLVM_PROFILE_FILE", bench.environment(home, self.root))
 
     def test_incomplete_cached_wrong_root_and_wrong_sizes(self):
         entries = [dict(name=k, directory=True, complete=True, allocated_bytes=v, logical_bytes=v)
