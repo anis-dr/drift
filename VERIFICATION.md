@@ -1366,10 +1366,16 @@ four at once, as the live cases of the gate do, and those that the gate runs
 alone run alone here too.
 
 Another run of program tests may have the Mac between two turns of the audit.
-The tests start in the order of their limits, the longest first, and those of the
-same limit by name. A free lane takes the next one that should still end within
-the 150 seconds of a turn, by the time that it took on the unchanged source.
-That time never decides which tests run.
+A free lane takes the next test that should still end within 150 seconds of the
+start of the turn, by the time that it took on the unchanged source. That time
+never decides which tests run. The 150 seconds are a target: a test that takes
+longer than expected extends the turn, up to its own limit. This is most likely
+in the first pass over the unchanged source, where no time is known yet and each
+test counts as 67 seconds.
+
+Tests with the longest limit are preferred, then those that come first by name.
+This is no isolation. Any two tests that are not alone can run beside each other,
+so a test that starts a program gives it a name that no other test looks for.
 
 The folder for the results has to be new, empty or from an earlier audit, and
 outside the repository. The audit marks it with `.drift-audit`, adds to it and

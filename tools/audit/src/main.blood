@@ -10,7 +10,8 @@ pub bundle Works = { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, 
 // programs of the Mac. The unchanged program and each mistake get the same.
 const LANES: u64 = 4
 // Milliseconds in which the program tests of one turn should end, so that
-// another run may have the Mac. The longest test takes almost as long by itself.
+// another run may have the Mac. A target and no limit: a test that takes longer
+// than expected is not stopped here. The longest test takes almost as long by itself.
 pub const TURN: u64 = 150000
 // Milliseconds that a test may take before anybody knows how long it needs.
 const FIRST: u64 = 400000
@@ -203,9 +204,9 @@ pub fn cases_run(places: Places, folder: str, tasks: Vec<Task>, profiles: str = 
     let all: Vec<Ran> = []
     for alone in [false, true] {
         let left = tasks.filter { t => t.alone == alone }
-        // By the limit, so all that take less than ten seconds keep the order of
-        // their names. Sorted by their time, tests that start and look for a program of
-        // the same name ran beside each other and failed without a mistake.
+        // The long ones first, so none of them is left for the end. Only a preference:
+        // which tests run beside each other depends on the selection and on their times.
+        // Tests that may not do so have to be alone or use names of their own.
         left.sort_by { a, b => b.ms.cmp(a.ms) }
         let count = left.len()
         let waiting = std.sync.Mutex.new(left)

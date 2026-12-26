@@ -71,16 +71,18 @@ class Permanent(unittest.TestCase):
     def test_application_and_exclusive_cache(self):
         self.root = self.home
         self.env["DRIFT_ROOT"] = str(self.home)
-        app = "Applications/Paint.app"
+        # It really runs, and every Drift of the login sees that. So no other test may
+        # have an app of this name.
+        app = "Applications/Pastel.app"
         contents = self.home / app / "Contents"
         (contents / "MacOS").mkdir(parents=True)
-        binary = contents / "MacOS/Paint"
+        binary = contents / "MacOS/Pastel"
         binary.write_bytes(Path("/bin/sleep").read_bytes())
         binary.chmod(0o755)
         info = contents / "Info.plist"
-        info.write_bytes(plistlib.dumps(dict(CFBundlePackageType="APPL", CFBundleIdentifier="org.driftfixture.Paint",
-                                             CFBundleExecutable="Paint", CFBundleVersion="1")))
-        cache = "Library/Caches/org.driftfixture.Paint"
+        info.write_bytes(plistlib.dumps(dict(CFBundlePackageType="APPL", CFBundleIdentifier="org.driftfixture.Pastel",
+                                             CFBundleExecutable="Pastel", CFBundleVersion="1")))
+        cache = "Library/Caches/org.driftfixture.Pastel"
         self.make(cache + "/CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
         self.make(cache + "/blob.cache").write_bytes(b"cache")
         for path, kind in [(app, "app"), (cache, "app-data")]:

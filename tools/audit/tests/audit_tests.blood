@@ -655,6 +655,7 @@ test "what a test took decides when it starts and never makes its limit shorter"
 }
 
 // Each test notes that it ran and how many ran then. The long one ends only when all short ones have.
+// The first three of those wait until four tests run, and then long enough for a fifth to be seen.
 const LANE_CASES: str = r#"import os, pathlib, time, unittest
 from case import until
 here = pathlib.Path("here")
@@ -672,7 +673,14 @@ class A(unittest.TestCase):
     def test_alone(self):
         time.sleep(.5)
     test_alone_too = test_alone
-for at in range(40): setattr(A, f"test_short_{at}", lambda self: None)
+    def meet(self):
+        met = pathlib.Path("met")
+        try:
+            self.assertTrue(until(lambda: met.exists() or len(os.listdir(here)) >= 4, 10, "four tests at once"))
+            time.sleep(1)
+        finally:
+            met.touch()
+for at in range(40): setattr(A, f"test_short_{at}", A.meet if at < 3 else lambda self: None)
 "#
 
 test "a long test holds up no other lane and every test runs once" {
@@ -692,14 +700,16 @@ test "a long test holds up no other lane and every test runs once" {
         names.sort()
         let ran = cases_run(places, root, tasks)?
         assert [(one.answer.name.clone(), one.answer.ending) for one in ran] == [(name.clone(), Ending.Passed) for name in names]
-        // Two notes of each test, and never more than four tests at once.
+        // Two notes of each test, and four tests at once but never more.
         let notes = [line.split(" ") for line in std.sys.Fs.read_text("$root/tests/ran")?.trim().split("\n")]
         let twice = [note[0].clone() for note in notes]
         twice.sort()
         let wanted: Vec<str> = []
         for name in names { for _ in 0..2u64 { wanted.push(name.clone()) } }
         assert twice == wanted
-        assert notes.all { note => "1234".contains(note[1]) }
+        let most: u64 = 0
+        for note in notes { most = std.num.max(most, std.text.parse_u64(note[1])?) }
+        assert most == 4
         let alone = notes.filter { note => note[0].starts_with("test_a.A.test_alone") }
         assert alone.all { note => note[1] == "1" }
         // Of the same limit, so they keep their order whatever they took.
@@ -708,27 +718,38 @@ test "a long test holds up no other lane and every test runs once" {
 }
 
 // The first test lets another run wait for the Mac, which has to get it before the second one starts.
-const TURN_CASES: str = r#"import pathlib, subprocess, unittest
+const TURN_CASES: str = r#"import pathlib, subprocess, time, unittest
 class A(unittest.TestCase):
     def test_first(self):
         subprocess.Popen(["/usr/bin/lockf", "-k", "../../lock", "/usr/bin/touch", "had-the-mac"], start_new_session=True)
+        time.sleep(1)
     def test_second(self):
         self.assertTrue(pathlib.Path("had-the-mac").exists())
 "#
 
+// Whether another run had the Mac between two tests that take a lane one after the other.
+priv fn parted(first: u64, second: u64) -> bool needs { Works } fails { std.sys.IoError, Broken, Malformed, Unfinished, std.os.Errno } {
+    let tmp = std.test.TempDir.with_prefix("drift-turns")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let dir = std.sys.Fs.resolve(tmp.path())?
+    let small = small(dir)?
+    let root = small.places.root.clone()
+    std.sys.Fs.make_dir_all("$dir/work/reports")?
+    put("$root/tests/test_a.py", TURN_CASES)?
+    let places = Places { work: "$dir/work", control: root.clone(), pause: 2, ..small.places.clone() }
+    let ran = cases_run(places, root, [Task { name: "test_a.A.test_$name", ms: 60000, took, alone: true } for (name, took) in [("first", first), ("second", second)]])?
+    assert ran.len() == 2 && ran[0].answer.ending == .Passed
+    ran[1].answer.ending == .Passed
+}
+
 test "another run gets the Mac between two turns" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
-        let tmp = std.test.TempDir.with_prefix("drift-turns")?
-        defer std.test.TempDir.close_quiet(move tmp)
-        let dir = std.sys.Fs.resolve(tmp.path())?
-        let small = small(dir)?
-        let root = small.places.root.clone()
-        std.sys.Fs.make_dir_all("$dir/work/reports")?
-        put("$root/tests/test_a.py", TURN_CASES)?
-        let places = Places { work: "$dir/work", control: root.clone(), pause: 2, ..small.places.clone() }
-        // Both should take more than one turn, so each of them gets its own.
-        let ran = cases_run(places, root, [Task { name: "test_a.A.test_$name", ms: 60000, took } for (name, took) in [("first", TURN + 1), ("second", TURN + 1)]])?
-        assert [(one.answer.name.clone(), one.answer.ending) for one in ran] == [("test_a.A.test_first", Ending.Passed), ("test_a.A.test_second", Ending.Passed)]
+        // Each should take more than a turn.
+        assert parted(TURN + 1, TURN + 1)?
+        // The second would fit into an unused turn, and the first has used a second of it.
+        assert parted(1, TURN - 500)?
+        // Both fit, so nobody gets in between.
+        assert !parted(1, 1)?
     }
 }
 
