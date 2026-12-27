@@ -95,7 +95,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Registered | Count | Defined in |
 | --- | ---: | --- |
 | Named proofs | 59: 53 positive graphs and 6 required counterexamples | [registry](tools/gate/src/registry.blood) |
-| Native tests | 229 | [registry](tools/gate/src/registry.blood) |
+| Native tests | 230 | [registry](tools/gate/src/registry.blood) |
 | Critical cases | 173 | [cases](tools/gate/src/cases.blood) |
 | Tests of the gates | 39 | [registry](tools/gate/src/registry.blood) |
 | Mutants | 97: 83 for proofs and native tests, 14 for the program | [mutants](tools/gate/src/mutants.blood) |
@@ -1046,6 +1046,7 @@ output, the clock and what macOS says about programs and open files.
 | Tests | What they ask |
 | --- | --- |
 | [Rules and exact paths](tests/native/commands_tests.blood) | What each rule keeps, in any order and under every name of a place, exact paths and words close to a confirmation, as an option and typed |
+| [Generated answers](tests/native/answers_tests.blood) | The marked choice, consent, exit status, final message and program state, files and receipt after each sequence ending on Clean now or Cancel |
 | [Named jobs and older kinds](tests/native/kept_places_tests.blood) | Private content, containers, `--kind` against rules and age, unusable settings, aliases, installed programs and projects of npx |
 | [Other apps](tests/native/other_apps_tests.blood) | Reserved folders, private content, databases, unreadable folders, links, Deno, age and exact paths |
 | [File names](tests/native/names_tests.blood) | Names that steer a terminal, in Storage, Clean and receipts |
@@ -1177,13 +1178,32 @@ time, from the documentation and without code from Drift.
 | [Settings](tests/native/settings_tests.blood) | 3,000 | Settings with damaged bytes, tokens, fields, types and names | Exactly the settings that the bytes say, or exit 1 with the path. The file never changes |
 | [Names](tests/native/names_tests.blood) | 10 homes of 24 | Folder names with control, bidirectional and invisible characters, accents in both forms, quotes and long names | Every name has its row in Storage and in the dry run of Clean, with a mark for each character that could steer the terminal. Clean offers the plain ones, keeps the excluded ones and removes only the one that was confirmed |
 | [Paths](tests/native/commands_tests.blood) | 400 | Paths with parts inserted, removed or repeated | Only the exact spelling of an offered place is eligible |
-| `answers` | 30 sessions with 278 groups of keys | Keys at the question of Clean, each group sent at once | The mark is where the keys put it. Only a Return by itself chooses, and only on **Clean now** does it remove |
+| `answers` | 30 sequences with 278 groups of keys | Keys at the question of Clean, each group sent at once | The mark is where the keys put it. Only a Return by itself chooses, and only on **Clean now** does it remove |
 | [Words](tests/native/commands_tests.blood) | 203 | Words close to the exact confirmation, given as an option | Refused, and nothing changes |
 | `keys` | 40 | Random keys on ten screens, half of them before the screen is there | Nothing changes, the screen can be left, the terminal works afterwards and no program starts that does more than answer a question |
 
+Of the 30 generated answers, 20 end with Return on **Clean now** or **Cancel**.
+[Native tests](tests/native/answers_tests.blood) give each a fresh home and
+a whole Clean command. The terminal layer delivers the [decoded groups](tests/native/answers.json)
+50 ms apart, with a rest before the first and the final Return. The Mac
+terminal translates CR to LF before Drift reads a key. The groups include
+that translation for pasted keys and for the final Return. Python checks
+the groups and the expected marks against the seed. It sends every
+raw group before the final Return to a real terminal too. Sequences ending
+on the same choice share a prompt in batches of five to stay within the
+30-second limit. Between sequences the test checks the mark, moves back
+to **Clean now** and waits for **Enter choose**. The last Return of each
+batch goes through to the end in that terminal. Each native run checks
+that the menu stopped reading keys after Return. Otherwise end of input
+could be mistaken for the user's choice of **Cancel**.
+The other ten sequences each have their own terminal for Exclusions,
+cancellation or a signal. That makes 14 terminal sessions in all.
+
 [The corpus](tests/fuzz_corpus.json) holds 81 single inputs with the answer
 written beside each. The release binary gets its names and keys, and native tests
-its settings. Settings are also tried at their limits of 2 MiB and 64
+its settings. All 24 answers have separate terminals. Navigation and exit
+keys can go in as soon as the menu appears. Pasted, encoded and single
+Returns wait for the prompt to accept a choice. Settings are also tried at their limits of 2 MiB and 64
 levels. The keys leave out `y`, and a Return in Clean comes with a second one
 behind it, so any removal is an accident. `open` is
 refused, so no test starts Finder.

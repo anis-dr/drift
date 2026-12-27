@@ -8,8 +8,8 @@ Every case comes from a seed and a number, so a failure can be made again:
 What a case must do is decided here a second time, from the documentation and
 without any code of Drift. tests/fuzz_corpus.json holds single inputs with the
 answer written next to them. Add every input that ever failed to it. Generated
-settings, names and paths are native tests: settings_tests.blood,
-names_tests.blood and commands_tests.blood in tests/native."""
+settings, names and paths are native tests. Generated answers also run
+as whole commands in tests/native/answers_tests.blood."""
 import contextlib
 import errno
 import itertools
@@ -28,11 +28,12 @@ import unittest
 
 from case import Waited
 from edges import Edges, rule
-from machine import Machine, Session
+from machine import Machine, READY, Session, WAIT
 from pool import mine
 from test_cli import BINARY
 
 SEED = 2583
+ANSWERS = 30
 # Seconds for one session, whatever it does. An ordinary one takes about one.
 LIMIT_RUN = 30
 CORPUS = json.loads(Path(__file__).with_name("fuzz_corpus.json").read_text())
@@ -74,12 +75,13 @@ def draw_strokes(seed, number):
     return turns + [b"\r"]
 
 
-def stroke(row, keys):
+def stroke(row, keys, decoded=None):
     """The choice that is marked after these keys, and what else they did. An Escape takes up to 32 more bytes with it that came at once."""
     if 3 in keys:
         return row, "interrupted"
-    if keys in (b"\r", b"\n"):
-        return row, "chosen"
+    # Drift leaves ICRNL on. The terminal translates CR to LF before
+    # Drift reads a key, even in a paste or at the final Return.
+    keys = keys.replace(b"\r", b"\n")
     at = 0
     while at < len(keys):
         key = keys[at]
@@ -90,12 +92,32 @@ def stroke(row, keys):
             if not rest:
                 return row, "cancelled"
             key = {b"[A": ord("k"), b"OA": ord("k"), b"[B": ord("j"), b"OB": ord("j")}.get(rest[:2], 0)
+        if decoded is not None:
+            decoded.append(key)
+        if keys == b"\n":
+            return row, "chosen"
         if key in b"qQ\x04":
             return row, "cancelled"
         if key in b"dD":
             return row, "details"
         row = max(0, row - 1) if key == ord("k") else min(len(ROWS) - 1, row + 1) if key == ord("j") else row
     return row, None
+
+
+def answer_trials():
+    """Keep the raw groups for the terminal. For turns ending on Clean now
+    or Cancel, save every decoded group including the separate Return."""
+    for number in range(ANSWERS):
+        turns = draw_strokes(SEED, number)
+        row, groups = 0, []
+        for keys in turns:
+            group = []
+            row, left = stroke(row, keys, group)
+            groups.append(group)
+            if left:
+                if left == "chosen" and row != 1:
+                    yield dict(number=number, groups=groups, choice=ROWS[row])
+                break
 
 
 # What each screen shows once it takes keys.
@@ -212,9 +234,10 @@ class Fuzz(unittest.TestCase):
         if not hasattr(self, "shared"):
             self.shared = self.machine()
         turns = draw_strokes(seed, number)
-        return turns, self.clean_answers(self.shared, turns) == "removed"
+        self.clean_answers(self.shared, turns)
+        return turns
 
-    def clean_answers(self, machine, turns):
+    def clean_answers(self, machine, turns, prefixes=()):
         """What these keys did, each turn sent at once and read before the
         next. Without an end it is the choice that is marked."""
         log = machine.home / LOG
@@ -225,13 +248,28 @@ class Fuzz(unittest.TestCase):
         before = machine.everything()
         row, left = 0, None
         with scope() as case:
-            run = Session(case, machine.environment(), BINARY, "clean", limit=LIMIT_RUN).ask()
-            for keys in turns:
+            run = Session(case, machine.environment(), BINARY, "clean", limit=LIMIT_RUN)
+            # Moving and leaving work as soon as the choices appear. Wait
+            # for consent to be possible even for the two encoded Returns.
+            if not prefixes and len(turns) == 1 and all(key in b"jkdDqQ\x03\x04\x1b" for key in turns[0]):
+                run.first(WAIT, READY)
+            else:
+                run.ask()
+            # Each sequence starts on Clean now with Return enabled. Moving
+            # back to the first row alone would leave a paste on cooldown.
+            for trial in prefixes:
+                number = trial["number"]
+                again = f"python3 tests/test_fuzz.py answers {SEED} {number}"
+                for keys in draw_strokes(SEED, number)[:-1]:
+                    run.send(keys).taken()
+                    self.assertEqual(run.states[-1], "blocked:kind=permission", again)
+                self.assertEqual(run.choice, trial["choice"], again)
+                run.send(b"kk").taken().ask()
+                self.assertEqual(run.choice, ROWS[0], again)
+            for index, keys in enumerate(turns):
                 if keys in (b"\r", b"\n"):
-                    # A Return before this one delays it. After that long the
-                    # question says again that it takes one.
-                    run.clock.wait(2.2)
-                    run.ask()
+                    if index:
+                        run.ask()
                     self.assertEqual(run.choice, ROWS[row], turns)
                 run.send(keys).taken()
                 row, left = stroke(row, keys)
@@ -274,7 +312,7 @@ class Fuzz(unittest.TestCase):
         screen, shown, chunks = draw_keys(seed, number)
         with scope() as case:
             self.keys(case, screen, shown, chunks)
-        return (screen, chunks), True
+        return screen, chunks
 
     def keys(self, case, screen, shown, chunks):
         machine = self.machine(case)
@@ -297,16 +335,6 @@ class Fuzz(unittest.TestCase):
         self.assertLessEqual(started, {"/usr/bin/open", "/usr/bin/git", "/usr/bin/pgrep", "/usr/sbin/lsof", "/usr/bin/hdiutil"})
 
     # The part that every release runs
-
-    def several(self, name, count):
-        """Every number up to count. Both kinds of answer must have come up."""
-        kinds, held = set(), []
-        for number in mine(range(count)):
-            with self.subTest(again=f"python3 tests/test_fuzz.py {name} {SEED} {number}"):
-                kinds.add(getattr(self, f"check_{name}")(SEED, number)[1])
-            held.append(len(os.listdir("/dev/fd")))
-        self.assertEqual(held[-1], held[0], "open files must not grow with the number of cases")
-        return kinds
 
     def test_file_names_from_the_corpus(self):
         machine = self.machine()
@@ -332,7 +360,26 @@ class Fuzz(unittest.TestCase):
         self.untouched(machine, before)
 
     def test_only_a_return_by_itself_answers_the_question(self):
-        self.assertEqual(self.several("answers", 30), {True, False})
+        trials = list(answer_trials())
+        saved = Path(__file__).with_name("native") / "answers.json"
+        self.assertEqual(json.loads(saved.read_text()), trials)
+        # A sequence can need two seconds to accept Return again. Five per
+        # terminal leaves room for the scan and removal within LIMIT_RUN.
+        batches = []
+        for choice in (ROWS[0], ROWS[2]):
+            matching = [trial for trial in trials if trial["choice"] == choice]
+            for start in range(0, len(matching), 5):
+                *prefixes, last = matching[start:start + 5]
+                batches.append((last["number"], prefixes, choice == ROWS[0]))
+        covered = {trial["number"] for trial in trials}
+        batches.extend((i, [], False) for i in range(ANSWERS) if i not in covered)
+        machine = self.machine()
+        held = len(os.listdir("/dev/fd"))
+        for number, prefixes, removes in mine(batches):
+            with self.subTest(again=f"python3 tests/test_fuzz.py answers {SEED} {number}"):
+                said = self.clean_answers(machine, draw_strokes(SEED, number), prefixes)
+                self.assertEqual(said == "removed", removes)
+                self.assertEqual(len(os.listdir("/dev/fd")), held)
 
     def test_answers_from_the_corpus(self):
         machine = self.machine()
@@ -367,7 +414,12 @@ class Fuzz(unittest.TestCase):
             self.assertEqual(ended_well(code, raw, True), good, (code, raw))
             # Without a ^C from here, the same ending is only good without the signal.
             self.assertEqual(ended_well(code, raw, False), good and code >= 0, (code, raw))
-        self.several("keys", 40)
+        held = []
+        for number in mine(range(40)):
+            with self.subTest(again=f"python3 tests/test_fuzz.py keys {SEED} {number}"):
+                self.check_keys(SEED, number)
+            held.append(len(os.listdir("/dev/fd")))
+        self.assertEqual(held[-1], held[0], "open files must not grow with the number of cases")
 
 
 class Limit(unittest.TestCase):
@@ -433,7 +485,7 @@ def main(name, seed, first, last=None):
             except BaseException:
                 print(f"python3 tests/test_fuzz.py {name} {seed} {number}", file=sys.stderr)
                 raise
-        print(repr(found[0]) if last is None else f"{number + 1 - int(first)} cases")
+        print(repr(found) if last is None else f"{number + 1 - int(first)} cases")
     finally:
         case.doCleanups()
 

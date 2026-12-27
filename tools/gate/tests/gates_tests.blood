@@ -257,6 +257,7 @@ test "what Linux leaves out runs on the Mac" {
         let left: Vec<str> = []
         for suite in suites() { left.push("blood test --engine native --timeout 180 --json ${std.text.join(named(suite.tests.filter(|one| one.mac)), " ")}") }
         assert seen.did[2..4].to_vec() == left
+        assert left[1].contains("drift.generated replies choose only the marked row on a separate Return")
     }
 }
 

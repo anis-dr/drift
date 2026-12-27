@@ -176,6 +176,7 @@ pub fn native_suite() -> Suite {
         any("drift.a lock that cannot be taken is named and an error under it is not"),
         any("drift.every line of keys fits at every width of its page"),
         any("drift.the question of Clean fits every width and names what it takes"),
+        mac("drift.generated replies choose only the marked row on a separate Return"),
         any("drift.an answer of Docker is used whole or not at all"),
         any("drift.Docker without an answer is a size on disk or unknown and never empty"),
         any("drift.the chosen tab is whole at every width and hidden ones are marked"),
