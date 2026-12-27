@@ -195,9 +195,13 @@ fn profile_in(text: str) -> Profile {
 // When nobody can tell where the mistake is, every test runs.
 fn can_reach(case: Case, reach: Vec<str>) -> bool { case.unsure || reach.is_empty() || reach.any({ name => case.calls.contains(name) }) }
 
+// Whether somebody can tell how tests get to the mistake, and it agrees with the gate.
+fn sure_way(cases: Vec<Case>, reach: Vec<str>, by: str) -> bool {
+    !reach.is_empty() && !(is_program(by) && cases.any({ case => case.name == by && !can_reach(case, reach) }))
+}
+
 // The program tests for one mistake. When the test that the gate names for it
 // is not among them, the way to the mistake is wrong, so every test runs.
 fn chosen(cases: Vec<Case>, reach: Vec<str>, by: str) -> Vec<Case> {
-    let found = cases.filter { case => can_reach(case, reach) }
-    if is_program(by) && cases.any({ case => case.name == by }) && !found.any({ case => case.name == by }) { cases.clone() } else { found }
+    if sure_way(cases, reach, by) { cases.filter { case => can_reach(case, reach) } } else { cases.clone() }
 }

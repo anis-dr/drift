@@ -148,6 +148,7 @@ mise run integration 1a2b3c4      # that commit, if your clone has it
 mise run integration --here       # your files as they are, shown nowhere
 mise run budgets                  # time check, test and push of HEAD
 mise run audit /tmp/audit         # which tests notice which mistake, takes hours
+mise run audit /tmp/audit --quick # program tests only where no native test notices
 ```
 
 Except for `setup`, whatever follows the name goes to the command, `--help` too.

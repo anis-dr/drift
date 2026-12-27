@@ -364,6 +364,12 @@ test "results never lie in the repository" {
     }
 }
 
+test "an answer belongs to the test that has to notice the mistake" {
+    let known = Row { source: "s", mistake: Mistake { by: "test_a.A.test_a", ..mistake("bad") } }
+    assert answered([known.clone()], known.mistake, false).is_some()
+    assert answered([known.clone()], Mistake { by: "test_a.A.test_b", ..known.mistake.clone() }, true).is_none()
+}
+
 test "a detection counts only while the unchanged source passes" {
     let fails = answer("a", .Noticed)
     assert [a.ending for a in settle([fails.clone()], [fails.clone()], [answer("a", .Passed)])] == [Ending.Noticed]
@@ -382,7 +388,8 @@ echo "$*" >> "$here/log"
 case "$*" in
 --version) cat "$here/version"; exit ;;
 esac
-word=$(cat src/a.blood)
+# The file is the word, or a function that holds it.
+word=$(grep -v '[({})]' src/a.blood | tr -d ' ')
 if [ -e "$here/broken" ] && [ "$word" != "good" ]; then
     case "$(cat "$here/broken") $*" in
     "crash test --list"*|"later test drift"*) kill -9 $$ ;;
@@ -394,8 +401,13 @@ fi
 case "$*" in
 *--list*) [ "$word" = "refused" ] && { echo '{"choices":[],"refusals":[{"why":"x"}]}'; exit 1; }
     echo "{\"choices\":[{\"name\":\"drift.a\",\"cone\":\"$word\",\"observation\":null}],\"refusals\":[]}" ;;
-build*) [ "$word" = "unbuilt" ] && exit 1; cp src/a.blood drift ;;
-test*) if [ "$word" = "good" ]; then end='"Complete","detail":""'; else end='"Failed","detail":"blood failure: assert failed in drift:x (a:1)"'; fi
+*drift.simulated.main*) for out; do :; done
+    # What the simulation stands in for is not in this program.
+    [ "$word" = "unsimulated" ] && exit 1
+    [ "$word" = "replaced" ] && word=good
+    echo "$word" > "$out" ;;
+build*) [ "$word" = "unbuilt" ] && exit 1; echo "$word" > drift ;;
+test*) if [ "$word" = "good" ] || [ "$word" = "unseen" ]; then end='"Complete","detail":""'; else end='"Failed","detail":"blood failure: assert failed in drift:x (a:1)"'; fi
     echo "{\"choices\":[{\"name\":\"drift.a\",\"observation\":{\"ran\":1,\"stop\":$end}}],\"refusals\":[]}" ;;
 esac
 "#
@@ -437,6 +449,7 @@ priv fn small(dir: str) -> Small needs { std.sys.Fs, std.sys.Process, std.sys.Cl
     put("$root/package.blood", "Package {}\n")?
     put("$root/tests/test_a.py", CASES)?
     put("$root/tests/case.py", std.sys.Fs.read_text("../../tests/case.py")?)?
+    put("$root/tests/pool.py", std.sys.Fs.read_text("../../tests/pool.py")?)?
     put("$root/tools/audit/watch.py", std.sys.Fs.read_text("watch.py")?)?
     put("$dir/tools/blood", BLOOD)?
     put("$dir/tools/version", "blood 1\n")?
@@ -447,7 +460,7 @@ priv fn small(dir: str) -> Small needs { std.sys.Fs, std.sys.Process, std.sys.Cl
 priv fn mistake(word: str) -> Mistake { Mistake { name: word.clone(), file: "src/a.blood", old: "good", new: word.clone() } }
 
 // One start of the audit, with a work folder of its own as in main.
-priv fn go(small: Small, words: Vec<str>, only_report: bool = false) -> str needs { Works } {
+priv fn go(small: Small, words: Vec<str>, only_report: bool = false, listed: Vec<Listed> = [], quick: bool = false) -> str needs { Works } {
     try {
         let dir = open_results(small.results, small.places.root, true)?
         defer std.os.DirFd.close_quiet(move dir)
@@ -455,7 +468,7 @@ priv fn go(small: Small, words: Vec<str>, only_report: bool = false) -> str need
         defer std.test.TempDir.close_quiet(move tmp)
         let work = tmp.path().clone()
         let places = Places { work: work.clone(), control: "$work/control", ..small.places.clone() }
-        "${work_on(places, dir, [mistake(word) for word in words], [], [], only_report)?}"
+        "${work_on(places, dir, [mistake(word) for word in words], listed, [], only_report, quick)?}"
     } catch { Broken { why } => why, Unfinished { why } => "unfinished: $why", std.sys.IoError { path, .. } => path, _ => "other" }
 }
 
@@ -560,6 +573,287 @@ test "results belong to one source, one set of rules and one Blood" {
         put("$root/src/usage/report.blood", "new")?
         assert go(small, ["bad"], true) == "Nothing is measured yet for this source"
         assert go(small, ["bad"]) == "0" && rows_of(small).len() == before + 1
+    }
+}
+
+// Each test notes the program that it starts, the inputs that it got and how many run now.
+const PROGRAMS: str = r#"import os, pathlib, unittest
+import pool
+program = pathlib.Path(pool.program or "../drift")
+class A(unittest.TestCase):
+    def check(self, name, inputs="-"):
+        for one in inputs:
+            with open(pathlib.Path(os.environ["HOME"]) / "started", "a") as file:
+                file.write(f"{name} {one} {program.resolve().parent.name}\n")
+        self.assertIn(program.read_text().strip(), ("good", "other"))
+    def test_fast(self): self.check("fast", pool.mine("abcde"))
+    def test_live(self): self.check("live")
+"#
+
+// The tests of the last start with a mistake, in order. Those of the unchanged source are "control".
+priv fn started_programs(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Malformed } {
+    let lines = std.sys.Fs.read_text("$dir/started")?.trim().split("\n")
+    lines.sort()
+    let once: Vec<str> = []
+    for line in lines { if once.is_empty() || once[once.len() - 1] != line { once.push(line.clone()) } }
+    std.sys.Fs.remove("$dir/started")?
+    once
+}
+
+test "a mistake runs with the simulated program only when that holds it" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-simulated")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let small = small(dir)?
+        let root = small.places.root.clone()
+        put("$root/tests/test_a.py", PROGRAMS)?
+        put("$root/src/a.blood", "fn scan() {\n    good\n}\n")?
+        let listed: Vec<Listed> = [Listed { name: "test_a.A.test_fast", place: "Simulated", parts: 2 }, Listed { name: "test_a.A.test_live", place: "Live", parts: 0 }]
+
+        // No profile says how a test gets to the mistake, so the real program runs.
+        assert go(small, ["bad"], false, listed) == "0"
+        let first = rows_of(small)[0].clone()
+        assert first.simulated == 0 && first.program == 2 && noticed(first) == ["drift.a", "test_a.A.test_fast", "test_a.A.test_live"]
+        let _ = started_programs(dir)?
+
+        // The same source, now with calls that lead to the mistake.
+        let saved = [f.name.clone() for f in std.sys.Fs.list(small.results)? if f.name.starts_with("control-")][0].clone()
+        let facts = std.json.decode<Facts>(std.sys.Fs.read_text("${small.results}/$saved")?)?
+        assert !facts.simulated.is_empty() && [(c.name.clone(), c.parts, c.fast > 0) for c in facts.cases] == [("test_a.A.test_fast", 2u64, true), ("test_a.A.test_live", 1, false)]
+        facts.counted = ["scan"]
+        facts.cases = [Case { calls: ["scan"], unsure: false, ..c.clone() } for c in facts.cases]
+        put("${small.results}/$saved", std.json.encode(facts))?
+
+        // It is in both programs, only in the real one, and in one that does not build.
+        for (word, simulated) in [("worse", true), ("replaced", false), ("unsimulated", false)] {
+            assert go(small, [word.clone()], false, listed) == "0"
+            let rows = rows_of(small)
+            let row = rows[rows.len() - 1].clone()
+            assert row.mistake.name == word && row.program == 2 && row.simulated == (if simulated { 1 } else { 0 })
+            assert noticed(row) == ["drift.a", "test_a.A.test_fast", "test_a.A.test_live"]
+            // Each input once more on the unchanged source, with the same kind of program.
+            let wanted: Vec<str> = []
+            for copy in ["changed", "control"] {
+                for input in ["a", "b", "c", "d", "e"] { wanted.push("fast $input $copy${if simulated { "-simulated" } else { "" }}") }
+                wanted.push("live - $copy")
+            }
+            wanted.sort()
+            assert started_programs(dir)? == wanted
+        }
+    }
+}
+
+test "the parts of a test run every input once and give one answer" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-parts")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let small = small(dir)?
+        let root = small.places.root.clone()
+        std.sys.Fs.make_dir_all("$dir/work/reports")?
+        put("$root/tests/test_a.py", "import pathlib, unittest\nimport pool\nclass A(unittest.TestCase):\n    def run_all(self, bad):\n        for one in pool.mine(range(7)):\n            with open(self.id(), \"a\") as file: file.write(f\"{one}\\n\")\n            self.assertNotEqual(one, bad)\n    def test_good(self): self.run_all(None)\n    def test_bad(self): self.run_all(4)\n")?
+        let places = Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }
+        let ran = cases_run(places, root, [Task { name: "test_a.A.test_$name", ms: 60000, took: 1000, parts: 3 } for name in ["good", "bad"]])?
+        assert [(one.answer.name.clone(), one.answer.ending) for one in ran] == [("test_a.A.test_bad", .Noticed), ("test_a.A.test_good", .Passed)]
+        let inputs = std.sys.Fs.read_text("$root/tests/test_a.A.test_good")?.trim().split("\n")
+        inputs.sort()
+        assert inputs == ["0", "1", "2", "3", "4", "5", "6"]
+    }
+}
+
+priv fn met(taken: u64, seen: u64) -> Ran { Ran { taken, seen, ..part(0, .Passed, 1) } }
+
+// The parts can meet different inputs when a mistake changes what the program does.
+test "a pass counts only when the parts ran every input once" {
+    assert covered([met(1, 5)]) && covered([met(3, 5), met(2, 5)]) && covered([met(0, 0), met(0, 0)])
+    assert !covered([met(2, 4), met(1, 3)]) && !covered([met(2, 5), met(2, 5)]) && !covered([met(3, 5), met(3, 5)])
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-covered")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let small = small(dir)?
+        let root = small.places.root.clone()
+        std.sys.Fs.make_dir_all("$dir/work/reports")?
+        // The second part meets one input less, so nobody runs the last one, which is the bad one.
+        put("$root/tests/test_a.py", "import unittest\nimport pool\nclass A(unittest.TestCase):\n    def run_all(self, bad):\n        for one in pool.mine(range(4 - pool.Share.part)):\n            with open(self.id(), \"a\") as file: file.write(f\"{one}\\n\")\n            self.assertNotEqual(one, bad)\n    def test_last(self): self.run_all(3)\n    def test_none(self): self.run_all(None)\n")?
+        let places = Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }
+        let ran = cases_run(places, root, [Task { name: "test_a.A.test_$name", ms: 60000, took: 1000, parts: 2 } for name in ["last", "none"]])?
+        assert [(one.answer.name.clone(), one.answer.ending, one.task.parts) for one in ran] == [("test_a.A.test_last", .Noticed, 1u64), ("test_a.A.test_none", .Passed, 1)]
+    }
+}
+
+// Each input fails with a text of its own, as often as the file in HOME says.
+const FLAKY: str = r#"import os, pathlib, unittest
+import pool
+word = pathlib.Path("../drift").read_text().strip()
+class A(unittest.TestCase):
+    def fails(self, one):
+        file = pathlib.Path(os.environ["HOME"]) / f"{self.id()}-{one}"
+        with file.open("a") as out: out.write("x")
+        return word != "good" and self.plan[one][len(file.read_text()) - 1:][:1] == "F"
+    def check(self, *plan):
+        self.plan = plan
+        for one in pool.mine(range(2)):
+            if word == "good": continue
+            if one == 0: self.assertFalse(self.fails(0), "first")
+            else: self.assertFalse(self.fails(1), "second")
+    def test_one_repeats(self): self.check("F.", "FF")
+    def test_none_repeats(self): self.check("F.", ".F")
+"#
+
+test "each part has to notice a mistake twice by itself" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-flaky")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let small = small(std.sys.Fs.resolve(tmp.path())?)?
+        put("${small.places.root}/tests/test_a.py", FLAKY)?
+        assert go(small, ["bad"], false, [Listed { name: "test_a.A.test_$name", place: "Live", parts: 2 } for name in ["one_repeats", "none_repeats"]]) == "0"
+        let ends = [(a.name.clone(), a.ending) for a in rows_of(small)[0].answers]
+        assert ends.contains(("test_a.A.test_one_repeats", .Noticed)) && ends.contains(("test_a.A.test_none_repeats", .Unsteady))
+    }
+}
+
+// They start the program while a file is open that the simulated one cannot see:
+// one always, and one only with the mistake.
+const HOLDING: str = r#"import os, pathlib, subprocess, tempfile, unittest
+import pool
+program = pathlib.Path(pool.program or "../drift")
+word = program.read_text().strip()
+class A(unittest.TestCase):
+    def check(self, hold):
+        with open(pathlib.Path(os.environ["HOME"]) / "started", "a") as file:
+            file.write(f"{self.id().split('_')[-1]} {program.resolve().parent.name}\n")
+        with tempfile.NamedTemporaryFile() if hold else open(os.devnull):
+            try: subprocess.run([os.path.realpath(program)], capture_output=True)
+            except OSError: pass
+        # Only the real program notices.
+        self.assertFalse(word != "good" and pool.program is None)
+    def test_always(self): self.check(True)
+    def test_later(self): self.check(word != "good")
+    def test_neighbor(self): self.check(False)
+"#
+
+test "a test that the simulated program cannot answer runs with the real one" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-blind")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let small = small(dir)?
+        let root = small.places.root.clone()
+        put("$root/tests/test_a.py", HOLDING)?
+        put("$root/src/a.blood", "fn scan() {\n    good\n}\n")?
+        let listed = [Listed { name: "test_a.A.test_$name", place: if name == "neighbor" { "Neighbor" } else { "Simulated" }, parts: 0 } for name in ["always", "later", "neighbor"]]
+        assert go(small, ["bad"], false, listed) == "0"
+        let saved = [f.name.clone() for f in std.sys.Fs.list(small.results)? if f.name.starts_with("control-")][0].clone()
+        let facts = std.json.decode<Facts>(std.sys.Fs.read_text("${small.results}/$saved")?)?
+        assert [(c.name.clone(), c.fast > 0) for c in facts.cases] == [("test_a.A.test_always", false), ("test_a.A.test_later", true), ("test_a.A.test_neighbor", false)]
+        facts.counted = ["scan"]
+        facts.cases = [Case { calls: ["scan"], unsure: false, ..c.clone() } for c in facts.cases]
+        put("${small.results}/$saved", std.json.encode(facts))?
+        let _ = started_programs(dir)?
+        assert go(small, ["worse"], false, listed) == "0"
+        let row = rows_of(small)[1].clone()
+        assert row.simulated == 0 && noticed(row) == ["drift.a", "test_a.A.test_always", "test_a.A.test_later", "test_a.A.test_neighbor"]
+        let started = started_programs(dir)?
+        assert started.contains("later changed-simulated") && started.contains("later changed") && !started.contains("neighbor changed-simulated")
+    }
+}
+
+priv fn part(at: u64, ending: Ending, ms: u64) -> Ran { Ran { answer: Answer { name: "a", ending, said: "$at" }, ms, task: Task { name: "a", ms, took: ms, part: at } } }
+
+priv fn one(parts: Vec<Ran>) -> (Ending, str, u64) {
+    let all = joined(parts)
+    (all.answer.ending, all.answer.said.clone(), all.ms)
+}
+
+test "the answer of a test is a comparison of any part before another end" {
+    assert one([part(1, .Passed, 5), part(0, .Passed, 3)]) == (Ending.Passed, "0", 5)
+    assert one([part(2, .Noticed, 1), part(1, .Noticed, 1), part(0, .Waited, 9)]) == (Ending.Noticed, "1", 9)
+    assert one([part(2, .Broke, 1), part(0, .Passed, 1), part(1, .TimeLimit, 1)]) == (Ending.TimeLimit, "1", 1)
+}
+
+test "tests with the simulated program run twenty at once and never beside the others" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-twenty")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let small = small(dir)?
+        let root = small.places.root.clone()
+        std.sys.Fs.make_dir_all("$dir/work/reports")?
+        put("$root/tests/test_a.py", LANE_CASES.replace(">= 4, 10, \"four", ">= 20, 20, \"twenty").replace("if at < 3 else", "if at < 25 else"))?
+        let places = Places { work: "$dir/work", control: root.clone(), ..small.places.clone() }
+        let tasks = [Task { name: "test_a.A.test_short_$at", ms: 60000, took: 100, simulated: at < 25 } for at in 0..40u64]
+        assert cases_run(places, root, tasks)?.all { ran => ran.answer.ending == .Passed }
+        let notes = [line.split(" ") for line in std.sys.Fs.read_text("$root/tests/ran")?.trim().split("\n")]
+        let (fast, real) = (0u64, 0u64)
+        for note in notes {
+            let names = note[0].split("_")
+            let beside = std.text.parse_u64(note[1])?
+            if std.text.parse_u64(names[names.len() - 1])? < 25 { fast = std.num.max(fast, beside) } else { real = std.num.max(real, beside) }
+        }
+        assert fast == 20 && real >= 1 && real <= 4
+    }
+}
+
+// The audit never claims to know the way through a layer, so a mistake in what
+// tests/native/simulated.blood replaces runs with the real program. That holds
+// only while it replaces nothing that a function calls by itself.
+test "the simulation replaces only what a layer stands before" {
+    provide { std.sys.Host } {
+        let replaced: Vec<str> = []
+        for line in std.sys.Fs.read_text("../../tests/native/simulated.blood")?.split("\n") {
+            if !line.starts_with("priv layer ") { continue }
+            let before = line.split(" needs ")[0].split(": ")
+            replaced.push(before[before.len() - 1].clone())
+        }
+        assert replaced == ["ActivityInfo", "TtySession"]
+        let bodies: Vec<str> = []
+        for path in run("../..", "/usr/bin/find", ["src", "-name", "*.blood"], 10).out.trim().split("\n") { bodies.push(std.sys.Fs.read_text("../../$path")?) }
+        let parts = parts_in(std.text.join(bodies, "\n"))
+        // They only hand each question on to C. A function that they call would run in
+        // the real program alone, although others may call it in both.
+        for service in replaced {
+            let at = parts.rest.find(": $service needs {")?
+            let layer = parts.rest[at..parts.rest.find_from("\n}", at)?].clone()
+            assert layer.contains("fn ") && !parts.functions.any({ f => mentions(layer, f.name, true) })
+        }
+        for (file, service) in [("src/platform/activity.c", "ActivityInfo"), ("src/platform/tty.c", "TtySession")] {
+            assert parts.rest.contains("service $service {") && !parts.rest.contains("extern service $service ")
+            assert holders(std.sys.Fs.read_text("../../$file")?, Mistake { name: "x", file: file.clone(), old: "", new: "" }, bodies, parts).is_empty()
+        }
+    }
+}
+
+test "a quick audit runs program tests only where no native test notices" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-quick")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let small = small(std.sys.Fs.resolve(tmp.path())?)?
+        put("${small.places.root}/tests/test_a.py", CASES.split("    def test_alone")[0])?
+        assert go(small, ["bad", "unseen"], false, [], true) == "0"
+        let rows = rows_of(small)
+        assert [(r.mistake.name.clone(), r.quick, r.program, noticed(r)) for r in rows] == [("bad", true, 0u64, ["drift.a"]), ("unseen", false, 1, ["test_a.A.test_reads"])]
+        let page = std.sys.Fs.read_text("${small.results}/$REPORT")?
+        assert page.contains("| bad | 1 + not run | `drift.a` | not run |") && page.contains("Not known. A native test noticed 1 of these mistakes")
+        // Nothing that depends on the missing answers.
+        for part in ["one test only", "Native tests and program tests", "Every test that noticed", "Tests without a detection"] { assert !page.contains(part) }
+
+        // Enough for a quick audit, and only the whole one is missing for a full one.
+        assert go(small, ["bad", "unseen"], false, [], true) == "0" && rows_of(small).len() == 2
+        assert go(small, ["bad", "unseen"]) == "0"
+        let all = rows_of(small)
+        assert all.len() == 3 && !all[2].quick && noticed(all[2]) == ["drift.a", "test_a.A.test_reads"]
+        let whole = std.sys.Fs.read_text("${small.results}/$REPORT")?
+        assert !whole.contains("Not known") && whole.contains("## Noticed by one test only") && whole.contains("| bad | 1 + 1 |")
+        // What does not build is no mistake in either audit.
+        assert go(small, ["unbuilt"], false, [], true) == "0"
+        let last = rows_of(small)[3].clone()
+        assert last.trouble == "does not build" && !last.quick && last.answers.is_empty()
+        assert go(small, ["unbuilt"]) == "0" && rows_of(small).len() == 4
+        // A quick audit after it uses the full answers.
+        assert go(small, ["bad", "unseen"], false, [], true) == "0" && rows_of(small).len() == 4
+        assert std.sys.Fs.read_text("${small.results}/$REPORT")? == whole
     }
 }
 
@@ -918,7 +1212,7 @@ test "a test without an audit gives the lock back whatever it leaves" {
         let root = small.places.root.clone()
         put("$root/tests/test_a.py", LEAVES)?
         // The test passes at once, and the audit is gone while Python removes what is left.
-        turn(small.places, { => { let _ = run("$root/tests", "/bin/sh", ["-c", "python3 -B ../tools/audit/watch.py case test_a.A.test_removal ../r.json ../r.txt 5 8 >/dev/null 2>&1 & until [ -s ../r.json ]; do sleep .1; done; sleep 1"], 20, small.places.env); } })?
+        turn(small.places, { => { let _ = run("$root/tests", "/bin/sh", ["-c", "python3 -B ../tools/audit/watch.py case test_a.A.test_removal ../r.json ../r.txt 5 8 0 1 \"\" >/dev/null 2>&1 & until [ -s ../r.json ]; do sleep .1; done; sleep 1"], 20, small.places.env); } })?
         assert run(dir, "/usr/bin/lockf", ["-k", "-s", "-t", "0", "$dir/lock", "/usr/bin/true"], 10).code == 75
         assert run(dir, "/usr/bin/lockf", ["-k", "-s", "-t", "12", "$dir/lock", "/usr/bin/true"], 30).code == 0
         assert !std.sys.Fs.exists("$root/tests/late-removal")?
@@ -933,7 +1227,7 @@ test "a test ends with its audit also while Python ends" {
         let root = small.places.root.clone()
         put("$root/tests/test_a.py", LEAVES)?
         // The shell is the audit here. It is gone soon after the start, long before the limit.
-        assert run("$root/tests", "/bin/sh", ["-c", "python3 -B ../tools/audit/watch.py case test_a.A.test_orphan ../orphan.json ../orphan.txt 60 120 >/dev/null 2>&1 & until [ -s ../orphan.json ]; do sleep .1; done"], 30, small.places.env).code == 0
+        assert run("$root/tests", "/bin/sh", ["-c", "python3 -B ../tools/audit/watch.py case test_a.A.test_orphan ../orphan.json ../orphan.txt 60 120 0 1 \"\" >/dev/null 2>&1 & until [ -s ../orphan.json ]; do sleep .1; done"], 30, small.places.env).code == 0
         std.sys.Clock.sleep(std.time.seconds(12))
         assert std.sys.Fs.read_text("$root/orphan.txt")? == "limit\n"
         assert !std.sys.Fs.exists("$root/tests/late-orphan")?
