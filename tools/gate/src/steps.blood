@@ -34,7 +34,7 @@ pub fn prepare(start: Start, reuse: bool) -> Setup needs { Works } fails { Refus
     let with_tools = std.sys.Fs.exists("$tools/usr/bin/clang")?
     let env = settings(start.vars, reuse, if with_tools { tools } else { "" })
     let version = Runs.run(Job { words: ["blood", "--version"], cwd: start.root.clone(), env: env.clone(), out: true })?
-    if !ok(version) || !version.out.starts_with("blood 0.0.22 ") && version.out.trim() != "blood 0.0.22" { fail refused("The gates require Blood 0.0.22") }
+    if !ok(version) || !version.out.starts_with("blood 0.0.24 ") && version.out.trim() != "blood 0.0.24" { fail refused("The gates require Blood 0.0.24") }
     let setup = Setup { root: start.root.clone(), tmp: tmp_of(start.vars), env }
     must(setup, ["blood", "pkg", "fetch"])?
     setup

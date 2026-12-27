@@ -66,7 +66,7 @@ priv layer Scripted(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>, fault: Fault
         if !fault.step.is_empty() && line.starts_with(fault.step) { return Ended { exit: .Code { code: 3 } } }
         let words = job.words.clone()
         let good = Ended { exit: .Code { code: 0 } }
-        if line == "blood --version" { return Ended { out: "blood 0.0.22 (stand-in)\n", ..good } }
+        if line == "blood --version" { return Ended { out: "blood 0.0.24 (stand-in)\n", ..good } }
         if words[0] == "blood" && words[1] == "test" {
             let text = answer(words, job.cwd, fault)
             return Ended { exit: .Code { code: if text.contains("\"exit_code\":0") { 0 } else { 1 } }, out: text }

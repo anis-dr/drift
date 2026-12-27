@@ -2,7 +2,6 @@
 compiled once for one process of the test run, because the same source gives the
 same library and no test writes to it."""
 import atexit
-import ctypes
 import os
 from pathlib import Path
 import shutil
@@ -14,15 +13,12 @@ _built = {}
 
 
 def copy_package(folder):
-    """The source, for a program with a change in it. What Blood has built already
-    comes along, so that it only builds what the change reaches."""
+    """The source, for a program with a change in it. Blood keeps what it compiled
+    in one cache for all folders, so it only builds what the change reaches."""
     (folder / "tests").mkdir(parents=True)
     for name in ("src", "tests/native", "tests/affected.blood", "proofs", "package.blood", "package.lock"):
         if (ROOT / name).exists():
             subprocess.run(["/bin/cp", "-Rc", ROOT / name, folder / name], check=True)
-    # All in one moment, because another Blood may write to it. Without it, the
-    # copy builds everything.
-    ctypes.CDLL(None).clonefile(os.fsencode(ROOT / ".blood"), os.fsencode(folder / ".blood"), 0)
 
 
 def build_package(folder):
