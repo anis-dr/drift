@@ -79,8 +79,9 @@ def stroke(row, keys, decoded=None):
     """The choice that is marked after these keys, and what else they did. An Escape takes up to 32 more bytes with it that came at once."""
     if 3 in keys:
         return row, "interrupted"
-    if keys in (b"\r", b"\n"):
-        return row, "chosen"
+    # Drift leaves ICRNL on. The terminal translates CR to LF before
+    # Drift reads a key, even in a paste or at the final Return.
+    keys = keys.replace(b"\r", b"\n")
     at = 0
     while at < len(keys):
         key = keys[at]
@@ -93,6 +94,8 @@ def stroke(row, keys, decoded=None):
             key = {b"[A": ord("k"), b"OA": ord("k"), b"[B": ord("j"), b"OB": ord("j")}.get(rest[:2], 0)
         if decoded is not None:
             decoded.append(key)
+        if keys == b"\n":
+            return row, "chosen"
         if key in b"qQ\x04":
             return row, "cancelled"
         if key in b"dD":
@@ -103,19 +106,18 @@ def stroke(row, keys, decoded=None):
 
 def answer_trials():
     """Keep the raw groups for the terminal. For turns ending on Clean now
-    or Cancel, save the same input after escape decoding for native runs."""
+    or Cancel, save every decoded group including the separate Return."""
     for number in range(ANSWERS):
         turns = draw_strokes(SEED, number)
         row, groups = 0, []
-        for keys in turns[:-1]:
+        for keys in turns:
             group = []
             row, left = stroke(row, keys, group)
-            if left:
-                break
             groups.append(group)
-        else:
-            if row != 1:
-                yield dict(number=number, groups=groups, choice=ROWS[row])
+            if left:
+                if left == "chosen" and row != 1:
+                    yield dict(number=number, groups=groups, choice=ROWS[row])
+                break
 
 
 # What each screen shows once it takes keys.

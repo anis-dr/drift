@@ -41,13 +41,14 @@ priv layer AnswerKeys(trial: AnswerTrial, typing: std.sync.Shared<std.sync.Mutex
         // The scan and removal also poll for keys. Only type at the menu.
         if wait_ms == 0 { return -1 }
         if wait_ms != 100 { std.sys.Clock.sleep(std.time.millis(1)); return -1 }
+        let separate = trial.groups.len() - 1
         typing.with_mutex { mut t =>
             // EOF also cancels. Remember if it ended the menu instead of Return.
             if t.sent_return { t.asked_again = true; -2i32 }
-            else if t.group == trial.groups.len() && t.since_return < 2200 {
+            else if t.group == separate && t.since_return < 2200 {
                 t.since_return = 2200
                 -1i32
-            } else if t.group == trial.groups.len() {
+            } else if t.group == separate {
                 let page = std.sys.Stdio.CaptureControl.stdout_text() catch { std.Malformed { at } => "invalid output at $at" }
                 let marks = page.split("➤ ")
                 let last = marks[marks.len() - 1]
@@ -55,13 +56,13 @@ priv layer AnswerKeys(trial: AnswerTrial, typing: std.sync.Shared<std.sync.Mutex
                 t.rest = 2200
                 t.apart = 2200
                 t.sent_return = true
-                if t.marked == trial.choice { 13i32 } else { -2i32 }
+                if t.marked == trial.choice { trial.groups[separate][0] } else { -2i32 }
             } else {
                 let group = trial.groups[t.group]
                 let key = group[t.at]
                 t.apart = if t.at == 0 { 50 } else { 0 }
                 t.rest = t.since_return + t.apart
-                t.since_return = if key == 10 || key == 13 { 0 } else { t.rest }
+                t.since_return = if key == 10 { 0 } else { t.rest }
                 t.at += 1
                 if t.at == group.len() { t.group += 1; t.at = 0 }
                 key
@@ -82,6 +83,9 @@ test "generated replies choose only the marked row on a separate Return" {
         std.sys.Env.Test.set("NO_COLOR", "1")
         std.sys.Stdio.Capture.set_tty(true)
         for trial in trials {
+            // The terminal turns every CR into LF, including the last one.
+            for group in trial.groups { assert !group.contains(13) }
+            assert trial.groups[trial.groups.len() - 1] == [10]
             let home = "$base/${trial.number}"
             make(home, VLC_LOG)?
             let before = everything(home)?

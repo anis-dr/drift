@@ -1185,8 +1185,10 @@ time, from the documentation and without code from Drift.
 Of the 30 generated answers, 20 end with Return on **Clean now** or **Cancel**.
 [Native tests](tests/native/answers_tests.blood) give each a fresh home and
 a whole Clean command. The terminal layer delivers the [decoded groups](tests/native/answers.json)
-50 ms apart, with a rest before the first and the final Return. Python
-checks those groups and the expected marks against the seed. It sends every
+50 ms apart, with a rest before the first and the final Return. The Mac
+terminal translates CR to LF before Drift reads a key. The groups include
+that translation for pasted keys and for the final Return. Python checks
+the groups and the expected marks against the seed. It sends every
 raw group before the final Return to a real terminal too. Sequences ending
 on the same choice share a prompt in batches of five to stay within the
 30-second limit. Between sequences the test checks the mark, moves back
