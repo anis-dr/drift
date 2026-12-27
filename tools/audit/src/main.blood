@@ -324,18 +324,29 @@ const TOOL_SETTINGS: [str; 7] = ["CC", "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLO
 const NO_INPUT: [str; 8] = ["docs/reference/test-audit.md", "tools/*/.blood/*", "tools/audit/tests/*", "tools/gate/tests/*.blood", "tools/budgets/*",
     "tools/audit/src/probes.blood", "tools/audit/src/report.blood", "tools/gate/src/mutants.blood"]
 
+// A launcher can stay in place while the version it starts changes.
+priv fn blood_id(places: Places) -> str needs { std.sys.Process, std.sys.Clock } fails { Broken } {
+    must(places.control, "/bin/sh", ["-c", "path=$$(command -v \"$$0\") && shasum -a 256 < \"$$path\" && \"$$path\" --version", places.blood.clone()], places.env)?
+}
+
+priv fn check_blood(places: Places, expected: str) needs { std.sys.Process, std.sys.Clock } fails { Broken } {
+    if blood_id(places)? != expected { fail Broken { why: "Blood changed during the audit" } }
+}
+
 // Answers count only for the same copy and the same tools. Every copied file
 // counts except those above, so nobody has to remember to add a new one.
-pub fn key_of(places: Places) -> str needs { std.sys.Process, std.sys.Clock } fails { Broken } {
+pub fn inputs(places: Places) -> (str, str) needs { std.sys.Process, std.sys.Clock } fails { Broken } {
     let find = "find . -type f ! -path '*/__pycache__/*'"
     for path in NO_INPUT { find.push(" ! -path './$path'") }
     let files = must(places.control, "/bin/sh", ["-c", "$find -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256"])?
+    let blood = blood_id(places)?
     // The compiler that Blood gets, and those of the program tests: /usr/bin/clang,
     // which is the one of the command line tools when they are there.
-    let tools = must(places.control, "/bin/sh", ["-c", "for tool in \"$$0\" \"$${BLOOD_CC:-cc}\" /usr/bin/clang python3 git; do path=$$(command -v \"$$tool\") && shasum -a 256 < \"$$path\" && \"$$path\" --version || exit 1; done; shasum -a 256 < \"$$(xcrun --show-sdk-path)/SDKSettings.json\" && sw_vers || exit 1; more=/Library/Developer/CommandLineTools; [ ! -e $$more/usr/bin/clang ] || { $$more/usr/bin/clang --version && shasum -a 256 < $$more/SDKs/MacOSX.sdk/SDKSettings.json; }", places.blood.clone()], places.env)?
+    let tools = must(places.control, "/bin/sh", ["-c", "for tool in \"$${BLOOD_CC:-cc}\" /usr/bin/clang python3 git; do path=$$(command -v \"$$tool\") && shasum -a 256 < \"$$path\" && \"$$path\" --version || exit 1; done; shasum -a 256 < \"$$(xcrun --show-sdk-path)/SDKSettings.json\" && sw_vers || exit 1; more=/Library/Developer/CommandLineTools; [ ! -e $$more/usr/bin/clang ] || { $$more/usr/bin/clang --version && shasum -a 256 < $$more/SDKs/MacOSX.sdk/SDKSettings.json; }"], places.env)?
     let settings = places.env.filter { set => set.starts_with("BLOOD_") || TOOL_SETTINGS.any({ name => set.starts_with("$name=") }) }
     settings.sort()
-    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("$files\n$tools\n${std.text.join(settings, "\n")}").view_of()))
+    let key = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("$files\n$blood$tools\n${std.text.join(settings, "\n")}").view_of()))
+    (key, blood)
 }
 
 priv fn sources(folder: str) -> Vec<str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Broken, std.sys.IoError, Malformed } {
@@ -566,7 +577,7 @@ pub fn work_on(places: Places, results: std.os.DirFd, mistakes: Vec<Mistake>, li
     // The copy is what gets measured, also when somebody edits the source meanwhile.
     copy_sources(places.root, places.work, "control")?
     std.sys.Fs.make_dir_all("${places.work}/reports")?
-    let key = key_of(places)?
+    let (key, blood) = inputs(places)?
     // Written once and whole for each key, so no other source, rule or run is ever mixed in.
     let saved = "control-${first_part(key, 16)}.json"
     let known: Option<Facts> = if read_file(results, saved)? is .Some(text) { .Some(std.json.decode<Facts>(text)?) } else { .None }
@@ -576,15 +587,20 @@ pub fn work_on(places: Places, results: std.os.DirFd, mistakes: Vec<Mistake>, li
     let left = mistakes.filter { m => !only_report && answered(rows, m, quick).is_none() && (parts.is_empty() || parts.any({ part => m.name.contains(part) })) }
     let facts = if known is .Some(facts) { facts } else { control(places, key, listed)? }
     if known.is_none() {
+        check_blood(places, blood)?
         add_file(results, saved, std.json.encode(facts))?
         std.sys.Stdio.write_out("Control: ${facts.native.len()} native tests, ${facts.cases.len()} program tests, ${facts.cases.filter({ c => c.fast > 0 }).len()} of them with simulated programs, ${facts.unusable.len()} left out\n")?
-    } else if !left.is_empty() && (build_control(places)? != facts.program || (!facts.simulated.is_empty() && control_simulated(places)? != facts.simulated)) { fail Broken { why: "The same source now builds another program" } }
+    } else if !left.is_empty() {
+        if build_control(places)? != facts.program || (!facts.simulated.is_empty() && control_simulated(places)? != facts.simulated) { fail Broken { why: "The same source now builds another program" } }
+        check_blood(places, blood)?
+    }
     let open: u64 = 0
     let running: u64 = 0
     for mistake in left {
         let begun = std.sys.Clock.now()
         let row = measure(places, mistake, facts, quick) catch {
             Unfinished { why } => {
+                check_blood(places, blood)?
                 std.sys.Stdio.write_out("no answer, so it is tried again next time · ${mistake.name} · $why\n")?
                 open += 1
                 running += 1
@@ -595,6 +611,7 @@ pub fn work_on(places: Places, results: std.os.DirFd, mistakes: Vec<Mistake>, li
         }
         running = 0
         row.seconds = (std.sys.Clock.now() - begun) / 1000000000
+        check_blood(places, blood)?
         rows.push(row.clone())
         add_row(results, row)?
         let ends = if !row.trouble.is_empty() { row.trouble.clone() } else if row.quick { "noticed by ${noticed(row).len()} of ${row.native}, program tests not run" } else { "noticed by ${noticed(row).len()} of ${row.native} + ${row.program}" }

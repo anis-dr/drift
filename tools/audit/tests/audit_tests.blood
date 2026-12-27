@@ -401,6 +401,9 @@ case "$*" in
 esac
 # The file is the word, or a function that holds it.
 word=$(grep -v '[({})]' src/a.blood | tr -d ' ')
+if [ -e "$here/switch" ] && [ "$(cat "$here/switch")" = "$word" ]; then
+    echo "blood 2" > "$here/version"
+fi
 if [ -e "$here/broken" ] && [ "$word" != "good" ]; then
     case "$(cat "$here/broken") $*" in
     "crash test --list"*|"later test drift"*) kill -9 $$ ;;
@@ -541,6 +544,49 @@ test "a test that gave no answer is never kept as a result" {
         assert go(small, ["bad"]) == "0"
         let rows = rows_of(small)
         assert rows.len() == 1 && noticed(rows[0]) == ["drift.a", "test_a.A.test_reads"]
+    }
+}
+
+test "a change of Blood during the control leaves no control or answer" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-control")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let small = small(std.sys.Fs.resolve(tmp.path())?)?
+        put("${small.places.root}/tests/test_a.py", CASES.split("    def test_alone")[0])?
+        put("${small.tools}/switch", "good")?
+        assert go(small, ["bad"]) == "Blood changed during the audit"
+        assert !std.sys.Fs.list(small.results)?.any({ f => f.name.starts_with("control-") })
+        assert rows_of(small).is_empty()
+    }
+}
+
+test "a change of Blood during a mistake keeps only earlier answers" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("drift-mistake")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let small = small(std.sys.Fs.resolve(tmp.path())?)?
+        put("${small.places.root}/tests/test_a.py", CASES.split("    def test_alone")[0])?
+        put("${small.tools}/switch", "worse")?
+        assert go(small, ["bad", "worse"]) == "Blood changed during the audit"
+        let first = rows_of(small)
+        assert first.len() == 1 && first[0].mistake.name == "bad"
+        // The same check applies when rebuilding the control on a restart.
+        put("${small.tools}/version", "blood 1\n")?
+        put("${small.tools}/switch", "good")?
+        assert go(small, ["bad", "worse"]) == "Blood changed during the audit"
+        assert rows_of(small).len() == 1
+        // A failed build must not hide a change either.
+        put("${small.tools}/version", "blood 1\n")?
+        put("${small.tools}/switch", "worse")?
+        put("${small.tools}/broken", "crash")?
+        assert go(small, ["bad", "worse"]) == "Blood changed during the audit"
+        assert rows_of(small).len() == 1
+        std.sys.Fs.remove("${small.tools}/broken")?
+        std.sys.Fs.remove("${small.tools}/switch")?
+        put("${small.tools}/version", "blood 1\n")?
+        assert go(small, ["bad", "worse"]) == "0"
+        let rows = rows_of(small)
+        assert rows.len() == 2 && rows[1].mistake.name == "worse" && rows[1].source == first[0].source
     }
 }
 
@@ -866,6 +912,11 @@ test "a quick audit runs program tests only where no native test notices" {
         assert go(small, ["bad", "unseen"], false, [], true) == "0" && rows_of(small).len() == 4
         assert std.sys.Fs.read_text("${small.results}/$REPORT")? == whole
     }
+}
+
+priv fn key_of(places: Places) -> str needs { std.sys.Process, std.sys.Clock } fails { Broken } {
+    let (key, _) = inputs(places)?
+    key
 }
 
 priv fn with(small: Small, more: Vec<str>) -> Places {

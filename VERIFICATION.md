@@ -1439,6 +1439,12 @@ runs them. `NO_INPUT` in [main.blood](tools/audit/src/main.blood) names what is
 left out by its whole path. The tools are Blood, Python, Git, macOS, the SDK
 and each compiler, including the one in `BLOOD_CC`, and the settings that change
 what they make. Answers for other ones stay in the file and are not used.
+After measuring or rebuilding the control and after each mistake, the audit
+checks the Blood executable and its reported version again. If either has
+changed, the audit stops before saving that result. Restore the original
+compiler to resume with earlier answers. A switch back between checks can
+go unnoticed.
+
 If a tool crashes, or any run of a test gives no report, nothing is kept of that
 mistake and the next start tries it again. On the unchanged source this stops
 the audit. A test that skips itself is no such case. It is counted apart. Exit
