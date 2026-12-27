@@ -108,21 +108,15 @@ def home(case, name=""):
 
 def settled(view):
     """The screen once nothing on it has changed for a while."""
-    # Terminal already captured the pane. Keep five more samples at least
-    # 30 ms apart, counting time spent running tmux towards each interval.
-    last, same, at = view.last, 0, time.monotonic()
-    end = at + 10
+    last, same, end = None, 0, time.monotonic() + 10
     while time.monotonic() < end:
-        time.sleep(max(0, at + .03 - time.monotonic()))
-        at = time.monotonic()
         now = capture(view)
-        if now != last:
-            last, same, at = now, 0, time.monotonic()
-            continue
-        same += 1
+        same = same + 1 if now == last else 0
         if same == 5:
             view.last = now
             return now
+        last = now
+        time.sleep(.03)
     raise Waited(f"the screen never came to rest\n{last}")
 
 
@@ -289,9 +283,10 @@ class Screens(unittest.TestCase):
                 shows("\n" * 24, ends)
             self.assertNotIsInstance(failed.exception, Waited)
 
-        # The correct row can be on screen before a delayed redraw replaces it.
-        # Clean can also show READY before it will accept the next Return.
-        def replay(steps, draw, ready_after=0):
+        # Replay one real comparison, including its reviewed text. A shortcut
+        # that trusts the first match would miss a later redraw or type too soon.
+        def replay(name, draw, ready_after=0):
+            first, _, final = (SCREENS / name).read_text().removeprefix("=== start\n").partition("=== \\r\n")
             elapsed, answer = 0, None
 
             def advance(seconds):
@@ -300,27 +295,35 @@ class Screens(unittest.TestCase):
 
             def tmux(args, **options):
                 nonlocal answer
+                if "capture-pane" in args:
+                    advance(.005)
                 if "send-keys" in args:
-                    answer = "Return accepted" if elapsed >= ready_after else "Return ignored"
-                return subprocess.CompletedProcess(args, 0, stdout=(answer or draw(elapsed)) + "\n")
+                    answer = final if elapsed >= ready_after else "Return ignored\n[exit 0]\n"
+                return subprocess.CompletedProcess(args, 0, stdout=answer or draw(first, elapsed))
 
             module = sys.modules[__name__]
-            with (mock.patch.object(module, "home"), mock.patch.object(module, "SIMULATED", False),
+            with (mock.patch.object(module, "mine", return_value=[(name, files()[name])]),
+                  mock.patch.object(module, "home"), mock.patch.object(module, "hurried", return_value={}),
+                  mock.patch.object(module, "SIMULATED", False if ready_after else SIMULATED),
                   mock.patch.object(subprocess, "run", tmux), mock.patch.object(time, "sleep", advance),
                   mock.patch.object(time, "monotonic", lambda: elapsed)):
-                return record(self, "too-small", (), steps, 30, 8)
+                case = Screens()
+                try:
+                    case.test_every_screen_is_the_reviewed_one()
+                finally:
+                    case.doCleanups()
 
-        small = "Enlarge terminal · Q Quit"
-        with self.subTest("late redraw"):
-            seen = replay(((b"", "Enlarge"),), lambda t: small if t < .08 else small + "\nwrong row")
-            self.assertEqual(seen, f"=== start\n{small}\nwrong row\n")
+        for delay in (.08, .19):
+            with self.subTest("late redraw", delay=delay):
+                with self.assertRaisesRegex(AssertionError, r"\+wrong row") as failed:
+                    replay("too-small-30x8.txt", lambda pane, t: pane if t < delay else pane + "wrong row\n")
+                self.assertNotIsInstance(failed.exception, Waited)
         for delay in (.05, .5):
             with self.subTest("early prompt", delay=delay):
-                def prompt(t):
-                    return WAIT if .1 <= t < delay else READY
+                def prompt(pane, t):
+                    return pane.replace(READY, WAIT) if .1 <= t < delay else pane
 
-                expected = f"=== start\n{READY}\n=== \\r\nReturn accepted\n"
-                self.assertEqual(replay(((b"", READY), (b"\r", "Return")), prompt, delay), expected)
+                replay("clean-system-only-100x30.txt", prompt, ready_after=delay)
 
     def test_every_screen_is_the_reviewed_one(self):
         self.assertEqual({path.name for path in SCREENS.iterdir()}, set(files()))
