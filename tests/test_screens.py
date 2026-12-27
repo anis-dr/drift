@@ -108,15 +108,21 @@ def home(case, name=""):
 
 def settled(view):
     """The screen once nothing on it has changed for a while."""
-    last, same, end = None, 0, time.monotonic() + 10
+    # Terminal already captured the pane. Keep five more samples at least
+    # 30 ms apart, counting time spent running tmux towards each interval.
+    last, same, at = view.last, 0, time.monotonic()
+    end = at + 10
     while time.monotonic() < end:
+        time.sleep(max(0, at + .03 - time.monotonic()))
+        at = time.monotonic()
         now = capture(view)
-        same = same + 1 if now == last else 0
+        if now != last:
+            last, same, at = now, 0, time.monotonic()
+            continue
+        same += 1
         if same == 5:
             view.last = now
             return now
-        last = now
-        time.sleep(.03)
     raise Waited(f"the screen never came to rest\n{last}")
 
 
@@ -144,7 +150,7 @@ def capture(view, *more):
     return subprocess.run([*view.tmux, "capture-pane", "-p", *more], text=True, capture_output=True, check=True, timeout=5).stdout
 
 
-def record(case, name, command, steps, cols, rows, reviewed=""):
+def record(case, name, command, steps, cols, rows):
     machine = home(case, name)
     env = machine.environment(NO_COLOR="1", **({} if name in ACCOUNT else {"DRIFT_ROOT": str(machine.home if name in APPS else machine.home / "files")}))
     if name == "growth":
@@ -161,8 +167,6 @@ def record(case, name, command, steps, cols, rows, reviewed=""):
         launch = ["/usr/bin/env", *(f"{k}={v}" for k, v in hurried({}).items()), *launch]
     # The shell keeps the last screen of a program that has ended.
     view = Terminal(case, env, "/bin/sh", "-c", '"$@"; echo "[exit $?]"; exec /bin/cat >/dev/null', "sh", *launch, cols=cols, rows=rows)
-    # Split only for the wait below. The test compares the entire file.
-    expected = iter(re.split(r"(?m)(?=^=== )", reviewed)[1:])
     out = []
     for keys, until in steps:
         if until == READY and SIMULATED:
@@ -171,41 +175,33 @@ def record(case, name, command, steps, cols, rows, reviewed=""):
             view(until=until)
         else:
             view(keys, until=until)
-        # Terminal already saw the same pane twice. If it matches the whole
-        # reviewed frame, there is nothing more to wait for. Give a difference
-        # (or a new recording) the full settling time before saving what we saw.
-        frame = snapshot(view, machine, cols, keys, until) if reviewed else None
-        if frame is None or frame != next(expected, None):
-            settled(view)
-            frame = snapshot(view, machine, cols, keys, until)
-        out.append(frame)
+        # The shell prints the exit marker after Drift has finished. Only
+        # then is scrollback final without waiting for another redraw.
+        part = ("-S", "-") if "[exit " in until else ()
+        screen = capture(view, *part) if part else settled(view)
+        # Clean can show READY on its first draw, before it starts timing
+        # the question. The samples above cover the 50 ms on the fast clock.
+        # On the real clock the hint can change back to WAIT in between.
+        if until == READY and WAIT in screen:
+            view(until=READY)
+            screen = settled(view)
         if SIMULATED:
             # The next key does not belong to this one.
             clock.wait(.1)
-    return "".join(out)
-
-
-def snapshot(view, machine, cols, keys, until):
-    screen = view.last
-    # What the program leaves behind, also above the visible part.
-    part = ("-S", "-") if "[exit " in until else ()
-    if part:
-        screen = capture(view, *part)
-    if SYSTEM in screen:
-        screen = without_system(screen, capture(view, *part, "-J"), cols)
-    if "to confirm" in screen:
-        # The stamp is not always as long, so lines are joined before it
-        # is replaced.
-        screen = capture(view, "-J")
-    # The path may be cut anywhere, so its random end keeps its length.
-    ending = machine.home.name.removeprefix(PREFIX)
-    for n in range(len(ending), 0, -1):
-        screen = screen.replace(PREFIX + ending[:n], PREFIX + "x" * n)
-    for pattern, name in VOLATILE:
-        screen = re.sub(pattern, name, screen)
-    sent = ascii(keys.decode())[1:-1].replace(" ", "<Space>") or "start"
-    lines = "\n".join(line.rstrip() for line in screen.rstrip("\n").split("\n"))
-    return f"=== {sent}\n{lines}\n"
+        if SYSTEM in screen:
+            screen = without_system(screen, capture(view, *part, "-J"), cols)
+        if "to confirm" in screen:
+            # The stamp is not always as long, so lines are joined before it
+            # is replaced.
+            screen = capture(view, "-J")
+        # The path may be cut anywhere, so its random end keeps its length.
+        ending = machine.home.name.removeprefix(PREFIX)
+        for n in range(len(ending), 0, -1):
+            screen = screen.replace(PREFIX + ending[:n], PREFIX + "x" * n)
+        for pattern, name in VOLATILE:
+            screen = re.sub(pattern, name, screen)
+        out += [f"=== {ascii(keys.decode())[1:-1].replace(' ', '<Space>') or 'start'}", *(line.rstrip() for line in screen.rstrip("\n").split("\n"))]
+    return "\n".join(out) + "\n"
 
 
 def without_system(screen, joined, cols):
@@ -293,12 +289,44 @@ class Screens(unittest.TestCase):
                 shows("\n" * 24, ends)
             self.assertNotIsInstance(failed.exception, Waited)
 
+        # The correct row can be on screen before a delayed redraw replaces it.
+        # Clean can also show READY before it will accept the next Return.
+        def replay(steps, draw, ready_after=0):
+            elapsed, answer = 0, None
+
+            def advance(seconds):
+                nonlocal elapsed
+                elapsed += seconds
+
+            def tmux(args, **options):
+                nonlocal answer
+                if "send-keys" in args:
+                    answer = "Return accepted" if elapsed >= ready_after else "Return ignored"
+                return subprocess.CompletedProcess(args, 0, stdout=(answer or draw(elapsed)) + "\n")
+
+            module = sys.modules[__name__]
+            with (mock.patch.object(module, "home"), mock.patch.object(module, "SIMULATED", False),
+                  mock.patch.object(subprocess, "run", tmux), mock.patch.object(time, "sleep", advance),
+                  mock.patch.object(time, "monotonic", lambda: elapsed)):
+                return record(self, "too-small", (), steps, 30, 8)
+
+        small = "Enlarge terminal · Q Quit"
+        with self.subTest("late redraw"):
+            seen = replay(((b"", "Enlarge"),), lambda t: small if t < .08 else small + "\nwrong row")
+            self.assertEqual(seen, f"=== start\n{small}\nwrong row\n")
+        for delay in (.05, .5):
+            with self.subTest("early prompt", delay=delay):
+                def prompt(t):
+                    return WAIT if .1 <= t < delay else READY
+
+                expected = f"=== start\n{READY}\n=== \\r\nReturn accepted\n"
+                self.assertEqual(replay(((b"", READY), (b"\r", "Return")), prompt, delay), expected)
+
     def test_every_screen_is_the_reviewed_one(self):
         self.assertEqual({path.name for path in SCREENS.iterdir()}, set(files()))
         for name, session in mine(files().items()):
             with self.subTest(name):
-                reviewed = (SCREENS / name).read_text()
-                seen = record(self, *session, reviewed=reviewed)
+                seen, reviewed = record(self, *session), (SCREENS / name).read_text()
                 self.assertTrue(seen == reviewed, "\n" + "\n".join(difflib.unified_diff(reviewed.splitlines(), seen.splitlines(), "reviewed", "seen", lineterm="")))
 
 
