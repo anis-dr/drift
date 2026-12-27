@@ -253,18 +253,16 @@ class Fuzz(unittest.TestCase):
                 run.first(WAIT, READY)
             else:
                 run.ask()
-            # The native runs give each of these sequences its own final
-            # Return. Check the raw bytes here and go back to the first row.
+            # Each sequence starts on Clean now with Return enabled. Moving
+            # back to the first row alone would leave a paste on cooldown.
             for trial in prefixes:
                 number = trial["number"]
-                raw = draw_strokes(SEED, number)[:-1]
-                if raw[0].startswith((b"\r", b"\n")):
-                    run.ask()
-                for keys in raw:
-                    run.send(keys).taken()
                 again = f"python3 tests/test_fuzz.py answers {SEED} {number}"
+                for keys in draw_strokes(SEED, number)[:-1]:
+                    run.send(keys).taken()
+                    self.assertEqual(run.states[-1], "blocked:kind=permission", again)
                 self.assertEqual(run.choice, trial["choice"], again)
-                run.send(b"kk").taken()
+                run.send(b"kk").taken().ask()
                 self.assertEqual(run.choice, ROWS[0], again)
             for index, keys in enumerate(turns):
                 if keys in (b"\r", b"\n"):
@@ -363,12 +361,14 @@ class Fuzz(unittest.TestCase):
         trials = list(answer_trials())
         saved = Path(__file__).with_name("native") / "answers.json"
         self.assertEqual(json.loads(saved.read_text()), trials)
-        # One full terminal run per final choice, plus every trip to
-        # Exclusions, cancellation and interrupt. Keep every raw prefix.
+        # A sequence can need two seconds to accept Return again. Five per
+        # terminal leaves room for the scan and removal within LIMIT_RUN.
         batches = []
         for choice in (ROWS[0], ROWS[2]):
-            first, *rest = [trial for trial in trials if trial["choice"] == choice]
-            batches.append((first["number"], rest, choice == ROWS[0]))
+            matching = [trial for trial in trials if trial["choice"] == choice]
+            for start in range(0, len(matching), 5):
+                *prefixes, last = matching[start:start + 5]
+                batches.append((last["number"], prefixes, choice == ROWS[0]))
         covered = {trial["number"] for trial in trials}
         batches.extend((i, [], False) for i in range(ANSWERS) if i not in covered)
         machine = self.machine()

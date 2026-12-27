@@ -18,7 +18,8 @@ priv struct Typing {
     apart: i32 = 2200
     since_return: i32 = 2200
     marked: str = "ended before the separate Return"
-    finished: bool = false
+    sent_return: bool = false
+    asked_again: bool = false
 }
 
 priv layer AnswerKeys(trial: AnswerTrial, typing: std.sync.Shared<std.sync.Mutex<Typing>>): TtySession needs { std.sys.Clock, std.sys.Stdio.CaptureControl } {
@@ -33,7 +34,7 @@ priv layer AnswerKeys(trial: AnswerTrial, typing: std.sync.Shared<std.sync.Mutex
     fn resumed() -> i32 { 0 }
     fn pause(which: i32) -> i32 {
         typing.with_mutex { mut t =>
-            match which { 0 => t.since_return, 2 => t.rest, 4 => t.apart, 5 => if t.finished { 1 } else { 0 }, _ => 2200i32 }
+            match which { 0 => t.since_return, 2 => t.rest, 4 => t.apart, 5 => if t.sent_return { 1 } else { 0 }, _ => 2200i32 }
         }
     }
     fn key(wait_ms: i32) -> i32 {
@@ -41,7 +42,8 @@ priv layer AnswerKeys(trial: AnswerTrial, typing: std.sync.Shared<std.sync.Mutex
         if wait_ms == 0 { return -1 }
         if wait_ms != 100 { std.sys.Clock.sleep(std.time.millis(1)); return -1 }
         typing.with_mutex { mut t =>
-            if t.finished { -2i32 }
+            // EOF also cancels. Remember if it ended the menu instead of Return.
+            if t.sent_return { t.asked_again = true; -2i32 }
             else if t.group == trial.groups.len() && t.since_return < 2200 {
                 t.since_return = 2200
                 -1i32
@@ -52,7 +54,7 @@ priv layer AnswerKeys(trial: AnswerTrial, typing: std.sync.Shared<std.sync.Mutex
                 t.marked = if last.contains("Enter choose") { last.split("\n")[0].split("  ")[0].clone() } else { "no ready prompt" }
                 t.rest = 2200
                 t.apart = 2200
-                t.finished = true
+                t.sent_return = true
                 if t.marked == trial.choice { 13i32 } else { -2i32 }
             } else {
                 let group = trial.groups[t.group]
@@ -91,6 +93,7 @@ test "generated replies choose only the marked row on a separate Return" {
             let again = "python3 tests/test_fuzz.py answers 2583 ${trial.number}"
             let removes = trial.choice == "Clean now"
             same(again, typing.with_mutex { mut t => t.marked.clone() }, trial.choice)
+            same(again, typing.with_mutex { mut t => if t.asked_again { "asked again" } else { "ended on Return" } }, "ended on Return")
             same(again, "exit ${said.code}${said.err}", "exit 0")
             let state = if removes { "done" } else { "idle" }
             let states = said.out.split("state=")

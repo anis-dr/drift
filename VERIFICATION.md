@@ -1188,10 +1188,14 @@ a whole Clean command. The terminal layer delivers the [decoded groups](tests/na
 50 ms apart, with a rest before the first and the final Return. Python
 checks those groups and the expected marks against the seed. It sends every
 raw group before the final Return to a real terminal too. Sequences ending
-on the same choice share a prompt, with the mark checked and reset between
-them. One Return per choice goes through to the end in that terminal.
+on the same choice share a prompt in batches of five to stay within the
+30-second limit. Between sequences the test checks the mark, moves back
+to **Clean now** and waits for **Enter choose**. The last Return of each
+batch goes through to the end in that terminal. Each native run checks
+that the menu stopped reading keys after Return. Otherwise end of input
+could be mistaken for the user's choice of **Cancel**.
 The other ten sequences each have their own terminal for Exclusions,
-cancellation or a signal. That makes 12 terminal sessions in all.
+cancellation or a signal. That makes 14 terminal sessions in all.
 
 [The corpus](tests/fuzz_corpus.json) holds 81 single inputs with the answer
 written beside each. The release binary gets its names and keys, and native tests
