@@ -1,0 +1,113 @@
+namespace drift
+
+// The keys of one generated answer, after the terminal has read each group.
+// test_fuzz.py checks these against seed 2583 and sends the raw bytes too.
+@derive(std.Json)
+priv struct AnswerTrial {
+    number: u64
+    groups: Vec<Vec<i32>>
+    choice: str
+}
+
+// The question has rested before the first group and again before the
+// final Return. Keys in one group arrive together, groups 50 ms apart.
+priv struct Typing {
+    group: u64 = 0
+    at: u64 = 0
+    rest: i32 = 2200
+    apart: i32 = 2200
+    since_return: i32 = 2200
+    marked: str = "ended before the separate Return"
+    finished: bool = false
+}
+
+priv layer AnswerKeys(trial: AnswerTrial, typing: std.sync.Shared<std.sync.Mutex<Typing>>): TtySession needs { std.sys.Clock, std.sys.Stdio.CaptureControl } {
+    fn begin(_reporting: i32) -> i32 { 1 }
+    fn quiet(_on: i32) -> i32 { 0 }
+    fn end() -> i32 { 0 }
+    fn stopped() -> i32 { 0 }
+    fn flush() -> i32 { 0 }
+    fn columns() -> i32 { 100 }
+    fn rows() -> i32 { 40 }
+    fn asked() {}
+    fn resumed() -> i32 { 0 }
+    fn pause(which: i32) -> i32 {
+        typing.with_mutex { mut t =>
+            match which { 0 => t.since_return, 2 => t.rest, 4 => t.apart, 5 => if t.finished { 1 } else { 0 }, _ => 2200i32 }
+        }
+    }
+    fn key(wait_ms: i32) -> i32 {
+        // The scan and removal also poll for keys. Only type at the menu.
+        if wait_ms == 0 { return -1 }
+        if wait_ms != 100 { std.sys.Clock.sleep(std.time.millis(1)); return -1 }
+        typing.with_mutex { mut t =>
+            if t.finished { -2i32 }
+            else if t.group == trial.groups.len() && t.since_return < 2200 {
+                t.since_return = 2200
+                -1i32
+            } else if t.group == trial.groups.len() {
+                let page = std.sys.Stdio.CaptureControl.stdout_text() catch { std.Malformed { at } => "invalid output at $at" }
+                let marks = page.split("➤ ")
+                let last = marks[marks.len() - 1]
+                t.marked = if last.contains("Enter choose") { last.split("\n")[0].split("  ")[0].clone() } else { "no ready prompt" }
+                t.rest = 2200
+                t.apart = 2200
+                t.finished = true
+                if t.marked == trial.choice { 13i32 } else { -2i32 }
+            } else {
+                let group = trial.groups[t.group]
+                let key = group[t.at]
+                t.apart = if t.at == 0 { 50 } else { 0 }
+                t.rest = t.since_return + t.apart
+                t.since_return = if key == 10 || key == 13 { 0 } else { t.rest }
+                t.at += 1
+                if t.at == group.len() { t.group += 1; t.at = 0 }
+                key
+            }
+        }
+    }
+}
+
+test "generated replies choose only the marked row on a separate Return" {
+    let world = std.sync.Shared.new_mutex(World {})
+    defer std.sync.Shared.release_mutex(move world)
+    provide { TestMac, KnownActivity(world) } {
+        let tmp = std.test.TempDir.with_prefix("drift-answers")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = std.sys.Fs.resolve(tmp.path())?
+        let trials = std.json.decode<Vec<AnswerTrial>>(std.sys.Fs.read_text("tests/native/answers.json")?)?
+        assert trials.len() == 20
+        std.sys.Env.Test.set("NO_COLOR", "1")
+        std.sys.Stdio.Capture.set_tty(true)
+        for trial in trials {
+            let home = "$base/${trial.number}"
+            make(home, VLC_LOG)?
+            let before = everything(home)?
+            let typing = std.sync.Shared.new_mutex(Typing {})
+            defer std.sync.Shared.release_mutex(move typing)
+            let request = cleaning()
+            request.output = plain_text()
+            let said = provide { AnswerKeys(trial, typing) } { drift(home, .Clean { request: move request })? }
+            let again = "python3 tests/test_fuzz.py answers 2583 ${trial.number}"
+            let removes = trial.choice == "Clean now"
+            same(again, typing.with_mutex { mut t => t.marked.clone() }, trial.choice)
+            same(again, "exit ${said.code}${said.err}", "exit 0")
+            let state = if removes { "done" } else { "idle" }
+            let states = said.out.split("state=")
+            same(again, states[states.len() - 1], "${state}:app=drift\x1b\\")
+            let record = "$home/state/activity.json"
+            if removes {
+                assert said.out.contains("Cleanup complete")
+                assert !std.sys.Fs.exists("$home/$VLC_LOG")?
+                let entries = items_of(.Some(read_whole(std.sys.Fs.read(record)?)?))?
+                assert entries.len() == 1
+                same(again, facts(entries[0], ["state", "items"])?, "deleted | [$VLC_LOG]")
+                let _ = before.remove(VLC_LOG)
+            } else {
+                assert trial.choice == "Cancel" && said.out.contains("Cleanup cancelled")
+                assert !std.sys.Fs.exists(record)?
+            }
+            same(again, in_order(changes(before, everything(home)?)), "")
+        }
+    }
+}
