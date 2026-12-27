@@ -23,6 +23,7 @@ import unittest
 from unittest import mock
 
 from case import Waited
+from edges import hurried
 from machine import READY, WAIT, Clock, Machine
 from pool import mine
 from terminal_session import Terminal
@@ -153,8 +154,13 @@ def record(case, name, command, steps, cols, rows):
         machine.file("files/site/build/pack.bin", 1300000)
         (machine.home / "files/Downloads/old.dmg").unlink()
     clock = Clock(case, env)
+    # Apple's shell drops DYLD_INSERT_LIBRARIES. Pass the fast clock to
+    # Drift itself. Keep real time for the pasted Return and its short prompt.
+    launch = [BINARY, *command]
+    if not SIMULATED and command == ("clean",) and name != "clean-cancelled":
+        launch = ["/usr/bin/env", *(f"{k}={v}" for k, v in hurried({}).items()), *launch]
     # The shell keeps the last screen of a program that has ended.
-    view = Terminal(case, env, "/bin/sh", "-c", '"$@"; echo "[exit $?]"; exec /bin/cat >/dev/null', "sh", BINARY, *command, cols=cols, rows=rows)
+    view = Terminal(case, env, "/bin/sh", "-c", '"$@"; echo "[exit $?]"; exec /bin/cat >/dev/null', "sh", *launch, cols=cols, rows=rows)
     out = []
     for keys, until in steps:
         if until == READY and SIMULATED:
@@ -163,14 +169,19 @@ def record(case, name, command, steps, cols, rows):
             view(until=until)
         else:
             view(keys, until=until)
-        screen = settled(view)
+        # The shell prints the exit marker after Drift has finished. Only
+        # then is scrollback final without waiting for another redraw.
+        part = ("-S", "-") if "[exit " in until else ()
+        screen = capture(view, *part) if part else settled(view)
+        # Clean can show READY on its first draw, before it starts timing
+        # the question. The samples above cover the 50 ms on the fast clock.
+        # On the real clock the hint can change back to WAIT in between.
+        if until == READY and WAIT in screen:
+            view(until=READY)
+            screen = settled(view)
         if SIMULATED:
             # The next key does not belong to this one.
             clock.wait(.1)
-        # What the program leaves behind, also above the visible part.
-        part = ("-S", "-") if "[exit " in until else ()
-        if part:
-            screen = capture(view, *part)
         if SYSTEM in screen:
             screen = without_system(screen, capture(view, *part, "-J"), cols)
         if "to confirm" in screen:
@@ -271,6 +282,48 @@ class Screens(unittest.TestCase):
             with self.subTest(ends=ends), self.assertRaisesRegex(AssertionError, "without 'q quit': ") as failed:
                 shows("\n" * 24, ends)
             self.assertNotIsInstance(failed.exception, Waited)
+
+        # Replay one real comparison, including its reviewed text. A shortcut
+        # that trusts the first match would miss a later redraw or type too soon.
+        def replay(name, draw, ready_after=0):
+            first, _, final = (SCREENS / name).read_text().removeprefix("=== start\n").partition("=== \\r\n")
+            elapsed, answer = 0, None
+
+            def advance(seconds):
+                nonlocal elapsed
+                elapsed += seconds
+
+            def tmux(args, **options):
+                nonlocal answer
+                if "capture-pane" in args:
+                    advance(.005)
+                if "send-keys" in args:
+                    answer = final if elapsed >= ready_after else "Return ignored\n[exit 0]\n"
+                return subprocess.CompletedProcess(args, 0, stdout=answer or draw(first, elapsed))
+
+            module = sys.modules[__name__]
+            with (mock.patch.object(module, "mine", return_value=[(name, files()[name])]),
+                  mock.patch.object(module, "home"), mock.patch.object(module, "hurried", return_value={}),
+                  mock.patch.object(module, "SIMULATED", False if ready_after else SIMULATED),
+                  mock.patch.object(subprocess, "run", tmux), mock.patch.object(time, "sleep", advance),
+                  mock.patch.object(time, "monotonic", lambda: elapsed)):
+                case = Screens()
+                try:
+                    case.test_every_screen_is_the_reviewed_one()
+                finally:
+                    case.doCleanups()
+
+        for delay in (.08, .19):
+            with self.subTest("late redraw", delay=delay):
+                with self.assertRaisesRegex(AssertionError, r"\+wrong row") as failed:
+                    replay("too-small-30x8.txt", lambda pane, t: pane if t < delay else pane + "wrong row\n")
+                self.assertNotIsInstance(failed.exception, Waited)
+        for delay in (.05, .5):
+            with self.subTest("early prompt", delay=delay):
+                def prompt(pane, t):
+                    return pane.replace(READY, WAIT) if .1 <= t < delay else pane
+
+                replay("clean-system-only-100x30.txt", prompt, ready_after=delay)
 
     def test_every_screen_is_the_reviewed_one(self):
         self.assertEqual({path.name for path in SCREENS.iterdir()}, set(files()))
