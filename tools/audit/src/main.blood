@@ -28,7 +28,10 @@ pub struct Places { root: str, work: str, control: str, lock: str, blood: str = 
 // many one should take. The second only decides when it starts.
 pub struct Task { name: str, ms: u64, took: u64, alone: bool = false, parts: u64 = 1, part: u64 = 0, simulated: bool = false }
 
-struct Ran { answer: Answer, ms: u64, part: u64 = 0 }
+// What one part of a test did. seen counts the inputs that the part met, and taken
+// those that it ran. Blind when the simulated program could not see what the test
+// had open or running, so its answer says nothing.
+struct Ran { answer: Answer, ms: u64, task: Task, seen: u64 = 0, taken: u64 = 0, blind: bool = false }
 
 // A row of tools/gate/src/cases.blood.
 @derive(std.Json)
@@ -177,23 +180,37 @@ pub fn case_run(places: Places, folder: str, task: Task, profiles: str = "") -> 
     let env = places.env.clone()
     if !profiles.is_empty() { env.push("LLVM_PROFILE_FILE=$profiles/${task.name}/%c%p.profraw") }
     let done = run("$folder/tests", "/usr/bin/env", ["python3", "-B", "$folder/tools/audit/watch.py", "case", task.name.clone(), report.clone(), notes.clone(), "$limit", "$end", "${task.part}", "${task.parts}", if task.simulated { simulated_in(folder) } else { "" }], end, env)
-    let said = std.sys.Fs.read_text(notes) ?? ""
-    let answer = if said.split("\n").contains("limit") { Answer { name: task.name.clone(), ending: .TimeLimit } } else if done.code != 0 {
+    let said = (std.sys.Fs.read_text(notes) ?? "").split("\n")
+    let blind = said.contains("blind")
+    let (seen, taken) = (0u64, 0u64)
+    for line in said {
+        let words = line.split(" ")
+        if words.len() == 3 && words[0] == "inputs" { seen = std.text.parse_u64(words[1]) ?? 0; taken = std.text.parse_u64(words[2]) ?? 0 }
+    }
+    let answer = if said.contains("limit") { Answer { name: task.name.clone(), ending: .TimeLimit } } else if done.code != 0 {
         Answer { name: task.name.clone(), ending: .NotRun, said: last_part(done.err, 300) }
     } else {
         try { program_answer(task.name, std.json.Value.parse(std.sys.Fs.read_text(report)?)?, done.err) } catch { _ => Answer { name: task.name.clone(), ending: .NotRun, said: "no report: ${last_part(done.err, 300)}" } }
     }
-    Ran { answer, ms: done.ms, part: task.part }
+    if blind && answer.ending != .NotRun { answer = Answer { name: task.name.clone(), ending: .Unsteady, said: "it had a file open or a program running that the simulated program cannot see" } }
+    Ran { answer, ms: done.ms, task: task.clone(), seen, taken, blind }
+}
+
+// Whether the parts ran every input once, as the gate requires it. They can meet
+// different inputs, because some tests derive them from what the program does. A
+// test without any inputs runs whole in each part.
+pub fn covered(parts: Vec<Ran>) -> bool {
+    parts.len() < 2 || (parts.all({ one => one.seen == parts[0].seen }) && parts.fold(0u64, |sum, one| sum + one.taken) == parts[0].seen)
 }
 
 // One answer of all parts of a test. A comparison that failed counts beside
 // anything else, as within one part, and then the first part in order.
 pub fn joined(parts: Vec<Ran>) -> Ran {
     let all = parts.clone()
-    all.sort_by { a, b => a.part.cmp(b.part) }
+    all.sort_by { a, b => a.task.part.cmp(b.task.part) }
     let slowest = all.fold(0u64, |most, one| std.num.max(most, one.ms))
     let told = all.find({ one => one.answer.ending == .Noticed }) ?? all.find({ one => one.answer.ending != .Passed }) ?? all[0].clone()
-    Ran { answer: told.answer.clone(), ms: slowest }
+    Ran { ms: slowest, ..told }
 }
 
 // Takes the test that a free lane starts, after so many milliseconds of the turn:
@@ -228,12 +245,13 @@ priv fn cases_turn(places: Places, folder: str, waiting: std.sync.Mutex<Vec<Task
 
 // First those with the simulated program, then those that see the real programs
 // of the Mac, each in as many turns as they need. Then one by one those that are
-// alone, because they change the answers of others or need the whole Mac.
-pub fn cases_run(places: Places, folder: str, tasks: Vec<Task>, profiles: str = "") -> Vec<Ran> needs { Works } fails { Unfinished, std.sys.IoError } {
+// alone, because they change the answers of others or need the whole Mac. Each task
+// is one part of a test.
+priv fn parts_run(places: Places, folder: str, tasks: Vec<Task>, profiles: str = "") -> Vec<Ran> needs { Works } fails { Unfinished, std.sys.IoError } {
     let all: Vec<Ran> = []
     for (simulated, alone, lanes) in [(true, false, SIMULATED_LANES), (false, false, LANES), (false, true, 1u64)] {
         let left: Vec<Task> = []
-        for one in tasks { if one.simulated == simulated && one.alone == alone { for part in 0..one.parts { left.push(Task { part, ..one.clone() }) } } }
+        for one in tasks { if one.simulated == simulated && one.alone == alone { left.push(one.clone()) } }
         // The long ones first, so none of them is left for the end. Only a preference:
         // which tests run beside each other depends on the selection and on their times.
         // Tests that may not do so have to be alone or use names of their own.
@@ -249,9 +267,34 @@ pub fn cases_run(places: Places, folder: str, tasks: Vec<Task>, profiles: str = 
         }
     }
     // Which lane was free first says nothing, so it is not in the results.
+    all.sort_by { a, b => if a.answer.name == b.answer.name { a.task.part.cmp(b.task.part) } else { a.answer.name.cmp(b.answer.name) } }
+    all
+}
+
+priv fn of_test(all: Vec<Ran>, name: str) -> Vec<Ran> { all.filter { ran => ran.answer.name == name } }
+
+// Every part of these tests. When no part noticed anything and together they did
+// not run each input once, one that did not run could, so the test runs whole.
+pub fn cases_parts(places: Places, folder: str, tasks: Vec<Task>, profiles: str = "") -> Vec<Ran> needs { Works } fails { Unfinished, std.sys.IoError } {
+    let split: Vec<Task> = []
+    for one in tasks { for part in 0..one.parts { split.push(Task { part, ..one.clone() }) } }
+    let all = parts_run(places, folder, split, profiles)?
+    let whole = [Task { parts: 1, ms: one.ms * one.parts, took: one.took * one.parts, ..one.clone() } for one in tasks if {
+        let own = of_test(all, one.name)
+        !covered(own) && !own.any({ ran => ran.answer.ending == .Noticed })
+    }]
+    if whole.is_empty() { return all }
+    let kept = all.filter { ran => !whole.any({ one => one.name == ran.answer.name }) }
+    for ran in parts_run(places, folder, whole, profiles)? { kept.push(ran.clone()) }
+    kept
+}
+
+// One answer for each test, in the order of their names.
+pub fn cases_run(places: Places, folder: str, tasks: Vec<Task>, profiles: str = "") -> Vec<Ran> needs { Works } fails { Unfinished, std.sys.IoError } {
+    let all = cases_parts(places, folder, tasks, profiles)?
     let names = [one.name.clone() for one in tasks]
     names.sort()
-    [joined(all.filter { ran => ran.answer.name == name }) for name in names]
+    [joined(of_test(all, name)) for name in names]
 }
 
 priv fn named(answers: Vec<Answer>, name: str) -> Option<Answer> { answers.find { a => a.name == name } }
@@ -375,8 +418,10 @@ priv fn control(places: Places, key: str, listed: Vec<Listed>) -> Facts needs { 
     }
 
     // Those that the gate also runs with the simulated program. One that does not
-    // pass with it here keeps the real one.
-    let fast = [one.name.clone() for one in sound if listed.any({ row => row.name == one.name && (row.place == "Simulated" || row.place == "Neighbor") })]
+    // pass with it here keeps the real one. So does a neighbor: it starts another
+    // program and expects the simulated one to miss it, so there it cannot notice a
+    // mistake in what Drift does with a program that runs.
+    let fast = [one.name.clone() for one in sound if listed.any({ row => row.name == one.name && row.place == "Simulated" })]
     let simulated = if fast.is_empty() { "" } else { control_simulated(places)? }
     for ran in cases_run(places, folder, [Task { name: name.clone(), ms: FIRST, took: FIRST / 6, parts: parts_of(listed, name), simulated: true } for name in fast])? {
         if ran.answer.ending != .Passed { continue }
@@ -407,7 +452,8 @@ priv fn control(places: Places, key: str, listed: Vec<Listed>) -> Facts needs { 
 
 // One mistake
 
-// Enough when a quick audit needs no more, so no program was built.
+// Enough when a quick audit needs no more. A mistake that does not build is none
+// in either audit, so both build it.
 struct Tried { trouble: str = "", program: str = "", simulated: str = "", enough: bool = false, answers: Vec<Answer> = [] }
 
 // Whether the tests of a mistake may use the simulated program: it was built, and
@@ -439,14 +485,16 @@ priv fn compiled(places: Places, folder: str, mistake: Mistake, facts: Facts, si
     let first = native_run(places, folder, names)?
     let again = native_run(places, folder, [a.name.clone() for a in first if a.ending != .Passed])?
     let answers = settle(first, again, native_run(places, places.control, bad(again, .Noticed))?)
-    if quick && answers.any({ a => a.ending == .Noticed }) { return Tried { answers, enough: true } }
     let program = build(places, folder)?
     if program.is_empty() {
         if build(places, places.control)? != facts.program { fail Unfinished { why: "the unchanged program does not build now" } }
         return Tried { trouble: "does not build" }
     }
+    if quick && answers.any({ a => a.ending == .Noticed }) { return Tried { program, answers, enough: true } }
     Tried { program, simulated: if simulate { build_simulated(places, folder)? } else { "" }, answers }
 }
+
+priv fn part_of(runs: Vec<Ran>, one: Ran) -> Vec<Answer> { [ran.answer.clone() for ran in runs if ran.answer.name == one.answer.name && ran.task.part == one.task.part] }
 
 priv fn measure(places: Places, mistake: Mistake, facts: Facts, quick: bool) -> Row needs { Works } fails { Broken, Unfinished, std.sys.IoError, Malformed } {
     let row = Row { source: facts.source.clone(), mistake: mistake.clone() }
@@ -478,21 +526,31 @@ priv fn measure(places: Places, mistake: Mistake, facts: Facts, quick: bool) -> 
     // A test that uses the source itself can notice what no build shows.
     let same = tried.program == facts.program
     let simulated = holds_mistake(facts.simulated, tried.simulated)
-    let tasks = [task(case, simulated && case.fast > 0) for case in (if same { facts.cases.filter { case => case.unsure } } else { chosen(facts.cases, reach, mistake.by) })]
-    row.program = tasks.len()
-    row.simulated = tasks.filter({ t => t.simulated }).len()
-    let first = [ran.answer.clone() for ran in cases_run(places, folder, tasks)?]
-    let again = [ran.answer.clone() for ran in cases_run(places, folder, tasks.filter { t => first.any({ a => a.name == t.name && a.ending != .Passed }) })?]
-    let detected = bad(again, .Noticed)
-    let unchanged = [ran.answer.clone() for ran in cases_run(places, places.control, tasks.filter { t => detected.contains(t.name) })?]
-    for answer in settle(first, again, unchanged) { row.answers.push(answer.clone()) }
+    let cases = if same { facts.cases.filter { case => case.unsure } } else { chosen(facts.cases, reach, mistake.by) }
+    row.program = cases.len()
+    let first = cases_parts(places, folder, [task(case, simulated && case.fast > 0) for case in cases])?
+    // With the mistake a test can do what it does not do without it.
+    let blind = [ran.answer.name.clone() for ran in first if ran.blind]
+    if !blind.is_empty() {
+        let seen = first.filter { ran => !blind.contains(ran.answer.name) }
+        for ran in cases_parts(places, folder, [task(case) for case in cases if blind.contains(case.name)])? { seen.push(ran.clone()) }
+        first = seen
+    }
+    row.simulated = cases.filter({ case => first.any({ ran => ran.answer.name == case.name && ran.task.simulated }) }).len()
+    // Each part against itself, because two parts can notice the mistake at
+    // different places, and only one of them again.
+    let again = parts_run(places, folder, [ran.task.clone() for ran in first if ran.answer.ending != .Passed])?
+    let unchanged = parts_run(places, places.control, [ran.task.clone() for ran in again if ran.answer.ending == .Noticed])?
+    let settled = [Ran { answer: settle([ran.answer.clone()], part_of(again, ran), part_of(unchanged, ran))[0].clone(), ..ran.clone() } for ran in first]
+    for case in cases { row.answers.push(joined(of_test(settled, case.name)).answer.clone()) }
     for i in 0..row.answers.len() { row.answers[i].said = first_part(row.answers[i].said, 400) }
     row
 }
 
 // The whole audit
 
-priv fn same(a: Mistake, b: Mistake) -> bool { a.name == b.name && a.file == b.file && a.old == b.old && a.new == b.new }
+// The test that has to notice it counts too, because it decides which program runs.
+priv fn same(a: Mistake, b: Mistake) -> bool { a.name == b.name && a.file == b.file && a.old == b.old && a.new == b.new && a.by == b.by }
 
 // The fullest answer to a mistake. One without its program tests is only for a quick audit.
 priv fn answered(rows: Vec<Row>, mistake: Mistake, quick: bool) -> Option<Row> {

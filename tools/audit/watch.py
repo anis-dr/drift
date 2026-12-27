@@ -11,8 +11,10 @@ the profiles of the test cannot show all that it depends on:
 - it starts Python or Blood, which nobody watches
 - it starts a program without the variable that says where the profile goes
 
-PART of PARTS says which inputs of mine() in pool.py are run. PROGRAM takes the
-place of the release binary, unless it is empty.
+PART of PARTS says which inputs of mine() in pool.py are run. NOTES then says how
+many there were and how many of them ran. PROGRAM takes the place of the release
+binary, unless it is empty. NOTES says "blind" when the test had a file open or a
+program running that PROGRAM cannot see, as Watch in pool.py finds it.
 
 After LIMIT seconds the test gets an error, so that its own cleanup ends what it
 started. It gets one too when the audit is gone. NOTES then says "limit". After
@@ -105,9 +107,20 @@ def case(test, report, notes, limit, end, part, parts, program):
         import pool
         pool.program = program or None
         pool.Share.part, pool.Share.parts = part, parts
+    if program:
+        # The notes are open already, and case.py opens the report.
+        pool.Watch.ours |= pool.held() | {os.path.realpath(report)}
+        sys.addaudithook(pool.Watch.look)
+        pool.Watch.on = True
     sys.addaudithook(look)
     sys.argv = ["case.py", test, report]
     runpy.run_path("case.py", run_name="__main__")
+    if program:
+        pool.Watch.on = False
+        if pool.Watch.found:
+            note("blind")
+    if parts > 1:
+        note(f"inputs {pool.Share.seen} {pool.Share.taken}")
 
 
 if __name__ == "__main__":

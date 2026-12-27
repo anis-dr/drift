@@ -1390,15 +1390,27 @@ with the real program, and those that the gate runs alone run alone.
 
 A mistake in what the simulation replaces is not in the simulated program, so all
 its tests use the real one. The audit does so when nobody can tell how a test gets
-to the mistake, which includes every way through a layer, and when the simulated
-program does not build or is the same as without the mistake. A test that fails on
-the unchanged source with the simulated program always uses the real one. Whatever
-a test uses, its second run and its run on the unchanged source use the same.
+to the mistake, and when the simulated program does not build or is the same as
+without the mistake.
+
+A mistake can also be in the simulated program and never show, because no other
+program runs there and no file is open. So these tests use the real program too:
+
+- a `neighbor`, which expects the simulated program to miss the program that it starts
+- a test that fails on the unchanged source with the simulated program
+- a test that has a file open or a program running while Drift starts or gets a key,
+  with this mistake or without any. The gate fails such a test for the same reason
+
+Whatever a test uses, its second run and its run on the unchanged source use the same.
+
+The parts of a test have to run every input once, as in the gate. If they did not and
+none of them noticed the mistake, the test runs again whole. Each part has to notice
+a mistake twice by itself.
 
 With `--quick` a mistake that a native test notices gets no program tests. That
 still finds every mistake that no test notices, but not which program tests overlap
 with native ones, so the report leaves those parts out. An audit without `--quick`
-in the same folder runs what is missing.
+in the same folder measures those mistakes again, with all their tests.
 
 Another run of program tests may have the Mac between two turns of the audit.
 A free lane takes the next test that should still end within 150 seconds of the
