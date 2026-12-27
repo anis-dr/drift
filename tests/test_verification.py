@@ -349,9 +349,9 @@ class Small(unittest.TestCase):
             git("init", "-q")
             gate = repo / "scripts" / "verify-push"
             gate.parent.mkdir()
-            # Only the stores of Blood are left from the push before, each beside its package.
+            # Nothing is left from the push before, also none of the stores that an older Blood kept here.
             gate.write_text('#!/bin/sh\ncd "$(dirname "$0")/.."\ncase "$PWD" in */.git/drift-push) ;; *) exit 9 ;; esac\n'
-                            '[ ! -e left ] && [ ! -e tools/gate/left ] || exit 8\nmkdir -p .blood tools/gate/.blood\necho run >> .blood/runs\necho run >> tools/gate/.blood/runs\ntouch left tools/gate/left\n'
+                            '[ ! -e left ] && [ ! -e tools/gate/left ] && [ ! -e .blood ] && [ ! -e tools/gate/.blood ] || exit 8\nmkdir .blood tools/gate/.blood\necho run >> ../runs\ntouch left tools/gate/left\n'
                             'value=$(cat marker)\necho "$value"\n[ "$value" != outgoing ] || exit 13\n')
             gate.chmod(0o755)
             (repo / "tools/gate").mkdir(parents=True)
@@ -388,16 +388,14 @@ class Small(unittest.TestCase):
             marker.write_text("outgoing")
             git("commit", "-qam", "again")
             push(f"HEAD {git('rev-parse', 'HEAD')} refs/heads/old {zero}")
-            for store in (".blood", "tools/gate/.blood"):
-                self.assertEqual((repo / ".git/drift-push" / store / "runs").read_text(), "run\n" * 5)
+            self.assertEqual((repo / ".git/runs").read_text(), "run\n" * 5)
             # A commit from before the push check is refused. It gets no other check.
             git("mv", "scripts/verify-push", "scripts/verify-release")
             git("commit", "-qm", "old")
             old = push(f"HEAD {git('rev-parse', 'HEAD')} refs/heads/old {zero}")
             self.assertEqual((old.stdout, old.returncode), ("", 1), old)
             self.assertIn("has no scripts/verify-push", old.stderr)
-            for store in (".blood", "tools/gate/.blood"):
-                self.assertEqual((repo / ".git/drift-push" / store / "runs").read_text(), "run\n" * 5)
+            self.assertEqual((repo / ".git/runs").read_text(), "run\n" * 5)
             git("reset", "-q", "--hard", "HEAD~1")
             # A file keeps its time as long as its content is the same, whatever
             # its commit says, because Blood reuses nothing for a newer file.

@@ -63,7 +63,7 @@ priv fn absent(code: i32, relative: str, mut out: Expansion) {
     if code == 2 || code == 20 { return }
     let link = code == 62
     out.skipped.push(SkippedCache { relative: relative.clone(), unknown: !link,
-        reason: if link { FOREIGN } else if code == 1 || code == 13 { DENIED } else { UNCHECKED } })
+        reason: if link { FOREIGN } else if denied_code(code) { DENIED } else { UNCHECKED } })
 }
 
 priv fn scan_path(ctx: CacheContext, control: SweepControl, path: str, deadline: u64, feed: std.sync.Mutex<SweepFeed>) -> CacheTarget

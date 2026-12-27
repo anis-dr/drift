@@ -239,7 +239,7 @@ priv fn ran(source: str, mutants: Vec<Mutant>, most: u64) -> (str, str) needs { 
     let tmp = std.r#test.TempDir.with_prefix("mutations-test")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     let base = std.sys.Fs.resolve(tmp.path())?
-    for folder in ["src", "proofs", "tests", ".blood"] { std.sys.Fs.make_dir_all("$base/package/$folder")? }
+    for folder in ["src", "proofs", "tests"] { std.sys.Fs.make_dir_all("$base/package/$folder")? }
     let files: Vec<(str, str)> = [("package/src/rule.blood", source.clone()), ("package/package.blood", ""), ("package/package.lock", ""),
         ("package/tests/rule_tests.blood", "assert setup\nassert kept\nassert other\n"), ("package/tests/test_rule.py", CASES),
         ("package/tests/case.py", std.sys.Fs.read_text("../../tests/case.py")?), ("blood", STAND_IN)]

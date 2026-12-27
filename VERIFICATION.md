@@ -21,7 +21,7 @@ Timed comparisons on large trees are in [Benchmarks](BENCHMARK.md).
 ## Required checks
 
 Run from the package root as a non-root user on Apple silicon macOS with
-APFS, Command Line Tools, Blood 0.0.22, Python 3 and tmux. Use a private
+APFS, Command Line Tools, Blood 0.0.24, Python 3 and tmux. Use a private
 temporary directory outside personal files. All filesystem tests must use
 disposable targets and isolated HOME and DRIFT_STATE_DIR.
 
@@ -98,7 +98,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Native tests | 230 | [registry](tools/gate/src/registry.blood) |
 | Critical cases | 173 | [cases](tools/gate/src/cases.blood) |
 | Tests of the gates | 39 | [registry](tools/gate/src/registry.blood) |
-| Mutants | 97: 83 for proofs and native tests, 14 for the program | [mutants](tools/gate/src/mutants.blood) |
+| Mutants | 98: 84 for proofs and native tests, 14 for the program | [mutants](tools/gate/src/mutants.blood) |
 
 ### What runs when
 
@@ -316,10 +316,10 @@ calls the test missing. The release gate and `--mac` run the suites one after th
 
 Blood also needs the package at the same place and its files with the same
 times. So the hook checks every commit in one folder, `drift-push` in the Git
-folder of the clone. It replaces each file whose content differs, removes what
-the commit does not have and keeps `.blood`. One changed file is enough for Blood
-to run a test again when the test reaches it. Delete the folder to start fresh. A
-second push waits for the first, also from another worktree.
+folder of the clone. It replaces each file whose content differs and removes what
+the commit does not have. What passed is in Blood's own cache. One changed file is
+enough for Blood to run a test again when the test reaches it. Delete the folder to
+start fresh. A second push waits for the first, also from another worktree.
 
 #### The hook
 
@@ -1086,8 +1086,8 @@ To run that input alone, put the token in the options of its property as
 `replay: "bt1_…"`, run the test by name and remove it again. A control uses a
 wrong rule and requires a counterexample that repeats from its token. These
 tests sample. They add shapes that the finite models leave out and prove
-nothing about inputs that were not drawn. Changing a seed or a generator
-changes the pinned counterexamples below.
+nothing about inputs that were not drawn. Another seed or generator changes the
+pinned counterexamples below, and so can another version of Blood.
 
 [Relations between runs](tests/native/commands_tests.blood) ask Clean about one
 disposable home. A table written by hand says what each of 16 rules keeps.
@@ -1481,7 +1481,7 @@ never a reason to remove one. See [the last results](docs/reference/test-audit.m
 
 ## Runtime contracts
 
-Blood 0.0.22 checks `requires` and `ensures` at runtime. Run the disposable
+Blood 0.0.24 checks `requires` and `ensures` at runtime. Run the disposable
 [contract probe](tests/contracts.py) with `python3 tests/contracts.py`. It
 builds an isolated package with a nonnegative argument requirement and a
 positive result guarantee. Passing −1 triggers `requires_violation`.

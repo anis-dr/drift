@@ -412,8 +412,20 @@ test "a place that the disk refuses to show is never free" {
             let row = effect_review(ctx, KILN)
             assert !row.eligible && row.unknown
         }
-        world.with_mutex { mut w => w.refused = Refused { step: "resolve", path: "${ctx.home}/Library/Caches" } }
-        let denied = effect_review(ctx, KILN)
-        assert !denied.eligible && denied.unknown && denied.reason == DENIED
+        world.with_mutex { mut w => w.refused = Refused {} }
+        // A location of the user and one of the system, each with every refusal.
+        let machine = "${ctx.home}/machine"
+        let reports = "$machine/Library/Logs/DiagnosticReports"
+        std.sys.Fs.make_dir_all(reports)?
+        write_fixture("$reports/a.ips", "report")?
+        let place = SystemScope { prefix: machine.clone(), owner: std.os.current_euid() ?? 0, available: true }
+        let system = CacheContext { jobs: system_jobs(place), place, ..ctx.clone() }
+        for (kind, reason) in [(std.sys.io_of(1, "").kind, DENIED), (std.sys.io_of(13, "").kind, DENIED), (std.sys.io_of(5, "").kind, CHANGED)] {
+            for folder in ["${ctx.home}/Library/Caches", reports.clone()] {
+                world.with_mutex { mut w => w.refused = Refused { step: "resolve", path: folder.clone(), kind } }
+                let row = if folder == reports { review_system(system, "$reports/a.ips") } else { effect_review(ctx, KILN) }
+                assert (row.eligible, row.unknown, row.reason.clone()) == (false, true, reason.clone())
+            }
+        }
     }
 }
