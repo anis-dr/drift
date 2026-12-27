@@ -4,16 +4,18 @@ namespace audit
 struct Native { name: str, cone: str }
 
 @derive(std.Json)
-// Alone when it may not have other tests beside it.
-struct Case { name: str, ms: u64, calls: Vec<str>, unsure: bool, alone: bool = false }
+// Alone when it may not have other tests beside it. ms is its longest part with the
+// real program, and fast with the simulated one, or 0 when it never uses that.
+struct Case { name: str, ms: u64, calls: Vec<str>, unsure: bool, alone: bool = false, parts: u64 = 1, fast: u64 = 0 }
 
 // What the unchanged source says. A test that fails there says nothing.
 @derive(std.Json)
-struct Facts { source: str, program: str, native: Vec<Native>, cases: Vec<Case>, counted: Vec<str>, unusable: Vec<Answer> }
+struct Facts { source: str, program: str, simulated: str = "", native: Vec<Native>, cases: Vec<Case>, counted: Vec<str>, unusable: Vec<Answer> }
 
-// Everything that is known about one mistake.
+// Everything that is known about one mistake. Quick when a native test noticed it
+// and no program test ran. simulated counts those with the simulated program.
 @derive(std.Json)
-struct Row { source: str, mistake: Mistake, trouble: str = "", native: u64 = 0, program: u64 = 0, seconds: u64 = 0, answers: Vec<Answer> = [] }
+struct Row { source: str, mistake: Mistake, trouble: str = "", quick: bool = false, native: u64 = 0, program: u64 = 0, simulated: u64 = 0, seconds: u64 = 0, answers: Vec<Answer> = [] }
 
 @derive(Copy, Eq)
 enum Outcome { Noticed, Missed, Disturbed, NotReached, NotMeasured }
@@ -65,13 +67,22 @@ priv fn other_ends(row: Row) -> str {
 
 priv fn count(rows: Vec<Row>, wanted: Outcome) -> u64 { rows.filter { row => outcome(row) == wanted }.len() }
 
+priv fn every_mistake(mut out: str, rows: Vec<Row>) {
+    out.push("## Every mistake\n\n")
+    let every: Vec<Vec<str>> = []
+    for row in rows {
+        if !row.trouble.is_empty() { continue }
+        let tests = noticed(row)
+        every.push([row.mistake.name.clone(), "${row.native} + ${if row.quick { "not run" } else { "${row.program}" }}", some(tests.filter { t => !is_program(t) }, 2),
+            if row.quick { "not run" } else { some(tests.filter { t => is_program(t) }, 2) }, other_ends(row)])
+    }
+    table(mut out, ["Mistake", "Reached, native + program", "Noticed, native", "Noticed, program", "Other ends"], every)
+}
+
 // all is the number of mistakes there are, so a stopped audit says so.
 fn report(all: u64, facts: Facts, rows: Vec<Row>) -> str {
-    let usable = [n.name.clone() for n in facts.native]
-    let native = usable.len()
-    for case in facts.cases { usable.push(case.name.clone()) }
     let out = "$TITLE\n"
-    out.push("${rows.len()} of $all mistakes measured with $native native tests and proofs and ${facts.cases.len()} program tests. Source ${first_part(facts.source, 12)}.\n\n")
+    out.push("${rows.len()} of $all mistakes measured with ${facts.native.len()} native tests and proofs and ${facts.cases.len()} program tests. Source ${first_part(facts.source, 12)}.\n\n")
     table(mut out, ["Result", "Mistakes", "Meaning"], [
         ["noticed", "${count(rows, .Noticed)}", "An assertion of at least one test failed, twice at the same place"],
         ["missed", "${count(rows, .Missed)}", "Tests reached the code and all passed"],
@@ -92,6 +103,21 @@ fn report(all: u64, facts: Facts, rows: Vec<Row>) -> str {
     }
     table(mut out, ["Mistake", "File", "Result", "Tests that reached it", "What happened"], gaps)
 
+    every_mistake(mut out, rows)
+    let quick = rows.filter({ row => row.quick }).len()
+    if quick > 0 {
+        out.push("## Which tests overlap\n\nNot known. A native test noticed $quick of these mistakes in a quick audit, so no program test ran for them. An audit without `--quick` in the same folder runs those.\n\n")
+    } else { overlap(mut out, facts, rows) }
+    out.push("## Tests left out\n\nThese did not pass on the unchanged source in this run, so their answers would mean nothing.\n\n")
+    table(mut out, ["Test", "End"], [[short(a.name), "${told(a.ending)}: ${first_part(a.said, 160)}"] for a in facts.unusable])
+    out
+}
+
+// Only for rows with all their tests. Without the program tests of a mistake,
+// "one test only" and "native tests only" would be wrong.
+priv fn overlap(mut out: str, facts: Facts, rows: Vec<Row>) {
+    let usable = [n.name.clone() for n in facts.native]
+    for case in facts.cases { usable.push(case.name.clone()) }
     out.push("## Noticed by one test only\n\nWithout this test nothing here notices the mistake.\n\n")
     let alone = rows.filter { row => noticed(row).len() == 1 }
     table(mut out, ["Mistake", "Test"], [[row.mistake.name.clone(), some(noticed(row), 1)] for row in alone])
@@ -104,15 +130,6 @@ fn report(all: u64, facts: Facts, rows: Vec<Row>) -> str {
         ["both", "${caught.len() - only_native.len() - only_program.len()}"]])
     out.push("Only program tests notice these:\n\n")
     table(mut out, ["Mistake", "Tests"], [[row.mistake.name.clone(), some(noticed(row), 4)] for row in only_program])
-
-    out.push("## Every mistake\n\n")
-    let every: Vec<Vec<str>> = []
-    for row in rows {
-        if !row.trouble.is_empty() { continue }
-        let tests = noticed(row)
-        every.push([row.mistake.name.clone(), "${row.native} + ${row.program}", some(tests.filter { t => !is_program(t) }, 2), some(tests.filter { t => is_program(t) }, 2), other_ends(row)])
-    }
-    table(mut out, ["Mistake", "Reached, native + program", "Noticed, native", "Noticed, program", "Other ends"], every)
 
     // Which mistakes each test noticed, as positions in rows.
     let tried = Map.new<str, u64>()
@@ -147,7 +164,4 @@ fn report(all: u64, facts: Facts, rows: Vec<Row>) -> str {
     out.push("## Tests without a detection\n\n${silent.len()} tests reached a mistake and noticed none. ${untried.len()} reached none, so this audit says nothing about them.\n\n")
     table(mut out, ["Reached, noticed none", "Tried on"], [[short(name), "${tried.lookup(name) ?? 0}"] for name in silent])
     table(mut out, ["Reached no mistake"], [[short(name)] for name in untried])
-    out.push("## Tests left out\n\nThese did not pass on the unchanged source in this run, so their answers would mean nothing.\n\n")
-    table(mut out, ["Test", "End"], [[short(a.name), "${told(a.ending)}: ${first_part(a.said, 160)}"] for a in facts.unusable])
-    out
 }

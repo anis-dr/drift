@@ -1375,6 +1375,7 @@ several, or none. It takes the mutants of the gate and the
 ```sh
 mise run audit /tmp/audit                       # everything, or what is left of it
 mise run audit /tmp/audit "a cancelled scan"    # mistakes with this in their name
+mise run audit /tmp/audit --quick               # only what native tests miss gets program tests
 mise run audit /tmp/audit --report              # writes report.md again
 cd tools/audit && blood test                    # what counts as a detection
 ```
@@ -1382,8 +1383,22 @@ cd tools/audit && blood test                    # what counts as a detection
 It is a Blood package of its own, so its tests are not registered and the
 program never contains it. `scripts/verify-mutations` gives it the mutants with
 `--list` and the places of the critical cases with `--cases`. Program tests run
-four at once, as the live cases of the gate do, and those that the gate runs
-alone run alone here too.
+as they do in the gate. Those that it runs with
+[simulated answers of macOS](tests/native/simulated.blood) use that program here
+too, twenty at once, and long ones in the same parts. The others run four at once
+with the real program, and those that the gate runs alone run alone.
+
+A mistake in what the simulation replaces is not in the simulated program, so all
+its tests use the real one. The audit does so when nobody can tell how a test gets
+to the mistake, which includes every way through a layer, and when the simulated
+program does not build or is the same as without the mistake. A test that fails on
+the unchanged source with the simulated program always uses the real one. Whatever
+a test uses, its second run and its run on the unchanged source use the same.
+
+With `--quick` a mistake that a native test notices gets no program tests. That
+still finds every mistake that no test notices, but not which program tests overlap
+with native ones, so the report leaves those parts out. An audit without `--quick`
+in the same folder runs what is missing.
 
 Another run of program tests may have the Mac between two turns of the audit.
 A free lane takes the next test that should still end within 150 seconds of the

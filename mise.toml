@@ -56,7 +56,7 @@ run = "scripts/verify-release"
 raw_args = true
 
 [tasks.audit]
-description = "Show which tests notice which mistake, in turns with other runs (Mac, hours)"
+description = "Show which tests notice which mistake, in turns with other runs (Mac, hours, fewer with --quick)"
 dir = "tools/audit"
 run = "blood run --release --"
 raw_args = true

@@ -1,7 +1,8 @@
 """What only the Python process of a program test can tell the audit or do for it.
 
     python3 -B watch.py names                              every test of this folder as JSON
-    python3 -B watch.py case TEST REPORT NOTES LIMIT END   one test, with the report of case.py
+    python3 -B watch.py case TEST REPORT NOTES LIMIT END PART PARTS PROGRAM
+                                                           one test, with the report of case.py
 
 Both start in the folder with the tests. NOTES gets one line for each reason why
 the profiles of the test cannot show all that it depends on:
@@ -9,6 +10,9 @@ the profiles of the test cannot show all that it depends on:
 - it opens a file of src/ or names one to another program, such as a compiler
 - it starts Python or Blood, which nobody watches
 - it starts a program without the variable that says where the profile goes
+
+PART of PARTS says which inputs of mine() in pool.py are run. PROGRAM takes the
+place of the release binary, unless it is empty.
 
 After LIMIT seconds the test gets an error, so that its own cleanup ends what it
 started. It gets one too when the audit is gone. NOTES then says "limit". After
@@ -42,7 +46,7 @@ def show_names():
     print("\n" + json.dumps(found))
 
 
-def case(test, report, notes, limit, end):
+def case(test, report, notes, limit, end, part, parts, program):
     file = os.open(notes, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     source = os.path.realpath("../src")
     seen = set()
@@ -96,6 +100,11 @@ def case(test, report, notes, limit, end):
     atexit.register(last)
     signal.signal(signal.SIGALRM, check)
     signal.setitimer(signal.ITIMER_REAL, 1, 1)
+    if parts > 1 or program:
+        # Before the test is loaded, because test_cli.py reads the program once.
+        import pool
+        pool.program = program or None
+        pool.Share.part, pool.Share.parts = part, parts
     sys.addaudithook(look)
     sys.argv = ["case.py", test, report]
     runpy.run_path("case.py", run_name="__main__")
@@ -106,4 +115,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "names":
         show_names()
     else:
-        case(*sys.argv[2:5], *map(int, sys.argv[5:7]))
+        case(*sys.argv[2:5], *map(int, sys.argv[5:9]), sys.argv[9])
