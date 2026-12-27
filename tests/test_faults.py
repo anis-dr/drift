@@ -6,14 +6,15 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 from edges import Edges, hurried, rule
-from machine import Machine, Session
+from machine import WAIT, Machine, Session
 from pool import mine
-from test_cli import BINARY
+from test_cli import BINARY, SIMULATED
 import test_permanent
 import test_storage
 
@@ -62,10 +63,19 @@ class CleanFaults(unittest.TestCase):
             self.mac.file(name, 9000)
         self.before = self.mac.everything()
 
+    def clean_now(self, view):
+        # This is the first key, so there is no earlier key to wait for.
+        # Advance the simulated clock once the question is visible. Still
+        # wait for Drift to say it takes a Return before sending one.
+        if SIMULATED:
+            view.expect(WAIT).clock.wait(2)
+        self.assertEqual(view.ask().choice, "Clean now")
+        view.send(b"\r")
+
     def run_clean(self, *rules):
         edges = Edges(self, hurried(self.mac.environment()), *rules)
         view = Session(self, edges.env, BINARY, "clean")
-        view.choose()
+        self.clean_now(view)
         return view, view.finish(), edges
 
     def journal(self):
@@ -99,8 +109,9 @@ class CleanFaults(unittest.TestCase):
                 view, code, edges = self.run_clean(rule("*", "*", number, "kill"))
                 self.assertEqual((code, edges.applied()), (KILLED, ["kill"]), view.text)
                 # The last step was reached and never made.
-                made = edges.steps()[:-1]
-                self.assertEqual([name for name, _ in made], [name for name, _ in steps[:number - 1]])
+                reached = edges.steps()
+                self.assertEqual([name for name, _ in reached], [name for name, _ in steps[:number]])
+                made = reached[:-1]
                 removed = {str(os.path.relpath(path, self.home)) for name, path in made if name == "remove"}
                 claimed = {str(os.path.relpath(path, self.home)) for name, path in made if name == "claim"} - removed
                 gone = self.lost()
@@ -114,7 +125,7 @@ class CleanFaults(unittest.TestCase):
                 for name in claimed:
                     row, = (row for row in rows if row["state"] == "unknown")
                     self.assertIn(os.path.basename(gone[name]).rsplit("-", 1)[0], row["reason"])
-                self.restart(rows, check_leftover(self, self.home / "state", edges.steps()))
+                self.restart(rows, check_leftover(self, self.home / "state", reached))
 
     def restart(self, rows, leftover):
         """Looking changes nothing. A new run needs a new answer, gets both
@@ -136,7 +147,7 @@ class CleanFaults(unittest.TestCase):
             self.assertFalse("Drift-review-" in name and name.startswith(tuple(offered) or "/"), name)
         view = Session(self, hurried(env), BINARY, "clean")
         if offered:
-            view.choose()
+            self.clean_now(view)
         self.assertEqual(view.finish(), 0, view.text)
         if offered:
             self.assertEqual(unfinished(self.home / "state"), leftover)
@@ -239,16 +250,19 @@ class ItemFaults(unittest.TestCase):
     CACHE = "app/.pytest_cache"
 
     def setUp(self):
-        self.fresh()
-
-    def fresh(self):
         test_storage.Storage.setUp(self)
-        self.plain = dict(self.env)
+        self.project = self.root / "app"
         self.make(f"{self.CACHE}/CACHEDIR.TAG").write_text("tag")
         self.make(f"{self.CACHE}/one").write_text("fixture")
         self.make("app/.gitignore").write_text(".pytest_cache/\n")
-        subprocess.run(["/usr/bin/git", "init", "-q", self.root / "app"], check=True, env=self.env)
+        subprocess.run(["/usr/bin/git", "init", "-q", "--template=", self.project], check=True, env=self.env)
         self.inventory()
+
+    def fresh(self):
+        # Both Clean and Purge discover the project again in each new home.
+        test_storage.Storage.setUp(self)
+        self.plain = dict(self.env)
+        shutil.copytree(self.project, self.root / "app")
 
     def attempt(self, *rules):
         edges = Edges(self, self.plain, *rules)
@@ -267,6 +281,7 @@ class ItemFaults(unittest.TestCase):
         return json.loads(file.read_text()) if file.exists() else []
 
     def test_an_end_at_every_step_of_one_item_leaves_its_exact_place(self):
+        self.fresh()
         code, edges = self.attempt()
         self.assertEqual(code, 0, edges.text())
         steps = edges.steps()
@@ -277,7 +292,9 @@ class ItemFaults(unittest.TestCase):
                 self.fresh()
                 code, edges = self.attempt(rule("*", "*", number, "kill"))
                 self.assertEqual((code, edges.applied()), (KILLED, ["kill"]))
-                made = edges.steps()[:-1]
+                reached = edges.steps()
+                self.assertEqual([name for name, _ in reached], [name for name, _ in steps[:number]])
+                made = reached[:-1]
                 removed = [os.path.basename(path) for name, path in made if name == "remove"]
                 claimed = [os.path.basename(path) for name, path in made if name == "claim"][len(removed):]
                 writes = sum(name == "replace" for name, _ in made)
@@ -296,7 +313,7 @@ class ItemFaults(unittest.TestCase):
                 if ".pytest_cache" not in removed + claimed:
                     self.assertEqual({name for name in self.left() if not name.startswith("Drift-review-")}, names)
                 left = self.left()
-                saves, leftover = unfinished(self.state), check_leftover(self, self.state, edges.steps())
+                saves, leftover = unfinished(self.state), check_leftover(self, self.state, reached)
                 self.assertEqual(json.loads(self.cli("receipts", "--json")), rows)
                 self.cli("review", "--json")
                 self.assertEqual(self.left(), left)
