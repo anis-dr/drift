@@ -132,6 +132,10 @@ priv fn cache_refusal(f: CacheFacts) -> Refusal
 priv const UNLISTED: str = "not a supported cache location"
 priv const RECENT: i64 = 300000000000
 priv const DENIED: str = "no permission"
+
+// macOS refuses in two ways: EPERM, as for what it protects itself, and EACCES.
+priv fn denied_code(code: i32) -> bool { code == 1 || code == 13 }
+priv fn denied(kind: std.sys.IoKind) -> bool { kind is .NotPermitted | .Denied }
 priv const CHANGED: str = "changed while checking"
 priv const UNCHECKED: str = "could not check everything inside"
 priv const UNKNOWN_APPS: str = "could not check running apps"
@@ -427,12 +431,12 @@ priv fn review_cache(ctx: CacheContext, control: SweepControl, relative: str, de
     let s = Survey { device: 0, uid: std.os.current_euid() ?? 0, guards: ctx.prefs.protected.clone(), keep, deadline, base }
     let facts = cache_facts(ctx, control, mut row, mut s, mut members, inside) catch {
         std.os.Errno { code } => {
-            row.reason = if code == 1 || code == 13 { DENIED } else { CHANGED }
+            row.reason = if denied_code(code) { DENIED } else { CHANGED }
             row.unknown = true
             members = []
             return row
         },
-        e => { row.reason = if e.kind is .Denied { DENIED } else { CHANGED }; row.unknown = true; members = []; return row },
+        e => { row.reason = if denied(e.kind) { DENIED } else { CHANGED }; row.unknown = true; members = []; return row },
     }
     let refusal = cache_refusal(facts)
     row.reason = if s.late { LATE } else { refusal.reason.clone() }

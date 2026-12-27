@@ -128,8 +128,9 @@ stable checkout.
 with `brew install mise`, or run `brew upgrade mise` if yours is older than
 2026.6.10. Blood 0.0.24 and the macOS Command Line Tools come separately. Blood
 no longer uses `.blood/store*` in a checkout from before 0.0.23, and warns about it.
-Delete `.blood/` and `tools/*/.blood/` there once, because some tests fail on the
-warning.
+Delete `.blood/store*` and `tools/*/.blood/store*` there once, because some tests
+fail on the warning. Keep the rest of `.blood/`, which can hold your saved baselines
+of `blood bench` and `blood profile`.
 
 ```bash
 mise trust                        # once, so that mise reads mise.toml

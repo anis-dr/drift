@@ -336,6 +336,17 @@ test "a copy with a link in it is never changed" {
     }
 }
 
+test "a copy takes no store of an old Blood along" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("drift-stores")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        for path in ["src/a.blood", ".blood/store-main/x", "tools/gate/src/a.blood", "tools/gate/.blood/gate", "tools/gate/.blood/store-main/x", "tools/audit/.blood/store/x"] { put("$dir/repo/$path", "x")? }
+        copy_sources("$dir/repo", dir, "copy")?
+        assert run("$dir/copy", "/bin/sh", ["-c", "find . -type f | sort"], 5).out == "./src/a.blood\n./tools/gate/.blood/gate\n./tools/gate/src/a.blood\n"
+    }
+}
+
 test "results never lie in the repository" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.test.TempDir.with_prefix("drift-inside")?

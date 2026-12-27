@@ -98,7 +98,7 @@ same commit. Every check of a push, a pull request and a release compares them.
 | Native tests | 230 | [registry](tools/gate/src/registry.blood) |
 | Critical cases | 173 | [cases](tools/gate/src/cases.blood) |
 | Tests of the gates | 39 | [registry](tools/gate/src/registry.blood) |
-| Mutants | 97: 83 for proofs and native tests, 14 for the program | [mutants](tools/gate/src/mutants.blood) |
+| Mutants | 98: 84 for proofs and native tests, 14 for the program | [mutants](tools/gate/src/mutants.blood) |
 
 ### What runs when
 

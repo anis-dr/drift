@@ -125,8 +125,8 @@ priv fn review_system(ctx: CacheContext, path: str) -> CacheTarget
     needs { PathNames, ActivityInfo, CloneInfo, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let row = CacheTarget { relative: path.clone() }
     let facts = system_facts(ctx, mut row) catch {
-        std.os.Errno { code } => { row.reason = if code == 1 || code == 13 { DENIED } else { CHANGED }; row.unknown = true; return row },
-        e => { row.reason = if e.kind is .Denied { DENIED } else { CHANGED }; row.unknown = true; return row },
+        std.os.Errno { code } => { row.reason = if denied_code(code) { DENIED } else { CHANGED }; row.unknown = true; return row },
+        e => { row.reason = if denied(e.kind) { DENIED } else { CHANGED }; row.unknown = true; return row },
     }
     let refusal = cache_refusal(facts)
     row.reason = refusal.reason.clone()
@@ -150,7 +150,7 @@ priv fn scan_system(ctx: CacheContext, control: SweepControl, index: u64, feed: 
         defer std.os.DirFd.close_quiet(move dir)
         dir.list_dir()?
     } catch { std.os.Errno { code } => {
-        if code != 2 { report.skipped.push(SkippedCache { relative: folder.clone(), unknown: true, reason: if code == 1 || code == 13 { DENIED } else { UNCHECKED } }) }
+        if code != 2 { report.skipped.push(SkippedCache { relative: folder.clone(), unknown: true, reason: if denied_code(code) { DENIED } else { UNCHECKED } }) }
         return report
     } }
     names.sort_by { a, b => std.text.cmp(a.name, b.name) }

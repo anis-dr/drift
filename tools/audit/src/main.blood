@@ -231,8 +231,9 @@ priv fn task(case: Case) -> Task { Task { name: case.name.clone(), ms: std.num.m
 
 // The copy replaces only what this run has in its own folder.
 pub fn copy_sources(from: str, work: str, name: str) needs { std.sys.Process, std.sys.Clock } fails { Broken } {
-    // Some program tests read the documents and scripts too.
-    let _ = must(from, "/bin/sh", ["-c", "rm -rf \"$$0\" && mkdir -p \"$$0\" && for name in src proofs tests package.blood package.lock tools docs scripts skills README.md VERIFICATION.md AGENTS.md mise.toml .github .githooks; do [ ! -e \"$$name\" ] || cp -Rc \"$$name\" \"$$0/$$name\" || exit 1; done", "$work/$name"])?
+    // Some program tests read the documents and scripts too. Blood warns about the
+    // stores of a version before 0.0.23, and some tests fail on any warning.
+    let _ = must(from, "/bin/sh", ["-c", "rm -rf \"$$0\" && mkdir -p \"$$0\" && for name in src proofs tests package.blood package.lock tools docs scripts skills README.md VERIFICATION.md AGENTS.md mise.toml .github .githooks; do [ ! -e \"$$name\" ] || cp -Rc \"$$name\" \"$$0/$$name\" || exit 1; done; rm -rf \"$$0\"/tools/*/.blood/store*", "$work/$name"])?
     // A change or a build would go through a link to a file that is no copy.
     if !must(work, "/usr/bin/find", [name.clone(), "-type", "l"])?.is_empty() { fail Broken { why: "The source holds a link" } }
 }
