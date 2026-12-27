@@ -23,6 +23,7 @@ import unittest
 from unittest import mock
 
 from case import Waited
+from edges import hurried
 from machine import READY, WAIT, Clock, Machine
 from pool import mine
 from terminal_session import Terminal
@@ -143,7 +144,7 @@ def capture(view, *more):
     return subprocess.run([*view.tmux, "capture-pane", "-p", *more], text=True, capture_output=True, check=True, timeout=5).stdout
 
 
-def record(case, name, command, steps, cols, rows):
+def record(case, name, command, steps, cols, rows, reviewed=""):
     machine = home(case, name)
     env = machine.environment(NO_COLOR="1", **({} if name in ACCOUNT else {"DRIFT_ROOT": str(machine.home if name in APPS else machine.home / "files")}))
     if name == "growth":
@@ -153,8 +154,15 @@ def record(case, name, command, steps, cols, rows):
         machine.file("files/site/build/pack.bin", 1300000)
         (machine.home / "files/Downloads/old.dmg").unlink()
     clock = Clock(case, env)
+    # Apple's shell drops DYLD_INSERT_LIBRARIES. Pass the fast clock to
+    # Drift itself. Keep real time for the pasted Return and its short prompt.
+    launch = [BINARY, *command]
+    if not SIMULATED and command == ("clean",) and name != "clean-cancelled":
+        launch = ["/usr/bin/env", *(f"{k}={v}" for k, v in hurried({}).items()), *launch]
     # The shell keeps the last screen of a program that has ended.
-    view = Terminal(case, env, "/bin/sh", "-c", '"$@"; echo "[exit $?]"; exec /bin/cat >/dev/null', "sh", BINARY, *command, cols=cols, rows=rows)
+    view = Terminal(case, env, "/bin/sh", "-c", '"$@"; echo "[exit $?]"; exec /bin/cat >/dev/null', "sh", *launch, cols=cols, rows=rows)
+    # Split only for the wait below. The test compares the entire file.
+    expected = iter(re.split(r"(?m)(?=^=== )", reviewed)[1:])
     out = []
     for keys, until in steps:
         if until == READY and SIMULATED:
@@ -163,28 +171,41 @@ def record(case, name, command, steps, cols, rows):
             view(until=until)
         else:
             view(keys, until=until)
-        screen = settled(view)
+        # Terminal already saw the same pane twice. If it matches the whole
+        # reviewed frame, there is nothing more to wait for. Give a difference
+        # (or a new recording) the full settling time before saving what we saw.
+        frame = snapshot(view, machine, cols, keys, until) if reviewed else None
+        if frame is None or frame != next(expected, None):
+            settled(view)
+            frame = snapshot(view, machine, cols, keys, until)
+        out.append(frame)
         if SIMULATED:
             # The next key does not belong to this one.
             clock.wait(.1)
-        # What the program leaves behind, also above the visible part.
-        part = ("-S", "-") if "[exit " in until else ()
-        if part:
-            screen = capture(view, *part)
-        if SYSTEM in screen:
-            screen = without_system(screen, capture(view, *part, "-J"), cols)
-        if "to confirm" in screen:
-            # The stamp is not always as long, so lines are joined before it
-            # is replaced.
-            screen = capture(view, "-J")
-        # The path may be cut anywhere, so its random end keeps its length.
-        ending = machine.home.name.removeprefix(PREFIX)
-        for n in range(len(ending), 0, -1):
-            screen = screen.replace(PREFIX + ending[:n], PREFIX + "x" * n)
-        for pattern, name in VOLATILE:
-            screen = re.sub(pattern, name, screen)
-        out += [f"=== {ascii(keys.decode())[1:-1].replace(' ', '<Space>') or 'start'}", *(line.rstrip() for line in screen.rstrip("\n").split("\n"))]
-    return "\n".join(out) + "\n"
+    return "".join(out)
+
+
+def snapshot(view, machine, cols, keys, until):
+    screen = view.last
+    # What the program leaves behind, also above the visible part.
+    part = ("-S", "-") if "[exit " in until else ()
+    if part:
+        screen = capture(view, *part)
+    if SYSTEM in screen:
+        screen = without_system(screen, capture(view, *part, "-J"), cols)
+    if "to confirm" in screen:
+        # The stamp is not always as long, so lines are joined before it
+        # is replaced.
+        screen = capture(view, "-J")
+    # The path may be cut anywhere, so its random end keeps its length.
+    ending = machine.home.name.removeprefix(PREFIX)
+    for n in range(len(ending), 0, -1):
+        screen = screen.replace(PREFIX + ending[:n], PREFIX + "x" * n)
+    for pattern, name in VOLATILE:
+        screen = re.sub(pattern, name, screen)
+    sent = ascii(keys.decode())[1:-1].replace(" ", "<Space>") or "start"
+    lines = "\n".join(line.rstrip() for line in screen.rstrip("\n").split("\n"))
+    return f"=== {sent}\n{lines}\n"
 
 
 def without_system(screen, joined, cols):
@@ -276,7 +297,8 @@ class Screens(unittest.TestCase):
         self.assertEqual({path.name for path in SCREENS.iterdir()}, set(files()))
         for name, session in mine(files().items()):
             with self.subTest(name):
-                seen, reviewed = record(self, *session), (SCREENS / name).read_text()
+                reviewed = (SCREENS / name).read_text()
+                seen = record(self, *session, reviewed=reviewed)
                 self.assertTrue(seen == reviewed, "\n" + "\n".join(difflib.unified_diff(reviewed.splitlines(), seen.splitlines(), "reviewed", "seen", lineterm="")))
 
 
